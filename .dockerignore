@@ -1,0 +1,11 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+*.egg-info
+.pytest_cache
+config.toml
+roster.csv
+data
+tests
