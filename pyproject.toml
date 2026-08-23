@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hockey-pic"
+version = "0.1.0"
+description = "Local Canon hockey photo analysis using an oMLX vision model"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+classifiers = [
+  "Operating System :: MacOS :: MacOS X",
+  "Programming Language :: Python :: 3 :: Only",
+]
+dependencies = [
+  "numpy>=2.0,<3",
+  "Pillow>=11,<12",
+  "pillow-heif>=1.1,<2",
+  "rawpy>=0.25,<1",
+]
+
+[project.scripts]
+hockey-pic = "hockey_pic.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
