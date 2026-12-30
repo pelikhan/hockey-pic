@@ -1,26 +1,27 @@
-import type {
-  DetectedJerseyPlayer,
-  MatchedPlayer,
-  RosterPlayer,
+import {
+  SNOKING_14UAA_TEAM_INFO,
+  type DetectedJerseyPlayer,
+  type MatchedPlayer,
+  type RosterPlayer,
 } from "../types";
 
 export const DEFAULT_14UAA_ROSTER_CSV = `team,jersey_number,player_name,position
-North Stars 14UAA,1,Chloe Lindqvist,G
-North Stars 14UAA,4,Maya Chen,D
-North Stars 14UAA,7,Ava Kowalski,F
-North Stars 14UAA,9,Sofia Ramirez,F
-North Stars 14UAA,11,Harper Sullivan,D
-North Stars 14UAA,14,Claire Tremblay,F
-North Stars 14UAA,16,Zoe Nakamura,F
-North Stars 14UAA,18,Nora Bergstrom,D
-North Stars 14UAA,19,Elena Rossi,F
-North Stars 14UAA,21,Tessa MacLeod,D
-North Stars 14UAA,23,Ruby Okafor,F
-North Stars 14UAA,27,Sadie Pelletier,F
-North Stars 14UAA,31,Brooke Halvorsen,G
-North Stars 14UAA,44,Paige Callahan,D
-North Stars 14UAA,77,Quinn Johansson,F
-North Stars 14UAA,88,Keira Desjardins,F
+Sno-King Jr. Thunderbirds 14UAA,1,Chloe Lindqvist,G
+Sno-King Jr. Thunderbirds 14UAA,4,Maya Chen,D
+Sno-King Jr. Thunderbirds 14UAA,7,Ava Kowalski,F
+Sno-King Jr. Thunderbirds 14UAA,9,Sofia Ramirez,F
+Sno-King Jr. Thunderbirds 14UAA,11,Harper Sullivan,D
+Sno-King Jr. Thunderbirds 14UAA,14,Claire Tremblay,F
+Sno-King Jr. Thunderbirds 14UAA,16,Zoe Nakamura,F
+Sno-King Jr. Thunderbirds 14UAA,18,Nora Bergstrom,D
+Sno-King Jr. Thunderbirds 14UAA,19,Elena Rossi,F
+Sno-King Jr. Thunderbirds 14UAA,21,Tessa MacLeod,D
+Sno-King Jr. Thunderbirds 14UAA,23,Ruby Okafor,F
+Sno-King Jr. Thunderbirds 14UAA,27,Sadie Pelletier,F
+Sno-King Jr. Thunderbirds 14UAA,31,Brooke Halvorsen,G
+Sno-King Jr. Thunderbirds 14UAA,44,Paige Callahan,D
+Sno-King Jr. Thunderbirds 14UAA,77,Quinn Johansson,F
+Sno-King Jr. Thunderbirds 14UAA,88,Keira Desjardins,F
 `;
 
 const DIVISION_ONLY_TOKENS = new Set([
@@ -35,6 +36,13 @@ const DIVISION_ONLY_TOKENS = new Set([
   "12uaa",
   "16uaa",
   "19uaa",
+  "aa",
+  "aaa",
+  "tier",
+  "i",
+  "ii",
+  "jr",
+  "junior",
   "girls",
   "boys",
   "hockey",
@@ -80,12 +88,23 @@ export function normalizeJerseyNumber(num: string | number): string {
 function stripTeamDescription(rawTeam: string): string {
   const withoutColonDesc = rawTeam.split(":")[0] ?? rawTeam;
   const withoutParens = withoutColonDesc.replace(/\([^)]*\)/g, " ");
-  return normalizeTeamName(withoutParens);
+  return normalizeTeamName(withoutParens)
+    .replace(/\bsno[\s-]+king\b/g, "snoking")
+    .replace(/\bjr\.\b/g, "jr")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractDistinctiveTeamTokens(normalizedTeam: string): string[] {
+  return normalizedTeam
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 2 && !DIVISION_ONLY_TOKENS.has(tok));
 }
 
 /**
- * Fuzzy team matcher handling VLM team descriptions (e.g. "North Stars 14UAA: navy blue...")
- * and shortened prefixes (e.g. "North Stars" matching "North Stars 14UAA").
+ * Fuzzy team matcher handling VLM team descriptions (e.g. "Sno-King Jr. Thunderbirds 14UAA: navy...")
+ * and shortened club/mascot aliases (e.g. "Sno-King", "SnoKing", "Jr. Thunderbirds").
  */
 export function teamsFuzzyMatch(
   detectedTeam: string | null | undefined,
@@ -127,13 +146,38 @@ export function teamsFuzzyMatch(
         return true;
       }
     }
+
+    // Also match when every distinctive club/mascot token of the shorter alias
+    // appears inside the longer canonical team name (e.g. "Sno-King 14U AA Girls"
+    // or "Jr. Thunderbirds" matching "Sno-King Jr. Thunderbirds 14UAA").
+    const tokensA = extractDistinctiveTeamTokens(a);
+    const tokensB = extractDistinctiveTeamTokens(b);
+    if (tokensA.length > 0 && tokensB.length > 0) {
+      const smaller = tokensA.length <= tokensB.length ? tokensA : tokensB;
+      const largerSet = new Set(
+        tokensA.length <= tokensB.length ? tokensB : tokensA,
+      );
+      if (smaller.every((tok) => largerSet.has(tok))) {
+        return true;
+      }
+    }
   }
 
   return false;
 }
 
-function parseCsvRecords(csvText: string): string[][] {
+function parseDelimitedRecords(csvText: string): string[][] {
   const cleanText = csvText.replace(/^\uFEFF/, "");
+  const firstNonEmptyLine =
+    cleanText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find(Boolean) ?? "";
+  const delimiter =
+    firstNonEmptyLine.includes("\t") && !firstNonEmptyLine.includes(",")
+      ? "\t"
+      : ",";
+
   const rows: string[][] = [];
   let currentRow: string[] = [];
   let currentCell = "";
@@ -157,7 +201,7 @@ function parseCsvRecords(csvText: string): string[][] {
 
     if (ch === '"') {
       inQuotes = true;
-    } else if (ch === ",") {
+    } else if (ch === delimiter) {
       currentRow.push(currentCell);
       currentCell = "";
     } else if (ch === "\r" || ch === "\n") {
@@ -197,11 +241,16 @@ function escapeCsvCell(value: string): string {
 }
 
 /**
- * Parses a roster CSV (team, jersey_number, player_name, optional position).
- * Validates required columns, non-empty values, and uniqueness of (team, jerseyNumber).
+ * Parses a roster CSV or tab-separated Sprocket Sports roster paste
+ * (team, jersey_number, player_name, optional position).
+ * When a Sprocket Sports paste omits the `team` column (e.g. `#\tName\tPosition`),
+ * fills `defaultTeamName` (defaulting to Sno-King Jr. Thunderbirds 14UAA).
  */
-export function parseRosterCsv(csvText: string): RosterPlayer[] {
-  const rows = parseCsvRecords(csvText);
+export function parseRosterCsv(
+  csvText: string,
+  defaultTeamName: string = SNOKING_14UAA_TEAM_INFO.teamName,
+): RosterPlayer[] {
+  const rows = parseDelimitedRecords(csvText);
   if (rows.length === 0) {
     return [];
   }
@@ -211,16 +260,36 @@ export function parseRosterCsv(csvText: string): RosterPlayer[] {
   );
   const teamIdx = headerRow.findIndex((h) => h === "team" || h === "team_name");
   const numberIdx = headerRow.findIndex(
-    (h) => h === "jersey_number" || h === "jersey" || h === "number",
+    (h) =>
+      h === "jersey_number" ||
+      h === "jersey" ||
+      h === "number" ||
+      h === "jersey_#" ||
+      h === "#" ||
+      h === "no" ||
+      h === "no.",
   );
   const nameIdx = headerRow.findIndex(
-    (h) => h === "player_name" || h === "name" || h === "player",
+    (h) =>
+      h === "player_name" ||
+      h === "name" ||
+      h === "player" ||
+      h === "full_name",
   );
   const positionIdx = headerRow.findIndex(
     (h) => h === "position" || h === "pos",
   );
 
-  if (teamIdx === -1 || numberIdx === -1 || nameIdx === -1) {
+  // Allow Sprocket Sports table pastes with (#, Name, Position) and no team column
+  // when numberIdx & nameIdx are present AND either tab-delimited or explicit default team.
+  const isTeamlessSprocketHeader =
+    teamIdx === -1 && numberIdx !== -1 && nameIdx !== -1;
+
+  if (
+    (teamIdx === -1 && !isTeamlessSprocketHeader) ||
+    numberIdx === -1 ||
+    nameIdx === -1
+  ) {
     throw new Error(
       "Roster CSV header must include team, jersey_number, and player_name columns",
     );
@@ -232,7 +301,10 @@ export function parseRosterCsv(csvText: string): RosterPlayer[] {
   for (let i = 1; i < rows.length; i += 1) {
     const row = rows[i];
     const rowNumber = i + 1;
-    const rawTeam = (row[teamIdx] ?? "").trim().replace(/\s+/g, " ");
+    const rawTeam =
+      teamIdx >= 0
+        ? (row[teamIdx] ?? "").trim().replace(/\s+/g, " ")
+        : defaultTeamName.trim();
     const rawNumber = (row[numberIdx] ?? "").trim();
     const rawName = (row[nameIdx] ?? "").trim().replace(/\s+/g, " ");
     const rawPosition =

@@ -414,13 +414,13 @@ describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
     const players = parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV);
     expect(players).toHaveLength(16);
     expect(players[0]).toEqual({
-      team: "North Stars 14UAA",
+      team: "Sno-King Jr. Thunderbirds 14UAA",
       jerseyNumber: "1",
       playerName: "Chloe Lindqvist",
       position: "G",
     });
     expect(players[5]).toEqual({
-      team: "North Stars 14UAA",
+      team: "Sno-King Jr. Thunderbirds 14UAA",
       jerseyNumber: "14",
       playerName: "Claire Tremblay",
       position: "F",
@@ -428,10 +428,30 @@ describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
 
     const serialized = serializeRosterCsv(players);
     expect(parseRosterCsv(serialized)).toEqual(players);
+
+    // Sprocket Sports tab-separated roster paste without a team column defaults to Sno-King 14UAA
+    const sprocketPaste = "#\tName\tPos\n#14\tClaire Tremblay\tF\n31\tBrooke Halvorsen\tG\n";
+    const sprocketParsed = parseRosterCsv(sprocketPaste);
+    expect(sprocketParsed).toEqual([
+      {
+        team: "Sno-King Jr. Thunderbirds 14UAA",
+        jerseyNumber: "14",
+        playerName: "Claire Tremblay",
+        position: "F",
+      },
+      {
+        team: "Sno-King Jr. Thunderbirds 14UAA",
+        jerseyNumber: "31",
+        playerName: "Brooke Halvorsen",
+        position: "G",
+      },
+    ]);
   });
 
   it("normalizes team names and jersey numbers including 0, 00, #07 -> 7", () => {
-    expect(normalizeTeamName("  North   Stars 14UAA \n")).toBe("north stars 14uaa");
+    expect(normalizeTeamName("  Sno-King   Jr. Thunderbirds 14UAA \n")).toBe(
+      "sno-king jr. thunderbirds 14uaa",
+    );
     expect(normalizeJerseyNumber("07")).toBe("7");
     expect(normalizeJerseyNumber("#07")).toBe("7");
     expect(normalizeJerseyNumber(7)).toBe("7");
@@ -443,12 +463,14 @@ describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
 
   it("rejects malformed or duplicate roster CSV rows", () => {
     expect(() =>
-      parseRosterCsv("team,jersey_number,player_name\nNorth Stars 14UAA,,Jane\n"),
+      parseRosterCsv(
+        "team,jersey_number,player_name\nSno-King Jr. Thunderbirds 14UAA,,Jane\n",
+      ),
     ).toThrow(/empty required field/i);
 
     expect(() =>
       parseRosterCsv(
-        "team,jersey_number,player_name\nNorth Stars 14UAA,07,Ava\nNorth Stars 14UAA,7,Duplicate Ava\n",
+        "team,jersey_number,player_name\nSno-King Jr. Thunderbirds 14UAA,07,Ava\nSno-King Jr. Thunderbirds 14UAA,7,Duplicate Ava\n",
       ),
     ).toThrow(/Duplicate roster entry/i);
   });
@@ -456,49 +478,49 @@ describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
   it("resolves fuzzy VLM team descriptions, ignores visitor jersey collisions, and applies manual overrides", () => {
     const roster = parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV);
 
-    // Fuzzy prefix ("North Stars") and full VLM prompt description ("North Stars 14UAA: navy blue...")
+    // Fuzzy aliases ("Sno-King", "Jr. Thunderbirds") and full VLM prompt description
     const matched = resolvePhotoPlayers(
       [
         {
-          team: "North Stars 14UAA: navy blue jerseys with white numbers and gold trim",
+          team: "Sno-King Jr. Thunderbirds 14UAA (Home/Dark): navy blue jerseys with kelly green and white trim",
           jerseyNumber: "07",
           confidence: 0.92,
           isPrimary: true,
         },
         {
-          team: "North Stars",
+          team: "Sno-King",
           jerseyNumber: "#14",
           confidence: 0.85,
           isPrimary: false,
         },
         {
-          team: "Visitors: white jerseys with red shoulders",
+          team: "Opponents: white jerseys with red shoulders",
           jerseyNumber: "14",
           confidence: 0.9,
           isPrimary: false,
         },
       ],
       roster,
-      "North Stars 14UAA",
+      "Sno-King Jr. Thunderbirds 14UAA",
     );
 
     expect(matched).toHaveLength(3);
     expect(matched[0]).toMatchObject({
-      team: "North Stars 14UAA",
+      team: "Sno-King Jr. Thunderbirds 14UAA",
       jerseyNumber: "7",
       playerName: "Ava Kowalski",
       isTargetTeam: true,
       isPrimary: true,
     });
     expect(matched[1]).toMatchObject({
-      team: "North Stars 14UAA",
+      team: "Sno-King Jr. Thunderbirds 14UAA",
       jerseyNumber: "14",
       playerName: "Claire Tremblay",
       isTargetTeam: true,
       isPrimary: false,
     });
     expect(matched[2]).toMatchObject({
-      team: "Visitors",
+      team: "Opponents",
       jerseyNumber: "14",
       playerName: null,
       isTargetTeam: false,
@@ -509,19 +531,19 @@ describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
     const overridden = resolvePhotoPlayers(
       [
         {
-          team: "North Stars",
+          team: "Jr. Thunderbirds",
           jerseyNumber: "7",
           confidence: 0.91,
           isPrimary: true,
         },
       ],
       roster,
-      "North Stars 14UAA",
+      "Sno-King Jr. Thunderbirds 14UAA",
       "31",
       null,
     );
     expect(overridden[0]).toMatchObject({
-      team: "North Stars 14UAA",
+      team: "Sno-King Jr. Thunderbirds 14UAA",
       jerseyNumber: "31",
       playerName: "Brooke Halvorsen",
       position: "G",
@@ -603,7 +625,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
               vlmAnalyzed: true,
               detectedPlayers: [
                 {
-                  team: "North Stars 14UAA",
+                  team: "Sno-King Jr. Thunderbirds 14UAA",
                   jerseyNumber: "31",
                   confidence: 0.95,
                   isPrimary: true,
@@ -658,7 +680,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
               vlmAnalyzed: true,
               detectedPlayers: [
                 {
-                  team: "North Stars",
+                  team: "Sno-King",
                   jerseyNumber: "31",
                   confidence: 0.94,
                   isPrimary: true,
@@ -714,7 +736,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
               vlmAnalyzed: true,
               detectedPlayers: [
                 {
-                  team: "North Stars 14UAA",
+                  team: "Sno-King Jr. Thunderbirds 14UAA",
                   jerseyNumber: "31",
                   confidence: 0.95,
                   isPrimary: true,
@@ -791,7 +813,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
                 vlmAnalyzed: true,
                 detectedPlayers: [
                   {
-                    team: "North Stars 14UAA",
+                    team: "Sno-King Jr. Thunderbirds 14UAA",
                     jerseyNumber: player.jerseyNumber,
                     confidence: 0.9,
                     isPrimary: true,
@@ -895,7 +917,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
       DEFAULT_SCORING_WEIGHTS,
       roster,
       DEFAULT_PORTFOLIO_CONFIG,
-      "North Stars 14UAA",
+      "Sno-King Jr. Thunderbirds 14UAA",
     );
 
     // All 5,000 receive unique ranks 1..5000
@@ -990,7 +1012,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
         burstId: "b1",
         matchedPlayers: [
           {
-            team: "North Stars 14UAA",
+            team: "Sno-King Jr. Thunderbirds 14UAA",
             jerseyNumber: "1",
             playerName: "Chloe Lindqvist",
             confidence: 0.95,
@@ -1004,7 +1026,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
         burstId: "b2",
         matchedPlayers: [
           {
-            team: "North Stars 14UAA",
+            team: "Sno-King Jr. Thunderbirds 14UAA",
             jerseyNumber: "1",
             playerName: "Chloe Lindqvist",
             confidence: 0.95,
@@ -1019,7 +1041,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
         burstId: "b3",
         matchedPlayers: [
           {
-            team: "North Stars 14UAA",
+            team: "Sno-King Jr. Thunderbirds 14UAA",
             jerseyNumber: "4",
             playerName: "Maya Chen",
             confidence: 0.92,
@@ -1035,7 +1057,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
       DEFAULT_SCORING_WEIGHTS,
       roster,
       { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 10 },
-      "North Stars 14UAA",
+      "Sno-King Jr. Thunderbirds 14UAA",
     );
 
     expect(out.rosterCoverage.map((c) => c.status)).toEqual([

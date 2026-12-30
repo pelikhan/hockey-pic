@@ -435,8 +435,8 @@ export function buildHockeyVlmPrompt(
     .join(", ");
 
   const cropNote = hasJerseyCrop
-    ? "Image 1 shows the full hockey frame; Image 2 shows a high-resolution crop of the primary player's helmet, sleeves, and torso to read front helmet number decals, sleeve numbers, or chest/back numbers."
-    : "Analyze the full hockey frame, checking chest, back, sleeve numbers, and front helmet number decals.";
+    ? "Image 1 shows the full hockey frame; Image 2 shows a high-resolution crop of the primary player's helmet, sleeves, and torso to read front/back helmet number decals, sleeve numbers, or chest/back numbers."
+    : "Analyze the full hockey frame, checking chest, back, sleeve numbers, and front/back helmet number decals.";
 
   return `Analyze this 14UAA girls youth ice hockey photograph. Return ONLY a single valid JSON object with no markdown commentary.
 ${cropNote}
@@ -453,7 +453,7 @@ Required JSON schema:
   "detectedPlayers": [
     {
       "team": "exact team name or null",
-      "jerseyNumber": "exact 1-2 digit string if clearly readable on chest, back, sleeves, or front helmet decal, otherwise null",
+      "jerseyNumber": "exact 1-2 digit string if clearly readable on chest, back, sleeves, or front/back helmet decal, otherwise null",
       "confidence": 0.0,
       "isPrimary": true
     }

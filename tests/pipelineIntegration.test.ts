@@ -225,7 +225,7 @@ function createFakeInferenceWorker(rosterJerseys: string[]): WorkerLike {
                 vlmAnalyzed: true,
                 detectedPlayers: [
                   {
-                    team: "North Stars 14UAA",
+                    team: "Sno-King Jr. Thunderbirds 14UAA",
                     jerseyNumber: jersey,
                     confidence: 0.92,
                     isPrimary: true,

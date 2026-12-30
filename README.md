@@ -75,7 +75,7 @@ Hockey Pic Studio loads, losslessly tags, and writes photos back to a local fold
 ### Use on GitHub Pages (Zero Install)
 
 1. Open the deployed GitHub Pages site in **Google Chrome 124+** on macOS (Apple Silicon M-series recommended; WebGPU enabled by default).
-2. Click **Roster** to paste or upload your team's `roster.csv` (see [`roster.example.csv`](roster.example.csv) for a 16-player 14UAA girls template).
+2. Click **Roster** to paste or upload your team's `roster.csv` — or copy-paste a tab-separated roster table directly from [Sno-King Hockey / Sprocket Sports](https://snokinghockey.sprocketsports.com/team/100318/program/20027/overview?navigationTeamID=29834) (defaults are pre-configured for **Sno-King Jr. Thunderbirds 14UAA** in Navy, Kelly Green, White, and Grey/Silver with navy front/back-numbered helmets; see [`roster.example.csv`](roster.example.csv)).
 3. Insert your Canon microSD/SD card (or choose a local game folder) and click **Open Folder / Canon SD Card** — or click **Load Demo Game** to test a synthetic 14UAA batch immediately.
 4. Review the automated Top 200 in the culling grid or Loupe (`←`/`→` navigate, `P` pick, `X` reject, `1`–`5` stars, **Zoom to Eyes**), then click **Write to Finder Folder**.
 

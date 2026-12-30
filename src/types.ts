@@ -292,11 +292,21 @@ export interface PipelineConfig {
   loopbackApiKey: string;
 }
 
+export const SNOKING_14UAA_TEAM_INFO = {
+  clubName: "Sno-King Amateur Hockey Association",
+  teamName: "Sno-King Jr. Thunderbirds 14UAA",
+  clubUrl: "https://snokinghockey.com",
+  sprocketTeamUrl:
+    "https://snokinghockey.sprocketsports.com/team/100318/program/20027/overview?navigationTeamID=29834",
+  colors: ["navy", "kelly-green", "white", "grey-silver"] as const,
+} as const;
+
 export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
-  targetTeamName: "North Stars 14UAA",
+  targetTeamName: SNOKING_14UAA_TEAM_INFO.teamName,
   teamDescriptions: [
-    "North Stars 14UAA: navy blue jerseys with white numbers and gold trim",
-    "Visitors: white jerseys with red shoulders and black numbers",
+    "Sno-King Jr. Thunderbirds 14UAA (Home/Dark): navy blue jerseys with kelly green, white, and grey/silver trim; navy helmets with Sno-King side stickers and front/back jersey numbers; navy pant shells",
+    "Sno-King Jr. Thunderbirds 14UAA (Away/White): white jerseys with navy blue, kelly green, and grey/silver trim; navy helmets with Sno-King side stickers and front/back jersey numbers; navy pant shells",
+    "Opponents: contrasting non-Sno-King jerseys and helmet colors",
   ],
   burstGapMs: 450,
   burstHashSplitDistance: 14,

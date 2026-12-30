@@ -1,20 +1,20 @@
 export const DEFAULT_DEMO_ROSTER_CSV = `team,jersey_number,player_name,position
-North Stars 14UAA,1,Chloe Lindqvist,G
-North Stars 14UAA,4,Maya Chen,D
-North Stars 14UAA,7,Ava Kowalski,F
-North Stars 14UAA,9,Sofia Ramirez,F
-North Stars 14UAA,11,Harper Sullivan,D
-North Stars 14UAA,14,Claire Tremblay,F
-North Stars 14UAA,16,Zoe Nakamura,F
-North Stars 14UAA,18,Nora Bergstrom,D
-North Stars 14UAA,19,Elena Rossi,F
-North Stars 14UAA,21,Tessa MacLeod,D
-North Stars 14UAA,23,Ruby Okafor,F
-North Stars 14UAA,27,Sadie Pelletier,F
-North Stars 14UAA,31,Brooke Halvorsen,G
-North Stars 14UAA,44,Paige Callahan,D
-North Stars 14UAA,77,Quinn Johansson,F
-North Stars 14UAA,88,Keira Desjardins,F`;
+Sno-King Jr. Thunderbirds 14UAA,1,Chloe Lindqvist,G
+Sno-King Jr. Thunderbirds 14UAA,4,Maya Chen,D
+Sno-King Jr. Thunderbirds 14UAA,7,Ava Kowalski,F
+Sno-King Jr. Thunderbirds 14UAA,9,Sofia Ramirez,F
+Sno-King Jr. Thunderbirds 14UAA,11,Harper Sullivan,D
+Sno-King Jr. Thunderbirds 14UAA,14,Claire Tremblay,F
+Sno-King Jr. Thunderbirds 14UAA,16,Zoe Nakamura,F
+Sno-King Jr. Thunderbirds 14UAA,18,Nora Bergstrom,D
+Sno-King Jr. Thunderbirds 14UAA,19,Elena Rossi,F
+Sno-King Jr. Thunderbirds 14UAA,21,Tessa MacLeod,D
+Sno-King Jr. Thunderbirds 14UAA,23,Ruby Okafor,F
+Sno-King Jr. Thunderbirds 14UAA,27,Sadie Pelletier,F
+Sno-King Jr. Thunderbirds 14UAA,31,Brooke Halvorsen,G
+Sno-King Jr. Thunderbirds 14UAA,44,Paige Callahan,D
+Sno-King Jr. Thunderbirds 14UAA,77,Quinn Johansson,F
+Sno-King Jr. Thunderbirds 14UAA,88,Keira Desjardins,F`;
 
 export interface SyntheticDemoOptions {
   photoCount?: number;
@@ -64,7 +64,7 @@ function parseDemoRosterCsv(csvText: string): DemoPlayerEntry[] {
       continue;
     }
     players.push({
-      team: cols[0] || "North Stars 14UAA",
+      team: cols[0] || "Sno-King Jr. Thunderbirds 14UAA",
       jerseyNumber: cols[1]!,
       playerName: cols[2]!,
       position: cols[3] || "F",
@@ -486,13 +486,13 @@ function drawSkaterScene(
   if (closeup) {
     // Tight cinematic portrait close-up: shoulders + jersey number + clear helmet/eyes
     const torsoTop = h * 0.54;
-    ctx.fillStyle = "#162d59"; // North Stars navy jersey
+    ctx.fillStyle = "#162d59"; // Sno-King Jr. Thunderbirds navy jersey
     ctx.beginPath();
     ctx.roundRect(cx - 175, torsoTop, 350, h - torsoTop + 20, 42);
     ctx.fill();
 
-    // Gold & white trim stripes
-    ctx.fillStyle = "#eab308";
+    // Sno-King kelly-green & white trim stripes
+    ctx.fillStyle = "#16a34a";
     ctx.fillRect(cx - 170, torsoTop + 28, 340, 14);
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(cx - 170, torsoTop + 46, 340, 10);
@@ -545,8 +545,8 @@ function drawSkaterScene(
   ctx.roundRect(cx - 64 + leanPx * 0.3, torsoTop, 128, torsoH, 20);
   ctx.fill();
 
-  // Gold & white hem stripes
-  ctx.fillStyle = "#eab308";
+  // Sno-King kelly-green & white hem stripes
+  ctx.fillStyle = "#16a34a";
   ctx.fillRect(cx - 62 + leanPx * 0.3, torsoTop + torsoH - 26, 124, 9);
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(cx - 62 + leanPx * 0.3, torsoTop + torsoH - 15, 124, 6);

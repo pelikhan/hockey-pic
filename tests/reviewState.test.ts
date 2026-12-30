@@ -147,7 +147,7 @@ describe("reviewState", () => {
       DEFAULT_SCORING_WEIGHTS,
       roster,
       DEFAULT_PORTFOLIO_CONFIG,
-      "North Stars 14UAA",
+      "Sno-King Jr. Thunderbirds 14UAA",
     );
     const p2 = overridden.photos.find((p) => p.id === "P2")!;
     expect(p2.matchedPlayers[0]?.playerName).toBe("Claire Tremblay");
@@ -159,7 +159,7 @@ describe("reviewState", () => {
       DEFAULT_SCORING_WEIGHTS,
       roster,
       DEFAULT_PORTFOLIO_CONFIG,
-      "North Stars 14UAA",
+      "Sno-King Jr. Thunderbirds 14UAA",
     );
     expect(rejected.photos.find((p) => p.id === "P1")?.selectedForGame).toBe(false);
     expect(rejected.photos.find((p) => p.id === "P2")?.selectedForGame).toBe(true);
@@ -175,7 +175,7 @@ describe("reviewState", () => {
     const plan = summarizeExportPlan(
       photos,
       roster,
-      "North Stars 14UAA",
+      "Sno-King Jr. Thunderbirds 14UAA",
       DEFAULT_EXPORT_OPTIONS,
       DEFAULT_PORTFOLIO_CONFIG,
     );
