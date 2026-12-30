@@ -135,7 +135,7 @@ function parseExifDateTimeMs(
   offsetStr: string | null,
 ): number | null {
   if (!dateStr) return null;
-  const m = /^(\d{4})[:\-](\d{2})[:\-](\d{2})\s+(\d{2}):(\d{2}):(\d{2})/.exec(
+  const m = /^(\d{4})[:-](\d{2})[:-](\d{2})\s+(\d{2}):(\d{2}):(\d{2})/.exec(
     dateStr.trim(),
   );
   if (!m) return null;
@@ -725,7 +725,6 @@ function parseCr3MoovBuffer(moovPayload: ArrayBuffer): {
 } {
   const bytes = new Uint8Array(moovPayload);
   const view = new DataView(moovPayload);
-  let mergedExif: Partial<ExifMetadata> = {};
   let cmt1Exif: Partial<ExifMetadata> = {};
   let cmt2Exif: Partial<ExifMetadata> = {};
   let thmbJpegSlice: { relStart: number; relEnd: number } | null = null;
@@ -769,7 +768,7 @@ function parseCr3MoovBuffer(moovPayload: ArrayBuffer): {
     pos += box.size;
   }
 
-  mergedExif = { ...cmt1Exif, ...cmt2Exif };
+  const mergedExif: Partial<ExifMetadata> = { ...cmt1Exif, ...cmt2Exif };
   if (cmt1Exif.cameraModel && !mergedExif.cameraModel) {
     mergedExif.cameraModel = cmt1Exif.cameraModel;
   }
