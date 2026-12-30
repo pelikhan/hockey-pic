@@ -120,7 +120,7 @@ export function ExportModal({
   const blocked = isWriting
     ? "Files are being written."
     : !canWriteFilesystem
-      ? "Needs the File System Access API. Open this page in Google Chrome or Microsoft Edge on macOS."
+      ? "Needs the File System Access API. Open this page in Google Chrome or Microsoft Edge."
       : !renamesOriginals && !options.includeJpeg && !options.includeRaw
         ? "Choose JPEG, RAW, or both."
         : renamesOriginals && !confirmedRename

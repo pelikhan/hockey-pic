@@ -4,7 +4,6 @@ export const MINIMUM_CHROME_MAJOR = 124;
 const ADAPTER_TIMEOUT_MS = 10_000;
 
 export type PlatformCheckId =
-  | "macos"
   | "chrome"
   | "secure-context"
   | "filesystem"
@@ -31,7 +30,6 @@ export interface PlatformGateReport {
   allRequiredPassed: boolean;
   canReadWriteFilesystem: boolean;
   canRunWebGpu: boolean;
-  isMacOs: boolean;
   /** True for Google Chrome itself. */
   isChrome: boolean;
   /** True for Microsoft Edge itself. */
@@ -42,9 +40,7 @@ export interface PlatformGateReport {
 
 interface NavigatorLike {
   userAgent?: string;
-  maxTouchPoints?: number;
   userAgentData?: {
-    platform?: string;
     brands?: ReadonlyArray<{ brand: string; version: string }>;
   };
   gpu?: GPULike;
@@ -74,18 +70,6 @@ function unavailable(reason: string): WebGpuCapabilityReport {
 }
 
 const NOT_PROBED = unavailable("The GPU adapter has not been verified yet.");
-
-function detectMacOs(nav: NavigatorLike): boolean {
-  const platform = nav.userAgentData?.platform;
-  if (platform) return platform === "macOS";
-  const ua = nav.userAgent ?? "";
-  // iPadOS reports a Macintosh user agent; no Mac exposes a multi-touch screen.
-  return (
-    /Macintosh|Mac OS X/i.test(ua) &&
-    !/iPhone|iPad|iPod/i.test(ua) &&
-    (nav.maxTouchPoints ?? 0) <= 1
-  );
-}
 
 interface BrowserIdentity {
   isChrome: boolean;
@@ -201,7 +185,6 @@ export function evaluatePlatformEnvironment(
   webgpu: WebGpuCapabilityReport = NOT_PROBED,
 ): PlatformGateReport {
   const nav = scope.navigator ?? {};
-  const isMacOs = detectMacOs(nav);
   const browser = detectBrowser(nav);
   const isSecure = scope.isSecureContext === true;
 
@@ -222,20 +205,10 @@ export function evaluatePlatformEnvironment(
   const isOutdated = browser.major !== null && browser.major < MINIMUM_CHROME_MAJOR;
   const browserLabel = browser.major ? `${browser.name} ${browser.major}` : browser.name;
   const isSupported = browser.isChrome || browser.isEdge;
-  const openInChrome = `Open in Google Chrome or Microsoft Edge ${MINIMUM_CHROME_MAJOR}+ on macOS.`;
+  const openInChrome = `Open in Google Chrome or Microsoft Edge ${MINIMUM_CHROME_MAJOR}+.`;
   const settingsScheme = browser.isEdge ? "edge" : "chrome";
 
   const checks: PlatformCheckItem[] = [
-    {
-      id: "macos",
-      label: "macOS",
-      required: true,
-      status: isMacOs ? "pass" : "fail",
-      detail: isMacOs ? "Running on a Mac." : "This device is not running macOS.",
-      remediation: isMacOs
-        ? null
-        : "Open this page on a Mac. An Apple silicon Mac is recommended.",
-    },
     {
       id: "chrome",
       label: "Google Chrome or Microsoft Edge",
@@ -334,7 +307,6 @@ export function evaluatePlatformEnvironment(
     allRequiredPassed: checks.every((c) => !c.required || c.status !== "fail"),
     canReadWriteFilesystem,
     canRunWebGpu: webgpu.webgpuAvailable,
-    isMacOs,
     isChrome: browser.isChrome,
     isEdge: browser.isEdge,
     checks,

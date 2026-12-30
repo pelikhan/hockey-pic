@@ -61,7 +61,7 @@ export function PlatformGateModal({
       title={isBlocking ? "This browser can’t run Hockey Pic Studio" : "System check"}
       description={
         isBlocking
-          ? "The studio reads your SD card and runs its models locally. That needs Google Chrome or Microsoft Edge on macOS with File System Access and WebGPU."
+          ? "The studio reads your SD card and runs its models locally. That needs Google Chrome or Microsoft Edge with File System Access and WebGPU."
           : summary
       }
       onClose={isBlocking ? undefined : onCloseDiagnostics}
@@ -185,7 +185,6 @@ export function PlatformStatusBar({
   const statusOf = (id: PlatformCheckItem["id"]): PlatformCheckStatus =>
     report.checks.find((c) => c.id === id)?.status ?? "fail";
   const items: Array<{ label: string; status: PlatformCheckStatus }> = [
-    { label: "macOS", status: statusOf("macos") },
     { label: report.isEdge ? "Edge" : "Chrome", status: statusOf("chrome") },
     { label: "FileSystem R/W", status: statusOf("filesystem") },
     report.canRunWebGpu

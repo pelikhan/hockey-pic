@@ -32,16 +32,14 @@ function gpuReturning(value: GPUAdapterLike | null): GPULike {
   return { requestAdapter: vi.fn(async () => value) };
 }
 
-function macChrome(overrides: Partial<PlatformScope> = {}): PlatformScope {
+function chromeScope(overrides: Partial<PlatformScope> = {}): PlatformScope {
   class FileHandle {
     createWritable() {}
   }
   return {
     navigator: {
       userAgent: `${MAC_UA} Chrome/140.0.0.0 Safari/537.36`,
-      maxTouchPoints: 0,
       userAgentData: {
-        platform: "macOS",
         brands: [
           { brand: "Not=A?Brand", version: "24" },
           { brand: "Chromium", version: "140" },
@@ -62,7 +60,7 @@ function macChrome(overrides: Partial<PlatformScope> = {}): PlatformScope {
 }
 
 function withNavigator(patch: NonNullable<PlatformScope["navigator"]>): PlatformScope {
-  const base = macChrome();
+  const base = chromeScope();
   return { ...base, navigator: { ...base.navigator, ...patch } };
 }
 
@@ -70,15 +68,14 @@ const check = (report: PlatformGateReport, id: PlatformCheckId) =>
   report.checks.find((c) => c.id === id)!;
 
 describe("platform gate", () => {
-  it("passes on macOS Chrome with file access and a hardware adapter", async () => {
-    const scope = macChrome();
+  it("passes on Chrome with file access and a hardware adapter", async () => {
+    const scope = chromeScope();
     const report = await runPlatformPreflight(scope);
 
     expect(report).toMatchObject({
       allRequiredPassed: true,
       canReadWriteFilesystem: true,
       canRunWebGpu: true,
-      isMacOs: true,
       isChrome: true,
       webgpu: {
         fp16Supported: true,
@@ -93,52 +90,37 @@ describe("platform gate", () => {
   });
 
   it("fails closed until the GPU has been probed", () => {
-    expect(evaluatePlatformEnvironment(macChrome()).allRequiredPassed).toBe(false);
+    expect(evaluatePlatformEnvironment(chromeScope()).allRequiredPassed).toBe(false);
   });
 
   it("blocks Safari and says to open Chrome", async () => {
     const report = await runPlatformPreflight(
-      macChrome({
+      chromeScope({
         navigator: {
           userAgent: `${MAC_UA.replace("537.36", "605.1.15")} Version/18.0 Safari/605.1.15`,
-          maxTouchPoints: 0,
         },
         showDirectoryPicker: undefined,
       }),
     );
     expect(report).toMatchObject({
-      isMacOs: true,
       isChrome: false,
       canReadWriteFilesystem: false,
       allRequiredPassed: false,
     });
-    expect(check(report, "chrome").remediation).toContain("Google Chrome or Microsoft Edge 124+ on macOS");
+    expect(check(report, "chrome").remediation).toContain("Google Chrome or Microsoft Edge 124+");
     expect(check(report, "filesystem").detail).toContain("showDirectoryPicker");
   });
 
-  it.each(["Windows", "Linux"])("blocks Chrome on %s", async (platform) => {
-    const base = macChrome().navigator!;
+  it("does not require macOS", async () => {
     const report = await runPlatformPreflight(
-      withNavigator({ userAgentData: { ...base.userAgentData, platform } }),
+      withNavigator({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0.0.0 Safari/537.36", userAgentData: undefined }),
     );
-    expect(report.isMacOs).toBe(false);
-    expect(check(report, "macos").status).toBe("fail");
-    expect(report.allRequiredPassed).toBe(false);
-  });
-
-  it("does not mistake an iPad or iPhone for a Mac", () => {
-    const isMac = (userAgent: string, maxTouchPoints: number) =>
-      evaluatePlatformEnvironment(
-        macChrome({ navigator: { userAgent, maxTouchPoints } }),
-      ).isMacOs;
-    expect(isMac(`${MAC_UA} Version/18.0 Safari/605.1.15`, 5)).toBe(false);
-    expect(isMac("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", 5)).toBe(false);
+    expect(report.allRequiredPassed).toBe(true);
   });
 
   const chromiumBrowser = (brand: string, gpu?: GPULike) =>
     withNavigator({
       userAgentData: {
-        platform: "macOS",
         brands: [
           { brand, version: "140" },
           { brand: "Chromium", version: "140" },
@@ -147,7 +129,7 @@ describe("platform gate", () => {
       ...(gpu ? { gpu } : {}),
     });
 
-  it("fully supports Microsoft Edge on macOS", async () => {
+  it("fully supports Microsoft Edge", async () => {
     const report = await runPlatformPreflight(chromiumBrowser("Microsoft Edge"));
     expect(report).toMatchObject({ isEdge: true, isChrome: false, allRequiredPassed: true });
     expect(check(report, "chrome")).toMatchObject({ status: "pass", remediation: null });
@@ -156,7 +138,7 @@ describe("platform gate", () => {
     expect(check(noGpu, "webgpu").copyValue).toBe("edge://settings/system");
   });
 
-  it("allows other Chromium browsers on macOS with a warning", async () => {
+  it("allows other Chromium browsers with a warning", async () => {
     const report = await runPlatformPreflight(chromiumBrowser("Opera"));
     expect(check(report, "chrome").status).toBe("warn");
     expect(check(report, "chrome").detail).toContain("Opera");
@@ -195,7 +177,7 @@ describe("platform gate", () => {
   });
 
   it("blocks insecure contexts even when the file APIs are present", async () => {
-    const report = await runPlatformPreflight(macChrome({ isSecureContext: false }));
+    const report = await runPlatformPreflight(chromeScope({ isSecureContext: false }));
     expect(report.canReadWriteFilesystem).toBe(false);
     expect(report.allRequiredPassed).toBe(false);
     expect(check(report, "secure-context").remediation).toContain("https://");
@@ -203,7 +185,7 @@ describe("platform gate", () => {
 
   it("blocks browsers that can read but not write files", async () => {
     const report = await runPlatformPreflight(
-      macChrome({ FileSystemFileHandle: class {} }),
+      chromeScope({ FileSystemFileHandle: class {} }),
     );
     expect(report.canReadWriteFilesystem).toBe(false);
     expect(report.allRequiredPassed).toBe(false);
@@ -225,7 +207,7 @@ describe("PlatformGateModal", () => {
   });
 
   it("stays closed when checks pass", async () => {
-    expect(render(await runPlatformPreflight(macChrome()))).toBe("");
+    expect(render(await runPlatformPreflight(chromeScope()))).toBe("");
   });
 });
 

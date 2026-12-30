@@ -57,7 +57,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const fsBlocked = !platformReport
     ? "Checking this browser."
     : !platformReport.canReadWriteFilesystem
-      ? "Needs the File System Access API. Open this page in Google Chrome or Microsoft Edge on macOS."
+      ? "Needs the File System Access API. Open this page in Google Chrome or Microsoft Edge."
       : !platformReport.allRequiredPassed
         ? "A required system check failed. Open the system check for details."
         : null;

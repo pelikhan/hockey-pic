@@ -649,7 +649,7 @@ export function App() {
     async (options: ExportOptions) => {
       if (!platformReport?.allRequiredPassed || !window.showDirectoryPicker) {
         setExportError(
-          "File System Access API in macOS Google Chrome is required to write photos.",
+          "Writing photos needs the File System Access API in Google Chrome or Microsoft Edge.",
         );
         return;
       }
