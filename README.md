@@ -9,7 +9,7 @@ Hosted statically on **GitHub Pages** and executed 100% locally inside **Google 
 - **macOS + Google Chrome or Microsoft Edge (124+)**: Enforced at startup via the built-in capability gate, which verifies **File System Access API** (`window.showDirectoryPicker`), **WebGPU** (`navigator.gpu` + adapter inspection), **Web Workers**, **OffscreenCanvas**, and **IndexedDB** before opening the culling studio.
 - **All-Worker Architecture (60 fps UI)**: Every heavy stage runs off the UI main thread:
   - **`MetricsWorkerPool`** (parallel Dedicated Web Workers + `OffscreenCanvas`): Canon EXIF parsing, fingerprinting, oriented 768 px/320 px preview rendering, subject sharpness, exposure, motion, and 64-bit `dHash`.
-  - **`InferenceWorker`** (serialized WebGPU Web Worker + `OffscreenCanvas`): YOLOv8n-pose, SigLIP-2 zero-shot scoring, and Qwen2-VL-2B / local loopback VLM inference.
+  - **`InferenceWorker`** (serialized WebGPU Web Worker + `OffscreenCanvas`): YOLOv8n-pose, SigLIP-2 zero-shot scoring, and Qwen3-VL-2B / local loopback VLM inference.
   - **`ComputeWorker`** (Dedicated Web Worker): 14,000+ file SD card directory scanning, burst deduplication, live portfolio scoring/re-ranking (with latest-wins coalescing while dragging sliders), and full-resolution lossless JPEG APP1 XMP write-back to Finder.
 - **GitHub Pages Shared-Origin Storage Safety**: Because all repositories published under `https://<owner>.github.io/<repo>/` share one browser origin, every IndexedDB database name and `localStorage` key is prefixed with the repository namespace (e.g., `pelikhan__hockey-pic:idb:...` on GitHub Pages, `hockey-pic:idb:...` locally) so studio checkpoints never collide with other sites on the same GitHub Pages account.
 - **Real Canon `EOS_DIGITAL` Card Compatibility**: Empirically calibrated against multi-game Canon EOS 7D Mark II SD cards (`14,112` frames spanning `DCIM/100EOS7D`..`102EOS7D` at 10 fps, `f/2.8`, `1/1000s`, `ISO 2000–2500`, `70–200mm`): automatic multi-game session splitting across camera `9999 → 0001` rollovers, `minSharpnessGate = 36`, `burstHashSplitDistance = 28`, empty dasher-board/QR-code suppression, and automatic skipping of macOS AppleDouble (`._*`) resource forks and `EOSMISC/*.CTG` catalogs.
@@ -24,7 +24,7 @@ Hockey Pic Studio runs a **5-layer funnel** engineered for removable SD card thr
 flowchart LR
   SD["Layer 0\nCanon SD Card\nBlob.slice() EXIF & Preview\nRAW+JPG Pairing"] --> L1["Layer 1 (Web Workers)\nSubject Sharpness Gate\nIce Exposure & Panning\n64-bit dHash Burst Split"]
   L1 --> L2["Layer 2 (WebGPU)\nYOLOv8n-Pose\nFace/Eye Visibility\nStride Kinematics & Framing"]
-  L2 --> L3["Layer 3 (WebGPU / Local VLM)\nSigLIP-2 Zero-Shot Aesthetics\nQwen2-VL-2B Jersey & Action\nTargeted Roster Recovery"]
+  L2 --> L3["Layer 3 (WebGPU / Local VLM)\nSigLIP-2 Zero-Shot Aesthetics\nQwen3-VL-2B Jersey & Action\nTargeted Roster Recovery"]
   L3 --> L4["Layer 4 (Optimizer)\nRank All 4k–8k Photos\nExtract ~200 Game Picks\n>=1 (Target >=2) per Player"]
   L4 --> F["macOS Finder Write-Back\nLossless JPEG APP1 XMP\nRank-Sorted Filenames\nBy-Player Folders"]
 ```
@@ -51,7 +51,7 @@ flowchart LR
 
 4. **Layer 3 — WebGPU Semantic Reranking & Roster Jersey Identification**
    - **Stage 3A (`onnx-community/siglip2-base-patch16-256-ONNX`)**: Fast WebGPU zero-shot scoring for hockey action intensity, close-up eye/portrait impact, and clean framing.
-   - **Stage 3B (`onnx-community/Qwen2-VL-2B-Instruct` `q4f16` on WebGPU, or optional local `oMLX`/`Ollama` loopback)**: Reads visible team colors and jersey numbers using high-resolution player torso/sleeve crops, classifies hockey actions (`skating`, `shooting`, `goalie_save`, `celebration`, `portrait`, etc.), and runs a **Targeted Roster Recovery Pass** to find underrepresented roster players.
+   - **Stage 3B (`onnx-community/Qwen3-VL-2B-Instruct-ONNX` `q4f16` on WebGPU, or optional local `oMLX`/`Ollama` loopback)**: Reads visible team colors and jersey numbers using high-resolution player torso/sleeve crops, classifies hockey actions (`skating`, `shooting`, `goalie_save`, `celebration`, `portrait`, etc.), and runs a **Targeted Roster Recovery Pass** to find underrepresented roster players.
    - **Privacy by Design**: Players are matched strictly by **team + jersey number** against your local `roster.csv` — never by biometric facial recognition.
 
 5. **Layer 4 — Global Ranking & Constrained 200-Photo Player-Quota Optimizer**

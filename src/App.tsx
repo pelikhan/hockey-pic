@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import "./styles/studio.css";
 import {
   DEFAULT_EXPORT_OPTIONS,
@@ -8,7 +15,6 @@ import {
   type DiscoveredAsset,
   type ExportOptions,
   type ExportSummary,
-  type OperatorDecision,
   type PhotoRecord,
   type PipelineConfig,
   type PipelineProgress,
@@ -28,6 +34,8 @@ import {
   PlatformGateModal,
   RosterCoverageBar,
   RosterEditorModal,
+  isTextEntry,
+  useKeyboardGuard,
   usePlatformGate,
   WeightControls,
   type DetectedGame,
@@ -36,9 +44,19 @@ import {
   type PlayerFilter,
 } from "./components";
 import { exportPhotosToFinder, formatFinderFileName } from "./lib/exporter";
+import {
+  applyEdits,
+  EMPTY_OPERATOR_HISTORY,
+  operatorFields,
+  recordEdits,
+  redoEdits,
+  undoEdits,
+  type OperatorEdit,
+  type OperatorHistory,
+  type OperatorHistoryStep,
+} from "./lib/operatorEdits";
 import { scoreAndRankAllPhotos } from "./lib/portfolioRanker";
 import {
-  DEFAULT_14UAA_ROSTER_CSV,
   parseRosterCsv,
   resolvePhotoPlayers,
   serializeRosterCsv,
@@ -47,22 +65,32 @@ import {
   loadLatestSessionMeta,
   loadSessionPhotos,
   loadUserSettings,
+  readScopedLocalStorage,
   saveDirectoryHandle,
   savePhotosBatch,
   saveUserSettings,
+  writeScopedLocalStorage,
 } from "./lib/storage";
-import { generateSyntheticHockeyGame } from "./lib/syntheticDemo";
+import {
+  forecastRun,
+  parseStageSpeeds,
+  timedStageOf,
+  type StageSpeeds,
+} from "./lib/timeForecast";
 import type { DetectedGameSession } from "./pipeline/gameSessions";
 import {
   createInitialProgress,
   createPauseController,
   discoverAssetsFromDirectory,
-  discoverAssetsFromFiles,
   resolvePhotoDisplayBlob,
   runLayeredPipeline,
 } from "./pipeline/pipelineController";
 
 const ALL_GAMES_ID = "__all_games__";
+const RECENT_PHOTO_COUNT = 10;
+const RECENT_PHOTO_INTERVAL_MS = 400;
+const PROGRESS_INTERVAL_MS = 200;
+const STAGE_SPEEDS_KEY = "stage-speeds";
 
 function buildFinderPreviewName(
   photo: PhotoRecord,
@@ -81,7 +109,6 @@ function buildFinderPreviewName(
 export function App() {
   const { report: platformReport, isChecking: isCheckingPlatform, recheck } =
     usePlatformGate();
-  const [gateBypassedForDemo, setGateBypassedForDemo] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
 
   const [sessionId, setSessionId] = useState<string>(() => `session_${Date.now()}`);
@@ -94,10 +121,29 @@ export function App() {
   const [detectedGames, setDetectedGames] = useState<DetectedGameSession[]>([]);
   const [selectedGameId, setSelectedGameId] = useState<string>(ALL_GAMES_ID);
 
-  const [allPhotos, setAllPhotos] = useState<PhotoRecord[]>([]);
-  const [roster, setRoster] = useState<RosterPlayer[]>(() =>
-    parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV),
+  const [allPhotos, setAllPhotosState] = useState<PhotoRecord[]>([]);
+  // The ref is always current, so quick key presses never act on an older render.
+  const allPhotosRef = useRef(allPhotos);
+  const updatePhotos = useCallback((photos: PhotoRecord[]) => {
+    allPhotosRef.current = photos;
+    setAllPhotosState(photos);
+  }, []);
+  const [recentPhotos, setRecentPhotos] = useState<PhotoRecord[]>([]);
+  const [history, setHistoryState] = useState<OperatorHistory>(EMPTY_OPERATOR_HISTORY);
+  const historyRef = useRef(history);
+  const updateHistory = useCallback((next: OperatorHistory) => {
+    historyRef.current = next;
+    setHistoryState(next);
+  }, []);
+  const loadPhotos = useCallback(
+    (photos: PhotoRecord[]) => {
+      updatePhotos(photos);
+      updateHistory(EMPTY_OPERATOR_HISTORY);
+      setRecentPhotos([]);
+    },
+    [updateHistory, updatePhotos],
   );
+  const [roster, setRoster] = useState<RosterPlayer[]>([]);
   const [pipelineConfig, setPipelineConfig] = useState<PipelineConfig>(
     DEFAULT_PIPELINE_CONFIG,
   );
@@ -116,11 +162,27 @@ export function App() {
     undefined,
   );
 
+  // The forecast uses the speed of each stage, including speeds from earlier runs.
+  const [stageSpeeds, setStageSpeeds] = useState<StageSpeeds>(() =>
+    parseStageSpeeds(readScopedLocalStorage(STAGE_SPEEDS_KEY)),
+  );
+  const [activePhase, setActivePhase] = useState<PipelineProgress["phase"]>("idle");
+  useEffect(() => {
+    if (Object.keys(stageSpeeds).length > 0) {
+      writeScopedLocalStorage(STAGE_SPEEDS_KEY, JSON.stringify(stageSpeeds));
+    }
+  }, [stageSpeeds]);
+
   const [galleryView, setGalleryView] = useState<GalleryView>(DEFAULT_GALLERY_VIEW);
   const [loupeState, setLoupeState] = useState<{
     photoId: string;
     orderedIds: string[];
   } | null>(null);
+  const [reveal, setReveal] = useState<{ photoId: string; count: number } | null>(null);
+  const revealPhoto = useCallback(
+    (photoId: string) => setReveal((prev) => ({ photoId, count: (prev?.count ?? 0) + 1 })),
+    [],
+  );
   const [rosterModalOpen, setRosterModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
@@ -135,6 +197,8 @@ export function App() {
     thumbnails: new Map<string, Blob>(),
     previews: new Map<string, Blob>(),
   });
+
+  useKeyboardGuard();
 
   // Load persisted repo-scoped settings & last session metadata on mount
   useEffect(() => {
@@ -162,7 +226,7 @@ export function App() {
         if (!active || cachedPhotos.length === 0) return;
         setSessionId(latestMeta.id);
         setSourceName(latestMeta.sourceFolderName || latestMeta.name);
-        setAllPhotos(cachedPhotos);
+        loadPhotos(cachedPhotos);
         const l1Done = cachedPhotos.filter((p) => Boolean(p.layer1)).length;
         const l1Surv = cachedPhotos.filter(
           (p) => p.layer1 && !p.layer1.isBlurry,
@@ -191,7 +255,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [loadPhotos]);
 
   // Filter photos to the selected Canon game session when an SD card spans multiple games
   const activeGamePhotos = useMemo(() => {
@@ -203,18 +267,21 @@ export function App() {
     return allPhotos.filter((p) => game.photoIds.has(p.id));
   }, [allPhotos, detectedGames, selectedGameId]);
 
+  // Ranking thousands of photos takes several frames, so the key press is shown first.
+  const photosToRank = useDeferredValue(activeGamePhotos);
+
   // Instant Layer 4 re-ranking whenever sliders, roster, game filter, or operator picks change
   const rankedOutput: RankedGameOutput = useMemo(
     () =>
       scoreAndRankAllPhotos(
-        activeGamePhotos,
+        photosToRank,
         weights,
         roster,
         portfolioConfig,
         pipelineConfig.targetTeamName,
       ),
     [
-      activeGamePhotos,
+      photosToRank,
       weights,
       roster,
       portfolioConfig,
@@ -258,10 +325,14 @@ export function App() {
 
   const loupePhotos = useMemo(() => {
     if (!loupeState) return [];
-    return loupeState.orderedIds
-      .map((id) => photoByIdMap.get(id))
-      .filter((p): p is PhotoRecord => p != null);
-  }, [loupeState, photoByIdMap]);
+    // The ranking can be one key press behind, so the decisions come from the source.
+    const latest = new Map(allPhotos.map((p) => [p.id, p]));
+    return loupeState.orderedIds.flatMap((id) => {
+      const ranked = photoByIdMap.get(id);
+      const source = latest.get(id);
+      return ranked && source ? [{ ...ranked, ...operatorFields(source) }] : [];
+    });
+  }, [allPhotos, loupeState, photoByIdMap]);
 
   const handleOpenFolder = useCallback(async () => {
     if (!platformReport?.allRequiredPassed || !window.showDirectoryPicker) {
@@ -303,7 +374,7 @@ export function App() {
       setSelectedGameId(
         discovered.games.length === 1 ? discovered.games[0].id : ALL_GAMES_ID,
       );
-      setAllPhotos(discovered.initialPhotos);
+      loadPhotos(discovered.initialPhotos);
       setGalleryView(DEFAULT_GALLERY_VIEW);
       setProgress({
         ...createInitialProgress(discovered.initialPhotos.length),
@@ -328,49 +399,7 @@ export function App() {
       }));
       setAssertiveAnnouncement(`Failed to open folder: ${message}`);
     }
-  }, [platformReport]);
-
-  const handleLoadDemo = useCallback(async () => {
-    try {
-      setProgress({
-        ...createInitialProgress(0),
-        phase: "scanning",
-        message: "Generating synthetic 14UAA hockey game demo...",
-        startedAtMs: Date.now(),
-      });
-      const files = await generateSyntheticHockeyGame({
-        photoCount: 48,
-        rosterCsv: serializeRosterCsv(roster),
-      });
-      const demoSessionId = `demo_${Date.now()}`;
-      const discovered = await discoverAssetsFromFiles(files, demoSessionId);
-
-      setSourceDirHandle(null);
-      setSourceName("14UAA Demo Game");
-      setSessionId(demoSessionId);
-      setAssetMap(discovered.assetMap);
-      setDetectedGames(discovered.games);
-      setSelectedGameId(ALL_GAMES_ID);
-      setAllPhotos(discovered.initialPhotos);
-      setGalleryView(DEFAULT_GALLERY_VIEW);
-      setProgress({
-        ...createInitialProgress(discovered.initialPhotos.length),
-        message: `Loaded ${discovered.initialPhotos.length} synthetic 14UAA hockey photos. Press Run pipeline to analyze.`,
-      });
-      setPoliteAnnouncement(
-        `Loaded synthetic demo with ${discovered.initialPhotos.length} hockey photos.`,
-      );
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setProgress((prev) => ({
-        ...prev,
-        phase: "error",
-        message: "Could not load demo game",
-        errorDetail: message,
-      }));
-      setAssertiveAnnouncement(`Demo error: ${message}`);
-    }
-  }, [roster]);
+  }, [loadPhotos, platformReport]);
 
   const handleRunPipeline = useCallback(async () => {
     if (activeGamePhotos.length === 0) return;
@@ -379,6 +408,14 @@ export function App() {
     const pauseCtrl = createPauseController();
     abortRef.current = abortController;
     pauseRef.current = pauseCtrl;
+
+    const recent: PhotoRecord[] = [];
+    let lastRecentUpdate = 0;
+    let lastProgressUpdate = 0;
+    let lastPhase: PipelineProgress["phase"] | null = null;
+    let editSource: PhotoRecord[] | null = null;
+    let editsById = new Map<string, PhotoRecord>();
+    setRecentPhotos([]);
 
     try {
       const ranked = await runLayeredPipeline({
@@ -393,14 +430,44 @@ export function App() {
         signal: abortController.signal,
         pauseController: pauseCtrl.controller,
         onProgress: (nextProgress, pps) => {
+          const { phase } = nextProgress;
+          const now = performance.now();
+          // Several updates per second would only slow down the page.
+          const isSamePhase = phase === lastPhase;
+          if (isSamePhase && now - lastProgressUpdate < PROGRESS_INTERVAL_MS) return;
+          lastPhase = phase;
+          lastProgressUpdate = now;
           setProgress(nextProgress);
+          if (phase !== "paused") setActivePhase(phase);
           if (pps !== undefined) setPhotosPerSecond(pps);
+          else if (!isSamePhase) setPhotosPerSecond(undefined);
+          const stage = timedStageOf(phase);
+          if (stage && pps !== undefined) setStageSpeeds((prev) => ({ ...prev, [stage]: pps }));
         },
         onRankedSnapshot: (snapshot) => {
           const updatedMap = new Map(snapshot.photos.map((p) => [p.id, p]));
-          setAllPhotos((prev) =>
-            prev.map((photo) => updatedMap.get(photo.id) ?? photo),
+          updatePhotos(
+            allPhotosRef.current.map((photo) => {
+              const updated = updatedMap.get(photo.id);
+              return updated ? { ...updated, ...operatorFields(photo) } : photo;
+            }),
           );
+        },
+        onPhotoProcessed: (photo) => {
+          recent.unshift({ ...photo });
+          recent.length = Math.min(recent.length, RECENT_PHOTO_COUNT);
+          const now = performance.now();
+          if (now - lastRecentUpdate < RECENT_PHOTO_INTERVAL_MS) return;
+          lastRecentUpdate = now;
+          const seen = new Set<string>();
+          setRecentPhotos(recent.filter((p) => !seen.has(p.id) && seen.add(p.id)));
+        },
+        getOperatorFields: (photoId) => {
+          if (editSource !== allPhotosRef.current) {
+            editSource = allPhotosRef.current;
+            editsById = new Map(editSource.map((p) => [p.id, p]));
+          }
+          return editsById.get(photoId);
         },
         hooks: {
           memoryBlobs: memoryBlobsRef.current,
@@ -436,6 +503,7 @@ export function App() {
     roster,
     sessionId,
     sourceName,
+    updatePhotos,
     weights,
   ]);
 
@@ -492,74 +560,83 @@ export function App() {
     setPoliteAnnouncement(`Saved roster with ${nextRoster.length} players.`);
   }, []);
 
-  const handleSetDecision = useCallback(
-    (photoId: string, decision: OperatorDecision) => {
-      setAllPhotos((prev) => {
-        const updated = prev.map((photo) => {
-          if (photo.id !== photoId) return photo;
-          return {
-            ...photo,
-            operatorDecision: decision,
-            starRating:
-              decision === "pick"
-                ? Math.max(photo.starRating, 4)
-                : decision === "reject"
-                  ? 0
-                  : photo.starRating,
-          };
-        });
-        const changed = updated.find((p) => p.id === photoId);
-        if (changed) {
-          void savePhotosBatch([changed]).catch(() => {});
-        }
-        return updated;
-      });
-    },
-    [],
-  );
-
-  const handleAssignPlayer = useCallback(
-    (photoId: string, player: RosterPlayer | null) => {
-      setAllPhotos((prev) => {
-        const updated = prev.map((photo) => {
-          if (photo.id !== photoId) return photo;
-          const manualJerseyNumber = player ? player.jerseyNumber : null;
-          const manualPlayerName = player ? player.playerName : null;
-          const matchedPlayers = resolvePhotoPlayers(
-            photo.layer3?.detectedPlayers ?? [],
-            roster,
-            pipelineConfig.targetTeamName,
-            manualJerseyNumber,
-            manualPlayerName,
-          );
-          return {
-            ...photo,
-            manualJerseyNumber,
-            manualPlayerName,
-            matchedPlayers,
-          };
-        });
-        const changed = updated.find((p) => p.id === photoId);
-        if (changed) {
-          void savePhotosBatch([changed]).catch(() => {});
-        }
-        return updated;
-      });
-    },
-    [pipelineConfig.targetTeamName, roster],
-  );
-
-  const handleSetStarRating = useCallback((photoId: string, rating: number) => {
-    setAllPhotos((prev) => {
-      const updated = prev.map((photo) =>
-        photo.id === photoId ? { ...photo, starRating: rating } : photo,
+  const applyHistoryStep = useCallback(
+    (step: OperatorHistoryStep) => {
+      updateHistory(step.history);
+      const photos = applyEdits(allPhotosRef.current, step.edits, (photo) =>
+        resolvePhotoPlayers(
+          photo.layer3?.detectedPlayers ?? [],
+          roster,
+          pipelineConfig.targetTeamName,
+          photo.manualJerseyNumber,
+          photo.manualPlayerName,
+        ),
       );
-      const changed = updated.find((p) => p.id === photoId);
-      if (changed) {
-        void savePhotosBatch([changed]).catch(() => {});
-      }
-      return updated;
-    });
+      updatePhotos(photos);
+      const changedIds = new Set(step.edits.map((e) => e.photoId));
+      void savePhotosBatch(photos.filter((p) => changedIds.has(p.id))).catch(() => {
+        setAssertiveAnnouncement("Could not save the last decision in this browser.");
+      });
+    },
+    [pipelineConfig.targetTeamName, roster, updateHistory, updatePhotos],
+  );
+
+  const handleEdit = useCallback(
+    (label: string, edits: OperatorEdit[]) => {
+      const step = recordEdits(
+        historyRef.current,
+        (id) => allPhotosRef.current.find((p) => p.id === id),
+        label,
+        edits,
+      );
+      if (step) applyHistoryStep(step);
+    },
+    [applyHistoryStep],
+  );
+
+  const stepHistory = useCallback(
+    (direction: "undo" | "redo") => {
+      const step = (direction === "undo" ? undoEdits : redoEdits)(historyRef.current);
+      if (!step) return;
+      applyHistoryStep(step);
+      setPoliteAnnouncement(
+        `${direction === "undo" ? "Undid" : "Redid"}: ${step.entry.label}.`,
+      );
+      // Show the photo that changed. For a swap, that is the one in the review list.
+      const changedIds = step.edits.map((e) => e.photoId);
+      const queued = changedIds.find((id) => loupeState?.orderedIds.includes(id));
+      if (queued) setLoupeState((prev) => (prev ? { ...prev, photoId: queued } : null));
+      revealPhoto(queued ?? changedIds[0]!);
+    },
+    [applyHistoryStep, loupeState, revealPhoto],
+  );
+
+  const historyControls = useMemo(
+    () => ({
+      undoLabel: history.past[history.past.length - 1]?.label ?? null,
+      redoLabel: history.future[0]?.label ?? null,
+      onUndo: () => stepHistory("undo"),
+      onRedo: () => stepHistory("redo"),
+    }),
+    [history, stepHistory],
+  );
+
+  useEffect(() => {
+    const handleUndoKeys = (event: KeyboardEvent) => {
+      if (!event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key.toLowerCase() !== "z" || isTextEntry(event.target)) return;
+      if (document.querySelector("dialog[open]:not(.sheet--loupe)")) return;
+      event.preventDefault();
+      if (!event.repeat) stepHistory(event.shiftKey ? "redo" : "undo");
+    };
+    window.addEventListener("keydown", handleUndoKeys);
+    return () => window.removeEventListener("keydown", handleUndoKeys);
+  }, [stepHistory]);
+
+  const handleOpenExport = useCallback(() => {
+    setExportSummary(null);
+    setExportError(null);
+    setExportModalOpen(true);
   }, []);
 
   const handleLoadImage = useCallback(
@@ -656,12 +733,22 @@ export function App() {
     platformReport?.allRequiredPassed && platformReport?.canReadWriteFilesystem,
   );
 
+  const forecast = useMemo(
+    () =>
+      forecastRun({
+        progress,
+        activePhase: progress.phase === "paused" ? activePhase : progress.phase,
+        photos: rankedOutput.photos,
+        rosterSize: roster.length,
+        config: pipelineConfig,
+        portfolio: portfolioConfig,
+        speeds: stageSpeeds,
+      }),
+    [progress, activePhase, rankedOutput.photos, roster.length, pipelineConfig, portfolioConfig, stageSpeeds],
+  );
+
   return (
     <div className="studio">
-      <a className="skip-link" href="#photo-gallery-main">
-        Skip to photo gallery
-      </a>
-
       <PipelineHeader
         platformReport={platformReport}
         isCheckingPlatform={isCheckingPlatform}
@@ -677,9 +764,6 @@ export function App() {
         onOpenFolder={() => {
           void handleOpenFolder();
         }}
-        onLoadDemo={() => {
-          void handleLoadDemo();
-        }}
         onRun={() => {
           void handleRunPipeline();
         }}
@@ -687,11 +771,7 @@ export function App() {
         onResume={handleResume}
         onCancel={handleCancel}
         onOpenRoster={() => setRosterModalOpen(true)}
-        onOpenExport={() => {
-          setExportSummary(null);
-          setExportError(null);
-          setExportModalOpen(true);
-        }}
+        onOpenExport={handleOpenExport}
         onPipelineConfigChange={handlePipelineConfigChange}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
       />
@@ -700,6 +780,14 @@ export function App() {
         progress={progress}
         targetCount={portfolioConfig.targetCount}
         photosPerSecond={photosPerSecond}
+        forecast={forecast}
+        photos={rankedOutput.photos}
+        recentPhotos={recentPhotos}
+        loadImage={handleLoadImage}
+        onShowDropped={(step) => {
+          setGalleryView({ ...DEFAULT_GALLERY_VIEW, filter: `dropped:${step}` });
+          document.getElementById("photo-gallery-main")?.focus();
+        }}
       />
 
       <RosterCoverageBar
@@ -708,6 +796,7 @@ export function App() {
         unassignedCount={unassignedSelectedCount}
         preferredMinPerPlayer={portfolioConfig.preferredMinPerPlayer}
         activeFilter={galleryView.player}
+        hasRoster={roster.length > 0}
         onFilterChange={handlePlayerFilterChange}
       />
 
@@ -729,24 +818,36 @@ export function App() {
           onOpenPhoto={(photoId, orderedIds) =>
             setLoupeState({ photoId, orderedIds })
           }
-          onSetDecision={handleSetDecision}
-          emptyMessage="Open your Canon SD card (EOS_DIGITAL) or load the 14UAA demo game to start ranking."
+          onEdit={handleEdit}
+          history={historyControls}
+          reveal={reveal}
+          hasRanking={rankedOutput.photos.some((photo) => photo.layer1)}
         />
       </div>
 
       {loupeState ? (
         <LoupeModal
           photos={loupePhotos}
+          allPhotos={rankedOutput.photos}
           photoId={loupeState.photoId}
+          revealCount={reveal?.count}
           roster={roster}
+          coverage={rankedOutput.rosterCoverage}
+          history={historyControls}
           loadImage={handleLoadImage}
           onNavigate={(nextId) =>
             setLoupeState((prev) => (prev ? { ...prev, photoId: nextId } : null))
           }
-          onClose={() => setLoupeState(null)}
-          onSetDecision={handleSetDecision}
-          onAssignPlayer={handleAssignPlayer}
-          onSetStarRating={handleSetStarRating}
+          onReview={(orderedIds) => setLoupeState({ photoId: orderedIds[0]!, orderedIds })}
+          onOpenExport={() => {
+            setLoupeState(null);
+            handleOpenExport();
+          }}
+          onClose={() => {
+            revealPhoto(loupeState.photoId);
+            setLoupeState(null);
+          }}
+          onEdit={handleEdit}
         />
       ) : null}
 
@@ -786,11 +887,6 @@ export function App() {
           report={platformReport}
           isChecking={isCheckingPlatform}
           onRecheck={recheck}
-          onBypassForDemo={() => {
-            setGateBypassedForDemo(true);
-            void handleLoadDemo();
-          }}
-          bypassed={gateBypassedForDemo}
           diagnosticsOpen={diagnosticsOpen}
           onCloseDiagnostics={() => setDiagnosticsOpen(false)}
         />

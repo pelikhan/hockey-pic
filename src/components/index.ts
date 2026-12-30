@@ -1,6 +1,9 @@
 export * from "./ActionButton";
+export * from "./decisionGuard";
 export * from "./ExportModal";
+export * from "./filterFunnel";
 export * from "./FunnelTelemetry";
+export * from "./HistoryControls";
 export * from "./LiveAnnouncer";
 export * from "./loopbackUrl";
 export * from "./LoupeModal";
@@ -10,6 +13,7 @@ export * from "./PhotoGrid";
 export * from "./PhotoImage";
 export * from "./PipelineHeader";
 export * from "./PlatformGateModal";
+export * from "./ReviewSummary";
 export * from "./RosterCoverageBar";
 export * from "./rosterCsv";
 export * from "./RosterEditorModal";

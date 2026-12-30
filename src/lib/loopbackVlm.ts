@@ -360,7 +360,7 @@ function parseOptionalBoolean(raw: unknown): boolean | null {
 }
 
 /**
- * Parses a raw text or markdown-fenced JSON response from Qwen2-VL or a local
+ * Parses a raw text or markdown-fenced JSON response from Qwen3-VL or a local
  * loopback VLM into a sanitized Layer 3 semantic payload.
  */
 export function parseVlmJsonResponse(
@@ -417,12 +417,14 @@ export function parseVlmJsonResponse(
 }
 
 /**
- * Builds the structured hockey VLM prompt shared by local loopback VLM and WebGPU Qwen2-VL.
+ * Builds the structured hockey VLM prompt shared by local loopback VLM and WebGPU Qwen3-VL.
  */
 export function buildHockeyVlmPrompt(
   config: PipelineConfig,
   rosterHint: RosterPlayer[],
   hasJerseyCrop: boolean,
+  /** True when the crop sits below the frame in one image instead of being a second image. */
+  cropIsStacked = false,
 ): string {
   const teamLines =
     config.teamDescriptions.length > 0
@@ -434,8 +436,11 @@ export function buildHockeyVlmPrompt(
     .map((r) => `#${r.jerseyNumber} (${r.team}${r.position ? `, ${r.position}` : ""})`)
     .join(", ");
 
+  const [frameName, cropName] = cropIsStacked
+    ? ["The upper picture", "the lower picture"]
+    : ["Image 1", "Image 2"];
   const cropNote = hasJerseyCrop
-    ? "Image 1 shows the full hockey frame; Image 2 shows a high-resolution crop of the primary player's helmet, sleeves, and torso to read front/side/back helmet number decals, sleeve numbers, or chest/back numbers."
+    ? `${frameName} shows the full hockey frame; ${cropName} shows a high-resolution crop of the primary player's helmet, sleeves, and torso to read front/side/back helmet number decals, sleeve numbers, or chest/back numbers.`
     : "Analyze the full hockey frame, checking chest, back, sleeve numbers, and front/side/back helmet number decals.";
 
   return `Analyze this youth ice hockey photograph (Sno-King 14UAA girls / 18UC boys). Return ONLY a single valid JSON object with no markdown commentary.

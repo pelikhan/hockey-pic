@@ -257,7 +257,7 @@ export function createDefaultUserSettings(): UserSettingsRecord {
     scoringWeights: { ...DEFAULT_SCORING_WEIGHTS },
     portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG },
     exportOptions: { ...DEFAULT_EXPORT_OPTIONS },
-    rosterCsv: DEFAULT_14UAA_ROSTER_CSV,
+    rosterCsv: "",
     updatedAtMs: Date.now(),
   };
 }
@@ -443,7 +443,8 @@ export async function loadUserSettings(): Promise<UserSettingsRecord> {
       ...(stored.exportOptions ?? {}),
     },
     rosterCsv:
-      typeof stored.rosterCsv === "string"
+      // Older versions saved the invented example roster as the default.
+      typeof stored.rosterCsv === "string" && stored.rosterCsv !== DEFAULT_14UAA_ROSTER_CSV
         ? stored.rosterCsv
         : defaults.rosterCsv,
     updatedAtMs: stored.updatedAtMs ?? defaults.updatedAtMs,

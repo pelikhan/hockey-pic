@@ -112,7 +112,7 @@ describe("platform gate", () => {
       canReadWriteFilesystem: false,
       allRequiredPassed: false,
     });
-    expect(check(report, "chrome").remediation).toContain("Google Chrome 124+ on macOS");
+    expect(check(report, "chrome").remediation).toContain("Google Chrome or Microsoft Edge 124+ on macOS");
     expect(check(report, "filesystem").detail).toContain("showDirectoryPicker");
   });
 
@@ -135,21 +135,31 @@ describe("platform gate", () => {
     expect(isMac("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", 5)).toBe(false);
   });
 
+  const chromiumBrowser = (brand: string, gpu?: GPULike) =>
+    withNavigator({
+      userAgentData: {
+        platform: "macOS",
+        brands: [
+          { brand, version: "140" },
+          { brand: "Chromium", version: "140" },
+        ],
+      },
+      ...(gpu ? { gpu } : {}),
+    });
+
+  it("fully supports Microsoft Edge on macOS", async () => {
+    const report = await runPlatformPreflight(chromiumBrowser("Microsoft Edge"));
+    expect(report).toMatchObject({ isEdge: true, isChrome: false, allRequiredPassed: true });
+    expect(check(report, "chrome")).toMatchObject({ status: "pass", remediation: null });
+
+    const noGpu = await runPlatformPreflight(chromiumBrowser("Microsoft Edge", gpuReturning(null)));
+    expect(check(noGpu, "webgpu").copyValue).toBe("edge://settings/system");
+  });
+
   it("allows other Chromium browsers on macOS with a warning", async () => {
-    const report = await runPlatformPreflight(
-      withNavigator({
-        userAgentData: {
-          platform: "macOS",
-          brands: [
-            { brand: "Microsoft Edge", version: "140" },
-            { brand: "Chromium", version: "140" },
-          ],
-        },
-      }),
-    );
-    expect(report.isChrome).toBe(false);
+    const report = await runPlatformPreflight(chromiumBrowser("Opera"));
     expect(check(report, "chrome").status).toBe("warn");
-    expect(check(report, "chrome").detail).toContain("Microsoft Edge");
+    expect(check(report, "chrome").detail).toContain("Opera");
     expect(report.allRequiredPassed).toBe(true);
   });
 
@@ -158,7 +168,7 @@ describe("platform gate", () => {
       const report = await runPlatformPreflight(withNavigator({ gpu }));
       expect(report.canRunWebGpu).toBe(false);
       expect(report.allRequiredPassed).toBe(false);
-      expect(check(report, "webgpu").remediation).toContain("Chrome");
+      expect(check(report, "webgpu").copyValue).toContain("chrome://");
     }
   });
 
@@ -201,9 +211,9 @@ describe("platform gate", () => {
 });
 
 describe("PlatformGateModal", () => {
-  const render = (report: PlatformGateReport, bypassed = false) =>
+  const render = (report: PlatformGateReport) =>
     renderToStaticMarkup(
-      createElement(PlatformGateModal, { report, bypassed, onRecheck: () => {} }),
+      createElement(PlatformGateModal, { report, onRecheck: () => {} }),
     );
 
   it("blocks without a close button, and states each result in text", async () => {
@@ -212,12 +222,10 @@ describe("PlatformGateModal", () => {
     expect(html).toContain(">Failed<");
     expect(html).toContain(">Passed<");
     expect(html).not.toContain('aria-label="Close"');
-    expect(html).not.toContain("Synthetic Demo");
   });
 
-  it("stays closed when checks pass or the demo was chosen", async () => {
+  it("stays closed when checks pass", async () => {
     expect(render(await runPlatformPreflight(macChrome()))).toBe("");
-    expect(render(evaluatePlatformEnvironment(macChrome()), true)).toBe("");
   });
 });
 

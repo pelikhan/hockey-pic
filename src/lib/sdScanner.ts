@@ -300,7 +300,7 @@ export async function scanDirectoryHandle(
 }
 
 /**
- * Scan a browser File[] array (e.g. `<input webkitdirectory>` fallback or synthetic demo),
+ * Scan a browser File[] array (e.g. `<input webkitdirectory>` fallback),
  * skipping AppleDouble/macOS/Canon junk paths and pairing RAW + JPEG stems.
  */
 export async function scanFileList(files: File[]): Promise<DiscoveredAsset[]> {

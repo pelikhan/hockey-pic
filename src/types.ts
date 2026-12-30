@@ -65,7 +65,7 @@ export type SelectionReason =
   | "excluded_manual";
 
 export type InferenceBackendMode =
-  | "webgpu_full"      // YOLOv8n-pose + SigLIP2 + Qwen2-VL-2B all in-browser via WebGPU
+  | "webgpu_full"      // YOLOv8n-pose + SigLIP2 + Qwen3-VL-2B all in-browser via WebGPU
   | "webgpu_fast"      // YOLOv8n-pose + SigLIP2 in-browser via WebGPU (no generative VLM)
   | "webgpu_plus_omlx"; // YOLOv8n-pose + SigLIP2 on WebGPU + local loopback oMLX/Ollama VLM
 
@@ -340,7 +340,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   inferenceMode: "webgpu_full",
   poseModelId: "Xenova/yolov8n-pose",
   siglipModelId: "onnx-community/siglip2-base-patch16-256-ONNX",
-  vlmModelId: "onnx-community/Qwen2-VL-2B-Instruct",
+  vlmModelId: "onnx-community/Qwen3-VL-2B-Instruct-ONNX",
   loopbackBaseUrl: "http://127.0.0.1:8000/v1",
   loopbackModel: "hockey-vlm",
   loopbackOcrModel: "hockey-ocr",
@@ -385,6 +385,9 @@ export interface PipelineProgress {
   layer2Total: number;
   layer3Completed: number;
   layer3Total: number;
+  /** Photos left in the roster recovery pass, per model. */
+  recoveryActionLeft?: number;
+  recoveryJerseyLeft?: number;
   selectedCount: number;
   modelDownloadPercent: number | null;
   activeModelLabel: string | null;

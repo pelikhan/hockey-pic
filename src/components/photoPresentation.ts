@@ -1,9 +1,13 @@
+import { droppedAt, type DroppableStepId } from "./filterFunnel";
 import type { ExifMetadata, FramingType, PhotoRecord, RosterPlayer } from "../types";
 
 /** "all", "unassigned", or a key from `playerKey`. */
 export type PlayerFilter = string;
 
-export type GalleryFilter = "selected" | "all" | "pinned" | "rejected";
+export type GalleryTab = "selected" | "all" | "pinned" | "rejected";
+
+/** `dropped:` shows the photos that left the funnel at one step. */
+export type GalleryFilter = GalleryTab | `dropped:${DroppableStepId}`;
 
 export type GallerySort =
   | "rank"
@@ -40,7 +44,7 @@ export const FRAMING_LABELS: Record<FramingType, string> = {
   three_quarter: "Three-Quarter",
   distant_wide: "Wide",
   awkward_crop: "Awkward Crop",
-  no_subject: "No Subject",
+  no_subject: "No Player Found",
 };
 
 const normalizeTeam = (team: string) => team.trim().toLowerCase().replace(/\s+/g, " ");
@@ -71,6 +75,21 @@ export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
   return match
     ? { jerseyNumber: match.jerseyNumber, playerName: match.playerName, isManual: false }
     : null;
+}
+
+/** The photo and its sharp burst neighbors in shooting order, best `limit` by score. */
+export function burstAlternatives(
+  photos: readonly PhotoRecord[],
+  photo: PhotoRecord,
+  limit = 12,
+): PhotoRecord[] {
+  if (photo.burstSize <= 1) return [photo];
+  return photos
+    .filter((p) => p.burstId === photo.burstId && p.id !== photo.id && p.layer1?.isBlurry === false)
+    .sort((a, b) => b.finalScore - a.finalScore)
+    .slice(0, limit - 1)
+    .concat(photo)
+    .sort((a, b) => a.burstIndex - b.burstIndex);
 }
 
 export function formatPlayer(player: DisplayPlayer | null): string {
@@ -108,17 +127,19 @@ function matchesFilter(photo: PhotoRecord, filter: GalleryFilter): boolean {
       return isRejected(photo);
     case "all":
       return true;
+    default:
+      return droppedAt(photo, filter.slice("dropped:".length) as DroppableStepId);
   }
 }
 
 export function countByFilter(
   photos: readonly PhotoRecord[],
   player: PlayerFilter = "all",
-): Record<GalleryFilter, number> {
-  const counts: Record<GalleryFilter, number> = { selected: 0, all: 0, pinned: 0, rejected: 0 };
+): Record<GalleryTab, number> {
+  const counts: Record<GalleryTab, number> = { selected: 0, all: 0, pinned: 0, rejected: 0 };
   for (const photo of photos) {
     if (!photoMatchesPlayer(photo, player)) continue;
-    for (const key of Object.keys(counts) as GalleryFilter[]) {
+    for (const key of Object.keys(counts) as GalleryTab[]) {
       if (matchesFilter(photo, key)) counts[key] += 1;
     }
   }

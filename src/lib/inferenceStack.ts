@@ -1,7 +1,7 @@
 import {
   AutoModel,
   AutoProcessor,
-  Qwen2VLForConditionalGeneration,
+  AutoModelForImageTextToText,
   RawImage,
   env,
   pipeline,
@@ -27,7 +27,6 @@ import {
   buildHockeyVlmPrompt,
   parseVlmJsonResponse,
   validateLoopbackUrl,
-  type VlmSemanticPayload,
 } from "./loopbackVlm";
 import {
   evaluatePoseAndFraming,
@@ -109,7 +108,7 @@ interface SiglipModelSession {
 interface VlmModelSession {
   modelId: string;
   device: "webgpu" | "wasm";
-  model: Qwen2VLForConditionalGeneration;
+  model: PreTrainedModel;
   processor: Processor;
 }
 
@@ -691,7 +690,7 @@ async function ensurePoseSession(
     return poseSession;
   }
 
-  // Never keep Qwen2-VL-2B resident when returning to Stage 2
+  // Never keep Qwen3-VL-2B resident when returning to Stage 2
   await unloadVlmSession();
   await unloadPoseSession();
 
@@ -794,7 +793,7 @@ async function ensureVlmSession(
     return vlmSession;
   }
 
-  // Strictly unload Stage 2 (Pose) and Stage 3A (SigLIP2) before loading Stage 3B Qwen2-VL-2B
+  // Strictly unload Stage 2 (Pose) and Stage 3A (SigLIP2) before loading Stage 3B Qwen3-VL-2B
   await unloadPoseSession();
   await unloadSiglipSession();
   await unloadVlmSession();
@@ -806,34 +805,14 @@ async function ensureVlmSession(
     progress_callback,
   });
 
-  if (caps.webgpuAvailable) {
-    const primaryDtype = caps.fp16Supported ? "q4f16" : "q4";
-    try {
-      const model = (await Qwen2VLForConditionalGeneration.from_pretrained(
-        modelId,
-        {
-          device: "webgpu",
-          dtype: primaryDtype,
-          progress_callback,
-        },
-      )) as Qwen2VLForConditionalGeneration;
-      vlmSession = { modelId, device: "webgpu", model, processor };
-      return vlmSession;
-    } catch {
-      // Fall through to WASM q8 fallback
-    }
-  }
-
-  const model = (await Qwen2VLForConditionalGeneration.from_pretrained(
-    modelId,
-    {
-      device: "wasm",
-      dtype: "q8",
-      progress_callback,
-    },
-  )) as Qwen2VLForConditionalGeneration;
-
-  vlmSession = { modelId, device: "wasm", model, processor };
+  // There is no CPU fallback: a 2B model would need minutes per photo there.
+  if (!caps.webgpuAvailable) throw new Error("The jersey model needs WebGPU.");
+  const model = await AutoModelForImageTextToText.from_pretrained(modelId, {
+    device: "webgpu",
+    dtype: caps.fp16Supported ? "q4f16" : "q4",
+    progress_callback,
+  });
+  vlmSession = { modelId, device: "webgpu", model, processor };
   return vlmSession;
 }
 
@@ -1040,8 +1019,27 @@ export async function runSiglipZeroShot(
 }
 
 /**
+ * Places the jersey crop below the full frame on one canvas. One image keeps the prompt
+ * short, and some exported vision models accept only one image per prompt.
+ */
+export function stackRgbImages(top: RawImage, bottom: RawImage, gap = 12): RawImage {
+  const width = Math.max(top.width, bottom.width);
+  const height = top.height + gap + bottom.height;
+  const data = new Uint8ClampedArray(width * height * 3);
+  let row = 0;
+  for (const image of [top, bottom]) {
+    const stride = image.width * 3;
+    for (let y = 0; y < image.height; y += 1) {
+      data.set(image.data.subarray(y * stride, (y + 1) * stride), (row + y) * width * 3);
+    }
+    row += image.height + gap;
+  }
+  return new RawImage(data, width, height, 3);
+}
+
+/**
  * Runs Stage 3B Generative VLM jersey/helmet/sleeve number reading & action semantics,
- * supporting both in-browser `"webgpu_full"` (`Qwen2-VL-2B-Instruct`) and
+ * supporting both in-browser `"webgpu_full"` (`Qwen3-VL-2B-Instruct`) and
  * `"webgpu_plus_omlx"` (privacy-guarded local loopback OpenAI-compatible VLM).
  */
 export async function runVlmInference(
@@ -1092,7 +1090,7 @@ export async function runVlmInference(
     });
   }
 
-  // `"webgpu_full"` — Qwen2-VL-2B-Instruct with high-res helmet/sleeve/chest crop
+  // `"webgpu_full"` — Qwen3-VL-2B-Instruct with high-res helmet/sleeve/chest crop
   return serializeInference(async () => {
     const rawImage = await decodeImageSafely(imageBlob);
     if (!rawImage) {
@@ -1119,106 +1117,85 @@ export async function runVlmInference(
       ? boundRawImageDimensions(rawCrop, 336, 560)
       : null;
 
-    const modelId = config.vlmModelId || "onnx-community/Qwen2-VL-2B-Instruct";
+    const modelId = config.vlmModelId || "onnx-community/Qwen3-VL-2B-Instruct-ONNX";
+
+    const session = await ensureVlmSession(modelId, onProgress);
+    const prompt = buildHockeyVlmPrompt(
+      config,
+      rosterHint,
+      cropForVlm !== null,
+      true,
+    );
+
+    const vlmImage = cropForVlm ? stackRgbImages(fullForVlm, cropForVlm) : fullForVlm;
+    const userContent = [{ type: "image" }, { type: "text", text: prompt }];
+
+    const chatPrompt = session.processor.apply_chat_template(
+      [
+        {
+          role: "user",
+          // Cast satisfies tokenizer Message content union while the Qwen template reads {type: 'image'|'text'}
+          content: userContent as unknown as string,
+        },
+      ],
+      {
+        tokenize: false,
+        add_generation_prompt: true,
+      },
+    ) as string;
+
+    let inputs: Record<string, unknown> | null = null;
+    let generatedIds: unknown = null;
 
     try {
-      const session = await ensureVlmSession(modelId, onProgress);
-      const prompt = buildHockeyVlmPrompt(
-        config,
-        rosterHint,
-        cropForVlm !== null,
-      );
+      inputs = await (
+        session.processor as unknown as (
+          text: string,
+          image: RawImage,
+        ) => Promise<Record<string, unknown>>
+      )(chatPrompt, vlmImage);
 
-      const userContent: Array<{ type: "image" } | { type: "text"; text: string }> = [
-        { type: "image" },
-      ];
-      const vlmImages: RawImage[] = [fullForVlm];
+      generatedIds = await (
+        session.model as unknown as {
+          generate: (args: Record<string, unknown>) => Promise<{
+            slice: (
+              batchSlice: number[] | null,
+              seqSlice: number[],
+            ) => unknown;
+            dims: number[];
+          }>;
+        }
+      ).generate({
+        ...inputs,
+        max_new_tokens: 256,
+        do_sample: false,
+      });
 
-      if (cropForVlm) {
-        userContent.push({ type: "image" });
-        vlmImages.push(cropForVlm);
-      }
-      userContent.push({ type: "text", text: prompt });
-
-      const chatPrompt = session.processor.apply_chat_template(
-        [
-          {
-            role: "user",
-            // Cast satisfies tokenizer Message content union while Qwen2VL template reads {type: 'image'|'text'}
-            content: userContent as unknown as string,
-          },
-        ],
-        {
-          tokenize: false,
-          add_generation_prompt: true,
-        },
-      ) as string;
-
-      let inputs: Record<string, unknown> | null = null;
-      let generatedIds: unknown = null;
-
-      try {
-        inputs = (await (
-          session.processor as unknown as (
-            text: string,
-            images: RawImage[],
-          ) => Promise<Record<string, unknown>>
-        )(chatPrompt, vlmImages)) as Record<string, unknown>;
-
-        generatedIds = await (
-          session.model as unknown as {
-            generate: (args: Record<string, unknown>) => Promise<{
-              slice: (
-                batchSlice: number[] | null,
-                seqSlice: number[],
-              ) => unknown;
-              dims: number[];
-            }>;
-          }
-        ).generate({
-          ...inputs,
-          max_new_tokens: 256,
-          do_sample: false,
-        });
-
-        const inputIdsTensor = inputs.input_ids as { dims: number[] };
-        const promptLen = inputIdsTensor?.dims?.[1] ?? 0;
-        const genTensor = generatedIds as {
-          dims: number[];
-          slice: (
-            b: number[] | null,
-            s: [number, number],
-          ) => Parameters<Processor["batch_decode"]>[0];
-        };
-        const totalSeqLen = genTensor.dims?.[1] ?? promptLen;
-        const newTokens =
-          totalSeqLen > promptLen
-            ? genTensor.slice(null, [promptLen, totalSeqLen])
-            : (generatedIds as Parameters<Processor["batch_decode"]>[0]);
-
-        const decoded = session.processor.batch_decode(newTokens, {
-          skip_special_tokens: true,
-          clean_up_tokenization_spaces: false,
-        });
-
-        const responseText = Array.isArray(decoded) ? decoded[0] ?? "" : String(decoded);
-        return parseVlmJsonResponse(responseText, modelId);
-      } finally {
-        disposeTensors(inputs);
-        disposeTensors(generatedIds);
-      }
-    } catch {
-      const fallback: VlmSemanticPayload = {
-        vlmAnalyzed: false,
-        detectedPlayers: [],
-        actions: ["unknown"],
-        caption: "",
-        vlmCoolnessScore: null,
-        vlmFaceEyesVisible: null,
-        needsJerseyReview: true,
-        modelUsed: null,
+      const inputIdsTensor = inputs.input_ids as { dims: number[] };
+      const promptLen = inputIdsTensor?.dims?.[1] ?? 0;
+      const genTensor = generatedIds as {
+        dims: number[];
+        slice: (
+          b: number[] | null,
+          s: [number, number],
+        ) => Parameters<Processor["batch_decode"]>[0];
       };
-      return fallback;
+      const totalSeqLen = genTensor.dims?.[1] ?? promptLen;
+      const newTokens =
+        totalSeqLen > promptLen
+          ? genTensor.slice(null, [promptLen, totalSeqLen])
+          : (generatedIds as Parameters<Processor["batch_decode"]>[0]);
+
+      const decoded = session.processor.batch_decode(newTokens, {
+        skip_special_tokens: true,
+        clean_up_tokenization_spaces: false,
+      });
+
+      const responseText = Array.isArray(decoded) ? decoded[0] ?? "" : String(decoded);
+      return parseVlmJsonResponse(responseText, modelId);
+    } finally {
+      disposeTensors(inputs);
+      disposeTensors(generatedIds);
     }
   });
 }

@@ -1,6 +1,6 @@
 import type { RosterPlayer } from "../types";
 
-export const EXAMPLE_TEAM = "North Stars 14UAA";
+export const EXAMPLE_TEAM = "Sno-King Jr. Thunderbirds 14UAA";
 
 export const EXAMPLE_ROSTER: readonly RosterPlayer[] = (
   [

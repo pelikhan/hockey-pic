@@ -5,7 +5,6 @@ import {
   Pause,
   Play,
   Settings2,
-  Sparkles,
   Square,
   Users,
 } from "lucide-react";
@@ -37,7 +36,6 @@ export interface PipelineHeaderProps {
   selectedGameId?: string;
   onSelectGame?: (gameId: string) => void;
   onOpenFolder: () => void;
-  onLoadDemo: () => void;
   onRun: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -59,7 +57,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const fsBlocked = !platformReport
     ? "Checking this browser."
     : !platformReport.canReadWriteFilesystem
-      ? "Needs the File System Access API. Open this page in Google Chrome on macOS."
+      ? "Needs the File System Access API. Open this page in Google Chrome or Microsoft Edge on macOS."
       : !platformReport.allRequiredPassed
         ? "A required system check failed. Open the system check for details."
         : null;
@@ -155,13 +153,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         >
           Open SD Card / Folder
         </ActionButton>
-        <ActionButton
-          icon={<Sparkles size={16} />}
-          disabledReason={busy}
-          onClick={props.onLoadDemo}
-        >
-          Load Demo Batch
-        </ActionButton>
       </div>
 
       <div className="app-header__actions" role="group" aria-label="Pipeline">
@@ -219,7 +210,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
 }
 
 const INFERENCE_MODES: Array<{ value: InferenceBackendMode; label: string }> = [
-  { value: "webgpu_full", label: "WebGPU, full (reads jerseys in Chrome)" },
+  { value: "webgpu_full", label: "WebGPU, full (reads jerseys in the browser)" },
   { value: "webgpu_fast", label: "WebGPU, fast (no jersey reading)" },
   { value: "webgpu_plus_omlx", label: "WebGPU + loopback VLM" },
 ];
@@ -313,7 +304,7 @@ function InferenceSettings({
               onChange={(e) => patch({ loopbackBaseUrl: e.target.value })}
             />
             <p id={`${id}-url-hint`} className="hint">
-              Only 127.0.0.1 or localhost. Chrome may ask to allow local network access.
+              Only 127.0.0.1 or localhost. The browser may ask to allow local network access.
             </p>
             <p id={`${id}-url-error`} className="field__error" role="alert">
               {urlError}

@@ -32,10 +32,6 @@ export interface PlatformGateModalProps {
   report: PlatformGateReport | null;
   isChecking?: boolean;
   onRecheck: () => void;
-  /** Omit to remove the demo option. Real file access must stay disabled after a bypass. */
-  onBypassForDemo?: () => void;
-  /** Set after `onBypassForDemo` so the blocking gate stays closed. */
-  bypassed?: boolean;
   /** Shows the same checklist as a dismissible sheet, opened from `PlatformStatusBar`. */
   diagnosticsOpen?: boolean;
   onCloseDiagnostics?: () => void;
@@ -45,13 +41,11 @@ export function PlatformGateModal({
   report,
   isChecking = false,
   onRecheck,
-  onBypassForDemo,
-  bypassed = false,
   diagnosticsOpen = false,
   onCloseDiagnostics,
 }: PlatformGateModalProps) {
   if (!report) return null;
-  const isBlocking = !report.allRequiredPassed && !bypassed;
+  const isBlocking = !report.allRequiredPassed;
   if (!isBlocking && !diagnosticsOpen) return null;
 
   const failed = report.checks.filter((c) => c.required && c.status === "fail").length;
@@ -67,18 +61,13 @@ export function PlatformGateModal({
       title={isBlocking ? "This browser can’t run Hockey Pic Studio" : "System check"}
       description={
         isBlocking
-          ? "The studio reads your SD card and runs its models locally. That needs Google Chrome on macOS with File System Access and WebGPU."
+          ? "The studio reads your SD card and runs its models locally. That needs Google Chrome or Microsoft Edge on macOS with File System Access and WebGPU."
           : summary
       }
       onClose={isBlocking ? undefined : onCloseDiagnostics}
       statusMessage={isChecking ? "Checking this browser." : summary}
       footer={
         <>
-          {isBlocking && onBypassForDemo && (
-            <ActionButton onClick={onBypassForDemo}>
-              Preview Studio with Synthetic Demo (Sandbox Fallback)
-            </ActionButton>
-          )}
           <ActionButton
             variant="primary"
             icon={
@@ -102,12 +91,6 @@ export function PlatformGateModal({
           <CheckRow key={check.id} check={check} />
         ))}
       </ul>
-      {isBlocking && onBypassForDemo && (
-        <p className="hint">
-          The demo uses generated photos. Opening folders and writing to Finder stay
-          disabled.
-        </p>
-      )}
     </ModalDialog>
   );
 }
@@ -203,7 +186,7 @@ export function PlatformStatusBar({
     report.checks.find((c) => c.id === id)?.status ?? "fail";
   const items: Array<{ label: string; status: PlatformCheckStatus }> = [
     { label: "macOS", status: statusOf("macos") },
-    { label: "Chrome", status: statusOf("chrome") },
+    { label: report.isEdge ? "Edge" : "Chrome", status: statusOf("chrome") },
     { label: "FileSystem R/W", status: statusOf("filesystem") },
     report.canRunWebGpu
       ? {

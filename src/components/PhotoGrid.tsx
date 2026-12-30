@@ -10,8 +10,12 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { Ban, Eye, Layers, Pin } from "lucide-react";
+import { Ban, Eye, Layers, ListChecks, Pin, X } from "lucide-react";
+import { decisionEdit, type OperatorEdit } from "../lib/operatorEdits";
 import type { OperatorDecision, PhotoRecord } from "../types";
+import { ActionButton } from "./ActionButton";
+import { blocksButtonKey, decisionGuard } from "./decisionGuard";
+import { HistoryControls, type OperatorHistoryControls } from "./HistoryControls";
 import {
   countByFilter,
   displayRank,
@@ -22,8 +26,8 @@ import {
   isRejected,
   primaryAction,
   resolvePhotoPlayer,
-  type GalleryFilter,
   type GallerySort,
+  type GalleryTab,
   type GalleryView,
   type LoadPhotoImage,
 } from "./photoPresentation";
@@ -39,9 +43,13 @@ export interface PhotoGridProps {
   loadImage: LoadPhotoImage;
   /** `orderedIds` is the visible order; pass it to the Loupe for previous and next. */
   onOpenPhoto: (photoId: string, orderedIds: string[]) => void;
-  onSetDecision: (photoId: string, decision: OperatorDecision) => void;
+  onEdit: (label: string, edits: OperatorEdit[]) => void;
+  history: OperatorHistoryControls;
+  /** Moves to a photo, for example after undo. Increase `count` for each request. */
+  reveal?: { photoId: string; count: number } | null;
   /** Shown when no photos are loaded. */
-  emptyMessage?: string;
+  /** False until the first photos are scored, when there is nothing to filter yet. */
+  hasRanking: boolean;
 }
 
 const SORTS: Array<{ value: GallerySort; label: string }> = [
@@ -53,6 +61,14 @@ const SORTS: Array<{ value: GallerySort; label: string }> = [
   { value: "framing", label: "Framing" },
   { value: "file_name", label: "File name" },
 ];
+
+const DROPPED_LABELS: Record<string, string> = {
+  "dropped:sharp": "Dropped: blurry or unreadable",
+  "dropped:distinct": "Dropped: burst repeats",
+  "dropped:pose": "Dropped: ranked too low for the pose check",
+  "dropped:jersey": "Dropped: not finalists",
+  "dropped:selected": "Dropped: finalists that were not chosen",
+};
 
 const MIN_CARD_WIDTH = 216;
 const GAP = 12;
@@ -88,8 +104,10 @@ export function PhotoGrid({
   targetCount,
   loadImage,
   onOpenPhoto,
-  onSetDecision,
-  emptyMessage = "Insert your Canon card. It appears in Finder as EOS_DIGITAL. Then choose Open SD Card / Folder, or load the demo batch.",
+  onEdit,
+  history,
+  reveal,
+  hasRanking,
 }: PhotoGridProps) {
   const id = useId();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -110,6 +128,7 @@ export function PhotoGrid({
   const [scrollRow, setScrollRow] = useState(0);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [message, setMessage] = useState("");
+  const [warning, setWarning] = useState("");
   const lastActiveIndex = useRef(0);
   const focusWithin = useRef(false);
   const pendingFocus = useRef(false);
@@ -187,13 +206,43 @@ export function PhotoGrid({
     setActiveId(target.id);
   };
 
-  const toggle = useLatestCallback((photo: PhotoRecord, decision: "pick" | "reject") => {
-    const next = photo.operatorDecision === decision ? "auto" : decision;
-    onSetDecision(photo.id, next);
-    const verb =
-      next === "pick" ? "Pinned" : next === "reject" ? "Excluded" : "Cleared the decision on";
-    setMessage(`${verb} ${photo.fileName}`);
+  const pendingReveal = useRef<string | null>(null);
+  const revealCount = reveal?.count ?? 0;
+  const lastRevealCount = useRef(revealCount);
+  const applyReveal = useLatestCallback(() => {
+    const isNew = lastRevealCount.current !== revealCount;
+    lastRevealCount.current = revealCount;
+    if (isNew) pendingReveal.current = reveal?.photoId ?? null;
+    if (pendingReveal.current === null) return;
+    // The photo can come back into the list only after the ranking updates.
+    const found = indexById.get(pendingReveal.current);
+    if (found !== undefined) pendingReveal.current = null;
+    else if (!isNew) return;
+    const index = found ?? activeIndex;
+    if (index < 0) return;
+    const focused = document.activeElement;
+    if (
+      focusWithin.current ||
+      focused === document.body ||
+      focused?.id === "photo-gallery-main"
+    ) {
+      moveTo(index);
+    } else {
+      scrollToIndex(index);
+      setActiveId(visible[index]!.id);
+    }
   });
+  useEffect(() => applyReveal(), [applyReveal, revealCount, indexById]);
+
+  const decide = (photo: PhotoRecord, decision: OperatorDecision) => {
+    const verb = decision === "pick" ? "Pinned" : decision === "reject" ? "Excluded" : "Cleared";
+    onEdit(`${verb} ${photo.fileName}`, [decisionEdit(photo, decision)]);
+    setMessage(`${verb} ${photo.fileName}`);
+    setWarning("");
+  };
+  const toggle = useLatestCallback((photo: PhotoRecord, decision: "pick" | "reject") =>
+    decide(photo, photo.operatorDecision === decision ? "auto" : decision),
+  );
   const open = useLatestCallback((photo: PhotoRecord) => {
     setActiveId(photo.id);
     onOpenPhoto(
@@ -201,9 +250,15 @@ export function PhotoGrid({
       visible.map((p) => p.id),
     );
   });
-  const activate = useCallback((photo: PhotoRecord) => setActiveId(photo.id), []);
+  const activate = useCallback((photo: PhotoRecord) => {
+    setActiveId(photo.id);
+    setWarning("");
+    decisionGuard.photoShown(photo.id, performance.now());
+  }, []);
+  const firstUndecided = visible.find((p) => p.operatorDecision === "auto") ?? visible[0];
 
   const handleKeyDown = (event: KeyboardEvent) => {
+    if (blocksButtonKey(event)) return event.preventDefault();
     if (event.metaKey || event.ctrlKey || event.altKey || !metrics || activeIndex < 0) return;
     const pageRows = Math.max(1, Math.floor(metrics.viewportHeight / stride));
     const moves: Record<string, number> = {
@@ -219,15 +274,27 @@ export function PhotoGrid({
     const target = moves[event.key];
     if (target !== undefined) {
       event.preventDefault();
+      pendingReveal.current = null;
       if (event.key === "ArrowUp" && target < 0) return;
       moveTo(target);
       return;
     }
-    const key = event.key.toLowerCase();
+    const decisions: Record<string, OperatorDecision> = { p: "pick", x: "reject", u: "auto" };
+    const decision = decisions[event.key.toLowerCase()];
     const photo = visible[activeIndex];
-    if ((key === "p" || key === "x") && photo && !event.repeat) {
-      event.preventDefault();
-      toggle(photo, key === "p" ? "pick" : "reject");
+    if (!decision || !photo) return;
+    event.preventDefault();
+    const verdict = decisionGuard.check({
+      photoId: photo.id,
+      current: photo.operatorDecision,
+      next: decision,
+      repeat: event.repeat,
+      now: performance.now(),
+    });
+    if (verdict.accepted) decide(photo, decision);
+    else if (verdict.reason !== "repeat") {
+      setWarning(verdict.message);
+      setMessage(verdict.message);
     }
   };
 
@@ -251,7 +318,7 @@ export function PhotoGrid({
     setMessage(`${visible.length} ${visible.length === 1 ? "photo" : "photos"} shown`);
   }, [visible.length, filter, player]);
 
-  const filters: Array<{ value: GalleryFilter; label: string }> = [
+  const filters: Array<{ value: GalleryTab; label: string }> = [
     { value: "selected", label: `Selected (~${targetCount})` },
     { value: "all", label: "All Ranked" },
     { value: "pinned", label: "Pinned" },
@@ -281,7 +348,30 @@ export function PhotoGrid({
             </button>
           ))}
         </div>
+        {filter in DROPPED_LABELS && (
+          <button
+            type="button"
+            className="pill gallery__dropped"
+            onClick={() => {
+              onViewChange({ ...view, filter: "all" });
+              document.getElementById("photo-gallery-main")?.focus();
+            }}
+          >
+            {DROPPED_LABELS[filter]}
+            <X size={14} />
+            <span className="sr-only">, remove this filter</span>
+          </button>
+        )}
         <div className="gallery__tools">
+          <ActionButton
+            variant="primary"
+            icon={<ListChecks size={15} />}
+            disabledReason={firstUndecided ? null : "No photos are shown."}
+            title="Go through the shown photos one by one, starting at the first undecided one"
+            onClick={() => firstUndecided && open(firstUndecided)}
+          >
+            Review
+          </ActionButton>
           <label htmlFor={`${id}-sort`}>Sort</label>
           <select
             id={`${id}-sort`}
@@ -307,20 +397,26 @@ export function PhotoGrid({
         </div>
       </div>
 
-      <p id={`${id}-keys`} className="gallery__keys">
-        <span>
-          <kbd>←</kbd> <kbd>→</kbd> move
-        </span>
-        <span>
-          <kbd>Space</kbd> open
-        </span>
-        <span>
-          <kbd>P</kbd> pin
-        </span>
-        <span>
-          <kbd>X</kbd> exclude
-        </span>
-      </p>
+      <div className="gallery__status">
+        <p id={`${id}-keys`} className="gallery__keys">
+          <span>
+            <kbd>←</kbd> <kbd>→</kbd> move
+          </span>
+          <span>
+            <kbd>Space</kbd> open
+          </span>
+          <span>
+            <kbd>P</kbd> pin
+          </span>
+          <span>
+            <kbd>X</kbd> exclude
+          </span>
+          <span>
+            <kbd>U</kbd> clear
+          </span>
+        </p>
+        <HistoryControls {...history} warning={warning} />
+      </div>
 
       <div
         ref={scrollRef}
@@ -337,12 +433,18 @@ export function PhotoGrid({
         {visible.length === 0 ? (
           <div className="empty">
             <p className="empty__title">
-              {photos.length === 0 ? "No photos yet" : "No photos match"}
+              {photos.length === 0
+                ? "No photos yet"
+                : hasRanking
+                  ? "No photos match"
+                  : "Ready to filter"}
             </p>
             <p className="muted">
               {photos.length === 0
-                ? emptyMessage
-                : filter === "pinned" && counts.pinned === 0
+                ? "Insert your Canon card. It appears in Finder as EOS_DIGITAL. Then choose Open SD Card / Folder."
+                : !hasRanking
+                  ? "Press Run. The best photos appear here while the filters work, and you can start choosing at once."
+                  : filter === "pinned" && counts.pinned === 0
                   ? "Press P on a photo to pin it. Pinned photos are always selected."
                   : "Change the filter, player, or search."}
             </p>
@@ -431,7 +533,7 @@ const PhotoCard = memo(function PhotoCard({
       className="card"
       aria-setsize={total}
       aria-posinset={position}
-      data-decision={photo.operatorDecision}
+      data-value={photo.operatorDecision}
       data-rejected={isRejected(photo) || undefined}
       style={{
         inlineSize: width,
@@ -488,7 +590,7 @@ const PhotoCard = memo(function PhotoCard({
           </span>
         </span>
       </button>
-      <span className="card__actions">
+      <span className="card__actions" data-decision="">
         <button
           type="button"
           tabIndex={tabIndex}

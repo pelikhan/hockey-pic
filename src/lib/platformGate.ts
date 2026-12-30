@@ -32,8 +32,10 @@ export interface PlatformGateReport {
   canReadWriteFilesystem: boolean;
   canRunWebGpu: boolean;
   isMacOs: boolean;
-  /** True only for Google Chrome itself, not for other Chromium browsers. */
+  /** True for Google Chrome itself. */
   isChrome: boolean;
+  /** True for Microsoft Edge itself. */
+  isEdge: boolean;
   checks: PlatformCheckItem[];
   webgpu: WebGpuCapabilityReport;
 }
@@ -87,6 +89,7 @@ function detectMacOs(nav: NavigatorLike): boolean {
 
 interface BrowserIdentity {
   isChrome: boolean;
+  isEdge: boolean;
   isChromium: boolean;
   name: string;
   major: number | null;
@@ -96,10 +99,12 @@ function detectBrowser(nav: NavigatorLike): BrowserIdentity {
   const brands = nav.userAgentData?.brands ?? [];
   const chromium = brands.find((b) => b.brand === "Chromium");
   const chrome = brands.find((b) => b.brand === "Google Chrome");
+  const edge = brands.find((b) => b.brand === "Microsoft Edge");
   if (chrome || chromium) {
     const other = brands.find((b) => b !== chromium && !/not.?a.?brand/i.test(b.brand));
     return {
       isChrome: Boolean(chrome),
+      isEdge: Boolean(edge),
       isChromium: true,
       name: chrome ? "Google Chrome" : (other?.brand ?? "Chromium"),
       major: Number.parseInt((chrome ?? chromium)!.version, 10) || null,
@@ -116,6 +121,7 @@ function detectBrowser(nav: NavigatorLike): BrowserIdentity {
         : null;
     return {
       isChrome: derivative === null,
+      isEdge: derivative === "Microsoft Edge",
       isChromium: true,
       name: derivative ?? "Google Chrome",
       major: Number(version[1]),
@@ -128,7 +134,7 @@ function detectBrowser(nav: NavigatorLike): BrowserIdentity {
       : /Safari\//.test(ua)
         ? "Safari"
         : "an unrecognized browser";
-  return { isChrome: false, isChromium: false, name, major: null };
+  return { isChrome: false, isEdge: false, isChromium: false, name, major: null };
 }
 
 /**
@@ -152,14 +158,14 @@ export async function probeWebGpuCapabilities(
         );
       }),
     ]);
-    if (!adapter) return unavailable("Chrome found no usable GPU adapter.");
+    if (!adapter) return unavailable("The browser found no usable GPU adapter.");
 
     const info = (adapter.info ?? (await adapter.requestAdapterInfo?.()) ?? {}) as
       GPUAdapterInfoLike & { isFallbackAdapter?: boolean };
     const description =
       [info.vendor, info.architecture, info.description || info.device]
         .filter(Boolean)
-        .join(" ") || "Hardware adapter (details hidden by Chrome)";
+        .join(" ") || "Hardware adapter (details hidden by the browser)";
 
     const isSoftware =
       info.isFallbackAdapter === true ||
@@ -215,7 +221,9 @@ export function evaluatePlatformEnvironment(
 
   const isOutdated = browser.major !== null && browser.major < MINIMUM_CHROME_MAJOR;
   const browserLabel = browser.major ? `${browser.name} ${browser.major}` : browser.name;
-  const openInChrome = `Open in Google Chrome ${MINIMUM_CHROME_MAJOR}+ on macOS.`;
+  const isSupported = browser.isChrome || browser.isEdge;
+  const openInChrome = `Open in Google Chrome or Microsoft Edge ${MINIMUM_CHROME_MAJOR}+ on macOS.`;
+  const settingsScheme = browser.isEdge ? "edge" : "chrome";
 
   const checks: PlatformCheckItem[] = [
     {
@@ -230,24 +238,26 @@ export function evaluatePlatformEnvironment(
     },
     {
       id: "chrome",
-      label: "Google Chrome",
+      label: "Google Chrome or Microsoft Edge",
       required: true,
       status: !browser.isChromium
         ? "fail"
-        : browser.isChrome && !isOutdated
+        : isSupported && !isOutdated
           ? "pass"
           : "warn",
       detail: !browser.isChromium
         ? `Detected ${browserLabel}, which is not supported.`
-        : browser.isChrome
+        : isSupported
           ? `Detected ${browserLabel}.`
           : `Detected ${browserLabel}. It is based on Chromium but is not tested.`,
-      remediation: !browser.isChromium || !browser.isChrome
+      remediation: !isSupported
         ? openInChrome
         : isOutdated
-          ? `Update Chrome to version ${MINIMUM_CHROME_MAJOR} or later.`
+          ? `Update ${browser.name} to version ${MINIMUM_CHROME_MAJOR} or later.`
           : null,
-      ...(browser.isChrome && isOutdated ? { copyValue: "chrome://settings/help" } : {}),
+      ...(isSupported && isOutdated
+        ? { copyValue: `${settingsScheme}://settings/help` }
+        : {}),
     },
     {
       id: "secure-context",
@@ -289,7 +299,7 @@ export function evaluatePlatformEnvironment(
           ? webgpu.adapterDescription
           : `${webgpu.adapterDescription}, ${webgpu.maxBufferSizeMb.toLocaleString("en-US")} MB maximum buffer.`
         : webgpu.adapterDescription,
-      ...webGpuRemediation(webgpu, Boolean(nav.gpu), browser.isChromium, isSecure, openInChrome),
+      ...webGpuRemediation(webgpu, Boolean(nav.gpu), browser.isChromium, isSecure, openInChrome, settingsScheme),
     },
     {
       id: "webgpu-fp16",
@@ -326,6 +336,7 @@ export function evaluatePlatformEnvironment(
     canRunWebGpu: webgpu.webgpuAvailable,
     isMacOs,
     isChrome: browser.isChrome,
+    isEdge: browser.isEdge,
     checks,
     webgpu,
   };
@@ -342,20 +353,21 @@ function webGpuRemediation(
   isChromium: boolean,
   isSecure: boolean,
   openInChrome: string,
+  scheme: "chrome" | "edge",
 ): Pick<PlatformCheckItem, "remediation" | "copyValue"> {
   if (webgpu.webgpuAvailable) return { remediation: null };
   if (!isChromium) return { remediation: openInChrome };
   if (!hasApi && !isSecure) return { remediation: "Fix the secure context check first." };
   if (!hasApi) {
     return {
-      remediation: "Update Chrome. If WebGPU is still missing, enable this flag and relaunch.",
-      copyValue: "chrome://flags/#enable-unsafe-webgpu",
+      remediation: "Update the browser. If WebGPU is still missing, enable this flag and relaunch.",
+      copyValue: `${scheme}://flags/#enable-unsafe-webgpu`,
     };
   }
   return {
     remediation:
-      "Turn on “Use graphics acceleration when available” in Chrome settings and relaunch. If it is already on, enable chrome://flags/#enable-unsafe-webgpu.",
-    copyValue: "chrome://settings/system",
+      `Turn on “Use graphics acceleration when available” in the browser settings and relaunch. If it is already on, enable ${scheme}://flags/#enable-unsafe-webgpu.`,
+    copyValue: `${scheme}://settings/system`,
   };
 }
 

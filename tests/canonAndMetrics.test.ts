@@ -16,7 +16,6 @@ import {
   hammingDistanceHex,
 } from "../src/lib/imageMetrics.ts";
 import { handleMetricsWorkerRequest } from "../src/workers/metricsWorker.ts";
-import { generateSyntheticHockeyGame } from "../src/lib/syntheticDemo.ts";
 import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
@@ -965,7 +964,7 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
   });
 });
 
-describe("imageMetrics, metricsWorker & syntheticDemo — Layer 1 Vision Math", () => {
+describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
   it("scores tack-sharp hockey frames well above blurry frames and flags isBlurry accurately", () => {
     const exif = { ...defaultExifMetadata(), exposureTimeSec: 1 / 1250 };
     const sharpFrame = createHockeyRgbaFrame({ blurRadius: 0 });
@@ -1189,19 +1188,6 @@ describe("imageMetrics, metricsWorker & syntheticDemo — Layer 1 Vision Math", 
       globalThis.createImageBitmap = origCreateImageBitmap;
       globalThis.OffscreenCanvas = origOffscreenCanvas;
     }
-  });
-
-  it("generates synthetic 14UAA hockey game batches cleanly", async () => {
-    const demoFiles = await generateSyntheticHockeyGame({ photoCount: 12 });
-    expect(demoFiles).toHaveLength(12);
-    expect(demoFiles[0]!.size).toBeGreaterThan(64);
-
-    // Consecutive burst frames are spaced ~110ms apart, plays ~7.5s apart
-    const deltas = demoFiles
-      .slice(1)
-      .map((f, idx) => f.lastModified - demoFiles[idx]!.lastModified);
-    expect(deltas.some((d) => d > 0 && d <= 450)).toBe(true);
-    expect(deltas.some((d) => d > 5000)).toBe(true);
   });
 
   it("ignores cool-LED shadowed lavender boards (#7773a8) when picking dominant jersey swatch", () => {

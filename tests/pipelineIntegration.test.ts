@@ -360,4 +360,121 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ascii).toContain("Selected-Top-200");
     expect(ascii).toContain('xmp:Rating="5"');
   });
+
+  it("keeps decisions made during the run, and loads each model once", async () => {
+    const files = Array.from(
+      { length: 8 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "edit-session");
+    const rejectedId = initialPhotos[0]!.id;
+    const pinnedId = initialPhotos[6]!.id; // 0Q2A0007 is blurry in the fake worker
+    const live = new Map(initialPhotos.map((p) => [p.id, { ...p }]));
+    const modelOrder: string[] = [];
+
+    const ranked = await runLayeredPipeline({
+      sessionId: "edit-session",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 8 },
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      onProgress: () => {},
+      onRankedSnapshot: () => {},
+      onPhotoProcessed: () => {
+        live.get(rejectedId)!.operatorDecision = "reject";
+        live.get(pinnedId)!.operatorDecision = "pick";
+      },
+      getOperatorFields: (id) => live.get(id),
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14"]);
+          return {
+            ...worker,
+            postMessage(raw) {
+              const { type } = raw as InferenceWorkerRequest;
+              if (type.startsWith("run_") && modelOrder.at(-1) !== type) modelOrder.push(type);
+              worker.onmessage = this.onmessage;
+              worker.postMessage(raw);
+            },
+          };
+        },
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+
+    // Each model must see every photo in one pass: switching models reloads gigabytes.
+    expect(modelOrder).toEqual(["run_layer2_pose", "run_layer3_siglip", "run_layer3_vlm"]);
+
+    const result = new Map(ranked.photos.map((p) => [p.id, p]));
+    expect(result.get(rejectedId)).toMatchObject({
+      operatorDecision: "reject",
+      selectedForGame: false,
+    });
+    expect(result.get(pinnedId)).toMatchObject({ operatorDecision: "pick", selectedForGame: true });
+  });
+
+  it("stops a jersey model that keeps failing, and says so", async () => {
+    const files = Array.from(
+      { length: 6 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "failing-session");
+    let attempts = 0;
+    let lastMessage = "";
+    const ranked = await runLayeredPipeline({
+      sessionId: "failing-session",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 6 },
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      onProgress: (progress) => {
+        lastMessage = progress.message;
+      },
+      onRankedSnapshot: () => {},
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14"]);
+          return {
+            ...worker,
+            postMessage(raw) {
+              worker.onmessage = this.onmessage;
+              const request = raw as InferenceWorkerRequest;
+              if (request.type !== "run_layer3_vlm") return worker.postMessage(raw);
+              attempts += 1;
+              const { requestId, photoId } = request;
+              const data = { type: "worker_error", requestId, photoId, error: "GPU buffer mismatch" };
+              queueMicrotask(() => this.onmessage?.({ data } as MessageEvent));
+            },
+          };
+        },
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+    expect(attempts).toBe(3);
+    expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
+    expect(lastMessage).toContain("Jersey numbers were not read on 5 photos: ");
+    expect(lastMessage).toContain("GPU buffer mismatch");
+  });
 });

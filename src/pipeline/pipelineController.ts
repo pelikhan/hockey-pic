@@ -11,6 +11,8 @@ import type {
   RosterPlayer,
   ScoringWeights,
 } from "../types";
+import { layer2Limit, MAX_RECOVERY_PHOTOS, SpeedMeter } from "../lib/timeForecast";
+import { operatorFields, type OperatorFields } from "../lib/operatorEdits";
 import { assignBursts, scanDirectoryHandle, scanFileList } from "../lib/sdScanner";
 import { scoreAndRankAllPhotos } from "../lib/portfolioRanker";
 import { resolvePhotoPlayers } from "../lib/roster";
@@ -219,6 +221,8 @@ async function resolveAssetBlob(asset: DiscoveredAsset): Promise<Blob | null> {
   return null;
 }
 
+const MAX_VLM_FAILURES = 3;
+
 export function createInitialProgress(totalDiscovered = 0): PipelineProgress {
   return {
     phase: "idle",
@@ -252,6 +256,13 @@ export interface RunPipelineParams {
   pauseController: PauseController;
   onProgress: (progress: PipelineProgress, photosPerSecond?: number) => void;
   onRankedSnapshot: (ranked: RankedGameOutput) => void;
+  /** Called after each photo finishes a layer. Do not keep the record: copy it. */
+  onPhotoProcessed?: (photo: Readonly<PhotoRecord>) => void;
+  /**
+   * The operator can pin, exclude, and assign photos during a run. The run works on
+   * copies, so it reads the latest values here before it saves or ranks.
+   */
+  getOperatorFields?: (photoId: string) => OperatorFields | undefined;
   hooks?: PipelineRuntimeHooks;
 }
 
@@ -288,6 +299,8 @@ export async function runLayeredPipeline(
     pauseController,
     onProgress,
     onRankedSnapshot,
+    onPhotoProcessed,
+    getOperatorFields,
     hooks,
   } = params;
 
@@ -343,9 +356,30 @@ export async function runLayeredPipeline(
     return asset ? resolveAssetBlob(asset) : null;
   };
 
+  const syncOperatorEdits = (batch: PhotoRecord[]) => {
+    if (!getOperatorFields) return;
+    for (const photo of batch) {
+      const latest = getOperatorFields(photo.id);
+      if (latest) Object.assign(photo, operatorFields(latest));
+    }
+  };
+
+  const rankWorkingPhotos = () => {
+    syncOperatorEdits(workingPhotos);
+    return scoreAndRankAllPhotos(
+      workingPhotos,
+      scoringWeights,
+      roster,
+      portfolioConfig,
+      pipelineConfig.targetTeamName,
+    );
+  };
+
+  const speedMeter = new SpeedMeter();
   const createdAtMs = Date.now();
   const persistCheckpoint = async (batch: PhotoRecord[]) => {
     if (!persistToIdb || batch.length === 0) return;
+    syncOperatorEdits(batch);
     await savePhotosBatch(batch).catch(() => {});
     await saveSessionMeta({
       id: sessionId,
@@ -381,8 +415,9 @@ export async function runLayeredPipeline(
       message: `Layer 1: analyzing ${workingPhotos.length.toLocaleString()} frames across worker pool...`,
     });
 
-    const layer1Start = Date.now();
     let layer1Done = workingPhotos.filter((p) => p.layer1 !== null).length;
+    speedMeter.reset();
+    speedMeter.add(layer1Done);
     const pendingLayer1 = workingPhotos.filter((p) => p.layer1 === null);
     const BATCH_SIZE = 12;
 
@@ -391,6 +426,8 @@ export async function runLayeredPipeline(
       if (pauseController.isPaused()) {
         emitProgress({ phase: "paused", message: "Paused during Layer 1 metrics" });
         await pauseController.waitIfPaused(signal);
+        speedMeter.reset();
+        speedMeter.add(layer1Done);
         emitProgress({ phase: "layer1_metrics", message: "Resumed Layer 1 metrics..." });
       }
 
@@ -424,12 +461,12 @@ export async function runLayeredPipeline(
           } finally {
             layer1Done += 1;
             completedBatch.push(photo);
+            onPhotoProcessed?.(photo);
           }
         }),
       );
 
       await persistCheckpoint(completedBatch);
-      const elapsedSec = Math.max(0.1, (Date.now() - layer1Start) / 1000);
       const survivors = workingPhotos.filter(
         (p) => p.layer1 !== null && !p.layer1.isBlurry,
       ).length;
@@ -439,7 +476,7 @@ export async function runLayeredPipeline(
           layer1Survivors: survivors,
           message: `Layer 1: ${layer1Done.toLocaleString()} / ${workingPhotos.length.toLocaleString()} frames analyzed (${survivors.toLocaleString()} sharp)`,
         },
-        layer1Done / elapsedSec,
+        speedMeter.add(layer1Done),
       );
     }
 
@@ -462,13 +499,7 @@ export async function runLayeredPipeline(
       (p) => p.layer1 !== null && !p.layer1.isBlurry,
     ).length;
 
-    const afterL1 = scoreAndRankAllPhotos(
-      workingPhotos,
-      scoringWeights,
-      roster,
-      portfolioConfig,
-      pipelineConfig.targetTeamName,
-    );
+    const afterL1 = rankWorkingPhotos();
     for (let i = 0; i < afterL1.photos.length; i += 1) {
       workingPhotos[i] = afterL1.photos[i];
       photoById.set(afterL1.photos[i].id, afterL1.photos[i]);
@@ -486,10 +517,7 @@ export async function runLayeredPipeline(
     // -------------------------------------------------------------------------
     // LAYER 2: WebGPU YOLOv8n-Pose (Frontal Face/Eyes + Skating Motion + Framing)
     // -------------------------------------------------------------------------
-    const layer2Cap = Math.min(
-      workingPhotos.length,
-      Math.max(pipelineConfig.maxVlmCandidates * 3, portfolioConfig.targetCount * 6),
-    );
+    const layer2Cap = layer2Limit(workingPhotos.length, pipelineConfig, portfolioConfig);
     const layer2Candidates = selectLayer2Candidates(
       workingPhotos,
       layer2Cap,
@@ -505,13 +533,14 @@ export async function runLayeredPipeline(
       message: `Layer 2: running WebGPU pose, eyes & framing on ${layer2Candidates.length.toLocaleString()} sharp candidates...`,
     });
 
-    const layer2Start = Date.now();
+    speedMeter.reset();
     const l2Batch: PhotoRecord[] = [];
     for (const candidate of pendingLayer2) {
       throwIfAborted(signal);
       if (pauseController.isPaused()) {
         emitProgress({ phase: "paused", message: "Paused during Layer 2 pose analysis" });
         await pauseController.waitIfPaused(signal);
+        speedMeter.reset();
         emitProgress({ phase: "layer2_pose", message: "Resumed Layer 2 pose analysis..." });
       }
 
@@ -529,6 +558,7 @@ export async function runLayeredPipeline(
             photo.stageStatus = "layer2_scored";
           }
           l2Batch.push(photo);
+          onPhotoProcessed?.(photo);
         } catch {
           // Non-fatal: keep Layer 1 metrics if a single frame fails pose inference
         }
@@ -537,7 +567,6 @@ export async function runLayeredPipeline(
       if (l2Batch.length >= 20) {
         await persistCheckpoint(l2Batch.splice(0, l2Batch.length));
       }
-      const elapsedSec = Math.max(0.1, (Date.now() - layer2Start) / 1000);
       emitProgress(
         {
           layer2Completed: layer2Done,
@@ -545,18 +574,12 @@ export async function runLayeredPipeline(
           activeModelLabel: null,
           message: `Layer 2 pose: ${layer2Done.toLocaleString()} / ${layer2Candidates.length.toLocaleString()}`,
         },
-        layer2Done / elapsedSec,
+        speedMeter.add(layer2Done),
       );
     }
     await persistCheckpoint(l2Batch);
 
-    const afterL2 = scoreAndRankAllPhotos(
-      workingPhotos,
-      scoringWeights,
-      roster,
-      portfolioConfig,
-      pipelineConfig.targetTeamName,
-    );
+    const afterL2 = rankWorkingPhotos();
     for (let i = 0; i < afterL2.photos.length; i += 1) {
       workingPhotos[i] = afterL2.photos[i];
       photoById.set(afterL2.photos[i].id, afterL2.photos[i]);
@@ -573,117 +596,152 @@ export async function runLayeredPipeline(
     );
     const runVlm = pipelineConfig.inferenceMode !== "webgpu_fast";
 
-    let layer3Done = 0;
-    emitProgress({
-      phase: "layer3_siglip",
-      layer3Total: layer3Candidates.length,
-      layer3Completed: 0,
-      message: `Layer 3: semantic action, portrait & jersey analysis on ${layer3Candidates.length.toLocaleString()} finalists...`,
-    });
+    // Only one large model fits in memory, and loading one evicts the other. Each
+    // model therefore handles every photo before the next model is loaded.
+    type SemanticModel = "pose" | "siglip" | "vlm";
+    const emptyLayer3: Layer3SemanticAnalysis = {
+      siglipActionScore: null,
+      siglipPortraitScore: null,
+      siglipFramingScore: null,
+      vlmAnalyzed: false,
+      detectedPlayers: [],
+      actions: [],
+      caption: "",
+      vlmCoolnessScore: null,
+      vlmFaceEyesVisible: null,
+      needsJerseyReview: false,
+      modelUsed: null,
+    };
 
-    const layer3Start = Date.now();
-    const l3Batch: PhotoRecord[] = [];
-    const analyzeSemanticCandidate = async (photo: PhotoRecord, phaseLabel: "layer3_siglip" | "layer3_vlm" | "roster_recovery") => {
+    const needsModel = (photo: PhotoRecord, model: SemanticModel) =>
+      model === "pose"
+        ? !photo.layer2
+        : model === "siglip"
+          ? (photo.layer3?.siglipActionScore ?? null) === null
+          : !photo.layer3?.vlmAnalyzed;
+
+    const analyzeWithModel = async (photo: PhotoRecord, model: SemanticModel) => {
       const previewBlob = await loadPreview(photo.id);
       if (!previewBlob) return;
 
-      let existingLayer3: Layer3SemanticAnalysis = photo.layer3 ?? {
-        siglipActionScore: null,
-        siglipPortraitScore: null,
-        siglipFramingScore: null,
-        vlmAnalyzed: false,
-        detectedPlayers: [],
-        actions: [],
-        caption: "",
-        vlmCoolnessScore: null,
-        vlmFaceEyesVisible: null,
-        needsJerseyReview: false,
-        modelUsed: null,
-      };
+      if (model === "pose") {
+        photo.layer2 = await inferenceClient
+          .runLayer2Pose(photo.id, previewBlob, pipelineConfig.poseModelId)
+          .catch(() => null);
+        return;
+      }
 
-      if (existingLayer3.siglipActionScore === null) {
-        try {
-          const siglip = await inferenceClient.runLayer3Siglip(
+      let layer3 = photo.layer3 ?? emptyLayer3;
+      try {
+        if (model === "siglip") {
+          const scores = await inferenceClient.runLayer3Siglip(
             photo.id,
             previewBlob,
             pipelineConfig.siglipModelId,
           );
-          existingLayer3 = {
-            ...existingLayer3,
-            siglipActionScore: siglip.siglipActionScore,
-            siglipPortraitScore: siglip.siglipPortraitScore,
-            siglipFramingScore: siglip.siglipFramingScore,
-          };
-        } catch {
-          // Continue to VLM or pose-only fallback
-        }
-      }
-
-      if (runVlm && !existingLayer3.vlmAnalyzed) {
-        emitProgress({ phase: phaseLabel === "layer3_siglip" ? "layer3_vlm" : phaseLabel });
-        try {
-          const vlm = await inferenceClient.runLayer3Vlm({
+          layer3 = { ...layer3, ...scores };
+        } else {
+          const semantic = await inferenceClient.runLayer3Vlm({
             photoId: photo.id,
             imageBlob: previewBlob,
             jerseyCropBox: photo.layer2?.jerseyCropBox ?? null,
             config: pipelineConfig,
             rosterHint: roster,
           });
-          existingLayer3 = {
-            ...existingLayer3,
-            ...vlm,
-          };
-        } catch {
-          // Preserve SigLIP + Layer 2 scores if VLM inference errors
+          layer3 = { ...layer3, ...semantic };
+          vlmFailuresInARow = 0;
+        }
+      } catch (error) {
+        // Keep the scores from the other layers if one model fails on a photo.
+        if (model === "vlm") {
+          vlmFailuresInARow += 1;
+          vlmError = error instanceof Error ? error.message : String(error);
         }
       }
 
-      photo.layer3 = existingLayer3;
+      photo.layer3 = layer3;
       photo.matchedPlayers = resolvePhotoPlayers(
-        existingLayer3.detectedPlayers,
+        layer3.detectedPlayers,
         roster,
         pipelineConfig.targetTeamName,
         photo.manualJerseyNumber,
         photo.manualPlayerName,
       );
       photo.stageStatus = "layer3_scored";
-      l3Batch.push(photo);
+      onPhotoProcessed?.(photo);
     };
 
-    for (const candidate of layer3Candidates) {
-      throwIfAborted(signal);
-      if (pauseController.isPaused()) {
-        emitProgress({ phase: "paused", message: "Paused during Layer 3 semantic ranking" });
-        await pauseController.waitIfPaused(signal);
+    // A model that fails on several photos in a row does not work on this Mac, so the
+    // run stops using it and says so instead of failing on every finalist.
+    let vlmFailuresInARow = 0;
+    let vlmError = "";
+    const vlmHasStopped = () => vlmFailuresInARow >= MAX_VLM_FAILURES;
+
+    const runModelPass = async (
+      model: SemanticModel,
+      phase: "layer3_siglip" | "layer3_vlm" | "roster_recovery",
+      candidates: readonly PhotoRecord[],
+      label: string,
+    ) => {
+      const total = candidates.length;
+      const describe = (done: number) =>
+        `${label}: ${done.toLocaleString()} / ${total.toLocaleString()}`;
+      const counts = (done: number) =>
+        phase !== "roster_recovery"
+          ? { layer3Completed: done, layer3Total: total }
+          : model === "siglip"
+            ? { recoveryActionLeft: total - done }
+            : model === "vlm"
+              ? { recoveryActionLeft: 0, recoveryJerseyLeft: total - done }
+              : { recoveryActionLeft: total, recoveryJerseyLeft: total };
+      speedMeter.reset();
+      const batch: PhotoRecord[] = [];
+      const pending = candidates.filter((c) => needsModel(photoById.get(c.id) ?? c, model));
+      let done = total - pending.length;
+      emitProgress({ phase, ...counts(done), message: describe(done) });
+
+      for (const candidate of pending) {
+        throwIfAborted(signal);
+        if (model === "vlm" && vlmHasStopped()) break;
+        if (pauseController.isPaused()) {
+          emitProgress({ phase: "paused", message: `Paused. ${describe(done)}` });
+          await pauseController.waitIfPaused(signal);
+          speedMeter.reset();
+          emitProgress({ phase, message: describe(done) });
+        }
+        const photo = photoById.get(candidate.id) ?? candidate;
+        await analyzeWithModel(photo, model);
+        done += 1;
+        batch.push(photo);
+        if (batch.length >= 12) await persistCheckpoint(batch.splice(0));
+        emitProgress(
+          {
+            phase,
+            ...counts(done),
+            modelDownloadPercent: null,
+            activeModelLabel: null,
+            message: describe(done),
+          },
+          speedMeter.add(done),
+        );
       }
-      const photo = photoById.get(candidate.id) ?? candidate;
-      await analyzeSemanticCandidate(photo, "layer3_siglip");
-      layer3Done += 1;
-      if (l3Batch.length >= 12) {
-        await persistCheckpoint(l3Batch.splice(0, l3Batch.length));
-      }
-      const elapsedSec = Math.max(0.1, (Date.now() - layer3Start) / 1000);
-      emitProgress(
-        {
-          layer3Completed: layer3Done,
-          modelDownloadPercent: null,
-          activeModelLabel: null,
-          message: `Layer 3 semantic: ${layer3Done.toLocaleString()} / ${layer3Candidates.length.toLocaleString()}`,
-        },
-        layer3Done / elapsedSec,
-      );
+      await persistCheckpoint(batch);
+    };
+
+    await runModelPass("siglip", "layer3_siglip", layer3Candidates, "Scoring action and portraits");
+    if (runVlm) {
+      await runModelPass("vlm", "layer3_vlm", layer3Candidates, "Reading jersey numbers");
     }
-    await persistCheckpoint(l3Batch);
 
     // -------------------------------------------------------------------------
     // ROSTER RECOVERY PASS: Ensure every 14UAA player gets >= 1 (ideally 2+)
     // -------------------------------------------------------------------------
-    if (pipelineConfig.enableRosterRecoveryPass && roster.length > 0 && runVlm) {
+    if (pipelineConfig.enableRosterRecoveryPass && roster.length > 0 && runVlm && !vlmHasStopped()) {
       const recovery = selectUnderQuotaRecoveryCandidates({
         photos: workingPhotos,
         roster,
         idealPerPlayer: portfolioConfig.preferredMinPerPlayer,
-        maxRecoveryBatch: 60,
+        maxRecoveryBatch: MAX_RECOVERY_PHOTOS,
       });
 
       if (recovery.recoveryCandidates.length > 0) {
@@ -692,30 +750,18 @@ export async function runLayeredPipeline(
           message: `Roster recovery: scanning ${recovery.recoveryCandidates.length} extra sharp frames for ${recovery.missingPlayers.length + recovery.underIdealPlayers.length} underrepresented players...`,
         });
 
-        for (const candidate of recovery.recoveryCandidates) {
-          throwIfAborted(signal);
-          if (pauseController.isPaused()) {
-            emitProgress({ phase: "paused", message: "Paused during roster recovery" });
-            await pauseController.waitIfPaused(signal);
-          }
-          const photo = photoById.get(candidate.id) ?? candidate;
-          if (!photo.layer2) {
-            const previewBlob = await loadPreview(photo.id);
-            if (previewBlob) {
-              try {
-                photo.layer2 = await inferenceClient.runLayer2Pose(
-                  photo.id,
-                  previewBlob,
-                  pipelineConfig.poseModelId,
-                );
-              } catch {
-                // ignore single-frame recovery failure
-              }
-            }
-          }
-          await analyzeSemanticCandidate(photo, "roster_recovery");
+        for (const model of ["pose", "siglip", "vlm"] as const) {
+          await runModelPass(
+            model,
+            "roster_recovery",
+            recovery.recoveryCandidates,
+            {
+              pose: "Roster recovery, finding poses",
+              siglip: "Roster recovery, scoring action",
+              vlm: "Roster recovery, reading jerseys",
+            }[model],
+          );
         }
-        await persistCheckpoint(l3Batch);
       }
     }
 
@@ -727,19 +773,20 @@ export async function runLayeredPipeline(
       message: "Layer 4: optimizing top game portfolio with per-player quotas...",
     });
 
-    const finalRanked = scoreAndRankAllPhotos(
-      workingPhotos,
-      scoringWeights,
-      roster,
-      portfolioConfig,
-      pipelineConfig.targetTeamName,
-    );
+    const finalRanked = rankWorkingPhotos();
 
     await persistCheckpoint(finalRanked.photos);
     onRankedSnapshot(finalRanked);
 
     const metCount = finalRanked.rosterCoverage.filter((c) => c.status === "met").length;
     const totalRoster = finalRanked.rosterCoverage.length;
+    const unread = runVlm
+      ? layer3Candidates.filter((c) => !photoById.get(c.id)?.layer3?.vlmAnalyzed).length
+      : 0;
+    const jerseyProblem =
+      vlmError && unread > 0
+        ? `. Jersey numbers were not read on ${unread.toLocaleString()} photos: ${vlmError}`
+        : "";
 
     emitProgress({
       phase: "complete",
@@ -748,11 +795,15 @@ export async function runLayeredPipeline(
       activeModelLabel: null,
       message:
         totalRoster > 0
-          ? `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected ${finalRanked.selectedPhotos.length} (${metCount}/${totalRoster} players hit ${portfolioConfig.preferredMinPerPlayer}+ goal)`
-          : `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected top ${finalRanked.selectedPhotos.length}`,
+          ? `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected ${finalRanked.selectedPhotos.length} (${metCount}/${totalRoster} players hit ${portfolioConfig.preferredMinPerPlayer}+ goal)${jerseyProblem}`
+          : `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected top ${finalRanked.selectedPhotos.length}${jerseyProblem}`,
     });
 
     return finalRanked;
+  } catch (error) {
+    // Hand over the finished work, so it can be reviewed and is not repeated next time.
+    if (signal.aborted) onRankedSnapshot(rankWorkingPhotos());
+    throw error;
   } finally {
     metricsPool.terminate();
     await inferenceClient.unloadModels().catch(() => {});

@@ -9,6 +9,7 @@ export interface RosterCoverageBarProps {
   unassignedCount: number;
   preferredMinPerPlayer: number;
   activeFilter: PlayerFilter;
+  hasRoster: boolean;
   onFilterChange: (filter: PlayerFilter) => void;
 }
 
@@ -24,6 +25,7 @@ export function RosterCoverageBar({
   unassignedCount,
   preferredMinPerPlayer,
   activeFilter,
+  hasRoster,
   onFilterChange,
 }: RosterCoverageBarProps) {
   const describe = ({ selectedCount, status }: RosterCoverageSummary) => {
@@ -90,6 +92,11 @@ export function RosterCoverageBar({
             </li>
           );
         })}
+        {!hasRoster && (
+          <li className="roster-bar__hint">
+            No roster yet. Add your players with Roster (⌘R) to put names on photos.
+          </li>
+        )}
       </ul>
     </nav>
   );

@@ -1,24 +1,41 @@
-import { useId, useState, type KeyboardEvent } from "react";
 import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import {
+  ArrowLeftRight,
   Ban,
   ChevronLeft,
   ChevronRight,
+  Eraser,
   Pin,
   ScanEye,
+  SkipForward,
   SquareDashed,
   Star,
 } from "lucide-react";
+import { decisionEdit, type OperatorEdit } from "../lib/operatorEdits";
+import { readScopedLocalStorage, writeScopedLocalStorage } from "../lib/storage";
 import type {
   BoundingBoxNormalized,
   Keypoint2D,
   OperatorDecision,
   PhotoRecord,
+  RosterCoverageSummary,
   RosterPlayer,
 } from "../types";
 import { ActionButton } from "./ActionButton";
+import { blocksButtonKey, decisionGuard } from "./decisionGuard";
+import { HistoryControls, type OperatorHistoryControls } from "./HistoryControls";
 import { ModalDialog } from "./ModalDialog";
-import { PhotoImage } from "./PhotoImage";
+import { PhotoImage, type ImageSize } from "./PhotoImage";
 import {
+  burstAlternatives,
   formatAction,
   formatExif,
   formatPlayer,
@@ -27,21 +44,31 @@ import {
   resolvePhotoPlayer,
   type LoadPhotoImage,
 } from "./photoPresentation";
+import { ReviewSummary } from "./ReviewSummary";
 
 export interface LoupeModalProps {
   /** Photos in navigation order, normally `orderedIds` from `PhotoGrid.onOpenPhoto`. */
   photos: readonly PhotoRecord[];
+  /** Every photo in the game, for burst alternatives and replacements. */
+  allPhotos: readonly PhotoRecord[];
   photoId: string;
+  /** Change it to show `photoId` even when the end-of-review summary is open. */
+  revealCount?: number;
   roster: readonly RosterPlayer[];
+  coverage: readonly RosterCoverageSummary[];
+  history: OperatorHistoryControls;
   loadImage: LoadPhotoImage;
   onNavigate: (photoId: string) => void;
+  /** Starts a new review queue at its first photo. */
+  onReview: (photoIds: string[]) => void;
+  onOpenExport: () => void;
   onClose: () => void;
-  onSetDecision: (photoId: string, decision: OperatorDecision) => void;
-  /** Null returns the photo to automatic detection. */
-  onAssignPlayer: (photoId: string, player: RosterPlayer | null) => void;
-  /** Omit to hide the star rating. */
-  onSetStarRating?: (photoId: string, rating: number) => void;
+  /** All edits in one call are undone together. */
+  onEdit: (label: string, edits: OperatorEdit[]) => void;
 }
+
+const ADVANCE_KEY = "review-auto-advance";
+const STRIP_RADIUS = 6;
 
 const SKELETON: ReadonlyArray<readonly [number, number]> = [
   [0, 1], [0, 2], [1, 3], [2, 4],
@@ -62,24 +89,77 @@ const FACE_LABELS = {
 
 export function LoupeModal({
   photos,
+  allPhotos,
   photoId,
+  revealCount = 0,
   roster,
+  coverage,
+  history,
   loadImage,
   onNavigate,
+  onReview,
+  onOpenExport,
   onClose,
-  onSetDecision,
-  onAssignPlayer,
-  onSetStarRating,
+  onEdit,
 }: LoupeModalProps) {
   const id = useId();
   const [showOverlay, setShowOverlay] = useState(true);
   const [zoomed, setZoomed] = useState(false);
   const [status, setStatus] = useState("");
-  const [size, setSize] = useState<{ id: string; w: number; h: number } | null>(null);
+  const [warning, setWarning] = useState("");
+  const [sizes, setSizes] = useState<ReadonlyMap<string, ImageSize | null>>(new Map());
+  const [alternative, setAlternative] = useState<{ queueId: string; photoId: string } | null>(null);
+  const [finished, setFinished] = useState(false);
+  const [autoAdvance, setAutoAdvance] = useState(
+    () => readScopedLocalStorage(ADVANCE_KEY) !== "off",
+  );
+  const homeRef = useRef<HTMLDivElement>(null);
 
   const index = photos.findIndex((p) => p.id === photoId);
-  const photo = photos[index];
-  if (!photo) return null;
+  const queued = photos[index];
+  const burst = useMemo(
+    () => (queued ? burstAlternatives(allPhotos, queued) : []),
+    [allPhotos, queued],
+  );
+  const isAlternative = alternative?.queueId === photoId && alternative.photoId !== photoId;
+  const photo =
+    (isAlternative ? burst.find((p) => p.id === alternative.photoId) : undefined) ?? queued;
+
+  // Neighbors stay decoded behind the current photo, so the next one appears at once.
+  const at = burst.findIndex((p) => p.id === photo?.id);
+  const stack = [
+    ...new Map(
+      [photo, queued, photos[index + 1], photos[index + 2], photos[index - 1], burst[at - 1], burst[at + 1]]
+        .filter((p): p is PhotoRecord => p !== undefined)
+        .map((p) => [p.id, p]),
+    ).values(),
+  ];
+  const stackKey = stack.map((p) => p.id).join("\n");
+
+  useEffect(() => {
+    setFinished(false);
+    setAlternative(null);
+  }, [photoId, revealCount]);
+
+  // An unmounted image has to decode again before it counts as seen.
+  useEffect(() => {
+    const mounted = new Set(stackKey.split("\n"));
+    setSizes((prev) => new Map([...prev].filter(([key]) => mounted.has(key))));
+  }, [stackKey]);
+
+  const shownId = photo && !finished ? photo.id : null;
+  const isShown = shownId !== null && sizes.has(shownId);
+  useEffect(() => {
+    decisionGuard.photoShown(isShown ? shownId : null, performance.now());
+    setWarning("");
+  }, [shownId, isShown]);
+
+  // Keys go to the focused element. When that element is gone, the keys must still work.
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body) homeRef.current?.focus();
+  });
+
+  if (!queued || !photo) return null;
 
   const { layer1, layer2, layer3 } = photo;
   const player = resolvePhotoPlayer(photo);
@@ -88,40 +168,157 @@ export function LoupeModal({
   const eyeBox = layer2?.eyeFocusBox ?? null;
   const isPinned = photo.operatorDecision === "pick";
   const isExcluded = photo.operatorDecision === "reject";
+  const decidedCount = photos.filter((p) => p.operatorDecision !== "auto").length;
+  const nextUndecided =
+    photos.slice(index + 1).find((p) => p.operatorDecision === "auto") ??
+    photos.slice(0, index).find((p) => p.operatorDecision === "auto");
+  const stripStart = Math.max(
+    0,
+    Math.min(index - STRIP_RADIUS, photos.length - STRIP_RADIUS * 2 - 1),
+  );
+  const strip = photos.slice(stripStart, stripStart + STRIP_RADIUS * 2 + 1);
 
-  const go = (target: PhotoRecord | undefined) => {
+  const describe = (target: PhotoRecord) =>
+    `Rank ${target.globalRank}, ${formatPlayer(resolvePhotoPlayer(target))}, score ${Math.round(target.finalScore)}` +
+    (target.operatorDecision === "pick"
+      ? ", pinned"
+      : target.operatorDecision === "reject"
+        ? ", excluded"
+        : "");
+  const go = (target: PhotoRecord | undefined, prefix = "") => {
     if (!target) return;
+    setAlternative(null);
+    setFinished(false);
     onNavigate(target.id);
-    setStatus(
-      `Rank ${target.globalRank}, ${formatPlayer(resolvePhotoPlayer(target))}, score ${Math.round(target.finalScore)}`,
-    );
+    setStatus(`${prefix}${describe(target)}`);
   };
-  const decide = (decision: "pick" | "reject") => {
-    const value = photo.operatorDecision === decision ? "auto" : decision;
-    onSetDecision(photo.id, value);
-    setStatus(value === "pick" ? "Pinned" : value === "reject" ? "Excluded" : "Decision cleared");
+  const goForward = (prefix = "") => {
+    if (next) return go(next, prefix);
+    setFinished(true);
+    setStatus(`${prefix}End of the list.`);
+  };
+  const stepBurst = (offset: number) => {
+    const target = burst[at + offset];
+    if (!target) return;
+    setAlternative({ queueId: photoId, photoId: target.id });
+    setStatus(`Burst photo ${at + offset + 1} of ${burst.length}. ${describe(target)}`);
+  };
+
+  const decide = (decision: OperatorDecision) => {
+    const verb = decision === "pick" ? "Pinned" : decision === "reject" ? "Excluded" : "Cleared";
+    onEdit(`${verb} ${photo.fileName}`, [decisionEdit(photo, decision)]);
+    setWarning("");
+    if (decision !== "auto" && autoAdvance && !isAlternative) goForward(`${verb}. `);
+    else setStatus(verb);
+  };
+  const swap = () => {
+    onEdit(`Swapped ${queued.fileName} for ${photo.fileName}`, [
+      decisionEdit(photo, "pick"),
+      decisionEdit(queued, "reject"),
+    ]);
+    setWarning("");
+    if (autoAdvance) goForward("Swapped. ");
+    else setStatus("Swapped");
   };
   const rate = (rating: number) => {
-    const value = photo.starRating === rating ? 0 : rating;
-    onSetStarRating?.(photo.id, value);
-    setStatus(value === 0 ? "Rating cleared" : `Rated ${value} of 5`);
+    onEdit(
+      rating === 0 ? `Cleared the stars on ${photo.fileName}` : `Rated ${photo.fileName} ${rating} of 5`,
+      [{ photoId: photo.id, patch: { starRating: rating } }],
+    );
+    setStatus(rating === 0 ? "Rating cleared" : `Rated ${rating} of 5`);
+  };
+  const toggleAdvance = () => {
+    writeScopedLocalStorage(ADVANCE_KEY, autoAdvance ? "off" : "on");
+    setAutoAdvance(!autoAdvance);
+    setStatus(autoAdvance ? "Auto-advance off" : "Auto-advance on");
+  };
+
+  /** Runs a decision key only when it was meant. */
+  const guarded = (event: KeyboardEvent, decision: OperatorDecision, run: () => void) => {
+    const verdict = decisionGuard.check({
+      photoId: photo.id,
+      current: photo.operatorDecision,
+      next: decision,
+      repeat: event.repeat,
+      now: performance.now(),
+    });
+    if (verdict.accepted) run();
+    else if (verdict.reason !== "repeat") {
+      setWarning(verdict.message);
+      setStatus(verdict.message);
+    }
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
+    if (blocksButtonKey(event)) return event.preventDefault();
     if (event.metaKey || event.ctrlKey || event.altKey) return;
-    if ((event.target as HTMLElement).closest("select, input, textarea")) return;
+    const target = event.target as HTMLElement;
+    if (target.closest("select, input:not([type=checkbox]), textarea")) return;
     const key = event.key.toLowerCase();
-    if (key === "arrowleft") go(previous);
-    else if (key === "arrowright") go(next);
-    else if (event.repeat) return;
-    else if (key === "p") decide("pick");
-    else if (key === "x") decide("reject");
-    else if (key === "o") setShowOverlay((v) => !v);
-    else if (key === "z" && eyeBox) setZoomed((v) => !v);
-    else if (onSetStarRating && /^[1-5]$/.test(key)) rate(Number(key));
-    else return;
+    if (key === "arrowleft") {
+      if (finished) setFinished(false);
+      else go(previous);
+    } else if (finished) {
+      return;
+    } else if (key === "arrowright") {
+      // Holding the key stops at the last photo.
+      if (next || !event.repeat) goForward();
+    } else if (key === "arrowup" || key === "arrowdown") {
+      // These keys scroll the details panel when it has focus.
+      if (target.closest(".loupe__inspector")) return;
+      stepBurst(key === "arrowup" ? -1 : 1);
+    } else if (key === "p") {
+      guarded(event, "pick", () => decide("pick"));
+    } else if (key === "x") {
+      guarded(event, "reject", () => decide("reject"));
+    } else if (key === "u") {
+      guarded(event, "auto", () => decide("auto"));
+    } else if (key === "s") {
+      if (!isAlternative) return;
+      guarded(event, "pick", swap);
+    } else if (/^[0-5]$/.test(key)) {
+      guarded(event, photo.operatorDecision, () => rate(Number(key)));
+    } else if (event.repeat) {
+      return;
+    } else if (key === "n") {
+      go(nextUndecided);
+    } else if (key === "a") {
+      toggleAdvance();
+    } else if (key === "o") {
+      setShowOverlay((v) => !v);
+    } else if (key === "z" && eyeBox) {
+      setZoomed((v) => !v);
+    } else {
+      return;
+    }
     event.preventDefault();
   };
+
+  if (finished) {
+    return (
+      <ModalDialog
+        className="sheet--loupe"
+        title="End of this review"
+        onClose={onClose}
+        onKeyDown={handleKeyDown}
+        statusMessage={status}
+        fallbackFocusId="photo-gallery-main"
+      >
+        <div ref={homeRef} tabIndex={-1} className="review-end">
+          <ReviewSummary
+            queue={photos}
+            allPhotos={allPhotos}
+            coverage={coverage}
+            onReview={onReview}
+            onReviewUndecided={() => go(photos.find((p) => p.operatorDecision === "auto"))}
+            onBack={() => setFinished(false)}
+            onOpenExport={onOpenExport}
+          />
+          <HistoryControls {...history} />
+        </div>
+      </ModalDialog>
+    );
+  }
 
   const manualValue =
     photo.manualJerseyNumber === null
@@ -133,7 +330,7 @@ export function LoupeModal({
         ) ?? null);
   const selectValue =
     manualValue === "" ? "" : manualValue ? playerKey(manualValue) : "custom";
-  const natural = size?.id === photo.id ? size : null;
+  const natural = sizes.get(photo.id) ?? null;
 
   return (
     <ModalDialog
@@ -145,7 +342,7 @@ export function LoupeModal({
       }
       description={
         <span className="num">
-          {photo.fileName} · {index + 1} of {photos.length}
+          {index + 1} of {photos.length} · {photo.fileName}
           {formatExif(photo.exif) && ` · ${formatExif(photo.exif)}`}
           {photo.exif.focalLengthMm ? ` · ${photo.exif.focalLengthMm} mm` : ""}
         </span>
@@ -155,36 +352,36 @@ export function LoupeModal({
       statusMessage={status}
       fallbackFocusId="photo-gallery-main"
     >
-      <div className="loupe__stage">
+      <div className="loupe__stage" ref={homeRef} tabIndex={-1}>
         <div
           className="loupe__canvas"
           data-zoomed={(zoomed && eyeBox !== null) || undefined}
           style={
             zoomed && eyeBox && natural
-              ? eyeZoomStyle(eyeBox, natural.w / natural.h)
+              ? eyeZoomStyle(eyeBox, natural.width / natural.height)
               : undefined
           }
         >
-          <PhotoImage
-            key={photo.id}
-            photo={photo}
-            variant="preview"
-            loadImage={loadImage}
-            alt={
-              layer3?.caption || `${formatPlayer(player)}, photo ${photo.fileName}`
-            }
-            onLoad={(e) =>
-              setSize({
-                id: photo.id,
-                w: e.currentTarget.naturalWidth,
-                h: e.currentTarget.naturalHeight,
-              })
-            }
-          />
+          {stack.map((p) => (
+            <div key={p.id} className="loupe__photo" data-current={p.id === photo.id || undefined}>
+              <PhotoImage
+                photo={p}
+                variant="preview"
+                loadImage={loadImage}
+                alt={
+                  p.layer3?.caption ||
+                  `${formatPlayer(resolvePhotoPlayer(p))}, photo ${p.fileName}`
+                }
+                onReady={(readyId, size) =>
+                  setSizes((prev) => new Map(prev).set(readyId, size))
+                }
+              />
+            </div>
+          ))}
           {showOverlay && natural && layer2 && (
             <PoseOverlay
-              width={natural.w}
-              height={natural.h}
+              width={natural.width}
+              height={natural.height}
               subject={layer2.primarySubjectBox}
               eyes={layer2.eyeFocusBox}
               jersey={layer2.jerseyCropBox}
@@ -192,66 +389,134 @@ export function LoupeModal({
             />
           )}
         </div>
+        <div className="loupe__badges">
+          {photo.operatorDecision !== "auto" && (
+            <p className="loupe__decision" data-value={photo.operatorDecision}>
+              {isPinned ? <Pin size={14} /> : <Ban size={14} />}
+              {isPinned ? "Pinned" : "Excluded"}
+            </p>
+          )}
+          {isAlternative && (
+            <p>
+              Burst alternative. Press <kbd>S</kbd> to use it instead of {queued.fileName}.
+            </p>
+          )}
+        </div>
       </div>
 
-      <div className="loupe__bar">
-        <ActionButton
-          icon={<ChevronLeft size={16} />}
-          shortcut="←"
-          aria-keyshortcuts="ArrowLeft"
-          disabledReason={previous ? null : "This is the first photo."}
-          onClick={() => go(previous)}
-        >
-          Previous
-        </ActionButton>
-        <ActionButton
-          icon={<ChevronRight size={16} />}
-          shortcut="→"
-          aria-keyshortcuts="ArrowRight"
-          disabledReason={next ? null : "This is the last photo."}
-          onClick={() => go(next)}
-        >
-          Next
-        </ActionButton>
-        <ActionButton
-          icon={<Pin size={16} />}
-          shortcut="P"
-          aria-keyshortcuts="P"
-          aria-pressed={isPinned}
-          onClick={() => decide("pick")}
-        >
-          Pin
-        </ActionButton>
-        <ActionButton
-          icon={<Ban size={16} />}
-          shortcut="X"
-          aria-keyshortcuts="X"
-          aria-pressed={isExcluded}
-          onClick={() => decide("reject")}
-        >
-          Exclude
-        </ActionButton>
-        <ActionButton
-          icon={<ScanEye size={16} />}
-          shortcut="Z"
-          aria-keyshortcuts="Z"
-          aria-pressed={zoomed}
-          disabledReason={eyeBox ? null : "No eyes were detected in this photo."}
-          onClick={() => setZoomed((v) => !v)}
-        >
-          Zoom to Eyes
-        </ActionButton>
-        <ActionButton
-          icon={<SquareDashed size={16} />}
-          shortcut="O"
-          aria-keyshortcuts="O"
-          aria-pressed={showOverlay}
-          onClick={() => setShowOverlay((v) => !v)}
-        >
-          Overlay
-        </ActionButton>
-        {onSetStarRating && (
-          <div className="stars" role="group" aria-label="Star rating">
+      <div className="loupe__controls">
+        <ul className="strip" role="list" aria-label="Nearby photos">
+          {strip.map((p) => (
+            <li key={p.id}>
+              <button
+                type="button"
+                className="thumb"
+                tabIndex={-1}
+                aria-current={p.id === photoId ? "true" : undefined}
+                aria-label={describe(p)}
+                data-value={p.operatorDecision}
+                onClick={() => go(p)}
+              >
+                <PhotoImage photo={p} variant="thumbnail" loadImage={loadImage} alt="" />
+                <DecisionBadge decision={p.operatorDecision} />
+              </button>
+            </li>
+          ))}
+        </ul>
+
+        <div className="loupe__bar">
+          <ActionButton
+            icon={<ChevronLeft size={16} />}
+            shortcut="←"
+            aria-keyshortcuts="ArrowLeft"
+            disabledReason={previous ? null : "This is the first photo."}
+            onClick={() => go(previous)}
+          >
+            Previous
+          </ActionButton>
+          <ActionButton
+            icon={<ChevronRight size={16} />}
+            shortcut="→"
+            aria-keyshortcuts="ArrowRight"
+            onClick={() => goForward()}
+          >
+            {next ? "Next" : "Finish"}
+          </ActionButton>
+          <span className="loupe__group" data-decision="">
+            <ActionButton
+              icon={<Pin size={16} />}
+              shortcut="P"
+              aria-keyshortcuts="P"
+              aria-pressed={isPinned}
+              onClick={() => decide(isPinned ? "auto" : "pick")}
+            >
+              Pin
+            </ActionButton>
+            <ActionButton
+              icon={<Ban size={16} />}
+              shortcut="X"
+              aria-keyshortcuts="X"
+              aria-pressed={isExcluded}
+              onClick={() => decide(isExcluded ? "auto" : "reject")}
+            >
+              Exclude
+            </ActionButton>
+            <ActionButton
+              icon={<Eraser size={16} />}
+              shortcut="U"
+              aria-keyshortcuts="U"
+              disabledReason={
+                photo.operatorDecision === "auto" ? "This photo has no decision." : null
+              }
+              onClick={() => decide("auto")}
+            >
+              Clear
+            </ActionButton>
+            <ActionButton
+              icon={<ArrowLeftRight size={16} />}
+              shortcut="S"
+              aria-keyshortcuts="S"
+              disabledReason={
+                isAlternative
+                  ? null
+                  : burst.length > 1
+                    ? "First press ↑ or ↓ to view another photo in this burst."
+                    : "This photo has no sharp burst alternatives."
+              }
+              onClick={swap}
+            >
+              Swap
+            </ActionButton>
+          </span>
+          <ActionButton
+            icon={<SkipForward size={16} />}
+            shortcut="N"
+            aria-keyshortcuts="N"
+            disabledReason={nextUndecided ? null : "Every other photo is decided."}
+            onClick={() => go(nextUndecided)}
+          >
+            Next Undecided
+          </ActionButton>
+          <ActionButton
+            icon={<ScanEye size={16} />}
+            shortcut="Z"
+            aria-keyshortcuts="Z"
+            aria-pressed={zoomed}
+            disabledReason={eyeBox ? null : "No eyes were detected in this photo."}
+            onClick={() => setZoomed((v) => !v)}
+          >
+            Zoom to Eyes
+          </ActionButton>
+          <ActionButton
+            icon={<SquareDashed size={16} />}
+            shortcut="O"
+            aria-keyshortcuts="O"
+            aria-pressed={showOverlay}
+            onClick={() => setShowOverlay((v) => !v)}
+          >
+            Overlay
+          </ActionButton>
+          <div className="stars" role="group" aria-label="Star rating" data-decision="">
             {[1, 2, 3, 4, 5].map((n) => (
               <button
                 key={n}
@@ -260,16 +525,73 @@ export function LoupeModal({
                 aria-keyshortcuts={String(n)}
                 aria-label={`${n} ${n === 1 ? "star" : "stars"}`}
                 data-filled={n <= photo.starRating || undefined}
-                onClick={() => rate(n)}
+                onClick={() => rate(photo.starRating === n ? 0 : n)}
               >
                 <Star size={17} />
               </button>
             ))}
           </div>
-        )}
+        </div>
+
+        <div className="loupe__bar loupe__bar--status">
+          <div className="review-progress">
+            <span id={`${id}-decided`} className="num">
+              {decidedCount} of {photos.length} decided
+            </span>
+            <div
+              className="bar"
+              role="progressbar"
+              aria-labelledby={`${id}-decided`}
+              aria-valuemin={0}
+              aria-valuemax={photos.length}
+              aria-valuenow={decidedCount}
+            >
+              <span style={{ inlineSize: `${(decidedCount / photos.length) * 100}%` }} />
+            </div>
+          </div>
+          <label className="review-advance">
+            <input
+              type="checkbox"
+              checked={autoAdvance}
+              aria-keyshortcuts="A"
+              onChange={toggleAdvance}
+            />
+            Auto-advance <kbd aria-hidden="true">A</kbd>
+          </label>
+          <HistoryControls {...history} warning={warning} />
+        </div>
       </div>
 
-      <div className="loupe__inspector">
+      <div className="loupe__inspector" role="region" aria-label="Photo details" tabIndex={0}>
+        {burst.length > 1 && (
+          <section aria-labelledby={`${id}-burst`}>
+            <h3 id={`${id}-burst`}>
+              Same burst <kbd aria-hidden="true">↑</kbd> <kbd aria-hidden="true">↓</kbd>
+            </h3>
+            <ul className="burst" role="list">
+              {burst.map((p) => (
+                <li key={p.id}>
+                  <button
+                    type="button"
+                    className="thumb"
+                    aria-current={p.id === photo.id ? "true" : undefined}
+                    aria-label={`${p.fileName}, ${describe(p)}`}
+                    data-value={p.operatorDecision}
+                    onClick={() => {
+                      setAlternative({ queueId: photoId, photoId: p.id });
+                      setStatus(describe(p));
+                    }}
+                  >
+                    <PhotoImage photo={p} variant="thumbnail" loadImage={loadImage} alt="" />
+                    <DecisionBadge decision={p.operatorDecision} />
+                    <span className="thumb__score num">{Math.round(p.finalScore)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
         <section aria-labelledby={`${id}-player`}>
           <h3 id={`${id}-player`}>Player</h3>
           <div className="field">
@@ -279,7 +601,20 @@ export function LoupeModal({
               value={selectValue}
               onChange={(e) => {
                 const chosen = roster.find((p) => playerKey(p) === e.target.value) ?? null;
-                onAssignPlayer(photo.id, chosen);
+                onEdit(
+                  chosen
+                    ? `Assigned ${photo.fileName} to #${chosen.jerseyNumber}`
+                    : `Reset the player on ${photo.fileName}`,
+                  [
+                    {
+                      photoId: photo.id,
+                      patch: {
+                        manualJerseyNumber: chosen?.jerseyNumber ?? null,
+                        manualPlayerName: chosen?.playerName ?? null,
+                      },
+                    },
+                  ],
+                );
                 setStatus(
                   chosen
                     ? `Assigned to #${chosen.jerseyNumber} ${chosen.playerName}`
@@ -374,6 +709,15 @@ export function LoupeModal({
         </section>
       </div>
     </ModalDialog>
+  );
+}
+
+function DecisionBadge({ decision }: { decision: OperatorDecision }) {
+  if (decision === "auto") return null;
+  return (
+    <span className="thumb__badge" data-value={decision}>
+      {decision === "pick" ? <Pin size={11} /> : <Ban size={11} />}
+    </span>
   );
 }
 
