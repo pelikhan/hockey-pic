@@ -1,0 +1,508 @@
+import { useId, useState, type KeyboardEvent } from "react";
+import {
+  Ban,
+  ChevronLeft,
+  ChevronRight,
+  Pin,
+  ScanEye,
+  SquareDashed,
+  Star,
+} from "lucide-react";
+import type {
+  BoundingBoxNormalized,
+  Keypoint2D,
+  OperatorDecision,
+  PhotoRecord,
+  RosterPlayer,
+} from "../types";
+import { ActionButton } from "./ActionButton";
+import { ModalDialog } from "./ModalDialog";
+import { PhotoImage } from "./PhotoImage";
+import {
+  formatAction,
+  formatExif,
+  formatPlayer,
+  FRAMING_LABELS,
+  playerKey,
+  resolvePhotoPlayer,
+  type LoadPhotoImage,
+} from "./photoPresentation";
+
+export interface LoupeModalProps {
+  /** Photos in navigation order, normally `orderedIds` from `PhotoGrid.onOpenPhoto`. */
+  photos: readonly PhotoRecord[];
+  photoId: string;
+  roster: readonly RosterPlayer[];
+  loadImage: LoadPhotoImage;
+  onNavigate: (photoId: string) => void;
+  onClose: () => void;
+  onSetDecision: (photoId: string, decision: OperatorDecision) => void;
+  /** Null returns the photo to automatic detection. */
+  onAssignPlayer: (photoId: string, player: RosterPlayer | null) => void;
+  /** Omit to hide the star rating. */
+  onSetStarRating?: (photoId: string, rating: number) => void;
+}
+
+const SKELETON: ReadonlyArray<readonly [number, number]> = [
+  [0, 1], [0, 2], [1, 3], [2, 4],
+  [5, 6], [5, 7], [7, 9], [6, 8], [8, 10],
+  [5, 11], [6, 12], [11, 12],
+  [11, 13], [13, 15], [12, 14], [14, 16],
+];
+const MIN_KEYPOINT_SCORE = 0.3;
+const EYE_ZOOM = 4;
+
+const FACE_LABELS = {
+  frontal: "Facing the camera",
+  three_quarter: "Three-quarter view",
+  profile: "Profile",
+  away: "Facing away",
+  unknown: "Not detected",
+} as const;
+
+export function LoupeModal({
+  photos,
+  photoId,
+  roster,
+  loadImage,
+  onNavigate,
+  onClose,
+  onSetDecision,
+  onAssignPlayer,
+  onSetStarRating,
+}: LoupeModalProps) {
+  const id = useId();
+  const [showOverlay, setShowOverlay] = useState(true);
+  const [zoomed, setZoomed] = useState(false);
+  const [status, setStatus] = useState("");
+  const [size, setSize] = useState<{ id: string; w: number; h: number } | null>(null);
+
+  const index = photos.findIndex((p) => p.id === photoId);
+  const photo = photos[index];
+  if (!photo) return null;
+
+  const { layer1, layer2, layer3 } = photo;
+  const player = resolvePhotoPlayer(photo);
+  const previous = photos[index - 1];
+  const next = photos[index + 1];
+  const eyeBox = layer2?.eyeFocusBox ?? null;
+  const isPinned = photo.operatorDecision === "pick";
+  const isExcluded = photo.operatorDecision === "reject";
+
+  const go = (target: PhotoRecord | undefined) => {
+    if (!target) return;
+    onNavigate(target.id);
+    setStatus(
+      `Rank ${target.globalRank}, ${formatPlayer(resolvePhotoPlayer(target))}, score ${Math.round(target.finalScore)}`,
+    );
+  };
+  const decide = (decision: "pick" | "reject") => {
+    const value = photo.operatorDecision === decision ? "auto" : decision;
+    onSetDecision(photo.id, value);
+    setStatus(value === "pick" ? "Pinned" : value === "reject" ? "Excluded" : "Decision cleared");
+  };
+  const rate = (rating: number) => {
+    const value = photo.starRating === rating ? 0 : rating;
+    onSetStarRating?.(photo.id, value);
+    setStatus(value === 0 ? "Rating cleared" : `Rated ${value} of 5`);
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if ((event.target as HTMLElement).closest("select, input, textarea")) return;
+    const key = event.key.toLowerCase();
+    if (key === "arrowleft") go(previous);
+    else if (key === "arrowright") go(next);
+    else if (event.repeat) return;
+    else if (key === "p") decide("pick");
+    else if (key === "x") decide("reject");
+    else if (key === "o") setShowOverlay((v) => !v);
+    else if (key === "z" && eyeBox) setZoomed((v) => !v);
+    else if (onSetStarRating && /^[1-5]$/.test(key)) rate(Number(key));
+    else return;
+    event.preventDefault();
+  };
+
+  const manualValue =
+    photo.manualJerseyNumber === null
+      ? ""
+      : (roster.find(
+          (p) =>
+            p.jerseyNumber === photo.manualJerseyNumber &&
+            (photo.manualPlayerName === null || p.playerName === photo.manualPlayerName),
+        ) ?? null);
+  const selectValue =
+    manualValue === "" ? "" : manualValue ? playerKey(manualValue) : "custom";
+  const natural = size?.id === photo.id ? size : null;
+
+  return (
+    <ModalDialog
+      className="sheet--loupe"
+      title={
+        <>
+          <span className="num">#{photo.globalRank}</span> {formatPlayer(player)}
+        </>
+      }
+      description={
+        <span className="num">
+          {photo.fileName} · {index + 1} of {photos.length}
+          {formatExif(photo.exif) && ` · ${formatExif(photo.exif)}`}
+          {photo.exif.focalLengthMm ? ` · ${photo.exif.focalLengthMm} mm` : ""}
+        </span>
+      }
+      onClose={onClose}
+      onKeyDown={handleKeyDown}
+      statusMessage={status}
+      fallbackFocusId="photo-gallery-main"
+    >
+      <div className="loupe__stage">
+        <div
+          className="loupe__canvas"
+          data-zoomed={(zoomed && eyeBox !== null) || undefined}
+          style={
+            zoomed && eyeBox && natural
+              ? eyeZoomStyle(eyeBox, natural.w / natural.h)
+              : undefined
+          }
+        >
+          <PhotoImage
+            key={photo.id}
+            photo={photo}
+            variant="preview"
+            loadImage={loadImage}
+            alt={
+              layer3?.caption || `${formatPlayer(player)}, photo ${photo.fileName}`
+            }
+            onLoad={(e) =>
+              setSize({
+                id: photo.id,
+                w: e.currentTarget.naturalWidth,
+                h: e.currentTarget.naturalHeight,
+              })
+            }
+          />
+          {showOverlay && natural && layer2 && (
+            <PoseOverlay
+              width={natural.w}
+              height={natural.h}
+              subject={layer2.primarySubjectBox}
+              eyes={layer2.eyeFocusBox}
+              jersey={layer2.jerseyCropBox}
+              keypoints={layer2.primaryKeypoints}
+            />
+          )}
+        </div>
+      </div>
+
+      <div className="loupe__bar">
+        <ActionButton
+          icon={<ChevronLeft size={16} />}
+          shortcut="←"
+          aria-keyshortcuts="ArrowLeft"
+          disabledReason={previous ? null : "This is the first photo."}
+          onClick={() => go(previous)}
+        >
+          Previous
+        </ActionButton>
+        <ActionButton
+          icon={<ChevronRight size={16} />}
+          shortcut="→"
+          aria-keyshortcuts="ArrowRight"
+          disabledReason={next ? null : "This is the last photo."}
+          onClick={() => go(next)}
+        >
+          Next
+        </ActionButton>
+        <ActionButton
+          icon={<Pin size={16} />}
+          shortcut="P"
+          aria-keyshortcuts="P"
+          aria-pressed={isPinned}
+          onClick={() => decide("pick")}
+        >
+          Pin
+        </ActionButton>
+        <ActionButton
+          icon={<Ban size={16} />}
+          shortcut="X"
+          aria-keyshortcuts="X"
+          aria-pressed={isExcluded}
+          onClick={() => decide("reject")}
+        >
+          Exclude
+        </ActionButton>
+        <ActionButton
+          icon={<ScanEye size={16} />}
+          shortcut="Z"
+          aria-keyshortcuts="Z"
+          aria-pressed={zoomed}
+          disabledReason={eyeBox ? null : "No eyes were detected in this photo."}
+          onClick={() => setZoomed((v) => !v)}
+        >
+          Zoom to Eyes
+        </ActionButton>
+        <ActionButton
+          icon={<SquareDashed size={16} />}
+          shortcut="O"
+          aria-keyshortcuts="O"
+          aria-pressed={showOverlay}
+          onClick={() => setShowOverlay((v) => !v)}
+        >
+          Overlay
+        </ActionButton>
+        {onSetStarRating && (
+          <div className="stars" role="group" aria-label="Star rating">
+            {[1, 2, 3, 4, 5].map((n) => (
+              <button
+                key={n}
+                type="button"
+                aria-pressed={photo.starRating === n}
+                aria-keyshortcuts={String(n)}
+                aria-label={`${n} ${n === 1 ? "star" : "stars"}`}
+                data-filled={n <= photo.starRating || undefined}
+                onClick={() => rate(n)}
+              >
+                <Star size={17} />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="loupe__inspector">
+        <section aria-labelledby={`${id}-player`}>
+          <h3 id={`${id}-player`}>Player</h3>
+          <div className="field">
+            <label htmlFor={`${id}-assign`}>Assigned to</label>
+            <select
+              id={`${id}-assign`}
+              value={selectValue}
+              onChange={(e) => {
+                const chosen = roster.find((p) => playerKey(p) === e.target.value) ?? null;
+                onAssignPlayer(photo.id, chosen);
+                setStatus(
+                  chosen
+                    ? `Assigned to #${chosen.jerseyNumber} ${chosen.playerName}`
+                    : "Using automatic detection",
+                );
+              }}
+            >
+              <option value="">Automatic detection</option>
+              {selectValue === "custom" && (
+                <option value="custom" disabled>
+                  {formatPlayer(player)} (not on roster)
+                </option>
+              )}
+              {roster.map((p) => (
+                <option key={playerKey(p)} value={playerKey(p)}>
+                  #{p.jerseyNumber} {p.playerName}
+                </option>
+              ))}
+            </select>
+          </div>
+          {layer3?.needsJerseyReview && !player?.isManual && (
+            <p className="hint hint--warn">The jersey number is uncertain. Check it.</p>
+          )}
+        </section>
+
+        <section aria-labelledby={`${id}-final`}>
+          <h3 id={`${id}-final`}>Final score</h3>
+          <Meter label="Score" value={photo.finalScore} strong />
+          <Meter label="Face and eyes" value={photo.faceEyeSubScore} />
+          <Meter label="Sharpness" value={photo.sharpnessSubScore} />
+          <Meter label="Motion" value={photo.movementSubScore} />
+          <Meter label="Framing" value={photo.framingSubScore} />
+          <Meter label="Semantic quality" value={photo.editorialSubScore} />
+        </section>
+
+        <section aria-labelledby={`${id}-l1`}>
+          <h3 id={`${id}-l1`}>Layer 1: sharpness and exposure</h3>
+          {layer1 ? (
+            <>
+              <Meter label="Player sharpness" value={layer1.sharpnessScore} />
+              <Meter label="Whole-frame sharpness" value={layer1.globalSharpnessScore} />
+              <Meter label="Panning and ice spray" value={layer1.opticalMotionScore} />
+              <Meter label="Exposure" value={layer1.exposureScore} />
+            </>
+          ) : (
+            <p className="muted">Not analyzed.</p>
+          )}
+        </section>
+
+        <section aria-labelledby={`${id}-l2`}>
+          <h3 id={`${id}-l2`}>Layer 2: pose and framing</h3>
+          {layer2 ? (
+            <>
+              <Meter label="Face and eyes" value={layer2.faceEyeScore} />
+              <Meter label="Pose movement" value={layer2.poseMovementScore} />
+              <Meter label="Framing" value={layer2.framingScore} />
+              <dl className="facts">
+                <dt>Eyes</dt>
+                <dd>{layer2.eyesVisible ? "Visible" : "Not visible"}</dd>
+                <dt>Face</dt>
+                <dd>{FACE_LABELS[layer2.faceOrientation]}</dd>
+                <dt>Framing</dt>
+                <dd>{FRAMING_LABELS[layer2.framingType]}</dd>
+                <dt>Players</dt>
+                <dd className="num">{layer2.playerCount}</dd>
+              </dl>
+            </>
+          ) : (
+            <p className="muted">Not analyzed.</p>
+          )}
+        </section>
+
+        <section aria-labelledby={`${id}-l3`}>
+          <h3 id={`${id}-l3`}>Layer 3: action and jersey</h3>
+          {layer3 ? (
+            <>
+              <Meter label="Hockey action" value={layer3.siglipActionScore} />
+              <Meter label="Portrait appeal" value={layer3.siglipPortraitScore} />
+              <Meter label="Clean framing" value={layer3.siglipFramingScore} />
+              <Meter label="VLM impact" value={layer3.vlmCoolnessScore} />
+              {layer3.actions.length > 0 && (
+                <p>{layer3.actions.map(formatAction).join(", ")}</p>
+              )}
+              {layer3.caption && (
+                <blockquote className="rationale">{layer3.caption}</blockquote>
+              )}
+              {layer3.modelUsed && <p className="hint mono">{layer3.modelUsed}</p>}
+            </>
+          ) : (
+            <p className="muted">Not analyzed.</p>
+          )}
+        </section>
+      </div>
+    </ModalDialog>
+  );
+}
+
+function Meter({
+  label,
+  value,
+  strong = false,
+}: {
+  label: string;
+  value: number | null;
+  strong?: boolean;
+}) {
+  const id = useId();
+  if (value === null) {
+    return (
+      <div className="meter">
+        <span>{label}</span>
+        <span className="muted">Not scored</span>
+      </div>
+    );
+  }
+  const rounded = Math.round(Math.min(100, Math.max(0, value)));
+  return (
+    <div className={`meter ${strong ? "meter--strong" : ""}`}>
+      <span id={id}>{label}</span>
+      <span className="num" aria-hidden="true">
+        {rounded}
+      </span>
+      <div
+        className="bar"
+        role="meter"
+        aria-labelledby={id}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={rounded}
+        aria-valuetext={`${rounded} of 100`}
+      >
+        <span style={{ inlineSize: `${rounded}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Centers the eye box. The canvas takes the aspect ratio of the photo, so box
+ * percentages map directly to the element and no letterbox offset is needed.
+ */
+function eyeZoomStyle(box: BoundingBoxNormalized, ratio: number) {
+  const cx = (box.x1 + box.x2) / 2;
+  const cy = (box.y1 + box.y2) / 2;
+  return {
+    aspectRatio: String(ratio),
+    inlineSize: `min(100cqi, ${100 * ratio}cqb)`,
+    blockSize: "auto",
+    transform: `scale(${EYE_ZOOM}) translate(${(0.5 - cx) * 100}%, ${(0.5 - cy) * 100}%)`,
+  };
+}
+
+function PoseOverlay({
+  width,
+  height,
+  subject,
+  eyes,
+  jersey,
+  keypoints,
+}: {
+  width: number;
+  height: number;
+  subject: BoundingBoxNormalized | null;
+  eyes: BoundingBoxNormalized | null;
+  jersey: BoundingBoxNormalized | null;
+  keypoints: Keypoint2D[] | null;
+}) {
+  const unit = Math.max(width, height);
+  const isVisible = (k: Keypoint2D | undefined): k is Keypoint2D =>
+    k !== undefined && k.score >= MIN_KEYPOINT_SCORE;
+
+  const box = (value: BoundingBoxNormalized | null, kind: string, label: string) =>
+    value && (
+      <g className={`overlay__box overlay__box--${kind}`}>
+        <rect
+          x={value.x1 * width}
+          y={value.y1 * height}
+          width={(value.x2 - value.x1) * width}
+          height={(value.y2 - value.y1) * height}
+        />
+        <text
+          x={value.x1 * width}
+          y={Math.max(unit * 0.018, value.y1 * height - unit * 0.006)}
+          fontSize={unit * 0.016}
+        >
+          {label}
+        </text>
+      </g>
+    );
+
+  return (
+    <svg
+      className="overlay"
+      viewBox={`0 0 ${width} ${height}`}
+      preserveAspectRatio="xMidYMid meet"
+      aria-hidden="true"
+    >
+      {box(subject, "subject", "Player")}
+      {box(jersey, "jersey", "Jersey")}
+      {box(eyes, "eyes", "Eyes")}
+      {keypoints && (
+        <g className="overlay__pose">
+          {SKELETON.map(([a, b]) => {
+            const from = keypoints[a];
+            const to = keypoints[b];
+            if (!isVisible(from) || !isVisible(to)) return null;
+            return (
+              <line
+                key={`${a}-${b}`}
+                x1={from.x * width}
+                y1={from.y * height}
+                x2={to.x * width}
+                y2={to.y * height}
+              />
+            );
+          })}
+          {keypoints.map((k, i) =>
+            isVisible(k) ? (
+              <circle key={i} cx={k.x * width} cy={k.y * height} r={unit * 0.004} />
+            ) : null,
+          )}
+        </g>
+      )}
+    </svg>
+  );
+}

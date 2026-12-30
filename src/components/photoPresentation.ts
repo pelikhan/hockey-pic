@@ -1,0 +1,201 @@
+import type { ExifMetadata, FramingType, PhotoRecord, RosterPlayer } from "../types";
+
+/** "all", "unassigned", or a key from `playerKey`. */
+export type PlayerFilter = string;
+
+export type GalleryFilter = "selected" | "all" | "pinned" | "rejected";
+
+export type GallerySort =
+  | "rank"
+  | "capture_time"
+  | "sharpness"
+  | "face_eyes"
+  | "movement"
+  | "framing"
+  | "file_name";
+
+export interface GalleryView {
+  filter: GalleryFilter;
+  sort: GallerySort;
+  query: string;
+  player: PlayerFilter;
+}
+
+export const DEFAULT_GALLERY_VIEW: GalleryView = {
+  filter: "selected",
+  sort: "rank",
+  query: "",
+  player: "all",
+};
+
+/** `thumbnail` is for grid cards; `preview` is the larger Loupe image. */
+export type LoadPhotoImage = (
+  photo: PhotoRecord,
+  variant: "thumbnail" | "preview",
+) => Promise<Blob | null>;
+
+export const FRAMING_LABELS: Record<FramingType, string> = {
+  whole_body: "Whole Body",
+  portrait_closeup: "Portrait",
+  three_quarter: "Three-Quarter",
+  distant_wide: "Wide",
+  awkward_crop: "Awkward Crop",
+  no_subject: "No Subject",
+};
+
+const normalizeTeam = (team: string) => team.trim().toLowerCase().replace(/\s+/g, " ");
+
+export function playerKey(player: Pick<RosterPlayer, "team" | "jerseyNumber">): string {
+  return `${normalizeTeam(player.team)}::${player.jerseyNumber}`;
+}
+
+export interface DisplayPlayer {
+  jerseyNumber: string;
+  playerName: string | null;
+  isManual: boolean;
+}
+
+/** The player shown for a photo. A manual assignment wins over detection. */
+export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
+  if (photo.manualJerseyNumber !== null) {
+    return {
+      jerseyNumber: photo.manualJerseyNumber,
+      playerName: photo.manualPlayerName,
+      isManual: true,
+    };
+  }
+  const targets = photo.matchedPlayers.filter((p) => p.isTargetTeam);
+  const match =
+    targets.find((p) => p.isPrimary) ??
+    [...targets].sort((a, b) => b.confidence - a.confidence)[0];
+  return match
+    ? { jerseyNumber: match.jerseyNumber, playerName: match.playerName, isManual: false }
+    : null;
+}
+
+export function formatPlayer(player: DisplayPlayer | null): string {
+  if (!player) return "Unassigned";
+  return `#${player.jerseyNumber} ${player.playerName ?? "Unknown player"}`;
+}
+
+export function photoMatchesPlayer(photo: PhotoRecord, filter: PlayerFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "unassigned") return resolvePhotoPlayer(photo) === null;
+  if (photo.manualJerseyNumber !== null) {
+    // Manual assignments store no team; they always refer to the target roster.
+    return filter.endsWith(`::${photo.manualJerseyNumber}`);
+  }
+  return photo.matchedPlayers.some((p) => p.isTargetTeam && playerKey(p) === filter);
+}
+
+export function isRejected(photo: PhotoRecord): boolean {
+  if (photo.operatorDecision === "pick") return false;
+  return (
+    photo.operatorDecision === "reject" ||
+    photo.stageStatus === "rejected_blur" ||
+    photo.stageStatus === "error" ||
+    photo.layer1?.isBlurry === true
+  );
+}
+
+function matchesFilter(photo: PhotoRecord, filter: GalleryFilter): boolean {
+  switch (filter) {
+    case "selected":
+      return photo.selectedForGame;
+    case "pinned":
+      return photo.operatorDecision === "pick";
+    case "rejected":
+      return isRejected(photo);
+    case "all":
+      return true;
+  }
+}
+
+export function countByFilter(
+  photos: readonly PhotoRecord[],
+  player: PlayerFilter = "all",
+): Record<GalleryFilter, number> {
+  const counts: Record<GalleryFilter, number> = { selected: 0, all: 0, pinned: 0, rejected: 0 };
+  for (const photo of photos) {
+    if (!photoMatchesPlayer(photo, player)) continue;
+    for (const key of Object.keys(counts) as GalleryFilter[]) {
+      if (matchesFilter(photo, key)) counts[key] += 1;
+    }
+  }
+  return counts;
+}
+
+export function displayRank(photo: PhotoRecord, filter: GalleryFilter): number {
+  return filter === "selected" ? (photo.selectionRank ?? photo.globalRank) : photo.globalRank;
+}
+
+export function filterAndSortPhotos(
+  photos: readonly PhotoRecord[],
+  view: GalleryView,
+): PhotoRecord[] {
+  const terms = view.query.toLowerCase().split(/\s+/).filter(Boolean);
+  const visible = photos.filter((photo) => {
+    if (!matchesFilter(photo, view.filter) || !photoMatchesPlayer(photo, view.player)) {
+      return false;
+    }
+    if (terms.length === 0) return true;
+    const haystack = [
+      photo.relativePath,
+      photo.fileName,
+      formatPlayer(resolvePhotoPlayer(photo)),
+      ...photo.matchedPlayers.map((p) => `#${p.jerseyNumber} ${p.playerName ?? ""}`),
+      photo.layer2 ? FRAMING_LABELS[photo.layer2.framingType] : "",
+      ...(photo.layer3?.actions ?? []),
+      photo.layer3?.caption ?? "",
+    ]
+      .join(" ")
+      .replace(/_/g, " ")
+      .toLowerCase();
+    const compact = photo.fileName.toLowerCase();
+    return terms.every((term) => haystack.includes(term) || compact.includes(term));
+  });
+
+  const byRank = (a: PhotoRecord, b: PhotoRecord) =>
+    displayRank(a, view.filter) - displayRank(b, view.filter);
+  const compare: Record<GallerySort, (a: PhotoRecord, b: PhotoRecord) => number> = {
+    rank: byRank,
+    capture_time: (a, b) =>
+      (a.exif.captureTimeMs ?? a.lastModified) - (b.exif.captureTimeMs ?? b.lastModified),
+    sharpness: (a, b) => b.sharpnessSubScore - a.sharpnessSubScore,
+    face_eyes: (a, b) => b.faceEyeSubScore - a.faceEyeSubScore,
+    movement: (a, b) => b.movementSubScore - a.movementSubScore,
+    framing: (a, b) => b.framingSubScore - a.framingSubScore,
+    file_name: (a, b) =>
+      a.relativePath.localeCompare(b.relativePath, "en", { numeric: true }),
+  };
+  return visible.sort((a, b) => compare[view.sort](a, b) || byRank(a, b));
+}
+
+export function formatExif(exif: ExifMetadata): string {
+  let shutter = exif.shutterLabel;
+  if (!shutter && exif.exposureTimeSec) {
+    shutter =
+      exif.exposureTimeSec >= 0.5
+        ? String(exif.exposureTimeSec)
+        : `1/${Math.round(1 / exif.exposureTimeSec)}`;
+  }
+  return [
+    shutter && (shutter.endsWith("s") ? shutter : `${shutter}s`),
+    exif.fNumber && `f/${exif.fNumber}`,
+    exif.iso && `ISO ${exif.iso}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export function formatAction(action: string): string {
+  return action.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+}
+
+/** The most specific detected action, or null when only generic labels exist. */
+export function primaryAction(photo: PhotoRecord): string | null {
+  const action = photo.layer3?.actions.find(
+    (a) => a !== "unknown" && a !== "portrait" && a !== "team",
+  );
+  return action ? formatAction(action) : null;
+}
