@@ -1,0 +1,507 @@
+/**
+ * Shared TypeScript contracts for Hockey Pic WebGPU Studio.
+ * All pipeline layers, Web Workers, storage, ranker, and UI components conform to these types.
+ */
+
+export type SupportedContainerKind = "jpeg" | "cr3" | "cr2" | "png" | "webp" | "heic";
+
+export type HockeyAction =
+  | "skating"
+  | "shooting"
+  | "passing"
+  | "stickhandling"
+  | "battle"
+  | "checking"
+  | "goalie_save"
+  | "goal"
+  | "celebration"
+  | "faceoff"
+  | "portrait"
+  | "team"
+  | "unknown";
+
+export const ALLOWED_HOCKEY_ACTIONS: readonly HockeyAction[] = [
+  "skating",
+  "shooting",
+  "passing",
+  "stickhandling",
+  "battle",
+  "checking",
+  "goalie_save",
+  "goal",
+  "celebration",
+  "faceoff",
+  "portrait",
+  "team",
+  "unknown",
+] as const;
+
+export type FramingType =
+  | "whole_body"
+  | "portrait_closeup"
+  | "three_quarter"
+  | "distant_wide"
+  | "awkward_crop"
+  | "no_subject";
+
+export type PipelineStageStatus =
+  | "discovered"
+  | "rejected_blur"
+  | "burst_duplicate"
+  | "layer1_passed"
+  | "layer2_scored"
+  | "layer3_scored"
+  | "error";
+
+export type OperatorDecision = "auto" | "pick" | "reject";
+
+export type SelectionReason =
+  | "manual_pick"
+  | "player_quota_1"
+  | "player_quota_2"
+  | "top_ranked"
+  | "not_selected"
+  | "excluded_blurry"
+  | "excluded_manual";
+
+export type InferenceBackendMode =
+  | "webgpu_full"      // YOLOv8n-pose + SigLIP2 + Qwen2-VL-2B all in-browser via WebGPU
+  | "webgpu_fast"      // YOLOv8n-pose + SigLIP2 in-browser via WebGPU (no generative VLM)
+  | "webgpu_plus_omlx"; // YOLOv8n-pose + SigLIP2 on WebGPU + local loopback oMLX/Ollama VLM
+
+export interface ExifMetadata {
+  captureTimeMs: number | null;
+  exposureTimeSec: number | null;
+  shutterLabel: string | null;
+  fNumber: number | null;
+  iso: number | null;
+  focalLengthMm: number | null;
+  orientation: number; // EXIF 1..8, defaults to 1
+  cameraModel: string | null;
+  width: number | null;
+  height: number | null;
+}
+
+export interface ContainerInspection {
+  kind: SupportedContainerKind;
+  exif: ExifMetadata;
+  previewBlob: Blob;
+  previewHasOwnOrientation: boolean;
+  previewByteOffset: number;
+  previewByteLength: number;
+}
+
+export interface DiscoveredAsset {
+  id: string;
+  stemKey: string;
+  fileName: string;
+  relativePath: string;
+  primaryFile?: File;
+  primaryHandle?: FileSystemFileHandle;
+  rawFile?: File;
+  rawHandle?: FileSystemFileHandle;
+  rawFileName?: string;
+  jpegFile?: File;
+  jpegHandle?: FileSystemFileHandle;
+  fileSize: number;
+  lastModified: number;
+}
+
+export interface Layer1Metrics {
+  width: number;
+  height: number;
+  sharpnessScore: number;       // 0..100 subject-weighted sharpness
+  globalSharpnessScore: number; // 0..100 whole-frame sharpness
+  backgroundBlurRatio: number;  // >1 indicates shallow-DOF bokeh or panning motion
+  opticalMotionScore: number;   // 0..100 panning blur + ice spray + shutter cue
+  exposureScore: number;        // 0..100 ice-rink-tuned exposure & dynamic range
+  technicalQuality: number;     // 0..100 combined Layer 1 gate score
+  dHashHex: string;             // 16-char 64-bit difference hash
+  dominantSwatchHex: string;    // Dominant non-ice foreground color hex (#rrggbb)
+  isBlurry: boolean;
+}
+
+/**
+ * COCO 17 keypoint indices:
+ * 0 nose, 1 left_eye, 2 right_eye, 3 left_ear, 4 right_ear,
+ * 5 left_shoulder, 6 right_shoulder, 7 left_elbow, 8 right_elbow,
+ * 9 left_wrist, 10 right_wrist, 11 left_hip, 12 right_hip,
+ * 13 left_knee, 14 right_knee, 15 left_ankle, 16 right_ankle
+ */
+export interface Keypoint2D {
+  x: number; // Normalized 0..1
+  y: number; // Normalized 0..1
+  score: number; // 0..1 visibility/confidence
+}
+
+export interface BoundingBoxNormalized {
+  x1: number; // 0..1
+  y1: number; // 0..1
+  x2: number; // 0..1
+  y2: number; // 0..1
+}
+
+export interface PoseDetection {
+  box: BoundingBoxNormalized;
+  score: number;
+  keypoints: Keypoint2D[]; // Length 17
+}
+
+export interface Layer2PoseAnalysis {
+  playerCount: number;
+  primarySubjectBox: BoundingBoxNormalized | null;
+  jerseyCropBox: BoundingBoxNormalized | null;
+  eyeFocusBox: BoundingBoxNormalized | null;
+  primaryKeypoints: Keypoint2D[] | null;
+  faceEyeScore: number;      // 0..100 frontal face & visible eyes + local eye focus
+  eyesVisible: boolean;
+  faceOrientation: "frontal" | "three_quarter" | "profile" | "away" | "unknown";
+  poseMovementScore: number; // 0..100 stride, knee flexion, torso lean, stick reach
+  framingType: FramingType;
+  framingScore: number;      // 0..100 favors whole_body and cinematic portrait_closeup
+}
+
+export interface DetectedJerseyPlayer {
+  team: string | null;
+  jerseyNumber: string | null;
+  confidence: number; // 0..1
+  isPrimary: boolean;
+}
+
+export interface MatchedPlayer {
+  team: string;
+  jerseyNumber: string;
+  playerName: string | null; // Non-null when matched to roster
+  position?: string;
+  confidence: number;
+  isTargetTeam: boolean;
+  isPrimary: boolean;
+}
+
+export interface Layer3SemanticAnalysis {
+  siglipActionScore: number | null;    // 0..100 zero-shot hockey action/movement
+  siglipPortraitScore: number | null;  // 0..100 zero-shot close-up eye/portrait aesthetic
+  siglipFramingScore: number | null;   // 0..100 zero-shot whole-body/clean framing
+  vlmAnalyzed: boolean;
+  detectedPlayers: DetectedJerseyPlayer[];
+  actions: HockeyAction[];
+  caption: string;
+  vlmCoolnessScore: number | null;     // 0..100
+  vlmFaceEyesVisible: boolean | null;
+  needsJerseyReview: boolean;
+  modelUsed: string | null;
+}
+
+export interface PhotoRecord {
+  id: string;
+  sessionId: string;
+  stemKey: string;
+  fileName: string;
+  rawFileName: string | null;
+  relativePath: string;
+  fingerprint: string;
+  fileSize: number;
+  lastModified: number;
+
+  stageStatus: PipelineStageStatus;
+  burstId: string;
+  burstIndex: number;
+  burstSize: number;
+  isBurstLeader: boolean;
+
+  exif: ExifMetadata;
+  layer1: Layer1Metrics | null;
+  layer2: Layer2PoseAnalysis | null;
+  layer3: Layer3SemanticAnalysis | null;
+
+  matchedPlayers: MatchedPlayer[];
+  manualJerseyNumber: string | null;
+  manualPlayerName: string | null;
+  operatorDecision: OperatorDecision;
+  starRating: number; // 0..5
+
+  // Computed by Layer 4 Ranker
+  sharpnessSubScore: number;
+  faceEyeSubScore: number;
+  movementSubScore: number;
+  framingSubScore: number;
+  editorialSubScore: number;
+  finalScore: number;         // 0..100 composite score
+  globalRank: number;         // 1..N across ALL photos in the game
+  selectedForGame: boolean;   // True if in the extracted ~200 portfolio
+  selectionRank: number | null; // 1..200 within selected portfolio
+  selectionReason: SelectionReason;
+}
+
+export interface RosterPlayer {
+  team: string;
+  jerseyNumber: string; // Normalized string (e.g., "7", "14", "00")
+  playerName: string;
+  position?: string;
+}
+
+export interface ScoringWeights {
+  sharpness: number; // Default 25
+  faceEyes: number;  // Default 25
+  movement: number;  // Default 20
+  framing: number;   // Default 20
+  editorial: number; // Default 10
+}
+
+export const DEFAULT_SCORING_WEIGHTS: ScoringWeights = {
+  sharpness: 25,
+  faceEyes: 25,
+  movement: 20,
+  framing: 20,
+  editorial: 10,
+};
+
+export interface PortfolioConfig {
+  targetCount: number;           // Default 200
+  hardMinPerPlayer: number;      // Default 1
+  preferredMinPerPlayer: number; // Default 2
+  maxPerBurst: number;           // Default 1
+  softMaxPerPlayer: number;      // Default 18 (diminishing returns beyond this)
+  minSharpnessGate: number;      // Default 26 (photos below this are marked blurry)
+}
+
+export const DEFAULT_PORTFOLIO_CONFIG: PortfolioConfig = {
+  targetCount: 200,
+  hardMinPerPlayer: 1,
+  preferredMinPerPlayer: 2,
+  maxPerBurst: 1,
+  softMaxPerPlayer: 18,
+  minSharpnessGate: 26,
+};
+
+export interface PipelineConfig {
+  targetTeamName: string;
+  teamDescriptions: string[];
+  burstGapMs: number;            // Default 450
+  burstHashSplitDistance: number; // Default 14
+  maxSurvivorsPerSubBurst: number; // Default 2
+  maxVlmCandidates: number;      // Default 450
+  enableRosterRecoveryPass: boolean; // Default true
+  inferenceMode: InferenceBackendMode;
+  poseModelId: string;
+  siglipModelId: string;
+  vlmModelId: string;
+  loopbackBaseUrl: string;
+  loopbackModel: string;
+  loopbackOcrModel: string;
+  loopbackApiKey: string;
+}
+
+export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
+  targetTeamName: "North Stars 14UAA",
+  teamDescriptions: [
+    "North Stars 14UAA: navy blue jerseys with white numbers and gold trim",
+    "Visitors: white jerseys with red shoulders and black numbers",
+  ],
+  burstGapMs: 450,
+  burstHashSplitDistance: 14,
+  maxSurvivorsPerSubBurst: 2,
+  maxVlmCandidates: 450,
+  enableRosterRecoveryPass: true,
+  inferenceMode: "webgpu_full",
+  poseModelId: "Xenova/yolov8n-pose",
+  siglipModelId: "onnx-community/siglip2-base-patch16-256-ONNX",
+  vlmModelId: "onnx-community/Qwen2-VL-2B-Instruct",
+  loopbackBaseUrl: "http://127.0.0.1:8000/v1",
+  loopbackModel: "hockey-vlm",
+  loopbackOcrModel: "hockey-ocr",
+  loopbackApiKey: "",
+};
+
+export interface RosterCoverageSummary {
+  player: RosterPlayer;
+  selectedCount: number;
+  candidateCount: number; // Non-blurry photos mapped to this player
+  bestScore: number | null;
+  bestPhotoId: string | null;
+  status: "met" | "partial" | "missing"; // >= preferredMin -> met, >=1 -> partial, 0 -> missing
+}
+
+export interface RankedGameOutput {
+  photos: PhotoRecord[]; // All photos updated with scores, globalRank, selectedForGame
+  selectedPhotos: PhotoRecord[]; // Ordered 1..M
+  rosterCoverage: RosterCoverageSummary[];
+  underrepresentedPlayers: RosterPlayer[]; // Players with candidateCount < preferredMinPerPlayer
+}
+
+export interface PipelineProgress {
+  phase:
+    | "idle"
+    | "scanning"
+    | "layer1_metrics"
+    | "layer2_pose"
+    | "layer3_siglip"
+    | "layer3_vlm"
+    | "roster_recovery"
+    | "layer4_ranking"
+    | "complete"
+    | "paused"
+    | "error";
+  message: string;
+  totalDiscovered: number;
+  layer1Completed: number;
+  layer1Survivors: number;
+  burstDistinctCount: number;
+  layer2Completed: number;
+  layer2Total: number;
+  layer3Completed: number;
+  layer3Total: number;
+  selectedCount: number;
+  modelDownloadPercent: number | null;
+  activeModelLabel: string | null;
+  startedAtMs: number | null;
+  elapsedMs: number;
+  errorDetail?: string;
+}
+
+export interface WebGpuCapabilityReport {
+  webgpuAvailable: boolean;
+  fp16Supported: boolean;
+  adapterDescription: string;
+  maxBufferSizeMb: number | null;
+}
+
+export interface ExportOptions {
+  includeRaw: boolean;
+  includeJpeg: boolean;
+  writeXmpSidecars: boolean;
+  writeCsvManifest: boolean;
+  renameWithRankAndPlayer: boolean;
+}
+
+export interface ExportSummary {
+  exportedPhotos: number;
+  copiedFiles: number;
+  sidecarsWritten: number;
+  manifestWritten: boolean;
+  destinationName: string;
+}
+
+/* ---------------- Worker Message Protocols ---------------- */
+
+export interface MetricsWorkerAnalyzeRequest {
+  type: "analyze_file";
+  requestId: string;
+  file: Blob;
+  fileName: string;
+  relativePath: string;
+  lastModified: number;
+  minSharpnessGate: number;
+  thumbnailMaxDim?: number; // Default 320
+  analysisMaxDim?: number;  // Default 768
+}
+
+export type MetricsWorkerRequest = MetricsWorkerAnalyzeRequest;
+
+export interface MetricsWorkerAnalyzeSuccess {
+  type: "analyze_result";
+  requestId: string;
+  ok: true;
+  fingerprint: string;
+  containerKind: SupportedContainerKind;
+  exif: ExifMetadata;
+  layer1: Layer1Metrics;
+  thumbnailBlob: Blob;
+  analysisBlob: Blob;
+}
+
+export interface MetricsWorkerAnalyzeError {
+  type: "analyze_result";
+  requestId: string;
+  ok: false;
+  error: string;
+}
+
+export type MetricsWorkerResponse =
+  | MetricsWorkerAnalyzeSuccess
+  | MetricsWorkerAnalyzeError;
+
+export type InferenceWorkerRequest =
+  | {
+      type: "check_capabilities";
+      requestId: string;
+    }
+  | {
+      type: "run_layer2_pose";
+      requestId: string;
+      photoId: string;
+      imageBlob: Blob;
+      poseModelId: string;
+    }
+  | {
+      type: "run_layer3_siglip";
+      requestId: string;
+      photoId: string;
+      imageBlob: Blob;
+      siglipModelId: string;
+    }
+  | {
+      type: "run_layer3_vlm";
+      requestId: string;
+      photoId: string;
+      imageBlob: Blob;
+      jerseyCropBox: BoundingBoxNormalized | null;
+      config: PipelineConfig;
+      rosterHint: RosterPlayer[];
+    }
+  | {
+      type: "unload_models";
+      requestId: string;
+    };
+
+export type InferenceWorkerResponse =
+  | {
+      type: "model_progress";
+      modelId: string;
+      percent: number;
+      statusText: string;
+    }
+  | {
+      type: "capabilities_result";
+      requestId: string;
+      ok: true;
+      capabilities: WebGpuCapabilityReport;
+    }
+  | {
+      type: "layer2_pose_result";
+      requestId: string;
+      photoId: string;
+      ok: true;
+      analysis: Layer2PoseAnalysis;
+    }
+  | {
+      type: "layer3_siglip_result";
+      requestId: string;
+      photoId: string;
+      ok: true;
+      siglipActionScore: number;
+      siglipPortraitScore: number;
+      siglipFramingScore: number;
+    }
+  | {
+      type: "layer3_vlm_result";
+      requestId: string;
+      photoId: string;
+      ok: true;
+      semantic: Omit<
+        Layer3SemanticAnalysis,
+        "siglipActionScore" | "siglipPortraitScore" | "siglipFramingScore"
+      >;
+    }
+  | {
+      type: "unload_result";
+      requestId: string;
+      ok: true;
+    }
+  | {
+      type: "worker_error";
+      requestId: string;
+      photoId?: string;
+      ok: false;
+      error: string;
+    };

@@ -1,4 +1,18 @@
-team,jersey_number,player_name
-Falcons,7,Example Player
-Falcons,18,Second Player
-Wolves,30,Example Goalie
+team,jersey_number,player_name,position
+North Stars 14UAA,1,Chloe Lindqvist,G
+North Stars 14UAA,4,Maya Chen,D
+North Stars 14UAA,7,Ava Kowalski,F
+North Stars 14UAA,9,Sofia Ramirez,F
+North Stars 14UAA,11,Harper Sullivan,D
+North Stars 14UAA,14,Claire Tremblay,F
+North Stars 14UAA,16,Zoe Nakamura,F
+North Stars 14UAA,18,Nora Bergstrom,D
+North Stars 14UAA,19,Elena Rossi,F
+North Stars 14UAA,21,Tessa MacLeod,D
+North Stars 14UAA,23,Ruby Okafor,F
+North Stars 14UAA,27,Sadie Pelletier,F
+North Stars 14UAA,31,Brooke Halvorsen,G
+North Stars 14UAA,44,Paige Callahan,D
+North Stars 14UAA,77,Quinn Johansson,F
+North Stars 14UAA,88,Keira Desjardins,F
+
