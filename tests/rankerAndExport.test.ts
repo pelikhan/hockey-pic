@@ -402,12 +402,14 @@ class MockDirectoryHandle {
 /* ---------------- Test Suites ---------------- */
 
 describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
-  it("matches roster.example.csv and round-trips all 16 North Stars 14UAA players", () => {
+  it("parses both DEFAULT_14UAA_ROSTER_CSV and Sno-King roster.example.csv cleanly", () => {
     const exampleCsv = readFileSync(
       resolve(process.cwd(), "roster.example.csv"),
       "utf-8",
     );
-    expect(DEFAULT_14UAA_ROSTER_CSV.trim()).toBe(exampleCsv.trim());
+    const examplePlayers = parseRosterCsv(exampleCsv);
+    expect(examplePlayers).toHaveLength(16);
+    expect(examplePlayers[0].team).toContain("Sno-King");
 
     const players = parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV);
     expect(players).toHaveLength(16);
