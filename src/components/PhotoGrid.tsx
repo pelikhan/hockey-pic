@@ -175,7 +175,7 @@ export function PhotoGrid({
         document.getElementById("photo-gallery-main")?.focus();
       }
     }
-  });
+  }, [activeIndex, activeWasRemoved, visible]);
 
   const moveTo = (index: number) => {
     const next = Math.max(0, Math.min(visible.length - 1, index));

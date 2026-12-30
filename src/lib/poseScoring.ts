@@ -525,9 +525,9 @@ function evaluateFaceAndEyes(
       : eyeSpanX >= 0.003 &&
         Math.abs(leftEar.score - rightEar.score) <= 0.4;
 
-  let faceOrientation: Layer2PoseAnalysis["faceOrientation"] = "unknown";
-  let eyesVisible = false;
-  let score = 12;
+  let faceOrientation: Layer2PoseAnalysis["faceOrientation"];
+  let eyesVisible: boolean;
+  let score: number;
 
   if (bothEyesStrong && noseSymmetric) {
     faceOrientation = "frontal";
@@ -770,7 +770,6 @@ function evaluateMovementKinematics(
   torsoLeanScore = clamp(torsoLeanScore, 0, 22);
 
   // 4. Active shooting / stickhandling / celebration arm extension (0..22 pts)
-  let armScore = 0;
   const evalArm = (
     shoulder: { x: number; y: number; score: number },
     elbow: { x: number; y: number; score: number },
@@ -797,7 +796,7 @@ function evaluateMovementKinematics(
 
   const leftArmScore = evalArm(lShoulder, lElbow, lWrist);
   const rightArmScore = evalArm(rShoulder, rElbow, rWrist);
-  armScore = clamp(
+  const armScore = clamp(
     Math.max(leftArmScore, rightArmScore) +
       0.35 * Math.min(leftArmScore, rightArmScore),
     0,

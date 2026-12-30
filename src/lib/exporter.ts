@@ -56,9 +56,24 @@ export interface ExportPhotosParams {
   onProgress?: (done: number, total: number, currentFile: string) => void;
 }
 
+function stripXmlControlChars(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0d ||
+      code >= 0x20
+    ) {
+      out += raw[i];
+    }
+  }
+  return out;
+}
+
 export function escapeXml(raw: string): string {
-  return raw
-    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "")
+  return stripXmlControlChars(raw)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
