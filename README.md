@@ -81,7 +81,7 @@ Hockey Pic Studio loads, losslessly tags, and writes photos back to a local fold
 1. Open the deployed GitHub Pages site in **Google Chrome or Microsoft Edge 124+** (designed for macOS, not required; Apple Silicon M-series recommended; WebGPU enabled by default).
 2. Click **Roster** to paste or upload your team's `roster.csv` — or copy-paste a tab-separated roster table directly from Sprocket Sports for [Sno-King 14UAA Girls](https://snokinghockey.sprocketsports.com/team/100318/program/20027/overview?navigationTeamID=29834) or [Sno-King 18UC Boys](https://snokinghockey.sprocketsports.com/team/62931/program/15064/overview?navigationTeamID=29863) (both share Dark Navy, Kelly Green, White, and Grey/Silver Sno-King Jr. Thunderbirds jerseys with black wire helmet cages; see [`roster.example.csv`](roster.example.csv)).
 3. Insert your Canon microSD/SD card (e.g., `/Volumes/EOS_DIGITAL`) or choose a local game folder and click **Open Folder / Canon SD Card**, then select the game session you want to rank.
-4. Review the automated Top 200 in the culling grid or Loupe (`←`/`→` navigate, `P` pick, `X` reject, `1`–`5` stars, **Zoom to Eyes**), then click **Write to Finder Folder**.
+4. Review the automated Top 200 in the culling grid or Loupe (`←`/`→` navigate, `P` pick, `X` reject, `1`–`5` stars, **Zoom to Eyes**), then click **Write to Folder**.
 
 ### Local Development & CI
 

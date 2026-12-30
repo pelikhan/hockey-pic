@@ -250,7 +250,7 @@ export function evaluatePlatformEnvironment(
       required: true,
       status: canReadWriteFilesystem ? "pass" : "fail",
       detail: canReadWriteFilesystem
-        ? "Folders can be opened and photos written back to Finder."
+        ? "Folders can be opened and photos written back to them."
         : missingFs.length > 0
           ? `Missing: ${missingFs.join(", ")}.`
           : "Blocked because the page is not in a secure context.",

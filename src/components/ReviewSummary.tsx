@@ -70,7 +70,7 @@ export function ReviewSummary({
           </li>
         )}
         {undecided > 0 && (
-          <li>Undecided photos are written to Finder too, if they are in the selection.</li>
+          <li>Undecided photos are written to the folder too, if they are in the selection.</li>
         )}
         {missing.length > 0 && <li>No photo yet: {names(missing)}.</li>}
         {partial.length > 0 && <li>Below the per-player target: {names(partial)}.</li>}
@@ -98,7 +98,7 @@ export function ReviewSummary({
           disabledReason={selectedCount === 0 ? "No photos are selected." : null}
           onClick={onOpenExport}
         >
-          Write to Finder
+          Write to Folder
         </ActionButton>
         <ActionButton
           icon={<ChevronLeft size={16} />}

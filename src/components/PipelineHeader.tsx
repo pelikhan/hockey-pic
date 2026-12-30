@@ -191,7 +191,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           disabledReason={exportReason}
           onClick={props.onOpenExport}
         >
-          Write to Finder
+          Write to Folder
         </ActionButton>
         <InferenceSettings
           config={props.pipelineConfig}
