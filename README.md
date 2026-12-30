@@ -2,7 +2,13 @@
 
 Browser-sandboxed **WebGPU + File System Access API** culling and ranking studio for youth ice hockey photography (designed for **14UAA girls hockey** shot on Canon cameras and culled on an Apple Silicon MacBook Pro M5 24 GB).
 
-Hosted statically on **GitHub Pages** and executed 100% locally inside **Google Chrome**. Photos and roster names never leave your Mac.
+Hosted statically on **GitHub Pages** and executed 100% locally inside **Google Chrome on macOS**. Photos and roster names never leave your Mac.
+
+## Platform Requirements & Origin Isolation
+
+- **macOS + Google Chrome (124+)**: Enforced at startup via the built-in capability gate, which verifies **File System Access API** (`window.showDirectoryPicker`), **WebGPU** (`navigator.gpu` + adapter inspection), **Web Workers**, and **IndexedDB** before opening the culling studio.
+- **GitHub Pages Shared-Origin Storage Safety**: Because all repositories published under `https://<owner>.github.io/<repo>/` share one browser origin, every IndexedDB database name and `localStorage` key is prefixed with the repository namespace (e.g., `pelikhan__hockey-pic:idb:...` on GitHub Pages, `hockey-pic:idb:...` locally) so studio checkpoints never collide with other sites on the same GitHub Pages account.
+- **Real Canon `EOS_DIGITAL` Card Compatibility**: Handles multi-folder `DCIM/100EOS7D`..`102EOS7D` layouts, automatic multi-game session detection across camera `9999 → 0001` filename rollovers (directory-scoped photo IDs), and automatic skipping of macOS AppleDouble (`._*`) resource forks and `EOSMISC/*.CTG` catalogs.
 
 ## Why a Layered Browser Pipeline?
 
@@ -73,14 +79,19 @@ Hockey Pic Studio loads, losslessly tags, and writes photos back to a local fold
 3. Insert your Canon microSD/SD card (or choose a local game folder) and click **Open Folder / Canon SD Card** — or click **Load Demo Game** to test a synthetic 14UAA batch immediately.
 4. Review the automated Top 200 in the culling grid or Loupe (`←`/`→` navigate, `P` pick, `X` reject, `1`–`5` stars, **Zoom to Eyes**), then click **Write to Finder Folder**.
 
-### Local Development
+### Local Development & CI
 
 ```bash
 npm install
-npm run dev       # Start local Vite dev server
-npm test          # Run Vitest suite
-npm run build     # Type-check and build static GitHub Pages bundle in dist/
+npm run dev        # Start local Vite dev server
+npm run lint       # Run flat ESLint checks across src/ and tests/
+npm run typecheck  # Strict TypeScript check
+npm run test:fast  # Fast deterministic PR unit test suite
+npm run test:full  # Full test suite (unit + integration + EOS_DIGITAL read-only checks)
+npm run build      # Build static GitHub Pages bundle in dist/
 ```
+
+Pull requests run the fast lint, typecheck, `test:fast`, and build workflow; pushes to `main` run the full test suite before deploying `./dist` to GitHub Pages. All workflow files are SHA-pinned with least-privilege permissions and validated clean with `actionlint` and `zizmor`.
 
 ### Optional Hybrid Local VLM (`oMLX` / `Ollama`)
 
