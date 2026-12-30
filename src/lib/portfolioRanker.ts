@@ -244,12 +244,23 @@ export function computePhotoScores(
     layer1.isBlurry ||
     sharpnessSubScore < portfolioConfig.minSharpnessGate;
 
+  // Empty rink / dasher-board ad / QR-code shots detected with zero players by Layer 2
+  // should never outrank real player photos (unless manually picked or player-tagged).
+  const isEmptyNoSubject =
+    layer2 !== null &&
+    (layer2.playerCount === 0 || layer2.framingType === "no_subject") &&
+    photo.operatorDecision !== "pick" &&
+    !photo.manualJerseyNumber &&
+    !photo.manualPlayerName;
+
   let finalScore: number;
   if (isBlurry) {
     const blurryOrderMetric = clamp100(
       0.55 * sharpnessSubScore + 0.45 * rawComposite,
     );
     finalScore = Math.min(24.9, round2((blurryOrderMetric / 100) * 24.9));
+  } else if (isEmptyNoSubject) {
+    finalScore = Math.min(24.5, round2((rawComposite / 100) * 24.5));
   } else if (rawComposite < 35) {
     // Strictly map crisp low-feature frames into 25.0..35.0 so they always outrank blurry (<= 24.9)
     finalScore = round2(25 + (rawComposite / 35) * 10);

@@ -271,7 +271,7 @@ export const DEFAULT_PORTFOLIO_CONFIG: PortfolioConfig = {
   preferredMinPerPlayer: 2,
   maxPerBurst: 1,
   softMaxPerPlayer: 18,
-  minSharpnessGate: 26,
+  minSharpnessGate: 36,
 };
 
 export interface PipelineConfig {
@@ -301,15 +301,39 @@ export const SNOKING_14UAA_TEAM_INFO = {
   colors: ["navy", "kelly-green", "white", "grey-silver"] as const,
 } as const;
 
+export const SNOKING_18UC_TEAM_INFO = {
+  clubName: "Sno-King Amateur Hockey Association",
+  teamName: "Sno-King Jr. Thunderbirds 18UC",
+  clubUrl: "https://snokinghockey.com",
+  sprocketTeamUrl:
+    "https://snokinghockey.sprocketsports.com/team/62931/program/15064/overview?navigationTeamID=29863",
+  colors: ["navy", "kelly-green", "white", "grey-silver"] as const,
+} as const;
+
+export const SNOKING_TEAM_PRESETS = [
+  {
+    id: "snoking-14uaa-girls",
+    label: "Sno-King Jr. Thunderbirds 14UAA (Girls)",
+    teamName: SNOKING_14UAA_TEAM_INFO.teamName,
+    sprocketTeamUrl: SNOKING_14UAA_TEAM_INFO.sprocketTeamUrl,
+  },
+  {
+    id: "snoking-18uc-boys",
+    label: "Sno-King Jr. Thunderbirds 18UC (Boys)",
+    teamName: SNOKING_18UC_TEAM_INFO.teamName,
+    sprocketTeamUrl: SNOKING_18UC_TEAM_INFO.sprocketTeamUrl,
+  },
+] as const;
+
 export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   targetTeamName: SNOKING_14UAA_TEAM_INFO.teamName,
   teamDescriptions: [
-    "Sno-King Jr. Thunderbirds 14UAA (Home/Dark): navy blue jerseys with kelly green, white, and grey/silver trim; navy helmets with Sno-King side stickers and front/back jersey numbers; navy pant shells",
-    "Sno-King Jr. Thunderbirds 14UAA (Away/White): white jerseys with navy blue, kelly green, and grey/silver trim; navy helmets with Sno-King side stickers and front/back jersey numbers; navy pant shells",
-    "Opponents: contrasting non-Sno-King jerseys and helmet colors",
+    "Sno-King Jr. Thunderbirds (Home/Dark, 14UAA Girls & 18UC Boys): dark navy blue jerseys with kelly green, grey/silver, and white sleeve/waist stripes, Thunderbird shoulder patch, white sleeve and back numbers, dark navy/black helmets with full black wire cages and number decals, navy pant shells",
+    "Sno-King Jr. Thunderbirds (Away/White, 14UAA Girls & 18UC Boys): white jerseys with 'SEATTLE / JR THUNDERBIRDS' chest crest, dark navy shoulder yokes, kelly green, grey/silver, and navy sleeve/sock stripes, dark navy sleeve and back numbers, dark navy/black helmets with full black wire cages, navy pant shells",
+    "Opponents (e.g., Seattle Jr. Kraken navy/ice-blue teal or contrasting club jerseys and helmet colors)",
   ],
   burstGapMs: 450,
-  burstHashSplitDistance: 14,
+  burstHashSplitDistance: 28,
   maxSurvivorsPerSubBurst: 2,
   maxVlmCandidates: 450,
   enableRosterRecoveryPass: true,
@@ -541,6 +565,83 @@ export type InferenceWorkerResponse =
       type: "worker_error";
       requestId: string;
       photoId?: string;
+      ok: false;
+      error: string;
+    };
+
+export type ComputeWorkerRequest =
+  | {
+      type: "scan_directory";
+      requestId: string;
+      dirHandle: FileSystemDirectoryHandle;
+    }
+  | {
+      type: "assign_bursts";
+      requestId: string;
+      photos: PhotoRecord[];
+      burstGapMs: number;
+      burstHashSplitDistance: number;
+      maxSurvivorsPerSubBurst: number;
+    }
+  | {
+      type: "score_and_rank";
+      requestId: string;
+      photos: PhotoRecord[];
+      weights: ScoringWeights;
+      roster: RosterPlayer[];
+      portfolioConfig: PortfolioConfig;
+      targetTeamName: string;
+    }
+  | {
+      type: "export_finder";
+      requestId: string;
+      targetDirHandle: FileSystemDirectoryHandle;
+      sourceDirHandle?: FileSystemDirectoryHandle | null;
+      photos: PhotoRecord[];
+      assets: DiscoveredAsset[];
+      options: ExportOptions;
+    };
+
+export type ComputeWorkerResponse =
+  | {
+      type: "scan_progress";
+      requestId: string;
+      count: number;
+    }
+  | {
+      type: "scan_directory_result";
+      requestId: string;
+      ok: true;
+      assets: DiscoveredAsset[];
+    }
+  | {
+      type: "assign_bursts_result";
+      requestId: string;
+      ok: true;
+      photos: PhotoRecord[];
+    }
+  | {
+      type: "score_and_rank_result";
+      requestId: string;
+      ok: true;
+      ranked: RankedGameOutput;
+    }
+  | {
+      type: "export_progress";
+      requestId: string;
+      done: number;
+      total: number;
+      currentFile: string;
+    }
+  | {
+      type: "export_finder_result";
+      requestId: string;
+      ok: true;
+      summary: ExportSummary;
+    }
+  | {
+      type: "compute_error";
+      requestId: string;
       ok: false;
       error: string;
     };

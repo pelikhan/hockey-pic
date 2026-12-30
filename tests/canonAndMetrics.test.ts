@@ -17,7 +17,12 @@ import {
 } from "../src/lib/imageMetrics.ts";
 import { handleMetricsWorkerRequest } from "../src/workers/metricsWorker.ts";
 import { generateSyntheticHockeyGame } from "../src/lib/syntheticDemo.ts";
-import type { PhotoRecord } from "../src/types.ts";
+import {
+  DEFAULT_PIPELINE_CONFIG,
+  DEFAULT_PORTFOLIO_CONFIG,
+  SNOKING_TEAM_PRESETS,
+  type PhotoRecord,
+} from "../src/types.ts";
 
 /* ---------------- Binary Fixture Builders ---------------- */
 
@@ -1197,5 +1202,46 @@ describe("imageMetrics, metricsWorker & syntheticDemo — Layer 1 Vision Math", 
       .map((f, idx) => f.lastModified - demoFiles[idx]!.lastModified);
     expect(deltas.some((d) => d > 0 && d <= 450)).toBe(true);
     expect(deltas.some((d) => d > 5000)).toBe(true);
+  });
+
+  it("ignores cool-LED shadowed lavender boards (#7773a8) when picking dominant jersey swatch", () => {
+    const w = 160;
+    const h = 120;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        const inJersey = x >= 60 && x < 100 && y >= 40 && y < 85;
+        if (inJersey) {
+          // Sno-King kelly-green trim patch
+          rgba[idx] = 24;
+          rgba[idx + 1] = 152;
+          rgba[idx + 2] = 68;
+        } else {
+          // Shadowed cool-LED lavender rink boards (#7773a8)
+          rgba[idx] = 119;
+          rgba[idx + 1] = 115;
+          rgba[idx + 2] = 168;
+        }
+        rgba[idx + 3] = 255;
+      }
+    }
+
+    const m = computeLayer1MetricsFromRgba(rgba, w, h, defaultExifMetadata());
+    const r = parseInt(m.dominantSwatchHex.slice(1, 3), 16);
+    const g = parseInt(m.dominantSwatchHex.slice(3, 5), 16);
+    const b = parseInt(m.dominantSwatchHex.slice(5, 7), 16);
+    expect(g).toBeGreaterThan(r + 60);
+    expect(g).toBeGreaterThan(b + 30);
+  });
+
+  it("uses EOS 7D Mark II calibrated defaults and includes Sno-King 14UAA & 18UC presets", () => {
+    expect(DEFAULT_PORTFOLIO_CONFIG.minSharpnessGate).toBe(36);
+    expect(DEFAULT_PIPELINE_CONFIG.burstHashSplitDistance).toBe(28);
+    expect(SNOKING_TEAM_PRESETS.map((p) => p.id)).toEqual([
+      "snoking-14uaa-girls",
+      "snoking-18uc-boys",
+    ]);
+    expect(SNOKING_TEAM_PRESETS[1]!.sprocketTeamUrl).toContain("team/62931/program/15064");
   });
 });

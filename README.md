@@ -1,14 +1,18 @@
 # Hockey Pic Studio
 
-Browser-sandboxed **WebGPU + File System Access API** culling and ranking studio for youth ice hockey photography (designed for **14UAA girls hockey** shot on Canon cameras and culled on an Apple Silicon MacBook Pro M5 24 GB).
+Browser-sandboxed **WebGPU + File System Access API** culling and ranking studio for youth ice hockey photography (calibrated on real **Sno-King Jr. Thunderbirds 14UAA Girls & 18UC Boys** games shot on Canon EOS 7D Mark II cameras and culled on an Apple Silicon MacBook Pro M5 24 GB).
 
-Hosted statically on **GitHub Pages** and executed 100% locally inside **Google Chrome on macOS**. Photos and roster names never leave your Mac.
+Hosted statically on **GitHub Pages** and executed 100% locally inside **Google Chrome or Microsoft Edge on macOS**. Photos and roster names never leave your Mac.
 
 ## Platform Requirements & Origin Isolation
 
-- **macOS + Google Chrome (124+)**: Enforced at startup via the built-in capability gate, which verifies **File System Access API** (`window.showDirectoryPicker`), **WebGPU** (`navigator.gpu` + adapter inspection), **Web Workers**, and **IndexedDB** before opening the culling studio.
+- **macOS + Google Chrome or Microsoft Edge (124+)**: Enforced at startup via the built-in capability gate, which verifies **File System Access API** (`window.showDirectoryPicker`), **WebGPU** (`navigator.gpu` + adapter inspection), **Web Workers**, **OffscreenCanvas**, and **IndexedDB** before opening the culling studio.
+- **All-Worker Architecture (60 fps UI)**: Every heavy stage runs off the UI main thread:
+  - **`MetricsWorkerPool`** (parallel Dedicated Web Workers + `OffscreenCanvas`): Canon EXIF parsing, fingerprinting, oriented 768 px/320 px preview rendering, subject sharpness, exposure, motion, and 64-bit `dHash`.
+  - **`InferenceWorker`** (serialized WebGPU Web Worker + `OffscreenCanvas`): YOLOv8n-pose, SigLIP-2 zero-shot scoring, and Qwen2-VL-2B / local loopback VLM inference.
+  - **`ComputeWorker`** (Dedicated Web Worker): 14,000+ file SD card directory scanning, burst deduplication, live portfolio scoring/re-ranking (with latest-wins coalescing while dragging sliders), and full-resolution lossless JPEG APP1 XMP write-back to Finder.
 - **GitHub Pages Shared-Origin Storage Safety**: Because all repositories published under `https://<owner>.github.io/<repo>/` share one browser origin, every IndexedDB database name and `localStorage` key is prefixed with the repository namespace (e.g., `pelikhan__hockey-pic:idb:...` on GitHub Pages, `hockey-pic:idb:...` locally) so studio checkpoints never collide with other sites on the same GitHub Pages account.
-- **Real Canon `EOS_DIGITAL` Card Compatibility**: Handles multi-folder `DCIM/100EOS7D`..`102EOS7D` layouts, automatic multi-game session detection across camera `9999 → 0001` filename rollovers (directory-scoped photo IDs), and automatic skipping of macOS AppleDouble (`._*`) resource forks and `EOSMISC/*.CTG` catalogs.
+- **Real Canon `EOS_DIGITAL` Card Compatibility**: Empirically calibrated against multi-game Canon EOS 7D Mark II SD cards (`14,112` frames spanning `DCIM/100EOS7D`..`102EOS7D` at 10 fps, `f/2.8`, `1/1000s`, `ISO 2000–2500`, `70–200mm`): automatic multi-game session splitting across camera `9999 → 0001` rollovers, `minSharpnessGate = 36`, `burstHashSplitDistance = 28`, empty dasher-board/QR-code suppression, and automatic skipping of macOS AppleDouble (`._*`) resource forks and `EOSMISC/*.CTG` catalogs.
 
 ## Why a Layered Browser Pipeline?
 
@@ -74,9 +78,9 @@ Hockey Pic Studio loads, losslessly tags, and writes photos back to a local fold
 
 ### Use on GitHub Pages (Zero Install)
 
-1. Open the deployed GitHub Pages site in **Google Chrome 124+** on macOS (Apple Silicon M-series recommended; WebGPU enabled by default).
-2. Click **Roster** to paste or upload your team's `roster.csv` — or copy-paste a tab-separated roster table directly from [Sno-King Hockey / Sprocket Sports](https://snokinghockey.sprocketsports.com/team/100318/program/20027/overview?navigationTeamID=29834) (defaults are pre-configured for **Sno-King Jr. Thunderbirds 14UAA** in Navy, Kelly Green, White, and Grey/Silver with navy front/back-numbered helmets; see [`roster.example.csv`](roster.example.csv)).
-3. Insert your Canon microSD/SD card (or choose a local game folder) and click **Open Folder / Canon SD Card** — or click **Load Demo Game** to test a synthetic 14UAA batch immediately.
+1. Open the deployed GitHub Pages site in **Google Chrome or Microsoft Edge 124+** on macOS (Apple Silicon M-series recommended; WebGPU enabled by default).
+2. Click **Roster** to paste or upload your team's `roster.csv` — or copy-paste a tab-separated roster table directly from Sprocket Sports for [Sno-King 14UAA Girls](https://snokinghockey.sprocketsports.com/team/100318/program/20027/overview?navigationTeamID=29834) or [Sno-King 18UC Boys](https://snokinghockey.sprocketsports.com/team/62931/program/15064/overview?navigationTeamID=29863) (both share Dark Navy, Kelly Green, White, and Grey/Silver Sno-King Jr. Thunderbirds jerseys with black wire helmet cages; see [`roster.example.csv`](roster.example.csv)).
+3. Insert your Canon microSD/SD card (e.g., `/Volumes/EOS_DIGITAL`) or choose a local game folder and click **Open Folder / Canon SD Card**, then select the game session you want to rank.
 4. Review the automated Top 200 in the culling grid or Loupe (`←`/`→` navigate, `P` pick, `X` reject, `1`–`5` stars, **Zoom to Eyes**), then click **Write to Finder Folder**.
 
 ### Local Development & CI

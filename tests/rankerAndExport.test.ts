@@ -18,6 +18,7 @@ import {
   parseRosterCsv,
   resolvePhotoPlayers,
   serializeRosterCsv,
+  teamsFuzzyMatch,
 } from "../src/lib/roster";
 import { scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
 import {
@@ -1069,6 +1070,119 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
       "4",
       "7",
     ]);
+  });
+
+  it("suppresses sharp empty dasher-board/QR frames (layer2 playerCount=0 / no_subject) strictly below real player frames", () => {
+    const roster = parseRosterCsv(
+      "team,jersey_number,player_name,position\nSno-King Jr. Thunderbirds 18UC,19,Alex Mercer,F\n",
+    );
+
+    const qrBoardPhoto = makePhotoRecord({
+      id: "empty-qr-board",
+      burstId: "b-qr",
+      layer1: {
+        width: 5472,
+        height: 3648,
+        sharpnessScore: 90.9,
+        globalSharpnessScore: 88.2,
+        backgroundBlurRatio: 1.8,
+        opticalMotionScore: 48,
+        exposureScore: 96,
+        technicalQuality: 89,
+        dHashHex: "abcdef0123456789",
+        dominantSwatchHex: "#224466",
+        isBlurry: false,
+      },
+      layer2: {
+        playerCount: 0,
+        primarySubjectBox: null,
+        jerseyCropBox: null,
+        eyeFocusBox: null,
+        primaryKeypoints: null,
+        faceEyeScore: 0,
+        eyesVisible: false,
+        faceOrientation: "unknown",
+        poseMovementScore: 0,
+        framingType: "no_subject",
+        framingScore: 0,
+      },
+    });
+
+    const realPlayerPhoto = makePhotoRecord({
+      id: "real-skater-19",
+      burstId: "b-skater",
+      layer1: {
+        width: 5472,
+        height: 3648,
+        sharpnessScore: 52,
+        globalSharpnessScore: 44,
+        backgroundBlurRatio: 3.1,
+        opticalMotionScore: 55,
+        exposureScore: 94,
+        technicalQuality: 63,
+        dHashHex: "1122334455667788",
+        dominantSwatchHex: "#162850",
+        isBlurry: false,
+      },
+      layer2: {
+        playerCount: 1,
+        primarySubjectBox: { x1: 0.3, y1: 0.15, x2: 0.6, y2: 0.8 },
+        jerseyCropBox: { x1: 0.35, y1: 0.25, x2: 0.55, y2: 0.5 },
+        eyeFocusBox: { x1: 0.4, y1: 0.18, x2: 0.5, y2: 0.26 },
+        primaryKeypoints: null,
+        faceEyeScore: 76,
+        eyesVisible: true,
+        faceOrientation: "frontal",
+        poseMovementScore: 72,
+        framingType: "whole_body",
+        framingScore: 84,
+      },
+      layer3: {
+        siglipActionScore: 70,
+        siglipPortraitScore: 68,
+        siglipFramingScore: 75,
+        vlmAnalyzed: true,
+        detectedPlayers: [
+          {
+            team: "Seattle Jr. Thunderbirds",
+            jerseyNumber: "19",
+            confidence: 0.92,
+            isPrimary: true,
+          },
+        ],
+        actions: ["skating"],
+        caption: "Skater #19 driving down wing.",
+        vlmCoolnessScore: 74,
+        vlmFaceEyesVisible: true,
+        needsJerseyReview: false,
+        modelUsed: "Qwen2-VL-2B-Instruct",
+      },
+    });
+
+    const out = scoreAndRankAllPhotos(
+      [qrBoardPhoto, realPlayerPhoto],
+      DEFAULT_SCORING_WEIGHTS,
+      roster,
+      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
+      "Sno-King Jr. Thunderbirds 18UC",
+    );
+
+    const rankedBoard = out.photos.find((p) => p.id === "empty-qr-board")!;
+    const rankedSkater = out.photos.find((p) => p.id === "real-skater-19")!;
+    expect(rankedBoard.finalScore).toBeLessThanOrEqual(24.5);
+    expect(rankedSkater.finalScore).toBeGreaterThan(rankedBoard.finalScore);
+    expect(out.selectedPhotos.map((p) => p.id)).toEqual(["real-skater-19"]);
+
+    // Verify 18UC Boys team matching without cross-matching opponents
+    expect(
+      teamsFuzzyMatch("Sno-King Jr. Thunderbirds 18UC", "Sno-King 18UC"),
+    ).toBe(true);
+    expect(
+      teamsFuzzyMatch("Sno-King Jr. Thunderbirds 18UC", "Seattle Jr. Thunderbirds"),
+    ).toBe(true);
+    expect(
+      teamsFuzzyMatch("Sno-King Jr. Thunderbirds 18UC", "Seattle Jr. Kraken"),
+    ).toBe(false);
   });
 });
 

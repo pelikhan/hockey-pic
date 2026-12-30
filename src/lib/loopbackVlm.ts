@@ -435,10 +435,10 @@ export function buildHockeyVlmPrompt(
     .join(", ");
 
   const cropNote = hasJerseyCrop
-    ? "Image 1 shows the full hockey frame; Image 2 shows a high-resolution crop of the primary player's helmet, sleeves, and torso to read front/back helmet number decals, sleeve numbers, or chest/back numbers."
-    : "Analyze the full hockey frame, checking chest, back, sleeve numbers, and front/back helmet number decals.";
+    ? "Image 1 shows the full hockey frame; Image 2 shows a high-resolution crop of the primary player's helmet, sleeves, and torso to read front/side/back helmet number decals, sleeve numbers, or chest/back numbers."
+    : "Analyze the full hockey frame, checking chest, back, sleeve numbers, and front/side/back helmet number decals.";
 
-  return `Analyze this 14UAA girls youth ice hockey photograph. Return ONLY a single valid JSON object with no markdown commentary.
+  return `Analyze this youth ice hockey photograph (Sno-King 14UAA girls / 18UC boys). Return ONLY a single valid JSON object with no markdown commentary.
 ${cropNote}
 
 Target team: ${config.targetTeamName}
@@ -453,7 +453,7 @@ Required JSON schema:
   "detectedPlayers": [
     {
       "team": "exact team name or null",
-      "jerseyNumber": "exact 1-2 digit string if clearly readable on chest, back, sleeves, or front/back helmet decal, otherwise null",
+      "jerseyNumber": "exact 1-2 digit string if clearly readable on chest, back, sleeves, or front/side/back helmet decal, otherwise null",
       "confidence": 0.0,
       "isPrimary": true
     }
@@ -466,10 +466,10 @@ Required JSON schema:
 }
 
 Rules:
-1. Check chest numbers, back numbers, sleeve numbers, AND front helmet number decals. NEVER guess or infer partially obscured, blurred, or cut-off digits — set jerseyNumber to null and needsJerseyReview to true if uncertain.
+1. Check chest numbers, back numbers, sleeve numbers, AND front/side/back helmet number decals. NEVER guess or infer partially obscured, blurred, or cut-off digits — set jerseyNumber to null and needsJerseyReview to true if uncertain.
 2. Mark at most one player with isPrimary: true (the main focal subject).
-3. Every 14UAA player wears a mandatory black wire helmet cage (facemask): treat eyes/face visible through the black wire cage bars as POSITIVE visible eyes (vlmFaceEyesVisible: true), while pure back-of-helmet / back-of-jersey shots facing away have vlmFaceEyesVisible: false and lower coolness.
-4. vlmCoolnessScore (0-100) rates peak hockey intensity, skating drive, puck interaction, visible eyes through the helmet cage, and visual impact (penalize static back-of-jersey shots).`;
+3. Youth players wear mandatory black wire helmet cages (facemasks): treat eyes/face visible through the black wire cage bars as POSITIVE visible eyes (vlmFaceEyesVisible: true), while pure back-of-helmet / back-of-jersey shots facing away have vlmFaceEyesVisible: false and lower coolness.
+4. vlmCoolnessScore (0-100) rates peak hockey intensity, skating drive, puck interaction, visible eyes through the helmet cage, and visual impact (penalize static back-of-jersey shots or empty dasher-board/ice shots).`;
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
