@@ -1,0 +1,876 @@
+import {
+  DEFAULT_SCORING_WEIGHTS,
+  type DetectedJerseyPlayer,
+  type FramingType,
+  type HockeyAction,
+  type MatchedPlayer,
+  type PhotoRecord,
+  type PortfolioConfig,
+  type RankedGameOutput,
+  type RosterCoverageSummary,
+  type RosterPlayer,
+  type ScoringWeights,
+} from "../types";
+import {
+  getTargetTeamRoster,
+  normalizeJerseyNumber,
+  resolvePhotoPlayers,
+  teamsFuzzyMatch,
+} from "./roster";
+
+const HIGH_INTENSITY_ACTIONS = new Set<HockeyAction>([
+  "goal",
+  "goalie_save",
+  "shooting",
+  "checking",
+  "battle",
+  "celebration",
+]);
+
+const ACTIVE_PLAY_ACTIONS = new Set<HockeyAction>([
+  "skating",
+  "stickhandling",
+  "passing",
+  "faceoff",
+]);
+
+const TIMELINE_BUCKET_COUNT = 12;
+
+export interface PhotoSubScores {
+  sharpnessSubScore: number;
+  faceEyeSubScore: number;
+  movementSubScore: number;
+  framingSubScore: number;
+  editorialSubScore: number;
+  finalScore: number;
+  isBlurry: boolean;
+}
+
+function clamp100(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(100, value));
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * Computes normalized 0..100 sub-scores and composite finalScore for a single photo.
+ * Blurry frames (sharpnessSubScore < minSharpnessGate or stageStatus === "rejected_blur")
+ * are capped strictly into 0..24.9 while crisp frames score >= 25.0, guaranteeing
+ * blurry photos always rank below crisp photos in deterministic order.
+ */
+export function computePhotoScores(
+  photo: PhotoRecord,
+  weights: ScoringWeights,
+  portfolioConfig: PortfolioConfig,
+): PhotoSubScores {
+  const { layer1, layer2, layer3 } = photo;
+
+  // 1. Sharpness sub-score (0..100)
+  let rawSharpness = layer1 ? clamp100(layer1.sharpnessScore) : 0;
+  if (
+    layer1 &&
+    !layer1.isBlurry &&
+    rawSharpness >= portfolioConfig.minSharpnessGate &&
+    layer1.backgroundBlurRatio > 1.25
+  ) {
+    const isolationBonus = Math.min(3, (layer1.backgroundBlurRatio - 1.25) * 2);
+    rawSharpness = clamp100(rawSharpness + isolationBonus);
+  }
+  const sharpnessSubScore = round2(rawSharpness);
+
+  // 2. Face & Eye visibility sub-score (0..100)
+  let faceBase = 0;
+  const hasL2Face = layer2 !== null;
+  const hasSiglipPortrait =
+    layer3 !== null && layer3.siglipPortraitScore !== null;
+
+  if (hasL2Face && hasSiglipPortrait) {
+    faceBase =
+      0.62 * clamp100(layer2.faceEyeScore) +
+      0.38 * clamp100(layer3.siglipPortraitScore!);
+  } else if (hasL2Face) {
+    faceBase = clamp100(layer2.faceEyeScore);
+  } else if (hasSiglipPortrait) {
+    faceBase = clamp100(layer3.siglipPortraitScore!);
+  }
+
+  if (layer2?.eyesVisible && layer2.faceOrientation === "frontal") {
+    faceBase += 4;
+  }
+  if (layer3?.vlmFaceEyesVisible === true) {
+    faceBase += 12;
+    if (layer2?.eyesVisible) {
+      faceBase = Math.max(faceBase, 68);
+    }
+  } else if (layer3?.vlmFaceEyesVisible === false) {
+    faceBase -= 8;
+  }
+  const faceEyeSubScore = round2(clamp100(faceBase));
+
+  // 3. Movement / Action sub-score (0..100)
+  let moveWeightedSum = 0;
+  let moveWeightTotal = 0;
+  if (layer2 !== null) {
+    moveWeightedSum += 0.45 * clamp100(layer2.poseMovementScore);
+    moveWeightTotal += 0.45;
+  }
+  if (layer1 !== null) {
+    const l1Motion = clamp100(layer1.opticalMotionScore);
+    const l1Effective =
+      layer2 === null && layer3 === null ? l1Motion * 0.65 : l1Motion;
+    moveWeightedSum += 0.2 * l1Effective;
+    moveWeightTotal += 0.2;
+  }
+  if (layer3 !== null && layer3.siglipActionScore !== null) {
+    moveWeightedSum += 0.35 * clamp100(layer3.siglipActionScore);
+    moveWeightTotal += 0.35;
+  }
+
+  let moveBase =
+    moveWeightTotal > 0 ? moveWeightedSum / moveWeightTotal : 0;
+  if (layer3?.actions?.length) {
+    if (layer3.actions.some((a) => HIGH_INTENSITY_ACTIONS.has(a))) {
+      moveBase += 6;
+    } else if (layer3.actions.some((a) => ACTIVE_PLAY_ACTIONS.has(a))) {
+      moveBase += 3;
+    }
+  }
+  const movementSubScore = round2(clamp100(moveBase));
+
+  // 4. Framing / Cinematographic angle sub-score (0..100)
+  let frameBase = 0;
+  const hasL2Frame = layer2 !== null;
+  const hasSiglipFrame =
+    layer3 !== null && layer3.siglipFramingScore !== null;
+
+  if (hasL2Frame && hasSiglipFrame) {
+    frameBase =
+      0.6 * clamp100(layer2.framingScore) +
+      0.4 * clamp100(layer3.siglipFramingScore!);
+  } else if (hasL2Frame) {
+    frameBase = clamp100(layer2.framingScore);
+  } else if (hasSiglipFrame) {
+    frameBase = clamp100(layer3.siglipFramingScore!);
+  }
+
+  if (layer2) {
+    switch (layer2.framingType) {
+      case "whole_body":
+      case "portrait_closeup":
+        frameBase += 10;
+        if (frameBase >= 50) {
+          frameBase = Math.max(frameBase, 72);
+        }
+        break;
+      case "three_quarter":
+        break;
+      case "distant_wide":
+        frameBase -= 10;
+        break;
+      case "awkward_crop":
+        frameBase -= 18;
+        break;
+      case "no_subject":
+        frameBase -= 25;
+        break;
+    }
+  }
+  if (
+    layer3?.actions?.includes("portrait") &&
+    layer3.siglipPortraitScore !== null &&
+    layer3.siglipPortraitScore >= 70
+  ) {
+    frameBase += 5;
+  }
+  const framingSubScore = round2(clamp100(frameBase));
+
+  // 5. Editorial / Coolness / Exposure sub-score (0..100)
+  let editBase = 0;
+  const hasL1Exp = layer1 !== null;
+  const hasVlmCool = layer3 !== null && layer3.vlmCoolnessScore !== null;
+
+  if (hasL1Exp && hasVlmCool) {
+    editBase =
+      0.35 * clamp100(layer1.exposureScore) +
+      0.65 * clamp100(layer3.vlmCoolnessScore!);
+  } else if (hasVlmCool) {
+    editBase = clamp100(layer3.vlmCoolnessScore!);
+  } else if (hasL1Exp) {
+    editBase = clamp100(layer1.exposureScore) * 0.85;
+  }
+  const editorialSubScore = round2(clamp100(editBase));
+
+  // Normalize user scoring weights
+  const wSharp = Math.max(0, weights.sharpness);
+  const wFace = Math.max(0, weights.faceEyes);
+  const wMove = Math.max(0, weights.movement);
+  const wFrame = Math.max(0, weights.framing);
+  const wEdit = Math.max(0, weights.editorial);
+  const wSum = wSharp + wFace + wMove + wFrame + wEdit;
+
+  const effWeights =
+    wSum > 0
+      ? {
+          sharpness: wSharp / wSum,
+          faceEyes: wFace / wSum,
+          movement: wMove / wSum,
+          framing: wFrame / wSum,
+          editorial: wEdit / wSum,
+        }
+      : {
+          sharpness: DEFAULT_SCORING_WEIGHTS.sharpness / 100,
+          faceEyes: DEFAULT_SCORING_WEIGHTS.faceEyes / 100,
+          movement: DEFAULT_SCORING_WEIGHTS.movement / 100,
+          framing: DEFAULT_SCORING_WEIGHTS.framing / 100,
+          editorial: DEFAULT_SCORING_WEIGHTS.editorial / 100,
+        };
+
+  const rawComposite = clamp100(
+    effWeights.sharpness * sharpnessSubScore +
+      effWeights.faceEyes * faceEyeSubScore +
+      effWeights.movement * movementSubScore +
+      effWeights.framing * framingSubScore +
+      effWeights.editorial * editorialSubScore,
+  );
+
+  const isBlurry =
+    photo.stageStatus === "rejected_blur" ||
+    layer1 === null ||
+    layer1.isBlurry ||
+    sharpnessSubScore < portfolioConfig.minSharpnessGate;
+
+  let finalScore: number;
+  if (isBlurry) {
+    const blurryOrderMetric = clamp100(
+      0.55 * sharpnessSubScore + 0.45 * rawComposite,
+    );
+    finalScore = Math.min(24.9, round2((blurryOrderMetric / 100) * 24.9));
+  } else if (rawComposite < 35) {
+    // Strictly map crisp low-feature frames into 25.0..35.0 so they always outrank blurry (<= 24.9)
+    finalScore = round2(25 + (rawComposite / 35) * 10);
+  } else {
+    finalScore = round2(rawComposite);
+  }
+
+  return {
+    sharpnessSubScore,
+    faceEyeSubScore,
+    movementSubScore,
+    framingSubScore,
+    editorialSubScore,
+    finalScore,
+    isBlurry,
+  };
+}
+
+function syncMatchedPlayers(
+  photo: PhotoRecord,
+  roster: RosterPlayer[],
+  targetTeamName: string,
+): MatchedPlayer[] {
+  const detectedFromL3 = photo.layer3?.detectedPlayers ?? [];
+  if (detectedFromL3.length > 0) {
+    return resolvePhotoPlayers(
+      detectedFromL3,
+      roster,
+      targetTeamName,
+      photo.manualJerseyNumber,
+      photo.manualPlayerName,
+    );
+  }
+
+  if (photo.matchedPlayers.length > 0) {
+    const syntheticDetected: DetectedJerseyPlayer[] = photo.matchedPlayers.map(
+      (mp) => ({
+        team: mp.team,
+        jerseyNumber: mp.jerseyNumber || null,
+        confidence: mp.confidence,
+        isPrimary: mp.isPrimary,
+      }),
+    );
+    return resolvePhotoPlayers(
+      syntheticDetected,
+      roster,
+      targetTeamName,
+      photo.manualJerseyNumber,
+      photo.manualPlayerName,
+    );
+  }
+
+  if (photo.manualJerseyNumber || photo.manualPlayerName) {
+    return resolvePhotoPlayers(
+      [],
+      roster,
+      targetTeamName,
+      photo.manualJerseyNumber,
+      photo.manualPlayerName,
+    );
+  }
+
+  return [];
+}
+
+function comparePhotosDeterministic(a: PhotoRecord, b: PhotoRecord): number {
+  if (b.finalScore !== a.finalScore) {
+    return b.finalScore - a.finalScore;
+  }
+  if (b.sharpnessSubScore !== a.sharpnessSubScore) {
+    return b.sharpnessSubScore - a.sharpnessSubScore;
+  }
+  if (b.faceEyeSubScore !== a.faceEyeSubScore) {
+    return b.faceEyeSubScore - a.faceEyeSubScore;
+  }
+  return a.id.localeCompare(b.id);
+}
+
+function matchPhotoToRosterKeys(
+  photo: PhotoRecord,
+  targetRosterByJersey: Map<string, RosterPlayer>,
+  targetRosterByName: Map<string, RosterPlayer>,
+): string[] {
+  const keys = new Set<string>();
+  for (const mp of photo.matchedPlayers) {
+    if (!mp.isTargetTeam) {
+      continue;
+    }
+    const normNum = mp.jerseyNumber
+      ? normalizeJerseyNumber(mp.jerseyNumber)
+      : "";
+    if (normNum && targetRosterByJersey.has(normNum)) {
+      keys.add(normNum);
+      continue;
+    }
+    if (mp.playerName) {
+      const byName = targetRosterByName.get(mp.playerName.toLowerCase());
+      if (byName) {
+        keys.add(byName.jerseyNumber);
+      }
+    }
+  }
+  return [...keys];
+}
+
+function computeFramingComplementarityBonus(
+  candidateFraming: FramingType | null,
+  existingFramings: Set<FramingType>,
+): number {
+  if (!candidateFraming) {
+    return 0;
+  }
+  if (
+    existingFramings.has("whole_body") &&
+    !existingFramings.has("portrait_closeup")
+  ) {
+    if (candidateFraming === "portrait_closeup") {
+      return 12;
+    }
+    if (candidateFraming === "three_quarter") {
+      return 4;
+    }
+  }
+  if (
+    existingFramings.has("portrait_closeup") &&
+    !existingFramings.has("whole_body")
+  ) {
+    if (candidateFraming === "whole_body") {
+      return 12;
+    }
+    if (candidateFraming === "three_quarter") {
+      return 4;
+    }
+  }
+  if (
+    (candidateFraming === "whole_body" ||
+      candidateFraming === "portrait_closeup") &&
+    !existingFramings.has(candidateFraming)
+  ) {
+    return 9;
+  }
+  if (
+    candidateFraming !== "awkward_crop" &&
+    candidateFraming !== "no_subject" &&
+    !existingFramings.has(candidateFraming)
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function assignTimelineBuckets(photos: PhotoRecord[]): Map<string, number> {
+  const withTime = photos
+    .map((p, idx) => ({
+      id: p.id,
+      time: p.exif.captureTimeMs ?? null,
+      fileName: p.fileName,
+      idx,
+    }))
+    .sort((a, b) => {
+      if (a.time !== null && b.time !== null && a.time !== b.time) {
+        return a.time - b.time;
+      }
+      const nameCmp = a.fileName.localeCompare(b.fileName);
+      return nameCmp !== 0 ? nameCmp : a.idx - b.idx;
+    });
+
+  const bucketMap = new Map<string, number>();
+  const total = Math.max(1, withTime.length);
+  for (let i = 0; i < withTime.length; i += 1) {
+    const bucket = Math.min(
+      TIMELINE_BUCKET_COUNT - 1,
+      Math.floor((i / total) * TIMELINE_BUCKET_COUNT),
+    );
+    bucketMap.set(withTime[i].id, bucket);
+  }
+  return bucketMap;
+}
+
+/**
+ * Constrained ~200-Photo Portfolio Optimizer (Pass 0 manual overrides, Pass 1 hard player
+ * quota >= 1, Pass 2 preferred player quota >= 2 with burst & framing diversity, Pass 3
+ * burst-deduplicated diminishing-returns & timeline-diverse fill).
+ * Assumes photos already have sub-scores, finalScore, and globalRank populated.
+ */
+export function selectGamePortfolio(
+  globallyRankedPhotos: PhotoRecord[],
+  roster: RosterPlayer[],
+  portfolioConfig: PortfolioConfig,
+  targetTeamName: string,
+  blurryIds?: ReadonlySet<string>,
+): RankedGameOutput {
+  const targetCount = Math.max(0, Math.floor(portfolioConfig.targetCount));
+  const hardMin = Math.max(0, Math.floor(portfolioConfig.hardMinPerPlayer));
+  const preferredMin = Math.max(
+    hardMin,
+    Math.floor(portfolioConfig.preferredMinPerPlayer),
+  );
+  const maxPerBurst = Math.max(1, Math.floor(portfolioConfig.maxPerBurst));
+  const softMaxPerPlayer = Math.max(
+    preferredMin,
+    Math.floor(portfolioConfig.softMaxPerPlayer),
+  );
+
+  const targetRoster = getTargetTeamRoster(roster, targetTeamName);
+  const targetRosterByJersey = new Map<string, RosterPlayer>();
+  const targetRosterByName = new Map<string, RosterPlayer>();
+  for (const player of targetRoster) {
+    const normJersey = normalizeJerseyNumber(player.jerseyNumber);
+    targetRosterByJersey.set(normJersey, {
+      ...player,
+      jerseyNumber: normJersey,
+    });
+    targetRosterByName.set(player.playerName.toLowerCase(), {
+      ...player,
+      jerseyNumber: normJersey,
+    });
+  }
+
+  const workingPhotos: PhotoRecord[] = globallyRankedPhotos.map((p) => ({
+    ...p,
+    selectedForGame: false,
+    selectionRank: null,
+    selectionReason: "not_selected",
+  }));
+
+  const isBlurryPhoto = (p: PhotoRecord): boolean => {
+    if (blurryIds) {
+      return blurryIds.has(p.id);
+    }
+    return (
+      p.stageStatus === "rejected_blur" ||
+      p.layer1 === null ||
+      p.layer1.isBlurry ||
+      p.sharpnessSubScore < portfolioConfig.minSharpnessGate
+    );
+  };
+
+  const photoPlayerKeys = new Map<string, string[]>();
+  const playerEligibleCandidates = new Map<string, PhotoRecord[]>();
+  const playerAllNonBlurryCandidates = new Map<string, PhotoRecord[]>();
+
+  for (const player of targetRosterByJersey.values()) {
+    playerEligibleCandidates.set(player.jerseyNumber, []);
+    playerAllNonBlurryCandidates.set(player.jerseyNumber, []);
+  }
+
+  const selectedIds = new Set<string>();
+  const burstSelectedCount = new Map<string, number>();
+  const playerSelectedPhotos = new Map<string, PhotoRecord[]>();
+  const playerSelectedBursts = new Map<string, Set<string>>();
+  const playerSelectedFramings = new Map<string, Set<FramingType>>();
+
+  for (const key of targetRosterByJersey.keys()) {
+    playerSelectedPhotos.set(key, []);
+    playerSelectedBursts.set(key, new Set());
+    playerSelectedFramings.set(key, new Set());
+  }
+
+  const timelineBuckets = assignTimelineBuckets(workingPhotos);
+  const bucketSelectedCounts = new Array<number>(TIMELINE_BUCKET_COUNT).fill(0);
+
+  const markSelected = (
+    photo: PhotoRecord,
+    reason: PhotoRecord["selectionReason"],
+  ): void => {
+    if (selectedIds.has(photo.id)) {
+      return;
+    }
+    selectedIds.add(photo.id);
+    photo.selectedForGame = true;
+    photo.selectionReason = reason;
+
+    const burstKey = photo.burstId || photo.id;
+    burstSelectedCount.set(burstKey, (burstSelectedCount.get(burstKey) ?? 0) + 1);
+
+    const bucket = timelineBuckets.get(photo.id) ?? 0;
+    bucketSelectedCounts[bucket] += 1;
+
+    const matchedKeys = photoPlayerKeys.get(photo.id) ?? [];
+    for (const key of matchedKeys) {
+      playerSelectedPhotos.get(key)?.push(photo);
+      playerSelectedBursts.get(key)?.add(burstKey);
+      if (photo.layer2?.framingType) {
+        playerSelectedFramings.get(key)?.add(photo.layer2.framingType);
+      }
+    }
+  };
+
+  const autoPool: PhotoRecord[] = [];
+
+  // Pass 0: Honor explicit operator decisions & exclude blurry photos
+  for (const photo of workingPhotos) {
+    const keys = matchPhotoToRosterKeys(
+      photo,
+      targetRosterByJersey,
+      targetRosterByName,
+    );
+    photoPlayerKeys.set(photo.id, keys);
+
+    const blurry = isBlurryPhoto(photo);
+    if (!blurry && photo.operatorDecision !== "reject") {
+      for (const k of keys) {
+        playerAllNonBlurryCandidates.get(k)?.push(photo);
+      }
+    }
+
+    if (photo.operatorDecision === "reject") {
+      photo.selectedForGame = false;
+      photo.selectionReason = "excluded_manual";
+      continue;
+    }
+
+    if (photo.operatorDecision === "pick") {
+      markSelected(photo, "manual_pick");
+      continue;
+    }
+
+    if (blurry) {
+      photo.selectedForGame = false;
+      photo.selectionReason = "excluded_blurry";
+      continue;
+    }
+
+    autoPool.push(photo);
+    for (const k of keys) {
+      playerEligibleCandidates.get(k)?.push(photo);
+    }
+  }
+
+  // Order roster players rarest-candidate-count first so scarce defenders/backup goalies
+  // get first claim on shared multi-player frames.
+  const orderedRosterKeys = [...targetRosterByJersey.keys()].sort((ka, kb) => {
+    const ca = playerAllNonBlurryCandidates.get(ka)?.length ?? 0;
+    const cb = playerAllNonBlurryCandidates.get(kb)?.length ?? 0;
+    if (ca !== cb) {
+      return ca - cb;
+    }
+    const bestA = playerAllNonBlurryCandidates.get(ka)?.[0]?.finalScore ?? -1;
+    const bestB = playerAllNonBlurryCandidates.get(kb)?.[0]?.finalScore ?? -1;
+    if (bestB !== bestA) {
+      return bestB - bestA;
+    }
+    return ka.localeCompare(kb, undefined, { numeric: true });
+  });
+
+  // Pass 1: Hard minimum >= hardMinPerPlayer per target-team rostered player
+  if (hardMin > 0) {
+    for (const playerKey of orderedRosterKeys) {
+      const candidates = playerEligibleCandidates.get(playerKey) ?? [];
+      while (
+        (playerSelectedPhotos.get(playerKey)?.length ?? 0) < hardMin &&
+        selectedIds.size < targetCount
+      ) {
+        const usedBursts = playerSelectedBursts.get(playerKey)!;
+        const distinctBurst = candidates.find(
+          (c) => !selectedIds.has(c.id) && !usedBursts.has(c.burstId || c.id),
+        );
+        const fallback =
+          distinctBurst ?? candidates.find((c) => !selectedIds.has(c.id));
+        if (!fallback) {
+          break;
+        }
+        markSelected(fallback, "player_quota_1");
+      }
+    }
+  }
+
+  // Pass 2: Preferred minimum >= preferredMinPerPlayer preferring distinct burst & complementary framing
+  if (preferredMin > hardMin) {
+    for (const playerKey of orderedRosterKeys) {
+      const candidates = playerEligibleCandidates.get(playerKey) ?? [];
+      while (
+        (playerSelectedPhotos.get(playerKey)?.length ?? 0) < preferredMin &&
+        selectedIds.size < targetCount
+      ) {
+        const remaining = candidates.filter((c) => !selectedIds.has(c.id));
+        if (remaining.length === 0) {
+          break;
+        }
+
+        const usedBursts = playerSelectedBursts.get(playerKey)!;
+        const existingFramings = playerSelectedFramings.get(playerKey)!;
+
+        const distinctBurstPool = remaining.filter(
+          (c) => !usedBursts.has(c.burstId || c.id),
+        );
+        const pool =
+          distinctBurstPool.length > 0 ? distinctBurstPool : remaining;
+
+        let bestCandidate = pool[0];
+        let bestEffectiveScore = -Infinity;
+
+        for (const cand of pool) {
+          const burstKey = cand.burstId || cand.id;
+          const globalBurstUses = burstSelectedCount.get(burstKey) ?? 0;
+          const framingBonus = computeFramingComplementarityBonus(
+            cand.layer2?.framingType ?? null,
+            existingFramings,
+          );
+          const freshGlobalBurstBonus = globalBurstUses === 0 ? 4 : -4 * globalBurstUses;
+          const primaryPlayerBonus = cand.matchedPlayers.some(
+            (mp) =>
+              mp.isTargetTeam &&
+              mp.isPrimary &&
+              normalizeJerseyNumber(mp.jerseyNumber) === playerKey,
+          )
+            ? 2.5
+            : 0;
+
+          const eff =
+            cand.finalScore +
+            framingBonus +
+            freshGlobalBurstBonus +
+            primaryPlayerBonus;
+          if (eff > bestEffectiveScore) {
+            bestEffectiveScore = eff;
+            bestCandidate = cand;
+          }
+        }
+
+        markSelected(bestCandidate, "player_quota_2");
+      }
+    }
+  }
+
+  // Pass 3: Greedy fill up to targetCount with burst cap, per-player diminishing returns, and timeline diversity
+  const idealPerBucket = Math.max(1, targetCount / TIMELINE_BUCKET_COUNT);
+
+  const computePass3EffectiveScore = (
+    cand: PhotoRecord,
+    currentBurstUses: number,
+  ): number => {
+    const keys = photoPlayerKeys.get(cand.id) ?? [];
+    let playerPenalty = 0;
+
+    if (keys.length > 0) {
+      // Check least-represented target player in the frame so shared frames with scarce players aren't over-penalized
+      let minCount = Infinity;
+      for (const k of keys) {
+        const cnt = playerSelectedPhotos.get(k)?.length ?? 0;
+        if (cnt < minCount) {
+          minCount = cnt;
+        }
+      }
+      if (minCount > preferredMin) {
+        const extraBeyondPreferred = minCount - preferredMin;
+        const extraBeyondSoftMax = Math.max(0, minCount - softMaxPerPlayer);
+        playerPenalty =
+          extraBeyondPreferred * 3.5 + extraBeyondSoftMax * 6.5;
+      }
+    } else {
+      // Unidentified target/visitor action shot: still eligible, slight preference for identified target-team players
+      const hasAnyTargetTeam = cand.matchedPlayers.some((mp) => mp.isTargetTeam);
+      if (!hasAnyTargetTeam && targetRosterByJersey.size > 0) {
+        playerPenalty = 1.5;
+      }
+    }
+
+    const bucket = timelineBuckets.get(cand.id) ?? 0;
+    const bucketCount = bucketSelectedCounts[bucket];
+    const timelineAdjustment =
+      bucketCount === 0
+        ? 2.5
+        : -1.5 * Math.max(0, (bucketCount - idealPerBucket) / idealPerBucket);
+
+    const relaxedBurstPenalty =
+      currentBurstUses >= maxPerBurst ? currentBurstUses * 8 : 0;
+
+    return (
+      cand.finalScore - playerPenalty + timelineAdjustment - relaxedBurstPenalty
+    );
+  };
+
+  let allowedBurstCap = maxPerBurst;
+  while (selectedIds.size < targetCount) {
+    let bestCand: PhotoRecord | null = null;
+    let bestScore = -Infinity;
+    let anyUnselectedLeft = false;
+
+    for (const cand of autoPool) {
+      if (selectedIds.has(cand.id)) {
+        continue;
+      }
+      anyUnselectedLeft = true;
+      const burstKey = cand.burstId || cand.id;
+      const uses = burstSelectedCount.get(burstKey) ?? 0;
+      if (uses >= allowedBurstCap) {
+        continue;
+      }
+
+      const eff = computePass3EffectiveScore(cand, uses);
+      if (eff > bestScore) {
+        bestScore = eff;
+        bestCand = cand;
+      }
+    }
+
+    if (bestCand) {
+      markSelected(bestCand, "top_ranked");
+    } else if (anyUnselectedLeft) {
+      // All distinct bursts up to allowedBurstCap are exhausted; relax cap by 1
+      allowedBurstCap += 1;
+    } else {
+      break;
+    }
+  }
+
+  // Assign selectionRank 1..M sorted by finalScore descending (tie-break by globalRank ascending)
+  const selectedPhotos = workingPhotos
+    .filter((p) => p.selectedForGame)
+    .sort((a, b) => {
+      if (b.finalScore !== a.finalScore) {
+        return b.finalScore - a.finalScore;
+      }
+      return a.globalRank - b.globalRank;
+    });
+
+  for (let i = 0; i < selectedPhotos.length; i += 1) {
+    selectedPhotos[i].selectionRank = i + 1;
+  }
+
+  // Build RosterCoverageSummary & underrepresentedPlayers preserving original roster order
+  const rosterCoverage: RosterCoverageSummary[] = [];
+  const underrepresentedPlayers: RosterPlayer[] = [];
+
+  for (const rawPlayer of targetRoster) {
+    const normJersey = normalizeJerseyNumber(rawPlayer.jerseyNumber);
+    const player = targetRosterByJersey.get(normJersey) ?? {
+      ...rawPlayer,
+      jerseyNumber: normJersey,
+    };
+    const candidates = playerAllNonBlurryCandidates.get(normJersey) ?? [];
+    const selectedForThisPlayer = playerSelectedPhotos.get(normJersey) ?? [];
+
+    const bestCandidate = candidates.length > 0 ? candidates[0] : null;
+    const selectedCount = selectedForThisPlayer.length;
+    const candidateCount = candidates.length;
+
+    const status: RosterCoverageSummary["status"] =
+      selectedCount >= preferredMin
+        ? "met"
+        : selectedCount >= Math.max(1, hardMin)
+          ? "partial"
+          : "missing";
+
+    rosterCoverage.push({
+      player,
+      selectedCount,
+      candidateCount,
+      bestScore: bestCandidate ? bestCandidate.finalScore : null,
+      bestPhotoId: bestCandidate ? bestCandidate.id : null,
+      status,
+    });
+
+    if (candidateCount < preferredMin) {
+      underrepresentedPlayers.push(player);
+    }
+  }
+
+  return {
+    photos: workingPhotos,
+    selectedPhotos,
+    rosterCoverage,
+    underrepresentedPlayers,
+  };
+}
+
+/**
+ * Layer 4 entry point: resolves players, scores all 4,000-8,000 photos in the game,
+ * assigns deterministic globalRank 1..N, and selects the constrained ~200-photo portfolio.
+ */
+export function scoreAndRankAllPhotos(
+  photos: PhotoRecord[],
+  weights: ScoringWeights,
+  roster: RosterPlayer[],
+  portfolioConfig: PortfolioConfig,
+  targetTeamName: string,
+): RankedGameOutput {
+  const blurryIds = new Set<string>();
+
+  const scored: PhotoRecord[] = photos.map((photo) => {
+    const matchedPlayers = syncMatchedPlayers(
+      photo,
+      roster,
+      targetTeamName ||
+        (roster[0]?.team ?? ""),
+    );
+    const sub = computePhotoScores(photo, weights, portfolioConfig);
+    if (sub.isBlurry) {
+      blurryIds.add(photo.id);
+    }
+    return {
+      ...photo,
+      matchedPlayers,
+      sharpnessSubScore: sub.sharpnessSubScore,
+      faceEyeSubScore: sub.faceEyeSubScore,
+      movementSubScore: sub.movementSubScore,
+      framingSubScore: sub.framingSubScore,
+      editorialSubScore: sub.editorialSubScore,
+      finalScore: sub.finalScore,
+    };
+  });
+
+  scored.sort(comparePhotosDeterministic);
+  for (let i = 0; i < scored.length; i += 1) {
+    scored[i].globalRank = i + 1;
+  }
+
+  const effectiveTargetTeam =
+    targetTeamName.trim() ||
+    (roster.length > 0 &&
+    roster.every((r) => teamsFuzzyMatch(r.team, roster[0].team))
+      ? roster[0].team
+      : targetTeamName);
+
+  return selectGamePortfolio(
+    scored,
+    roster,
+    portfolioConfig,
+    effectiveTargetTeam,
+    blurryIds,
+  );
+}
