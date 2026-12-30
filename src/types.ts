@@ -366,18 +366,47 @@ export interface WebGpuCapabilityReport {
   maxBufferSizeMb: number | null;
 }
 
+export type FinderWriteMode =
+  | "organized_folder"   // Writes 01_Top-200_Ranked/ + 02_By-Player/ into chosen local folder
+  | "flat_ranked"        // Writes flat Finder-sortable R0001_S96_... files into chosen local folder
+  | "in_place_subfolder" // Writes Selected-Top-200/ + By-Player/ directly inside opened source folder (readwrite)
+  | "in_place_rename";   // Modifies JPEGs with embedded XMP & renames [R0001_S96_#14]_ORIG in-place in local folder
+
+export type ExportScope =
+  | "selected_only"            // Extracted ~200 game selections
+  | "selected_plus_alternates" // Top 200 + next 200 alternates
+  | "all_ranked";              // Every ranked photo in the game
+
 export interface ExportOptions {
-  includeRaw: boolean;
-  includeJpeg: boolean;
-  writeXmpSidecars: boolean;
-  writeCsvManifest: boolean;
-  renameWithRankAndPlayer: boolean;
+  writeMode: FinderWriteMode;
+  exportScope: ExportScope;
+  embedXmpInJpeg: boolean;         // Losslessly inject APP1 XMP keywords/rating/score into written JPEGs
+  createByPlayerFolders: boolean;  // Also populate 02_By-Player/#14_Player-Name/ Finder folders
+  includeRaw: boolean;             // Copy paired .CR3/.CR2 RAW files alongside JPEGs
+  includeJpeg: boolean;            // Write modified/tagged .JPG (or extracted Canon RAW preview .JPG)
+  writeXmpSidecars: boolean;       // Write .xmp sidecars alongside RAW/JPEG
+  writeCsvManifest: boolean;       // Write Finder-friendly ranked-manifest.csv
+  renameWithRankAndPlayer: boolean; // Prefix filenames with R0001_S96_#14-Name_action_ for Finder Sort-by-Name
 }
+
+export const DEFAULT_EXPORT_OPTIONS: ExportOptions = {
+  writeMode: "organized_folder",
+  exportScope: "selected_only",
+  embedXmpInJpeg: true,
+  createByPlayerFolders: true,
+  includeRaw: false,
+  includeJpeg: true,
+  writeXmpSidecars: true,
+  writeCsvManifest: true,
+  renameWithRankAndPlayer: true,
+};
 
 export interface ExportSummary {
   exportedPhotos: number;
   copiedFiles: number;
+  modifiedJpegs: number;
   sidecarsWritten: number;
+  byPlayerFilesWritten: number;
   manifestWritten: boolean;
   destinationName: string;
 }
