@@ -1,0 +1,550 @@
+import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import {
+  DEFAULT_EXPORT_OPTIONS,
+  DEFAULT_PIPELINE_CONFIG,
+  DEFAULT_PORTFOLIO_CONFIG,
+  DEFAULT_SCORING_WEIGHTS,
+  type ExportOptions,
+  type PhotoRecord,
+  type PipelineConfig,
+  type PipelineProgress,
+  type PortfolioConfig,
+  type ScoringWeights,
+} from "../types";
+import { DEFAULT_14UAA_ROSTER_CSV } from "./roster";
+
+export const DEFAULT_REPO_SLUG = "hockey-pic";
+export const STUDIO_DB_VERSION = 1;
+
+/**
+ * Extracts the repository slug from a GitHub Pages pathname (e.g. "/hockey-pic/index.html" -> "hockey-pic")
+ * with a safe fallback to "hockey-pic" for root/local origins.
+ */
+export function resolveRepoSlug(pathname?: string): string {
+  const rawPath =
+    pathname ??
+    (typeof globalThis.location !== "undefined" &&
+    typeof globalThis.location?.pathname === "string"
+      ? globalThis.location.pathname
+      : "");
+
+  const segments = rawPath
+    .split("/")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const first = segments[0];
+  if (first && !first.includes(".")) {
+    const sanitized = first
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    if (sanitized) {
+      return sanitized;
+    }
+  }
+
+  return DEFAULT_REPO_SLUG;
+}
+
+/**
+ * Returns the repo-scoped storage prefix (e.g. "hockey-pic:") so IndexedDB databases
+ * and localStorage keys never collide across GitHub Pages repos sharing <owner>.github.io.
+ */
+export function resolveRepoStoragePrefix(pathname?: string): string {
+  return `${resolveRepoSlug(pathname)}:`;
+}
+
+/**
+ * Builds a repo-prefixed IndexedDB database name (e.g. "hockey-pic:studio-v1").
+ */
+export function resolveStudioDbName(pathname?: string): string {
+  return `${resolveRepoStoragePrefix(pathname)}studio-v${STUDIO_DB_VERSION}`;
+}
+
+/**
+ * Prefixes any localStorage / cache key with the active repo prefix (idempotent).
+ */
+export function scopedStorageKey(key: string, pathname?: string): string {
+  const prefix = resolveRepoStoragePrefix(pathname);
+  return key.startsWith(prefix) ? key : `${prefix}${key}`;
+}
+
+function getBrowserLocalStorage(): Storage | null {
+  try {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    if (desc && typeof desc.get === "function" && typeof window === "undefined") {
+      return null;
+    }
+    return typeof globalThis.localStorage !== "undefined" &&
+      globalThis.localStorage !== null
+      ? globalThis.localStorage
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readScopedLocalStorage(
+  key: string,
+  pathname?: string,
+): string | null {
+  const ls = getBrowserLocalStorage();
+  if (!ls) {
+    return null;
+  }
+  try {
+    return ls.getItem(scopedStorageKey(key, pathname));
+  } catch {
+    return null;
+  }
+}
+
+export function writeScopedLocalStorage(
+  key: string,
+  value: string,
+  pathname?: string,
+): void {
+  const ls = getBrowserLocalStorage();
+  if (!ls) {
+    return;
+  }
+  try {
+    ls.setItem(scopedStorageKey(key, pathname), value);
+  } catch {
+    // Ignore quota / sandboxed storage errors
+  }
+}
+
+export function removeScopedLocalStorage(
+  key: string,
+  pathname?: string,
+): void {
+  const ls = getBrowserLocalStorage();
+  if (!ls) {
+    return;
+  }
+  try {
+    ls.removeItem(scopedStorageKey(key, pathname));
+  } catch {
+    // Ignore sandboxed storage errors
+  }
+}
+
+export const STUDIO_DB_NAME = resolveStudioDbName();
+
+export interface SessionMeta {
+  id: string;
+  name: string;
+  sourceFolderName: string;
+  outputFolderName?: string | null;
+  totalPhotos: number;
+  selectedCount: number;
+  phase: PipelineProgress["phase"];
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export type DirectoryHandleKey = "source" | "output" | (string & {});
+
+export interface UserSettingsRecord {
+  pipelineConfig: PipelineConfig;
+  scoringWeights: ScoringWeights;
+  portfolioConfig: PortfolioConfig;
+  exportOptions: ExportOptions;
+  rosterCsv: string;
+  updatedAtMs: number;
+}
+
+interface HockeyPicStudioDbSchema extends DBSchema {
+  sessions: {
+    key: string;
+    value: SessionMeta;
+    indexes: {
+      "by-updated": number;
+    };
+  };
+  photos: {
+    key: string;
+    value: PhotoRecord;
+    indexes: {
+      "by-session": string;
+    };
+  };
+  thumbnails: {
+    key: string;
+    value: Blob;
+  };
+  analysisPreviews: {
+    key: string;
+    value: Blob;
+  };
+  handles: {
+    key: string;
+    value: FileSystemDirectoryHandle;
+  };
+  settings: {
+    key: string;
+    value: UserSettingsRecord;
+  };
+}
+
+const dbPromises = new Map<
+  string,
+  Promise<IDBPDatabase<HockeyPicStudioDbSchema>>
+>();
+
+// In-memory fallback for non-browser environments (e.g., Node Vitest runner without IndexedDB)
+const memoryStore = {
+  sessions: new Map<string, SessionMeta>(),
+  photos: new Map<string, PhotoRecord>(),
+  thumbnails: new Map<string, Blob>(),
+  analysisPreviews: new Map<string, Blob>(),
+  handles: new Map<string, FileSystemDirectoryHandle>(),
+  settings: new Map<string, UserSettingsRecord>(),
+};
+
+function hasIndexedDbSupport(): boolean {
+  return typeof indexedDB !== "undefined" && indexedDB !== null;
+}
+
+export function getStudioDb(
+  pathname?: string,
+): Promise<IDBPDatabase<HockeyPicStudioDbSchema>> {
+  const dbName =
+    pathname !== undefined ? resolveStudioDbName(pathname) : resolveStudioDbName();
+  let existing = dbPromises.get(dbName);
+  if (!existing) {
+    existing = openDB<HockeyPicStudioDbSchema>(dbName, STUDIO_DB_VERSION, {
+      upgrade(db) {
+        if (!db.objectStoreNames.contains("sessions")) {
+          const sessionsStore = db.createObjectStore("sessions", {
+            keyPath: "id",
+          });
+          sessionsStore.createIndex("by-updated", "updatedAtMs");
+        }
+        if (!db.objectStoreNames.contains("photos")) {
+          const photosStore = db.createObjectStore("photos", {
+            keyPath: "id",
+          });
+          photosStore.createIndex("by-session", "sessionId");
+        }
+        if (!db.objectStoreNames.contains("thumbnails")) {
+          db.createObjectStore("thumbnails");
+        }
+        if (!db.objectStoreNames.contains("analysisPreviews")) {
+          db.createObjectStore("analysisPreviews");
+        }
+        if (!db.objectStoreNames.contains("handles")) {
+          db.createObjectStore("handles");
+        }
+        if (!db.objectStoreNames.contains("settings")) {
+          db.createObjectStore("settings");
+        }
+      },
+    });
+    dbPromises.set(dbName, existing);
+  }
+  return existing;
+}
+
+export function createDefaultUserSettings(): UserSettingsRecord {
+  return {
+    pipelineConfig: {
+      ...DEFAULT_PIPELINE_CONFIG,
+      teamDescriptions: [...DEFAULT_PIPELINE_CONFIG.teamDescriptions],
+    },
+    scoringWeights: { ...DEFAULT_SCORING_WEIGHTS },
+    portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG },
+    exportOptions: { ...DEFAULT_EXPORT_OPTIONS },
+    rosterCsv: DEFAULT_14UAA_ROSTER_CSV,
+    updatedAtMs: Date.now(),
+  };
+}
+
+export async function saveSessionMeta(meta: SessionMeta): Promise<void> {
+  const normalized: SessionMeta = {
+    ...meta,
+    updatedAtMs: meta.updatedAtMs || Date.now(),
+  };
+  if (!hasIndexedDbSupport()) {
+    memoryStore.sessions.set(normalized.id, normalized);
+    return;
+  }
+  const db = await getStudioDb();
+  await db.put("sessions", normalized);
+}
+
+export async function loadSessionMeta(
+  sessionId: string,
+): Promise<SessionMeta | null> {
+  if (!hasIndexedDbSupport()) {
+    return memoryStore.sessions.get(sessionId) ?? null;
+  }
+  const db = await getStudioDb();
+  return (await db.get("sessions", sessionId)) ?? null;
+}
+
+export async function loadLatestSessionMeta(): Promise<SessionMeta | null> {
+  if (!hasIndexedDbSupport()) {
+    let latest: SessionMeta | null = null;
+    for (const s of memoryStore.sessions.values()) {
+      if (!latest || s.updatedAtMs > latest.updatedAtMs) {
+        latest = s;
+      }
+    }
+    return latest;
+  }
+  const db = await getStudioDb();
+  const all = await db.getAll("sessions");
+  if (all.length === 0) {
+    return null;
+  }
+  all.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  return all[0] ?? null;
+}
+
+export async function savePhotosBatch(photos: PhotoRecord[]): Promise<void> {
+  if (photos.length === 0) {
+    return;
+  }
+  if (!hasIndexedDbSupport()) {
+    for (const photo of photos) {
+      memoryStore.photos.set(photo.id, structuredClone(photo));
+    }
+    return;
+  }
+  const db = await getStudioDb();
+  const tx = db.transaction("photos", "readwrite");
+  for (const photo of photos) {
+    void tx.store.put(photo);
+  }
+  await tx.done;
+}
+
+export async function loadSessionPhotos(
+  sessionId: string,
+): Promise<PhotoRecord[]> {
+  if (!hasIndexedDbSupport()) {
+    const result: PhotoRecord[] = [];
+    for (const photo of memoryStore.photos.values()) {
+      if (photo.sessionId === sessionId) {
+        result.push(structuredClone(photo));
+      }
+    }
+    return result;
+  }
+  const db = await getStudioDb();
+  return db.getAllFromIndex("photos", "by-session", sessionId);
+}
+
+export async function savePhotoThumbnail(
+  photoId: string,
+  blob: Blob,
+): Promise<void> {
+  if (!hasIndexedDbSupport()) {
+    memoryStore.thumbnails.set(photoId, blob);
+    return;
+  }
+  const db = await getStudioDb();
+  await db.put("thumbnails", blob, photoId);
+}
+
+export async function loadPhotoThumbnail(
+  photoId: string,
+): Promise<Blob | null> {
+  if (!hasIndexedDbSupport()) {
+    return memoryStore.thumbnails.get(photoId) ?? null;
+  }
+  const db = await getStudioDb();
+  return (await db.get("thumbnails", photoId)) ?? null;
+}
+
+export async function saveAnalysisPreview(
+  photoId: string,
+  blob: Blob,
+): Promise<void> {
+  if (!hasIndexedDbSupport()) {
+    memoryStore.analysisPreviews.set(photoId, blob);
+    return;
+  }
+  const db = await getStudioDb();
+  await db.put("analysisPreviews", blob, photoId);
+}
+
+export async function loadAnalysisPreview(
+  photoId: string,
+): Promise<Blob | null> {
+  if (!hasIndexedDbSupport()) {
+    return memoryStore.analysisPreviews.get(photoId) ?? null;
+  }
+  const db = await getStudioDb();
+  return (await db.get("analysisPreviews", photoId)) ?? null;
+}
+
+export async function saveDirectoryHandle(
+  key: DirectoryHandleKey,
+  handle: FileSystemDirectoryHandle,
+): Promise<void> {
+  const scopedKey = scopedStorageKey(key);
+  if (!hasIndexedDbSupport()) {
+    memoryStore.handles.set(scopedKey, handle);
+    return;
+  }
+  const db = await getStudioDb();
+  await db.put("handles", handle, scopedKey);
+}
+
+export async function loadDirectoryHandle(
+  key: DirectoryHandleKey,
+): Promise<FileSystemDirectoryHandle | null> {
+  const scopedKey = scopedStorageKey(key);
+  if (!hasIndexedDbSupport()) {
+    return memoryStore.handles.get(scopedKey) ?? null;
+  }
+  const db = await getStudioDb();
+  return (await db.get("handles", scopedKey)) ?? null;
+}
+
+export async function loadUserSettings(): Promise<UserSettingsRecord> {
+  const defaults = createDefaultUserSettings();
+  const settingsKey = scopedStorageKey("settings:default");
+  let stored: Partial<UserSettingsRecord> | undefined;
+
+  if (!hasIndexedDbSupport()) {
+    stored = memoryStore.settings.get(settingsKey);
+  } else {
+    const db = await getStudioDb();
+    stored = await db.get("settings", settingsKey);
+  }
+
+  if (!stored) {
+    return defaults;
+  }
+
+  return {
+    pipelineConfig: {
+      ...defaults.pipelineConfig,
+      ...(stored.pipelineConfig ?? {}),
+      teamDescriptions: stored.pipelineConfig?.teamDescriptions
+        ? [...stored.pipelineConfig.teamDescriptions]
+        : defaults.pipelineConfig.teamDescriptions,
+    },
+    scoringWeights: {
+      ...defaults.scoringWeights,
+      ...(stored.scoringWeights ?? {}),
+    },
+    portfolioConfig: {
+      ...defaults.portfolioConfig,
+      ...(stored.portfolioConfig ?? {}),
+    },
+    exportOptions: {
+      ...defaults.exportOptions,
+      ...(stored.exportOptions ?? {}),
+    },
+    rosterCsv:
+      typeof stored.rosterCsv === "string"
+        ? stored.rosterCsv
+        : defaults.rosterCsv,
+    updatedAtMs: stored.updatedAtMs ?? defaults.updatedAtMs,
+  };
+}
+
+export async function saveUserSettings(
+  settings: Partial<UserSettingsRecord>,
+): Promise<UserSettingsRecord> {
+  const current = await loadUserSettings();
+  const merged: UserSettingsRecord = {
+    pipelineConfig: settings.pipelineConfig
+      ? {
+          ...current.pipelineConfig,
+          ...settings.pipelineConfig,
+          teamDescriptions: settings.pipelineConfig.teamDescriptions
+            ? [...settings.pipelineConfig.teamDescriptions]
+            : current.pipelineConfig.teamDescriptions,
+        }
+      : current.pipelineConfig,
+    scoringWeights: settings.scoringWeights
+      ? { ...current.scoringWeights, ...settings.scoringWeights }
+      : current.scoringWeights,
+    portfolioConfig: settings.portfolioConfig
+      ? { ...current.portfolioConfig, ...settings.portfolioConfig }
+      : current.portfolioConfig,
+    exportOptions: settings.exportOptions
+      ? { ...current.exportOptions, ...settings.exportOptions }
+      : current.exportOptions,
+    rosterCsv:
+      typeof settings.rosterCsv === "string"
+        ? settings.rosterCsv
+        : current.rosterCsv,
+    updatedAtMs: Date.now(),
+  };
+
+  const settingsKey = scopedStorageKey("settings:default");
+  if (!hasIndexedDbSupport()) {
+    memoryStore.settings.set(settingsKey, merged);
+    return merged;
+  }
+  const db = await getStudioDb();
+  await db.put("settings", merged, settingsKey);
+  return merged;
+}
+
+export async function clearSession(sessionId?: string): Promise<void> {
+  if (!hasIndexedDbSupport()) {
+    if (!sessionId) {
+      memoryStore.sessions.clear();
+      memoryStore.photos.clear();
+      memoryStore.thumbnails.clear();
+      memoryStore.analysisPreviews.clear();
+      return;
+    }
+    memoryStore.sessions.delete(sessionId);
+    for (const [photoId, photo] of memoryStore.photos.entries()) {
+      if (photo.sessionId === sessionId) {
+        memoryStore.photos.delete(photoId);
+        memoryStore.thumbnails.delete(photoId);
+        memoryStore.analysisPreviews.delete(photoId);
+      }
+    }
+    return;
+  }
+
+  const db = await getStudioDb();
+  if (!sessionId) {
+    const tx = db.transaction(
+      ["sessions", "photos", "thumbnails", "analysisPreviews"],
+      "readwrite",
+    );
+    await Promise.all([
+      tx.objectStore("sessions").clear(),
+      tx.objectStore("photos").clear(),
+      tx.objectStore("thumbnails").clear(),
+      tx.objectStore("analysisPreviews").clear(),
+    ]);
+    await tx.done;
+    return;
+  }
+
+  const photoIds = await db.getAllKeysFromIndex(
+    "photos",
+    "by-session",
+    sessionId,
+  );
+  const tx = db.transaction(
+    ["sessions", "photos", "thumbnails", "analysisPreviews"],
+    "readwrite",
+  );
+  const sessionsStore = tx.objectStore("sessions");
+  const photosStore = tx.objectStore("photos");
+  const thumbsStore = tx.objectStore("thumbnails");
+  const previewsStore = tx.objectStore("analysisPreviews");
+
+  void sessionsStore.delete(sessionId);
+  for (const photoId of photoIds) {
+    void photosStore.delete(photoId);
+    void thumbsStore.delete(photoId);
+    void previewsStore.delete(photoId);
+  }
+  await tx.done;
+}
