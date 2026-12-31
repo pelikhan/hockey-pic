@@ -118,6 +118,7 @@ function makePosePhoto(
     burstId: string;
     burstIndex: number;
     jerseyNumber: string | null;
+    jerseyColor: "white" | "color";
     team: string;
     confidence: number;
     manualJerseyNumber: string | null;
@@ -178,6 +179,7 @@ function makePosePhoto(
     },
     layer2: {
       playerCount: 1,
+      jerseyColor: opts.jerseyColor,
       primarySubjectBox: box,
       jerseyCropBox: box,
       eyeFocusBox: null,
@@ -282,6 +284,47 @@ describe("Non-face pose player learning and inference", () => {
     expect(fRighty.wristDyNorm!).toBeLessThan(-0.3);
   });
 
+  it("learns from repeated reads of one number but abstains on both jersey colors", () => {
+    const reads = Array.from({ length: 4 }, (_, i) =>
+      makePosePhoto(`read-${i}`, TALL_LEFTY, { jerseyNumber: "10", jerseyColor: "white" }),
+    );
+    const unread = Array.from({ length: 34 }, (_, i) =>
+      makePosePhoto(`q-${i}`, TALL_LEFTY, { jerseyColor: i % 2 ? "white" : "color" }),
+    );
+    const result = runPoseLearningAndInference([...reads, ...unread], TEAM, ROSTER);
+
+    expect(result.corpus.prototypes).toMatchObject([{ jerseyNumber: "10", sampleCount: 4 }]);
+    expect(result.inferredCount).toBe(0);
+    expect(result.photos.slice(0, reads.length).map((p) => p.matchedPlayers)).toEqual(
+      reads.map((p) => p.matchedPlayers),
+    );
+    for (const photo of result.photos.slice(reads.length)) {
+      expect(photo.poseInference).toBeNull();
+      expect(photo.matchedPlayers).toEqual([]);
+    }
+  });
+
+  it("requires a distinct comparable runner-up even with a zero minimum gap", () => {
+    const corpus = learnPlayerPoseCorpus([
+      makePosePhoto("a", TALL_LEFTY, { jerseyNumber: "10" }),
+      makePosePhoto("b", SHORT_RIGHTY, { jerseyNumber: "24" }),
+    ], TEAM, ROSTER, { minSamplesPerPlayer: 1 });
+    const query = makePosePhoto("q", TALL_LEFTY);
+    // Without ankles the query has thigh, arm and neck measurements only.
+    for (const ankle of query.layer2!.primaryKeypoints!.slice(15)) ankle.score = 0;
+    expect(inferPlayersFromPoseCorpus([query], corpus, TEAM, ROSTER).inferredCount).toBe(1);
+    const [best, other] = corpus.prototypes;
+    for (const runnerUp of [
+      { ...other, jerseyNumber: best.jerseyNumber },
+      { ...other, medians: { ...other.medians, neckToTorso: null } },
+    ]) {
+      const result = inferPlayersFromPoseCorpus(
+        [query], { ...corpus, prototypes: [best, runnerUp] }, TEAM, ROSTER, { minRunnerUpGap: 0 },
+      );
+      expect(result.inferredCount).toBe(0);
+    }
+  });
+
   it("learns player pose prototypes and infers unnumbered skaters without overwriting confirmed IDs", () => {
     const photos: PhotoRecord[] = [
       // Confirmed samples for #10 (tall left-shot)
@@ -295,6 +338,7 @@ describe("Non-face pose player learning and inference", () => {
       // Unnumbered frontal target-team shots to infer
       makePosePhoto("q-10", { ...TALL_LEFTY, scale: 0.72, cx: 0.48 }, { jerseyNumber: null, captureTimeMs: 12_000 }),
       makePosePhoto("q-24", { ...SHORT_RIGHTY, scale: 0.85, cx: 0.52 }, { jerseyNumber: null, captureTimeMs: 15_000 }),
+      makePosePhoto("manual", TALL_LEFTY, { manualJerseyNumber: "24" }),
       // Blurry, goalie, and opponent unnumbered shots that must NOT be inferred
       makePosePhoto("q-blur", TALL_LEFTY, { jerseyNumber: null, isBlurry: true, captureTimeMs: 18_000 }),
       makePosePhoto("q-goalie", TALL_LEFTY, {
@@ -344,6 +388,7 @@ describe("Non-face pose player learning and inference", () => {
     // Confirmed photos keep their original source untouched
     expect(byId.get("p10-a")!.matchedPlayers[0]?.source).toBe("vlm");
     expect(byId.get("p10-a")!.poseInference).toBeNull();
+    expect(byId.get("manual")).toMatchObject({ manualJerseyNumber: "24", poseInference: null });
   });
 
   it("vetoes temporal burst propagation when shooting handedness flips or non-adjacent subject jumps", () => {
@@ -398,7 +443,7 @@ describe("Non-face pose player learning and inference", () => {
     expect(sameHandPannedFar.matchedPlayers).toHaveLength(0);
   });
 
-  it("detects sessions run without learned player poses and stops re-running once learned", () => {
+  it("refreshes old single-player guesses and stops re-running once evaluated", () => {
     const photos: PhotoRecord[] = [
       makePosePhoto("p10-1", TALL_LEFTY, { jerseyNumber: "10" }),
       makePosePhoto("p10-2", { ...TALL_LEFTY, scale: 0.85 }, { jerseyNumber: "10" }),
@@ -416,8 +461,20 @@ describe("Non-face pose player learning and inference", () => {
       ),
     ).toBe(true);
 
-    // After running pose learning & inference and recording version + learned count -> settled
-    const after = runPoseLearningAndInference(photos, TEAM, ROSTER);
+    // Seed a cached guess, then re-evaluate with only the #10 reads available.
+    const cached = runPoseLearningAndInference([
+      ...photos,
+      makePosePhoto("p24-1", SHORT_RIGHTY, { jerseyNumber: "24" }),
+      makePosePhoto("p24-2", SHORT_RIGHTY, { jerseyNumber: "24" }),
+    ], TEAM, ROSTER).photos.slice(0, photos.length);
+    expect(cached[2].poseInference?.jerseyNumber).toBe("10");
+    expect(
+      needsPoseLearningAndInference(cached, { poseCorpusVersion: 1, learnedPosePlayers: 1 }, TEAM, ROSTER),
+    ).toBe(true);
+
+    const after = runPoseLearningAndInference(cached, TEAM, ROSTER);
+    expect(after.updatedPhotoIds).toEqual(["q-1"]);
+    expect(after.photos[2]).toMatchObject({ poseInference: null, matchedPlayers: [] });
     expect(
       needsPoseLearningAndInference(
         after.photos,
@@ -476,23 +533,27 @@ describe("Non-face pose player learning and inference", () => {
     inferredHigherScore.layer2!.subjectSharpnessScore = 96;
 
     const poseRes = await client.learnAndInferPoses({
-      photos: [confirmedA, confirmedB, inferredHigherScore],
+      photos: [
+        confirmedA, confirmedB, inferredHigherScore,
+        makePosePhoto("conf-24-a", SHORT_RIGHTY, { jerseyNumber: "24" }),
+        makePosePhoto("conf-24-b", SHORT_RIGHTY, { jerseyNumber: "24" }),
+      ],
       targetTeamName: TEAM,
       roster: ROSTER,
     });
 
     expect(receivedTypes).toContain("learn_and_infer_poses");
-    expect(poseRes.corpus.prototypes).toHaveLength(1);
+    expect(poseRes.corpus.prototypes).toHaveLength(2);
     expect(poseRes.inferredCount).toBe(1);
 
-    // Target portfolio size = 1: Pass 1 quota for #10 MUST pick confirmed photo, never pose-inferred
+    // One slot per skater: the quota for #10 must pick a confirmed photo.
     const ranked = scoreAndRankAllPhotos(
       poseRes.photos,
       DEFAULT_SCORING_WEIGHTS,
       ROSTER,
       {
         ...DEFAULT_PORTFOLIO_CONFIG,
-        targetCount: 1,
+        targetCount: 2,
         minPortraitsPerPlayer: 0,
         minBodyPerPlayer: 1,
         preferredMinPerPlayer: 1,
@@ -500,25 +561,20 @@ describe("Non-face pose player learning and inference", () => {
       TEAM,
     );
 
-    expect(ranked.selectedPhotos).toHaveLength(1);
-    expect(ranked.selectedPhotos[0].id).toBe("conf-10-a");
+    expect(ranked.selectedPhotos).toHaveLength(2);
+    expect(ranked.selectedPhotos.map((p) => p.id)).toContain("conf-10-a");
     // Pose-inferred photo still retains its pose_inference source after ranking
     const rankedInferred = ranked.photos.find((p) => p.id === "inf-10")!;
     expect(rankedInferred.matchedPlayers[0]?.source).toBe("pose_inference");
+    expect(rankedInferred.selectedForGame).toBe(false);
   });
 
   it("neither learns from nor guesses a player whose jersey is the other team's color", () => {
-    const withColor = (photo: PhotoRecord, jerseyColor: "white" | "color"): PhotoRecord => ({
-      ...photo,
-      layer2: { ...photo.layer2!, jerseyColor },
-    });
-    const known = [1000, 4000, 8000].map((captureTimeMs) =>
-      withColor(
-        makePosePhoto(`k-${captureTimeMs}`, TALL_LEFTY, { jerseyNumber: "10", captureTimeMs }),
-        "white",
-      ),
-    );
-    const unread = withColor(makePosePhoto("q", TALL_LEFTY, { captureTimeMs: 12_000 }), "color");
+    const known = [1000, 4000, 8000].flatMap((captureTimeMs) => [
+      makePosePhoto(`a-${captureTimeMs}`, TALL_LEFTY, { jerseyNumber: "10", jerseyColor: "white", captureTimeMs }),
+      makePosePhoto(`b-${captureTimeMs}`, SHORT_RIGHTY, { jerseyNumber: "24", jerseyColor: "white", captureTimeMs }),
+    ]);
+    const unread = makePosePhoto("q", TALL_LEFTY, { jerseyColor: "color", captureTimeMs: 12_000 });
     const guessed = runPoseLearningAndInference([...known, unread], TEAM, ROSTER).photos;
     expect(guessed.find((p) => p.id === "q")!.poseInference?.jerseyNumber).toBe("10");
 
@@ -526,6 +582,7 @@ describe("Non-face pose player learning and inference", () => {
       guessed.map((p) => withTeamJersey(p, jersey, ROSTER, TEAM));
 
     const white = runPoseLearningAndInference(set("white"), TEAM, ROSTER);
+    expect(white.corpus.prototypes).toHaveLength(2);
     expect(white.corpus.prototypes[0]?.sampleCount).toBe(3);
     expect(white.inferredCount).toBe(0);
     const ranked = scoreAndRankAllPhotos(
@@ -544,6 +601,6 @@ describe("Non-face pose player learning and inference", () => {
 
     // Without the setting, the guess is made again.
     const cleared = set(null);
-    expect(needsPoseLearningAndInference(cleared, { poseCorpusVersion: POSE_IDENTITY_VERSION, learnedPosePlayers: 1 }, TEAM, ROSTER)).toBe(true);
+    expect(needsPoseLearningAndInference(cleared, { poseCorpusVersion: POSE_IDENTITY_VERSION, learnedPosePlayers: 2 }, TEAM, ROSTER)).toBe(true);
   });
 });

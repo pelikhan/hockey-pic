@@ -299,7 +299,7 @@ export interface PosePlayerInference {
   team: string;
   confidence: number; // 0..1 calibrated similarity score (always below confirmed VLM/manual)
   distance: number; // Normalized diagonal Mahalanobis distance
-  runnerUpGap: number; // Margin over 2nd-best prototype (0 when only 1 prototype)
+  runnerUpGap: number; // Margin over the next-best comparable player
   handednessMatch: boolean | null;
   sampleCount: number; // Number of confirmed frames that built the matched player's pose model
 }

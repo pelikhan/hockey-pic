@@ -22,7 +22,7 @@ import { isMainPlayerOpponentByJersey } from "./teamJersey";
  * Increment whenever the pose feature representation or inference rules change
  * so previously processed sessions without learned poses automatically re-run.
  */
-export const POSE_IDENTITY_VERSION = 1;
+export const POSE_IDENTITY_VERSION = 2;
 
 // COCO-17 keypoint indices
 const KP_NOSE = 0;
@@ -85,7 +85,6 @@ export interface LearnPoseCorpusOptions {
 
 export interface InferPoseOptions {
   maxDistance?: number;
-  singlePrototypeMaxDistance?: number;
   minRunnerUpGap?: number;
 }
 
@@ -872,7 +871,6 @@ export function inferPlayersFromPoseCorpus(
   options: InferPoseOptions = {},
 ): PoseLearningAndInferenceResult {
   const maxDistance = options.maxDistance ?? 1.45;
-  const singlePrototypeMaxDistance = options.singlePrototypeMaxDistance ?? 1.15;
   const minRunnerUpGap = options.minRunnerUpGap ?? 0.08;
   const canonicalTeam = targetTeamName.trim() || corpus.targetTeamName || "Target Team";
 
@@ -886,7 +884,7 @@ export function inferPlayersFromPoseCorpus(
     );
 
     if (
-      corpus.prototypes.length === 0 ||
+      corpus.prototypes.length < 2 ||
       !isEligibleForPoseInference(photo, canonicalTeam, roster)
     ) {
       const nextPoseInference = null;
@@ -985,19 +983,18 @@ export function inferPlayersFromPoseCorpus(
     scores.sort((a, b) => a.effectiveDistance - b.effectiveDistance);
 
     const best = scores[0];
-    const second = scores[1];
+    // A close pose alone is not identifying: another player must share enough dimensions.
+    const second = scores.find((s) => s.prototype.jerseyNumber !== best.prototype.jerseyNumber);
     const runnerUpGap = second
       ? Math.max(0, second.effectiveDistance - best.effectiveDistance)
       : 0;
-    const distanceThreshold =
-      corpus.prototypes.length === 1 ? singlePrototypeMaxDistance : maxDistance;
 
     const accepted =
-      Boolean(best) &&
-      best.effectiveDistance <= distanceThreshold &&
-      (corpus.prototypes.length === 1 || runnerUpGap >= minRunnerUpGap);
+      second &&
+      best.effectiveDistance <= maxDistance &&
+      runnerUpGap >= minRunnerUpGap;
 
-    if (!accepted || !best) {
+    if (!accepted) {
       const nextPoseInference = null;
       const changed =
         photo.poseInference !== nextPoseInference ||
@@ -1016,7 +1013,7 @@ export function inferPlayersFromPoseCorpus(
     }
 
     // Calibrated confidence strictly below VLM confirmed threshold (>= 0.75) and manual (1.0)
-    const closeness = clamp(1 - best.effectiveDistance / (distanceThreshold * 1.15), 0, 1);
+    const closeness = clamp(1 - best.effectiveDistance / (maxDistance * 1.15), 0, 1);
     const marginBonus = clamp(runnerUpGap * 0.18, 0, 0.08);
     const sampleBonus = clamp((best.prototype.sampleCount - 2) * 0.01, 0, 0.05);
     const confidence = round3(clamp(0.38 + closeness * 0.2 + marginBonus + sampleBonus, 0.38, 0.66));
