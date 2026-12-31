@@ -108,10 +108,9 @@ export function computePhotoScores(
 ): PhotoSubScores {
   const { layer1, layer2, layer3 } = photo;
 
-  // 1. Sharpness sub-score (0..100)
-  // Once Layer 2 measures true framed-player sharpness (head + torso/jersey vs background),
-  // it supersedes blind whole-frame sharpness so crisp rink boards can never mask a soft player.
+  // Keep the blur gate, softness penalty and sharpness sort independent of the sliders.
   const l1Sharpness = layer1 ? clamp100(layer1.sharpnessScore) : 0;
+  const playerSharpness = clamp100(effectivePlayerSharpness(photo) ?? 0);
   const hasPlayerSharpness =
     layer2 !== null &&
     layer2.playerSharpnessScore !== undefined &&
@@ -120,19 +119,18 @@ export function computePhotoScores(
 
   let rawSharpness: number;
   if (hasPlayerSharpness) {
-    const playerSharp = clamp100(layer2!.playerSharpnessScore!);
     rawSharpness = layer1
-      ? 0.8 * playerSharp + 0.2 * l1Sharpness
-      : playerSharp;
+      ? 0.8 * playerSharpness + 0.2 * l1Sharpness
+      : playerSharpness;
 
     // Prevent sharp background boards/glass (high Layer 1) from rescuing a soft/blurry framed player
-    if (playerSharp < portfolioConfig.minSharpnessGate + 8) {
-      rawSharpness = Math.min(rawSharpness, playerSharp + 6);
+    if (playerSharpness < portfolioConfig.minSharpnessGate + 8) {
+      rawSharpness = Math.min(rawSharpness, playerSharpness + 6);
     }
 
     if (playerFocusQuality === "back_focused") {
       rawSharpness = Math.max(0, rawSharpness - 14);
-      if (playerSharp < 50) {
+      if (playerSharpness < 50) {
         rawSharpness = Math.min(
           rawSharpness,
           Math.max(0, portfolioConfig.minSharpnessGate - 2),
@@ -140,7 +138,7 @@ export function computePhotoScores(
       }
     } else if (
       !layer1?.isBlurry &&
-      playerSharp >= portfolioConfig.minSharpnessGate
+      playerSharpness >= portfolioConfig.minSharpnessGate
     ) {
       // Reward nailed telephoto focus isolation on the framed player + crisp head/eye plane
       const focusRatio = layer2!.subjectFocusRatio ?? 1.0;
@@ -159,9 +157,8 @@ export function computePhotoScores(
       }
     }
   } else {
-    const baseSharpness = effectivePlayerSharpness(photo);
     const bgBlurRatio = effectiveBackgroundBlurRatio(photo);
-    rawSharpness = baseSharpness !== null ? clamp100(baseSharpness) : 0;
+    rawSharpness = playerSharpness;
     const failsSharpnessGate =
       layer1 === null ||
       layer1.isBlurry ||
@@ -307,16 +304,18 @@ export function computePhotoScores(
 
   // Normalize user scoring weights
   const wSharp = Math.max(0, weights.sharpness);
+  const wPlayerSharp = Math.max(0, weights.playerSharpness);
   const wFace = Math.max(0, weights.faceEyes);
   const wMove = Math.max(0, weights.movement);
   const wFrame = Math.max(0, weights.framing);
   const wEdit = Math.max(0, weights.editorial);
-  const wSum = wSharp + wFace + wMove + wFrame + wEdit;
+  const wSum = wSharp + wPlayerSharp + wFace + wMove + wFrame + wEdit;
 
   const effWeights =
     wSum > 0
       ? {
           sharpness: wSharp / wSum,
+          playerSharpness: wPlayerSharp / wSum,
           faceEyes: wFace / wSum,
           movement: wMove / wSum,
           framing: wFrame / wSum,
@@ -324,6 +323,7 @@ export function computePhotoScores(
         }
       : {
           sharpness: DEFAULT_SCORING_WEIGHTS.sharpness / 100,
+          playerSharpness: DEFAULT_SCORING_WEIGHTS.playerSharpness / 100,
           faceEyes: DEFAULT_SCORING_WEIGHTS.faceEyes / 100,
           movement: DEFAULT_SCORING_WEIGHTS.movement / 100,
           framing: DEFAULT_SCORING_WEIGHTS.framing / 100,
@@ -331,7 +331,8 @@ export function computePhotoScores(
         };
 
   const rawComposite = clamp100(
-    effWeights.sharpness * sharpnessSubScore +
+    effWeights.sharpness * l1Sharpness +
+      effWeights.playerSharpness * playerSharpness +
       effWeights.faceEyes * faceEyeSubScore +
       effWeights.movement * movementSubScore +
       effWeights.framing * framingSubScore +
@@ -344,12 +345,15 @@ export function computePhotoScores(
     playerFocusQuality === "blurry" ||
     sharpnessSubScore < portfolioConfig.minSharpnessGate;
 
-  // Borderline-soft frames lose perceived quality nonlinearly vs tack-sharp framed players
+  // Crisp boards and background isolation must not hide softness on a measured player.
+  const focusForSoftness = hasPlayerSharpness
+    ? Math.min(sharpnessSubScore, playerSharpness)
+    : sharpnessSubScore;
   const softnessGap =
-    !isBlurry && sharpnessSubScore < 64
+    !isBlurry && focusForSoftness < 64
       ? Math.min(
           1,
-          (64 - sharpnessSubScore) /
+          (64 - focusForSoftness) /
             Math.max(1, 64 - portfolioConfig.minSharpnessGate),
         )
       : 0;

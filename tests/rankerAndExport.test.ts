@@ -52,6 +52,7 @@ import {
   resolveRepoSlug,
   resolveRepoStoragePrefix,
   resolveStudioDbName,
+  restoreScoringWeights,
   saveAnalysisPreview,
   saveDirectoryHandle,
   savePhotosBatch,
@@ -1428,6 +1429,39 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(selectedIds.has("rare-collision")).toBe(true);
   });
 
+  it("weights frame and player focus independently without letting a crisp frame bypass the blur gate", () => {
+    const base = makePhotoRecord({ id: "focus" });
+    const shot = (frame: number, player: number) => ({
+      ...base,
+      layer1: { ...base.layer1!, sharpnessScore: frame },
+      layer2: { ...base.layer2!, playerSharpnessScore: player, subjectSharpnessScore: 70 },
+    });
+    const score = (photo: PhotoRecord, sharpness: number, playerSharpness: number) =>
+      computePhotoScores(
+        photo,
+        { sharpness, playerSharpness, faceEyes: 0, movement: 0, framing: 0, editorial: 0 },
+        DEFAULT_PORTFOLIO_CONFIG,
+      );
+    const crispPlayer = shot(70, 95);
+    const crispFrame = shot(95, 70);
+    expect(score(crispPlayer, 0, 100).finalScore).toBe(95);
+    expect(score(crispPlayer, 100, 0).finalScore).toBe(70);
+    expect(score(crispPlayer, 1, 3).finalScore).toBeGreaterThan(score(crispFrame, 1, 3).finalScore);
+    expect(score(crispPlayer, 3, 1).finalScore).toBeLessThan(score(crispFrame, 3, 1).finalScore);
+    expect(score(shot(100, 28), 100, 0).isBlurry).toBe(true);
+    expect(score(crispPlayer, 0, 0)).toEqual(
+      computePhotoScores(crispPlayer, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG),
+    );
+  });
+
+  it("uses pose-mask focus before falling back to the frame for unmeasured players", () => {
+    const photo = makePhotoRecord({ id: "unmeasured" });
+    const weights = { sharpness: 0, playerSharpness: 100, faceEyes: 0, movement: 0, framing: 0, editorial: 0 };
+    expect(computePhotoScores(photo, weights, DEFAULT_PORTFOLIO_CONFIG).finalScore).toBe(78);
+    photo.layer2!.subjectSharpnessScore = 90;
+    expect(computePhotoScores(photo, weights, DEFAULT_PORTFOLIO_CONFIG).finalScore).toBe(90);
+  });
+
   it("prioritizes framed-player sharpness over blind Layer 1 sharpness, demotes back-focus, and gates blurry players", () => {
     const mkFocusPhoto = (
       id: string,
@@ -2725,6 +2759,14 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     expect(cr3Handle.fullFileArrayBufferReads).toBe(0);
   });
 
+  it("splits legacy sharpness once, preserving custom totals and explicit zeros", () => {
+    const restored = restoreScoringWeights({ sharpness: 78, faceEyes: 10 });
+    expect(restored).toMatchObject({ sharpness: 16, playerSharpness: 62, faceEyes: 10 });
+    expect(restoreScoringWeights(restored)).toEqual(restored);
+    expect(restoreScoringWeights({ sharpness: 0 })).toMatchObject({ sharpness: 0, playerSharpness: 0 });
+    expect(restoreScoringWeights({ sharpness: 36 })).toEqual(DEFAULT_SCORING_WEIGHTS);
+  });
+
   it("persists and clears session checkpoints, blobs, handles, and settings via storage helpers", async () => {
     await clearSession();
 
@@ -2772,6 +2814,7 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     const updatedSettings = await saveUserSettings({
       scoringWeights: {
         sharpness: 30,
+        playerSharpness: 0,
         faceEyes: 30,
         movement: 15,
         framing: 15,
@@ -2779,7 +2822,7 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
       },
     });
     expect(updatedSettings.scoringWeights.sharpness).toBe(30);
-    expect((await loadUserSettings()).scoringWeights.faceEyes).toBe(30);
+    expect((await loadUserSettings()).scoringWeights).toEqual(updatedSettings.scoringWeights);
 
     await clearSession("sess-a");
     expect(await loadSessionPhotos("sess-a")).toEqual([]);

@@ -12,6 +12,7 @@ import type { PhotoRecord, PipelineProgress } from "../types";
 import { ActionButton } from "./ActionButton";
 import {
   bucketByCaptureTime,
+  FUNNEL_LABELS,
   summarizeFunnel,
   type DroppableStepId,
   type FunnelStep,
@@ -26,6 +27,7 @@ import {
   formatTimeRange,
   FRAMING_LABELS,
   resolvePhotoPlayer,
+  type GalleryFilter,
   type LoadPhotoImage,
 } from "./photoPresentation";
 
@@ -42,8 +44,8 @@ export interface FunnelTelemetryProps {
   loadImage: LoadPhotoImage;
   /** Opens one of the latest results. The list holds the photos that were on screen. */
   onOpenRecent: (photoId: string, shown: readonly PhotoRecord[]) => void;
-  /** Shows the photos that were dropped at a step in the gallery. */
-  onShowDropped: (step: DroppableStepId) => void;
+  filter: GalleryFilter;
+  onFilterChange: (filter: GalleryFilter) => void;
   /** The time range that the gallery shows, or null for the whole game. */
   timeRange: TimeRange | null;
   onTimeRangeChange: (range: TimeRange | null) => void;
@@ -64,14 +66,13 @@ const PHASE_LABELS: Record<PipelineProgress["phase"], string> = {
   error: "Stopped with an error",
 };
 
-const STEP_TEXT: Record<FunnelStepId, { label: string; dropped: string }> = {
-  captured: { label: "Captured", dropped: "" },
-  sharp: { label: "Sharp", dropped: "blurry" },
-  distinct: { label: "Distinct", dropped: "burst repeats" },
-  pose: { label: "Pose & Eyes", dropped: "ranked too low" },
-  player_sharp: { label: "Player Sharp", dropped: "player blurry" },
-  jersey: { label: "Jersey & Action", dropped: "not finalists" },
-  selected: { label: "Selected", dropped: "not chosen" },
+const DROPPED_TEXT: Record<DroppableStepId, string> = {
+  sharp: "blurry",
+  distinct: "burst repeats",
+  pose: "ranked too low",
+  player_sharp: "player blurry",
+  jersey: "not finalists",
+  selected: "not chosen",
 };
 
 const BUCKETS = 60;
@@ -114,7 +115,8 @@ export function FunnelTelemetry({
   recentPhotos,
   loadImage,
   onOpenRecent,
-  onShowDropped,
+  filter,
+  onFilterChange,
   timeRange,
   onTimeRangeChange,
 }: FunnelTelemetryProps) {
@@ -207,7 +209,8 @@ export function FunnelTelemetry({
             isRunning={isRunning}
             isPaused={isPaused}
             isError={p.phase === "error"}
-            onShowDropped={onShowDropped}
+            filter={filter}
+            onFilterChange={onFilterChange}
           />
         ))}
       </ol>
@@ -259,7 +262,8 @@ function Step({
   isRunning,
   isPaused,
   isError,
-  onShowDropped,
+  filter,
+  onFilterChange,
 }: {
   step: FunnelStep;
   secondsLeft: number;
@@ -268,9 +272,13 @@ function Step({
   isRunning: boolean;
   isPaused: boolean;
   isError: boolean;
-  onShowDropped: (step: DroppableStepId) => void;
+  filter: GalleryFilter;
+  onFilterChange: FunnelTelemetryProps["onFilterChange"];
 }) {
-  const { label, dropped } = STEP_TEXT[step.id];
+  const { id } = step;
+  const keptFilter = id === "captured" ? "all" : id;
+  const active = filter === keptFilter;
+  const canFilter = captured > 0 && (id === "captured" || step.status === "done");
   const isCurrent = step.status === "current" && captured > 0;
   const [Icon, state] =
     step.status === "done"
@@ -294,29 +302,40 @@ function Step({
       data-state={isCurrent ? "current" : step.status}
       aria-current={isCurrent ? "step" : undefined}
     >
-      <span className="funnel__label" id={`funnel-${step.id}`}>
-        <Icon size={14} className={Icon === LoaderCircle ? "spin" : ""} />
-        <span className="sr-only">{state}: </span>
-        {label}
-      </span>
-      <span className="funnel__count num">
-        {step.kept === null ? <span className="muted">–</span> : fmt(step.kept)}
-        <span className="sr-only"> kept</span>
-      </span>
+      <button
+        type="button"
+        className="funnel__kept"
+        disabled={!canFilter}
+        aria-pressed={active && canFilter}
+        aria-controls="photo-gallery-main"
+        onClick={() => onFilterChange(active ? "all" : keptFilter)}
+      >
+        <span className="funnel__label" id={`funnel-${id}`}>
+          <Icon size={14} className={Icon === LoaderCircle ? "spin" : ""} />
+          <span className="sr-only">{state}: </span>
+          {FUNNEL_LABELS[id]}
+        </span>
+        <span className="funnel__count num">
+          {step.kept === null ? <span className="muted">–</span> : fmt(step.kept)}
+          <span className="sr-only"> kept{canFilter && ", show them in the gallery"}</span>
+        </span>
+      </button>
       <span className="funnel__note num">
-        {step.id === "captured" ? (
+        {id === "captured" ? (
           "in this game"
         ) : step.dropped !== null && step.dropped > 0 && step.status === "done" ? (
           <button
             type="button"
             className="text-button"
-            onClick={() => onShowDropped(step.id as DroppableStepId)}
+            aria-pressed={filter === `dropped:${id}`}
+            aria-controls="photo-gallery-main"
+            onClick={() => onFilterChange(`dropped:${id}`)}
           >
-            {fmt(step.dropped)} {dropped}
+            {fmt(step.dropped)} {DROPPED_TEXT[id]}
             <span className="sr-only">, show them in the gallery</span>
           </button>
         ) : step.dropped !== null && step.dropped > 0 ? (
-          `${fmt(step.dropped)} ${dropped}`
+          `${fmt(step.dropped)} ${DROPPED_TEXT[id]}`
         ) : showsWork ? null : step.id === "selected" ? (
           `target ${fmt(targetCount)}`
         ) : (

@@ -13,6 +13,16 @@ export const FUNNEL_STEPS = [
 export type FunnelStepId = (typeof FUNNEL_STEPS)[number];
 export type DroppableStepId = Exclude<FunnelStepId, "captured">;
 
+export const FUNNEL_LABELS: Record<FunnelStepId, string> = {
+  captured: "Captured",
+  sharp: "Sharp",
+  distinct: "Distinct",
+  pose: "Pose & Eyes",
+  player_sharp: "Player Sharp",
+  jersey: "Jersey & Action",
+  selected: "Selected",
+};
+
 export interface FunnelStep {
   id: FunnelStepId;
   /** Photos still in the running after this step. Null until the step has a result. */
@@ -42,6 +52,12 @@ export function funnelDepth(photo: PhotoRecord): number {
   if (photo.layer3) return 5;
   if (photo.layer2) return 4;
   return photo.stageStatus === "burst_duplicate" ? 1 : 2;
+}
+
+/** Includes photos that continued on to later steps. */
+export function keptAt(photo: PhotoRecord, step: FunnelStepId): boolean {
+  return step === "captured" ||
+    (photo.stageStatus !== "discovered" && funnelDepth(photo) >= FUNNEL_STEPS.indexOf(step));
 }
 
 /** True when the photo left the funnel at `step`. */

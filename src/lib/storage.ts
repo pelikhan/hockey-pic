@@ -412,6 +412,16 @@ export async function loadDirectoryHandle(
   return (await db.get("handles", scopedKey)) ?? null;
 }
 
+export function restoreScoringWeights(saved?: Partial<ScoringWeights>): ScoringWeights {
+  const weights = { ...DEFAULT_SCORING_WEIGHTS, ...saved };
+  // Older sliders controlled one combined weight, split 80:20 in the ranker.
+  if (saved?.sharpness !== undefined && saved.playerSharpness === undefined) {
+    weights.playerSharpness = Math.round(saved.sharpness * 0.8);
+    weights.sharpness = saved.sharpness - weights.playerSharpness;
+  }
+  return weights;
+}
+
 export async function loadUserSettings(): Promise<UserSettingsRecord> {
   const defaults = createDefaultUserSettings();
   const settingsKey = scopedStorageKey("settings:default");
@@ -436,10 +446,7 @@ export async function loadUserSettings(): Promise<UserSettingsRecord> {
         ? [...stored.pipelineConfig.teamDescriptions]
         : defaults.pipelineConfig.teamDescriptions,
     },
-    scoringWeights: {
-      ...defaults.scoringWeights,
-      ...(stored.scoringWeights ?? {}),
-    },
+    scoringWeights: restoreScoringWeights(stored.scoringWeights),
     portfolioConfig: {
       ...defaults.portfolioConfig,
       ...(stored.portfolioConfig ?? {}),

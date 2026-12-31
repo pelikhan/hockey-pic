@@ -2,12 +2,8 @@ import type { DiscoveredAsset, PhotoRecord, SavedFile } from "../types";
 
 export const isProcessed = (photo: PhotoRecord): boolean => photo.stageStatus !== "discovered";
 
-/**
- * Best available 0..100 player sharpness score: prefers Layer 2's pose-masked
- * subject sharpness once pose detection has run, falling back to Layer 1's
- * initial sharpness when pose data or pixel measurements aren't available.
- */
-export function effectivePlayerSharpness(photo: PhotoRecord): number | null {
+/** Layer 2 focus, preferring the framed player over the pose mask. */
+export function measuredPlayerSharpness(photo: PhotoRecord): number | null {
   const framedSharp = photo.layer2?.playerSharpnessScore;
   if (typeof framedSharp === "number" && Number.isFinite(framedSharp)) {
     return framedSharp;
@@ -16,7 +12,12 @@ export function effectivePlayerSharpness(photo: PhotoRecord): number | null {
   if (typeof poseSharp === "number" && Number.isFinite(poseSharp)) {
     return poseSharp;
   }
-  return photo.layer1 ? photo.layer1.sharpnessScore : null;
+  return null;
+}
+
+/** Fall back to the initial frame estimate until player focus is available. */
+export function effectivePlayerSharpness(photo: PhotoRecord): number | null {
+  return measuredPlayerSharpness(photo) ?? photo.layer1?.sharpnessScore ?? null;
 }
 
 /**
@@ -58,15 +59,8 @@ export function isPlayerBlurry(
     return true;
   }
   if (minSharpnessGate !== undefined) {
-    const hasPlayerMeasure =
-      (typeof l2.playerSharpnessScore === "number" && Number.isFinite(l2.playerSharpnessScore)) ||
-      (typeof l2.subjectSharpnessScore === "number" && Number.isFinite(l2.subjectSharpnessScore));
-    if (hasPlayerMeasure) {
-      const sharp = effectivePlayerSharpness(photo);
-      if (sharp !== null && sharp < minSharpnessGate) {
-        return true;
-      }
-    }
+    const sharp = measuredPlayerSharpness(photo);
+    if (sharp !== null && sharp < minSharpnessGate) return true;
   }
   return false;
 }

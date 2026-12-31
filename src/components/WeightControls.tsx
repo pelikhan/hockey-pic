@@ -18,7 +18,8 @@ export interface WeightControlsProps {
 
 const WEIGHTS: Array<{ key: keyof ScoringWeights; label: string; hint: string }> = [
   { key: "faceEyes", label: "Face and eyes", hint: "Facing the camera, eyes visible" },
-  { key: "sharpness", label: "Sharpness", hint: "Focus on the player" },
+  { key: "playerSharpness", label: "Player sharpness", hint: "Focus on the player's head and jersey" },
+  { key: "sharpness", label: "Frame sharpness", hint: "Initial focus estimate before pose detection" },
   { key: "movement", label: "Motion", hint: "Stride, lean, and ice spray" },
   { key: "framing", label: "Framing", hint: "Whole body or close portrait" },
   { key: "editorial", label: "Semantic quality", hint: "Action and overall appeal" },
@@ -88,7 +89,7 @@ export function WeightControls({
       <fieldset>
         <legend>Scoring weights</legend>
         {WEIGHTS.map(({ key, label, hint }) => {
-          const share = total > 0 ? Math.round((weights[key] / total) * 100) : 0;
+          const share = total > 0 ? Math.round((weights[key] / total) * 100) : DEFAULT_SCORING_WEIGHTS[key];
           return (
             <div className="range" key={key}>
               <label htmlFor={`${id}-${key}`}>{label}</label>

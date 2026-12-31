@@ -58,6 +58,7 @@ flowchart LR
 
 5. **Layer 4 — Global Ranking & Constrained 200-Photo Player-Quota Optimizer**
    - Ranks **every** photo in the game (`1..N`) with live-adjustable sliders (re-ranking 8,000 photos in `<20 ms`).
+   - **Player sharpness** weights focus on the detected player (29% by default). **Frame sharpness** weights the initial Layer 1 estimate (7%). Until player focus is measured, both use the frame estimate. Existing sharpness settings split roughly 80:20 without changing the total weight. Neither slider changes the blur gate.
    - Extracts **200 photos per game** (configurable):
      - **Pass 1**: Reserves the minimum number of **portraits** and **whole-body photos** for each identified target-team player (1 each by default, set separately under **Portfolio quotas**). Every player gets a first photo before anyone gets a second, starting with the players who have the fewest photos. If a player has no photo of one kind, another photo of that player is used.
      - **Pass 2**: Targets **2+ burst-distinct photos** per player with framing complementarity (e.g., pairing a full-body skating stride with a close-up portrait).
@@ -83,7 +84,7 @@ flowchart LR
    - The two included rosters come from the club's public pages for [14UAA](https://snokinghockey.sprocketsports.com/team/100318/program/20027/roster?navigationTeamID=29834) and [18UC](https://snokinghockey.sprocketsports.com/team/62931/program/15064/roster?navigationTeamID=29863), which show first names and last initials only. Please don't add full names of minors.
 3. Insert your Canon microSD/SD card (e.g., `/Volumes/EOS_DIGITAL`) or choose a local game folder and click **Open Folder / Canon SD Card**, then select the game session you want to rank.
    - Set **Our jerseys** to **White** or **Color** for each game, best before you click **Run**. You can change it after a run too, and the ranking updates at once. Games checked by an older version need **Reset** and **Run** first.
-4. Review the automated Top 200 in the culling grid or Loupe (`←`/`→` navigate, `F` favorite, `X` exclude, `B` flag as blurry, `1`–`5` stars, **Zoom to Eyes**), then click **Save to Folder**. While the filters run, click any photo under **Latest results** to open it. Click a bar on the **Game timeline** to see only the photos from that time. Favorites are always part of the selection.
+4. Review the automated Top 200 in the culling grid or Loupe (`←`/`→` navigate, `F` favorite, `X` exclude, `B` flag as blurry, `1`–`5` stars, **Zoom to Eyes**), then click **Save to Folder**. Click a completed funnel box to see the photos that passed that step, or its underlined count to see the ones dropped there. Click **Captured** to show all photos. While the filters run, click any photo under **Latest results** to open it. Click a bar on the **Game timeline** to see only the photos from that time. Favorites are always part of the selection.
 5. Results are saved in your browser and reused. After an update changes the filters, click **Reset**, then **Run**, to check every photo again. Reset keeps your favorites, flags, stars, and player assignments, and needs the original card or folder.
 
 ### Local Development & CI

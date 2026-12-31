@@ -1363,8 +1363,9 @@ export function App() {
         onOpenRecent={(photoId, recent) =>
           setLoupeState({ photoId, orderedIds: recent.map((p) => p.id), recent })
         }
-        onShowDropped={(step) => {
-          setGalleryView({ ...DEFAULT_GALLERY_VIEW, filter: `dropped:${step}` });
+        filter={galleryView.filter}
+        onFilterChange={(filter) => {
+          setGalleryView({ ...DEFAULT_GALLERY_VIEW, sort: galleryView.sort, filter });
           document.getElementById("photo-gallery-main")?.focus();
         }}
         timeRange={galleryView.time}

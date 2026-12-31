@@ -227,6 +227,31 @@ describe("filter funnel", () => {
     photo("chosen", { stageStatus: "layer1_passed", layer1: sharp, selectedForGame: true }),
   ];
 
+  it("shows every survivor counted by a stage, including photos that advanced further", () => {
+    const shots = [...photos, photo("pending")];
+    const steps = summarizeFunnel(shots, {
+      ...createInitialProgress(shots.length),
+      phase: "complete",
+    });
+    const expected = [
+      ["blurry", "unreadable", "duplicate", "noPose", "playerBlurry", "posed", "checked", "chosen", "pending"],
+      ["duplicate", "noPose", "playerBlurry", "posed", "checked", "chosen"],
+      ["noPose", "playerBlurry", "posed", "checked", "chosen"],
+      ["playerBlurry", "posed", "checked", "chosen"],
+      ["posed", "checked", "chosen"],
+      ["checked", "chosen"],
+      ["chosen"],
+    ];
+    for (const [i, { id, kept }] of steps.entries()) {
+      const listed = filterAndSortPhotos(shots, {
+        ...DEFAULT_GALLERY_VIEW,
+        filter: id === "captured" ? "all" : id,
+      });
+      expect(listed.map((p) => p.id), id).toEqual(expected[i]);
+      expect(listed, id).toHaveLength(kept!);
+    }
+  });
+
   it("drops at each step exactly the photos that its gallery filter lists", () => {
     const steps = summarizeFunnel(photos, {
       ...createInitialProgress(photos.length),
