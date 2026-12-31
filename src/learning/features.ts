@@ -2,7 +2,7 @@ import { InferenceWorkerClient, type WorkerLike } from "../pipeline/workerClient
 import { DEFAULT_PIPELINE_CONFIG, type Layer2PoseAnalysis, type PhotoRecord } from "../types";
 import type { PhotoFeatures } from "./contracts";
 
-export const FEATURE_VERSION = "hockey-1";
+export const FEATURE_VERSION = "hockey-2";
 export const ENCODER_ID = DEFAULT_PIPELINE_CONFIG.siglipModelId;
 const DEFAULT_PADDING = 0.2;
 const preprocessingVersion = (padding: number) => `rgb256-pooler-fp32-l2-v1-pad${padding}`;
@@ -42,9 +42,6 @@ function measurements(source: FeatureSource) {
     burstPosition: burstSize != null && burstSize > 1 && burstIndex != null
       ? burstIndex / (burstSize - 1)
       : undefined,
-    sharpness: scale(frame?.sharpnessScore),
-    globalSharpness: scale(frame?.globalSharpnessScore),
-    backgroundBlur: scale(frame?.backgroundBlurRatio, 5),
     obstruction: frame?.foregroundObstructionRatio,
     opticalMotion: scale(frame?.opticalMotionScore),
     exposure: scale(frame?.exposureScore),
@@ -126,10 +123,7 @@ export class FeatureExtractor {
     if (!Number.isFinite(this.padding) || this.padding < 0 || this.padding > 1) {
       throw new RangeError("Player padding must be between 0 and 1.");
     }
-    this.client = new InferenceWorkerClient(options.createWorker ?? (() =>
-      new Worker(new URL("../workers/inferenceWorker.ts", import.meta.url), {
-        type: "module",
-      }) as unknown as WorkerLike));
+    this.client = new InferenceWorkerClient(options.createWorker);
   }
 
   /** Both historical and live inputs are oriented analysis previews, never original RAW files. */

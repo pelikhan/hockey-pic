@@ -55,9 +55,9 @@ export interface FunnelTelemetryProps {
 const PHASE_LABELS: Record<PipelineProgress["phase"], string> = {
   idle: "Ready",
   scanning: "Reading the card",
-  layer1_metrics: "Checking sharpness",
   layer2_pose: "Finding poses and eyes",
   layer2_player_sharp: "Checking player sharpness",
+  grouping_bursts: "Grouping bursts",
   layer3_siglip: "Scoring action",
   layer3_vlm: "Reading jerseys",
   roster_recovery: "Checking roster gaps",
@@ -68,10 +68,9 @@ const PHASE_LABELS: Record<PipelineProgress["phase"], string> = {
 };
 
 const DROPPED_TEXT: Record<DroppableStepId, string> = {
-  sharp: "blurry",
-  distinct: "burst repeats",
-  pose: "ranked too low",
+  pose: "not analyzed",
   player_sharp: "player blurry",
+  distinct: "burst repeats",
   jersey: "not finalists",
   selected: "not chosen",
 };
@@ -92,9 +91,9 @@ const formatFinish = (secondsLeft: number) => formatClock(Date.now() + secondsLe
 
 function stepSeconds(step: FunnelStepId, forecast: TimeForecast | null): number {
   if (!forecast) return 0;
-  const { sharpness, pose, playerSharp, action, jersey } = forecast.seconds;
-  return step === "sharp"
-    ? sharpness
+  const { previews, pose, playerSharp, action, jersey } = forecast.seconds;
+  return step === "captured"
+    ? previews
     : step === "pose"
       ? pose
       : step === "player_sharp"
@@ -320,7 +319,7 @@ function Step({
       </button>
       <span className="funnel__note num">
         {id === "captured" ? (
-          "in this game"
+          !showsWork && "in this game"
         ) : step.dropped !== null && step.dropped > 0 && step.status === "done" ? (
           <button
             type="button"
@@ -409,7 +408,7 @@ function describeResult(photo: PhotoRecord): { text: string; tone: "pass" | "fai
       ? { text: "Eyes visible", tone: "pass" }
       : { text: FRAMING_LABELS[photo.layer2.framingType], tone: "plain" };
   }
-  return { text: "Sharp", tone: "pass" };
+  return { text: "Preview ready", tone: "plain" };
 }
 
 function RecentPhotos({
@@ -518,7 +517,7 @@ function Timeline({
       <figcaption>
         <h3>Game timeline</h3>
         <span className="timeline__key timeline__key--captured">Captured</span>
-        <span className="timeline__key timeline__key--sharp">Sharp</span>
+        <span className="timeline__key timeline__key--sharp">Player sharp</span>
         <span className="timeline__key timeline__key--selected">Selected (own scale)</span>
         <span className="muted">Click a bar to see its photos</span>
       </figcaption>
@@ -552,7 +551,7 @@ function Timeline({
             </>
           );
           if (b.captured === 0) return <span key={i} className="timeline__slot">{bars}</span>;
-          const label = `${formatTimeRange(b)}: ${fmt(b.captured)} captured, ${fmt(b.sharp)} sharp, ${fmt(b.selected)} selected`;
+          const label = `${formatTimeRange(b)}: ${fmt(b.captured)} captured, ${fmt(b.sharp)} with sharp players, ${fmt(b.selected)} selected`;
           const chosen = isChosen(b);
           return (
             <button

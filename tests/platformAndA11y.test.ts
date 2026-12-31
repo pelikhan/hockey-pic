@@ -243,7 +243,7 @@ describe("Save and import actions", () => {
       header(platformReport, phase, selectedCount, isSaving).match(/<button[^>]*aria-keyshortcuts="Meta\+E"[^>]*>/)?.[0];
     expect(saveButton("layer2_pose")).not.toContain('aria-disabled="true"');
     expect(saveButton("paused")).not.toContain('aria-disabled="true"');
-    expect(saveButton("layer1_metrics", 0)).toContain('aria-disabled="true"');
+    expect(saveButton("grouping_bursts", 0)).toContain('aria-disabled="true"');
     expect(saveButton("layer3_vlm", 2, true)).toContain('aria-disabled="true"');
     expect(saveButton("scanning")).toContain('aria-disabled="true"');
   });
@@ -271,6 +271,15 @@ describe("PlatformGateModal", () => {
     renderToStaticMarkup(
       createElement(PlatformGateModal, { report, onRecheck: () => {} }),
     );
+
+  it("offers database clearing in diagnostics but prevents it during active work", async () => {
+    const report = await runPlatformPreflight(chromeScope());
+    const diagnostics = (storageBusy: boolean) => renderToStaticMarkup(
+      createElement(PlatformGateModal, { report, diagnosticsOpen: true, storageBusy, onRecheck: vi.fn() }),
+    );
+    expect(diagnostics(false)).toContain("Clear all databases");
+    expect(diagnostics(true)).toMatch(/<button[^>]*aria-disabled="true"[^>]*>[^]*?Clear all databases/);
+  });
 
   it("blocks without a close button, and states each result in text", async () => {
     const html = render(await runPlatformPreflight(withNavigator({ gpu: undefined })));

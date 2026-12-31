@@ -76,7 +76,7 @@ export interface PhotoGridProps {
 const SORTS: Array<{ value: GallerySort; label: string }> = [
   { value: "rank", label: "Rank" },
   { value: "capture_time", label: "Capture time" },
-  { value: "sharpness", label: "Sharpness" },
+  { value: "sharpness", label: "Player sharpness" },
   { value: "face_eyes", label: "Face and eyes" },
   { value: "movement", label: "Motion" },
   { value: "framing", label: "Framing" },
@@ -84,14 +84,12 @@ const SORTS: Array<{ value: GallerySort; label: string }> = [
 ];
 
 const FUNNEL_FILTER_LABELS: Partial<Record<GalleryFilter, string>> = {
-  sharp: FUNNEL_LABELS.sharp,
   distinct: FUNNEL_LABELS.distinct,
   pose: FUNNEL_LABELS.pose,
   player_sharp: FUNNEL_LABELS.player_sharp,
   jersey: FUNNEL_LABELS.jersey,
-  "dropped:sharp": "Dropped: blurry or unreadable",
   "dropped:distinct": "Dropped: burst repeats",
-  "dropped:pose": "Dropped: ranked too low for the pose check",
+  "dropped:pose": "Dropped: unreadable or not analyzed for pose",
   "dropped:player_sharp": "Dropped: player blurry or back-focused",
   "dropped:jersey": "Dropped: not finalists",
   "dropped:selected": "Dropped: finalists that were not chosen",

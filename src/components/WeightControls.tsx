@@ -19,7 +19,6 @@ export interface WeightControlsProps {
 const WEIGHTS: Array<{ key: keyof ScoringWeights; label: string; hint: string }> = [
   { key: "faceEyes", label: "Face and eyes", hint: "Facing the camera, eyes visible" },
   { key: "playerSharpness", label: "Player sharpness", hint: "Focus on the player's head and jersey" },
-  { key: "sharpness", label: "Frame sharpness", hint: "Initial focus estimate before pose detection" },
   { key: "movement", label: "Motion", hint: "Stride, lean, and ice spray" },
   { key: "framing", label: "Framing", hint: "Whole body or close portrait" },
   { key: "editorial", label: "Semantic quality", hint: "Action and overall appeal" },
@@ -121,7 +120,7 @@ export function WeightControls({
       <fieldset>
         <legend>Blur gate</legend>
         <div className="range">
-          <label htmlFor={`${id}-gate`}>Minimum sharpness</label>
+          <label htmlFor={`${id}-gate`}>Minimum player sharpness</label>
           <output className="num" htmlFor={`${id}-gate`} aria-live="off">
             {portfolio.minSharpnessGate}
           </output>

@@ -141,16 +141,12 @@ export interface EnhancementSource {
 export interface Layer1Metrics {
   width: number;
   height: number;
-  sharpnessScore: number;       // 0..100 subject-weighted sharpness
-  globalSharpnessScore: number; // 0..100 whole-frame sharpness
-  backgroundBlurRatio: number;  // >1 indicates shallow-DOF bokeh or panning motion
   foregroundObstructionRatio?: number; // Estimated frame fraction; absent on older runs
   opticalMotionScore: number;   // 0..100 panning blur + ice spray + shutter cue
   exposureScore: number;        // 0..100 ice-rink-tuned exposure & dynamic range
-  technicalQuality: number;     // 0..100 combined Layer 1 gate score
+  technicalQuality: number;     // 0..100 exposure and motion priority before pose detection
   dHashHex: string;             // 16-char 64-bit difference hash
   dominantSwatchHex: string;    // Dominant non-ice foreground color hex (#rrggbb)
-  isBlurry: boolean;
 }
 
 /**
@@ -442,7 +438,6 @@ export interface RosterPlayer {
 }
 
 export interface ScoringWeights {
-  sharpness: number; // Layer 1 frame estimate
   playerSharpness: number; // Layer 2 player focus
   faceEyes: number;  // Default 20
   movement: number;  // Default 24
@@ -451,7 +446,6 @@ export interface ScoringWeights {
 }
 
 export const DEFAULT_SCORING_WEIGHTS: ScoringWeights = {
-  sharpness: 0,
   playerSharpness: 36,
   faceEyes: 20,
   movement: 24,
@@ -466,7 +460,7 @@ export interface PortfolioConfig {
   preferredMinPerPlayer: number; // Default 2
   maxPerBurst: number;           // Default 1
   softMaxPerPlayer: number;      // Default 18 (diminishing returns beyond this)
-  minSharpnessGate: number;      // Default 44 (photos below this are marked blurry)
+  minSharpnessGate: number;      // Default 44 (minimum measured player focus)
 }
 
 export const DEFAULT_PORTFOLIO_CONFIG: PortfolioConfig = {
@@ -573,9 +567,9 @@ export interface PipelineProgress {
   phase:
     | "idle"
     | "scanning"
-    | "layer1_metrics"
     | "layer2_pose"
     | "layer2_player_sharp"
+    | "grouping_bursts"
     | "layer3_siglip"
     | "layer3_vlm"
     | "roster_recovery"
@@ -586,8 +580,6 @@ export interface PipelineProgress {
   message: string;
   totalDiscovered: number;
   layer1Completed: number;
-  layer1Survivors: number;
-  burstDistinctCount: number;
   layer2Completed: number;
   layer2Total: number;
   playerSharpCompleted: number;
@@ -700,7 +692,6 @@ export interface MetricsWorkerAnalyzeRequest {
   fileName: string;
   relativePath: string;
   lastModified: number;
-  minSharpnessGate: number;
   thumbnailMaxDim?: number; // Default 320
   analysisMaxDim?: number;  // Default 768
 }

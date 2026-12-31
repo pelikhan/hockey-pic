@@ -13,7 +13,6 @@ function makePhoto(
   id: string,
   opts: Partial<{
     sharpness: number;
-    isBlurry: boolean;
     burstGroupId: string;
     captureTimeMs: number;
     eyesVisible: boolean;
@@ -54,15 +53,11 @@ function makePhoto(
     layer1: {
       width: 5472,
       height: 3648,
-      sharpnessScore: sharpness,
-      globalSharpnessScore: sharpness - 6,
-      backgroundBlurRatio: 1.4,
       opticalMotionScore: 72,
       exposureScore: 84,
       technicalQuality: sharpness,
       dHashHex: "0123456789abcdef",
       dominantSwatchHex: "#1b365d",
-      isBlurry: opts.isBlurry ?? false,
     },
     layer2: {
       playerCount: 2,
@@ -155,17 +150,17 @@ describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
     expect(revoked).toHaveLength(4);
   });
 
-  it("caps per-burst duplicates in Layer 2/3 candidate selection and prioritizes eyes + framing", () => {
+  it("ignores prior burst groups for pose, then spreads semantic checks across bursts", () => {
     const burstShots = [
       makePhoto("b1", { burstGroupId: "burst_A", sharpness: 92 }),
       makePhoto("b2", { burstGroupId: "burst_A", sharpness: 90 }),
       makePhoto("b3", { burstGroupId: "burst_A", sharpness: 89 }),
       makePhoto("c1", { burstGroupId: "burst_B", sharpness: 75 }),
-      makePhoto("blurry1", { burstGroupId: "burst_C", sharpness: 14, isBlurry: true }),
     ];
 
-    const l2 = selectLayer2Candidates(burstShots, 3, 2);
-    expect(l2.map((p) => p.id)).toEqual(["b1", "b2", "c1"]);
+    const l2 = selectLayer2Candidates(burstShots, 3);
+    expect(l2.map((p) => p.id)).toEqual(["b1", "b2", "b3"]);
+    expect(selectLayer3VlmCandidates(burstShots, 3, 2).map((p) => p.id)).toEqual(["b1", "b2", "c1"]);
 
     const eyeVsBack = [
       makePhoto("backShot", {
@@ -182,10 +177,9 @@ describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
     const l3 = selectLayer3VlmCandidates(eyeVsBack, 1, 1);
     expect(l3[0].id).toBe("frontPortrait");
 
-    // A frame that passed Layer 1 sharpness (sharp background) but failed Layer 2 player
-    // sharpness (stageStatus = "rejected_blur") must be skipped by Layer 3 & funnel views.
+    // A back-focused player must be skipped by Layer 3 and dropped before Distinct.
     const backFocusedL2: PhotoRecord = {
-      ...makePhoto("backFocused", { sharpness: 92, isBlurry: false }),
+      ...makePhoto("backFocused", { sharpness: 92 }),
       stageStatus: "rejected_blur",
       layer2: {
         ...makePhoto("backFocused").layer2!,
@@ -195,9 +189,9 @@ describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
     };
     const l3Filtered = selectLayer3VlmCandidates([backFocusedL2, ...eyeVsBack], 3, 2);
     expect(l3Filtered.map((p) => p.id)).not.toContain("backFocused");
-    expect(funnelDepth(backFocusedL2)).toBe(3);
+    expect(funnelDepth(backFocusedL2)).toBe(1);
     expect(droppedAt(backFocusedL2, "player_sharp")).toBe(true);
-    expect(droppedAt(backFocusedL2, "sharp")).toBe(false);
+    expect(droppedAt(backFocusedL2, "distinct")).toBe(false);
     expect(isRejected(backFocusedL2)).toBe(true);
   });
 

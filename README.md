@@ -8,10 +8,12 @@ Hosted statically on **GitHub Pages** and executed locally inside **Google Chrom
 
 - **Google Chrome or Microsoft Edge (124+)**: Enforced at startup via the built-in capability gate, which verifies **File System Access API** (`window.showDirectoryPicker`), **WebGPU** (`navigator.gpu` + adapter inspection), **Web Workers**, **OffscreenCanvas**, and **IndexedDB** before opening the culling studio.
 - **All-Worker Architecture (60 fps UI)**: Every heavy stage runs off the UI main thread:
-  - **`MetricsWorkerPool`** (parallel Dedicated Web Workers + `OffscreenCanvas`): Canon EXIF parsing, fingerprinting, oriented 768 px/320 px preview rendering, subject sharpness, exposure, motion, and 64-bit `dHash`.
+  - **`MetricsWorkerPool`** (parallel Dedicated Web Workers + `OffscreenCanvas`): Canon EXIF parsing, fingerprinting, oriented 768 px/320 px preview rendering, exposure, motion, 64-bit `dHash`, and player sharpness after pose detection.
   - **`InferenceWorker`** (serialized WebGPU Web Worker + `OffscreenCanvas`): YOLOv8n-pose, SigLIP-2 zero-shot scoring, and Qwen3-VL-2B in-browser WebGPU VLM inference.
   - **`ComputeWorker`** (Dedicated Web Worker): 14,000+ file SD card directory scanning, burst deduplication, live portfolio scoring/re-ranking (with latest-wins coalescing while dragging sliders), saving XMP metadata into the original JPEGs, and optional enhanced JPEG export.
 - **GitHub Pages Shared-Origin Storage Safety**: Because all repositories published under `https://<owner>.github.io/<repo>/` share one browser origin, every IndexedDB database name and `localStorage` key is prefixed with the repository namespace (e.g., `pelikhan__hockey-pic:idb:...` on GitHub Pages, `hockey-pic:idb:...` locally) so studio checkpoints never collide with other sites on the same GitHub Pages account.
+- **Model downloads**: The studio tries to save Hugging Face weights and configuration files in IndexedDB for reuse across runs and reloads. If browser storage is full, unavailable or evicted, models may download again.
+- **Clear all databases**: Sync pending learning changes first. Open **System check** in the header, choose **Clear all databases**, and confirm. This removes this deployment’s cached models, sessions, selections, previews, folder handles, saved studio settings, roster edits and local learning library, then reloads the page. Photos and libraries on disk are untouched.
 - **Real Canon `EOS_DIGITAL` Card Compatibility**: Empirically calibrated against multi-game Canon EOS 7D Mark II SD cards (`14,112` frames spanning `DCIM/100EOS7D`..`102EOS7D` at 10 fps, `f/2.8`, `1/1000s`, `ISO 2000–2500`, `70–200mm`): automatic multi-game session splitting across camera `9999 → 0001` rollovers, `minSharpnessGate = 36`, `burstHashSplitDistance = 28`, empty dasher-board/QR-code suppression, and automatic skipping of macOS AppleDouble (`._*`) resource forks and `EOSMISC/*.CTG` catalogs.
 
 ## Why a Layered Browser Pipeline?
@@ -22,15 +24,15 @@ Hockey Pic Studio runs a **5-layer funnel** engineered for removable SD card thr
 
 ```mermaid
 flowchart LR
-  SD["Layer 0\nCanon SD Card\nBlob.slice() EXIF & Preview\nRAW+JPG Pairing"] --> L1["Layer 1 (Web Workers)\nSubject Sharpness Gate\nIce Exposure & Panning\n64-bit dHash Burst Split"]
-  L1 --> L2["Layer 2 (WebGPU)\nYOLOv8n-Pose\nFace/Eye Visibility\nStride Kinematics & Framing"]
+  SD["Layer 0\nCanon SD Card\nBlob.slice() EXIF & Preview\nRAW+JPG Pairing"] --> L1["Layer 1 (Web Workers)\nRead Previews\nIce Exposure & Panning\n64-bit dHash"]
+  L1 --> L2["Layer 2 (WebGPU & Workers)\nYOLOv8n-Pose, Eyes & Framing\nPlayer Sharpness Gate\nDistinct Burst Picks"]
   L2 --> L3["Layer 3 (WebGPU)\nSigLIP-2 Zero-Shot Aesthetics\nQwen3-VL-2B Jersey & Action\nTargeted Roster Recovery"]
   L3 --> L4["Layer 4 (Optimizer)\nRank All 4k–8k Photos\nExtract ~200 Game Picks\n>=1 (Target >=2) per Player"]
   L4 --> F["Save to Folder\nRatings, Players & Rank\nin the Original JPEGs"]
   L4 -.-> E["Enhance picks (optional)\nCorrected JPEG copies\nin a separate folder"]
 ```
 
-For proposed improvements to shot, save, puck and referee detection, see the [photo ranking research](docs/hockey-photo-ranking.md) and [evaluation and rollout plan](docs/hockey-ranking-plan.md). These experiments are not part of the current pipeline.
+For proposed improvements, see the [photo ranking research](docs/hockey-photo-ranking.md), [evaluation and rollout plan](docs/hockey-ranking-plan.md) and [Distinct burst selection spec](docs/distinct-bursts.md). These experiments are not part of the current pipeline.
 
 ### Layer Breakdown
 
@@ -41,19 +43,16 @@ For proposed improvements to shot, save, puck and referee detection, see the [ph
    - For standalone Canon `.CR3` (ISOBMFF `moov`/`CMT1`/`CMT2` + `PRVW`) and `.CR2` (TIFF IFD0), slices **only** the box headers and camera-rendered embedded JPEG preview (~1–2 MB instead of 35 MB per RAW), cutting removable microSD read volume by >90%.
    - Uses an 8 KB head/tail slice fingerprint + IndexedDB checkpointing so interrupted 8,000-photo runs resume instantaneously.
 
-2. **Layer 1 — Parallel Web Worker Technical Gate & Burst Sub-Clustering**
-   - Keeps 2–4 metrics workers busy with a rolling queue of at most two files per worker, including reads and cache writes. Burst grouping and the pose budget wait for all technical scores.
-   - Evaluates **ice-rink-tuned sharpness** on an $8 \times 8$ tile grid (separating high-contrast/saturated skaters from bright white rink ice so back-focused boards don't fool global sharpness and white ice isn't penalized as overexposed).
-   - Rejects blurry frames below the configurable sharpness gate while keeping deterministic ranks across all 4,000–8,000 photos.
-   - Uses the brightness of the ice and boards, shadow detail and highlight clipping to rank burst candidates. Exposure never rejects a photo.
-   - Measures **optical movement cues** (subject-to-background panning blur ratio, ice-spray highlights, shutter speed prior).
-   - Computes a 64-bit perceptual `dHash` to split camera bursts when panning to a new player and advances the sharpest distinct frames per sub-burst.
+2. **Layer 1 — Preview preparation (Captured)**
+   - Reads and caches previews with 2–4 workers and at most two files in flight per worker. Each preview gets a 64-bit perceptual `dHash` for later burst grouping.
+   - Prioritizes favorites, then exposure and motion cues (panning, ice spray and shutter speed) for the pose budget. No photo is rejected for focus or burst similarity at this point.
 
 3. **Layer 2 — WebGPU Pose, Eyes, Movement & Cinematographic Framing (`Xenova/yolov8n-pose`)**
    - Prefetches at most one preview per metrics worker plus one for the GPU. Each pose passes its preview directly to a Player Sharp worker while WebGPU processes the next frame. Ranking and finalist selection wait for all focus results; GPU models still run one at a time.
    - **Player selection**: Checks each detected torso for repeated vertical black-and-white referee stripes before choosing the main player. Other players in the same frame remain eligible. Frames with only recognized officials show **No Player Found**. Manual picks and jersey assignments still apply.
    - **Face Facing & Eyes Visible**: Scores frontal symmetry and confidence of `left_eye`, `right_eye`, and `nose` vs. `ears` (heavily penalizing back-of-helmet frames) plus local pixel focus inside the helmet cage/visor eye box.
    - **Player focus**: Checks the head, visible eye areas when large enough, and jersey separately on the 768 px analysis preview. **Ultra sharp** requires strong head and torso detail, not just sharp cage wires or a soft background. The ranker uses the framed score without adding points for background separation. Soft focus can still pass the blur gate, and favorites override automatic selection. Use **Reset** then **Run** to remeasure cached results without losing manual decisions.
+   - **Distinct**: Once all player focus checks finish, capture times and `dHash` split bursts into similar shots. The sharpest players in each group advance to action scoring. Favorites bypass the duplicate limit.
    - **Movement Kinematics**: Measures knee flexion crouch, skating stride ankle spread, forward/lateral torso lean, and shooting/stickhandling arm extension.
    - **Jersey Color**: Compares the main player's torso with the ice to tell white jerseys from colored ones. Unclear jerseys are left undecided.
    - **Player exposure**: Checks the head and jersey separately on the existing preview. The lighting score gives more weight to the worse of player and frame exposure for vision-model priority and final **Semantic quality**. Without a usable pose or on older cached results, only frame exposure is used.
@@ -68,7 +67,7 @@ For proposed improvements to shot, save, puck and referee detection, see the [ph
 
 5. **Layer 4 — Global Ranking & Constrained 200-Photo Player-Quota Optimizer**
    - Ranks **every** photo in the game (`1..N`) with live-adjustable sliders (re-ranking 8,000 photos in `<20 ms`).
-   - **Player sharpness** weights focus on the detected player (36% by default). **Frame sharpness** weights the initial Layer 1 estimate (0% by default, so crisp boards or bokeh cannot outrank player detail unless you raise it). Until player focus is measured, both use the frame estimate. An existing sharpness setting moves to player sharpness without changing the total weight. Neither slider changes the blur gate.
+   - **Player sharpness** weights focus on the detected player (36% by default). **Minimum player sharpness** controls the blur gate separately. When player focus cannot be measured, the photo earns no sharpness points and is not rejected for missing focus data.
    - Lowers the score when a large, out-of-focus foreground object enters from the sides or bottom. Layer 1 looks for soft transitions from a darker silhouette to the rink in the existing preview. The penalty rises from zero at 15% estimated coverage to 18 points at 40%, without changing the blur gate or overriding favorites. Older runs need **Reset** and **Run** to measure this.
    - Extracts **200 photos per game** (configurable):
      - **Pass 1**: Reserves the minimum number of **portraits** and **whole-body photos** for each identified target-team player (1 each by default, set separately under **Portfolio quotas**). Every player gets a first photo before anyone gets a second, starting with the players who have the fewest photos. If a player has no photo of one kind, another photo of that player is used.

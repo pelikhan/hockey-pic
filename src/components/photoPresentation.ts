@@ -204,7 +204,6 @@ function matchesFilter(photo: PhotoRecord, filter: GalleryFilter): boolean {
       return isRejected(photo);
     case "all":
       return true;
-    case "sharp":
     case "distinct":
     case "pose":
     case "player_sharp":

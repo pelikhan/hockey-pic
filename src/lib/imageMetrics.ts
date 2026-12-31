@@ -1,8 +1,4 @@
-import {
-  DEFAULT_PORTFOLIO_CONFIG,
-  type ExifMetadata,
-  type Layer1Metrics,
-} from "../types.ts";
+import type { ExifMetadata, Layer1Metrics } from "../types.ts";
 
 const GRID_DIM = 8;
 const OBSTRUCTION_SCAN_LINES = 32;
@@ -91,23 +87,6 @@ export function computeDHashHexFromLuma(
   return hex;
 }
 
-export function mapRawSharpnessToScore(rawSharp: number): number {
-  if (rawSharp <= 0) return 0;
-  const num = Math.pow(rawSharp, 1.65);
-  const den = num + Math.pow(17.5, 1.65);
-  return clamp(106 * (num / den), 0, 100);
-}
-
-function percentileFromSorted(sorted: readonly number[], p: number): number {
-  if (sorted.length === 0) return 0;
-  const idx = clamp((sorted.length - 1) * p, 0, sorted.length - 1);
-  const lo = Math.floor(idx);
-  const hi = Math.ceil(idx);
-  if (lo === hi) return sorted[lo]!;
-  const frac = idx - lo;
-  return sorted[lo]! * (1 - frac) + sorted[hi]! * frac;
-}
-
 export function percentileFromHistogram(
   hist: Uint32Array,
   total: number,
@@ -151,12 +130,9 @@ function rgbToHex(r: number, g: number, b: number): string {
 }
 
 interface TileStats {
-  tx: number;
-  ty: number;
   isPeripheral: boolean;
   isIceLike: boolean;
   subjectWeight: number;
-  rawSharp: number;
   meanGx2: number;
   meanGy2: number;
 }
@@ -225,6 +201,10 @@ function foregroundObstructionRatio(luma: Float32Array, width: number, height: n
   return round2(Math.max(Math.abs(left - right), bottom));
 }
 
+export function previewQuality(exposureScore: number, opticalMotionScore: number): number {
+  return round1((5 * exposureScore + 2 * opticalMotionScore) / 7);
+}
+
 /**
  * Pure pixel-buffer Layer 1 metrics analyzer (100% deterministic & testable in Node without DOM).
  * Tuned specifically for 14UAA indoor ice hockey photography.
@@ -234,23 +214,18 @@ export function computeLayer1MetricsFromRgba(
   width: number,
   height: number,
   exif: ExifMetadata,
-  minSharpnessGate: number = DEFAULT_PORTFOLIO_CONFIG.minSharpnessGate,
 ): Layer1Metrics {
   const totalPixels = width * height;
   if (width < 4 || height < 4 || rgba.length < totalPixels * 4) {
     return {
       width: Math.max(0, width),
       height: Math.max(0, height),
-      sharpnessScore: 0,
-      globalSharpnessScore: 0,
-      backgroundBlurRatio: 1,
       foregroundObstructionRatio: 0,
       opticalMotionScore: 0,
       exposureScore: 0,
       technicalQuality: 0,
       dHashHex: "0000000000000000",
       dominantSwatchHex: "#808080",
-      isBlurry: true,
     };
   }
 
@@ -419,7 +394,7 @@ export function computeLayer1MetricsFromRgba(
       const meanSat = sumSat / safeCount;
       const darkRatio = darkCount / safeCount;
 
-      // Sobel gradient energy (Tenengrad) + Laplacian variance on interior pixels
+      // Directional gradients for panning, with ice spray in the lower third.
       const iy0 = Math.max(1, y0);
       const iy1 = Math.min(height - 1, y1);
       const ix0 = Math.max(1, x0);
@@ -427,8 +402,6 @@ export function computeLayer1MetricsFromRgba(
 
       let sumGx2 = 0;
       let sumGy2 = 0;
-      let sumLap = 0;
-      let sumLap2 = 0;
       let gradCount = 0;
 
       for (let y = iy0; y < iy1; y++) {
@@ -442,7 +415,6 @@ export function computeLayer1MetricsFromRgba(
           const tc = luma[prevRow + x]!;
           const tr = luma[prevRow + x + 1]!;
           const ml = luma[currRow + x - 1]!;
-          const mc = luma[currRow + x]!;
           const mr = luma[currRow + x + 1]!;
           const bl = luma[nextRow + x - 1]!;
           const bc = luma[nextRow + x]!;
@@ -450,16 +422,15 @@ export function computeLayer1MetricsFromRgba(
 
           const gx = (-tl + tr - 2 * ml + 2 * mr - bl + br) * 0.25;
           const gy = (-tl - 2 * tc - tr + bl + 2 * bc + br) * 0.25;
-          const lap = 4 * mc - tc - bc - ml - mr;
 
           sumGx2 += gx * gx;
           sumGy2 += gy * gy;
-          sumLap += lap;
-          sumLap2 += lap * lap;
           gradCount++;
 
           if (inLowerThird) {
             lowerThirdPixels++;
+            const mc = luma[currRow + x]!;
+            const lap = 4 * mc - tc - bc - ml - mr;
             if (mc >= 190 && satArr[currRow + x]! < 0.26 && Math.abs(lap) >= 26) {
               iceSpraySparklePixels++;
             }
@@ -470,13 +441,6 @@ export function computeLayer1MetricsFromRgba(
       const safeGradCount = Math.max(1, gradCount);
       const meanGx2 = sumGx2 / safeGradCount;
       const meanGy2 = sumGy2 / safeGradCount;
-      const tenengrad = meanGx2 + meanGy2;
-      const meanLap = sumLap / safeGradCount;
-      const lapVar = Math.max(0, sumLap2 / safeGradCount - meanLap * meanLap);
-
-      const tenRms = Math.sqrt(tenengrad);
-      const lapRms = Math.sqrt(lapVar);
-      const rawSharp = 0.55 * lapRms + 0.45 * tenRms;
 
       const isIceLike =
         meanL > 168 &&
@@ -501,12 +465,9 @@ export function computeLayer1MetricsFromRgba(
         tx === 0 || tx === GRID_DIM - 1 || ty === 0 || ty === GRID_DIM - 1;
 
       tiles.push({
-        tx,
-        ty,
         isPeripheral,
         isIceLike,
         subjectWeight,
-        rawSharp,
         meanGx2,
         meanGy2,
       });
@@ -521,46 +482,11 @@ export function computeLayer1MetricsFromRgba(
       ? nonIceCandidates.slice(0, Math.min(18, Math.max(8, Math.ceil(nonIceCandidates.length * 0.45))))
       : bySubject.slice(0, 12);
 
-  const subjectSharpSorted = subjectPool
-    .map((t) => t.rawSharp)
-    .sort((a, b) => a - b);
-  const p90SubjectSharp = percentileFromSorted(subjectSharpSorted, 0.9);
-
-  let weightedSharpNum = 0;
-  let weightedSharpDen = 0;
-  for (const t of subjectPool) {
-    weightedSharpNum += t.rawSharp * t.subjectWeight;
-    weightedSharpDen += t.subjectWeight;
-  }
-  const weightedSubjectSharp =
-    weightedSharpDen > 0 ? weightedSharpNum / weightedSharpDen : p90SubjectSharp;
-
-  const subjectSharpRaw = 0.65 * p90SubjectSharp + 0.35 * weightedSubjectSharp;
-  const sharpnessScore = round1(mapRawSharpnessToScore(subjectSharpRaw));
-
-  const allSharpSorted = tiles.map((t) => t.rawSharp).sort((a, b) => a - b);
-  const meanAllSharp =
-    tiles.reduce((acc, t) => acc + t.rawSharp, 0) / Math.max(1, tiles.length);
-  const p75AllSharp = percentileFromSorted(allSharpSorted, 0.75);
-  const globalSharpnessScore = round1(
-    mapRawSharpnessToScore(0.5 * meanAllSharp + 0.5 * p75AllSharp),
-  );
-
-  // Peripheral / background tiles for bokeh & panning motion estimation
+  // Peripheral / background tiles for panning motion estimation
   const subjectSet = new Set(subjectPool);
   const bgTiles = tiles.filter((t) => t.isPeripheral && !subjectSet.has(t));
   const effectiveBgTiles =
     bgTiles.length >= 4 ? bgTiles : tiles.filter((t) => !subjectSet.has(t));
-
-  const bgSharpMean =
-    effectiveBgTiles.length > 0
-      ? effectiveBgTiles.reduce((acc, t) => acc + t.rawSharp, 0) /
-        effectiveBgTiles.length
-      : meanAllSharp;
-
-  const backgroundBlurRatio = round2(
-    clamp(subjectSharpRaw / Math.max(1.5, bgSharpMean), 0.1, 12.0),
-  );
 
   // Panning anisotropy on background tiles (horizontal camera pan -> horizontal edges gy >> vertical edges gx)
   let anisoSum = 0;
@@ -575,9 +501,7 @@ export function computeLayer1MetricsFromRgba(
     }
   }
   const meanAniso = anisoCount > 0 ? anisoSum / anisoCount : 0;
-  // Calibrated for 70-200mm f/2.8 telephoto hockey (real bgRatio median ~3.1, p90 ~5.0)
-  const isolationBoost = clamp((backgroundBlurRatio - 1.3) * 0.13, 0, 0.46);
-  const panningComponent = clamp(meanAniso * 1.45 + isolationBoost, 0, 1);
+  const panningComponent = clamp(meanAniso * 1.45, 0, 1);
 
   const sprayDensity =
     lowerThirdPixels > 0 ? iceSpraySparklePixels / lowerThirdPixels : 0;
@@ -638,29 +562,16 @@ export function computeLayer1MetricsFromRgba(
 
   const exposureScore = round1(clamp(exposureRaw, 0, 100));
   const dHashHex = computeDHashHexFromLuma(luma, width, height);
-  const isBlurry = sharpnessScore < minSharpnessGate;
-
-  const baseTech =
-    0.65 * sharpnessScore + 0.25 * exposureScore + 0.1 * opticalMotionScore;
-  const technicalQuality = round1(
-    isBlurry
-      ? clamp(Math.min(baseTech * 0.55, Math.max(0, minSharpnessGate - 0.1)), 0, 100)
-      : clamp(baseTech, 0, 100),
-  );
 
   return {
     width,
     height,
-    sharpnessScore,
-    globalSharpnessScore,
-    backgroundBlurRatio,
     foregroundObstructionRatio: foregroundObstructionRatio(luma, width, height),
     opticalMotionScore,
     exposureScore,
-    technicalQuality,
+    technicalQuality: previewQuality(exposureScore, opticalMotionScore),
     dHashHex,
     dominantSwatchHex,
-    isBlurry,
   };
 }
 
@@ -779,7 +690,6 @@ export async function decodeAndMeasureBlob(
   previewBlob: Blob,
   exif: ExifMetadata,
   applyOuterOrientation: boolean,
-  minSharpnessGate: number = DEFAULT_PORTFOLIO_CONFIG.minSharpnessGate,
   thumbnailMaxDim = 320,
   analysisMaxDim = 768,
 ): Promise<{
@@ -840,7 +750,6 @@ export async function decodeAndMeasureBlob(
       analysisW,
       analysisH,
       exif,
-      minSharpnessGate,
     );
 
     const thumbScale = Math.min(

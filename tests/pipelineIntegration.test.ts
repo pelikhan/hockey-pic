@@ -143,8 +143,6 @@ function createFakeMetricsWorker(): WorkerLike {
         return;
       }
       const idx = Number(req.fileName.replace(/\D+/g, "")) || 1;
-      const isBlurry = idx % 7 === 0;
-      const sharpnessScore = isBlurry ? 14 : 68 + (idx % 28);
       const blob = new Blob([buildMinimalJpeg(idx)], { type: "image/jpeg" });
       queueMicrotask(() => {
         worker.onmessage?.({
@@ -168,15 +166,11 @@ function createFakeMetricsWorker(): WorkerLike {
             layer1: {
               width: 768,
               height: 512,
-              sharpnessScore,
-              globalSharpnessScore: sharpnessScore - 4,
-              backgroundBlurRatio: 1.45,
               opticalMotionScore: 62 + (idx % 30),
               exposureScore: 84,
-              technicalQuality: sharpnessScore,
+              technicalQuality: 68 + (idx % 28),
               dHashHex: idx.toString(16).padStart(16, "0"),
               dominantSwatchHex: "#1c3d72",
-              isBlurry,
             },
             thumbnailBlob: blob,
             analysisBlob: blob,
@@ -575,10 +569,57 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(focusAtSiglip).toBe(poses);
     expect(previewReadsAtSiglip).toBe(poses);
     expect(ranked).toEqual(reference);
-    // Batch scheduler selection without a roster (no jersey reads), in rank order.
     expect(ranked.selectedPhotos.map((p) => p.fileName)).toEqual(
-      [89, 17, 71, 53, 15, 87, 47, 29].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
+      [17, 71, 49, 53, 14, 47, 79, 83].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
     );
+  });
+
+  it("checks every player in a burst before advancing only the sharpest to action scoring", async () => {
+    const params = await syntheticRun(3);
+    const [first, second, third] = params.photos;
+    const focus = new Map([[first.id, 94], [second.id, 75], [third.id, 15]]);
+    const result = await runLayeredPipeline({
+      ...params,
+      pipelineConfig: { ...params.pipelineConfig, maxSurvivorsPerSubBurst: 1 },
+      portfolioConfig: { ...params.portfolioConfig, targetCount: 1 },
+      hooks: {
+        ...params.hooks,
+        createMetricsWorker: () => {
+          const worker = createFakeMetricsWorker();
+          return intercept(worker, (request, send) => {
+            if (request.type !== "measure_player_sharpness") return send();
+            queueMicrotask(() => worker.onmessage?.({ data: {
+              type: "player_sharpness_result", requestId: request.requestId, photoId: request.photoId,
+              ok: true, playerSharpnessScore: focus.get(request.photoId), subjectSharpnessScore: null,
+            } }));
+          });
+        },
+      },
+    });
+    expect(result.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
+    expect(result.photos.filter((p) => p.isBurstLeader).map((p) => p.id)).toEqual([first.id]);
+    expect(result.photos.filter((p) => p.layer3).map((p) => p.id)).toEqual([first.id]);
+    expect(result.photos.find((p) => p.id === second.id)?.stageStatus).toBe("burst_duplicate");
+    expect(result.photos.find((p) => p.id === third.id)?.stageStatus).toBe("rejected_blur");
+  });
+
+  it("rechecks cached focus before grouping and keeps favorites when the gate changes", async () => {
+    const params = await syntheticRun(3);
+    const first = await runLayeredPipeline(params);
+    const photos = first.photos.map((p) => ({ ...p, layer3: null }));
+    const favorite = photos.find((p) => p.stageStatus === "burst_duplicate")!;
+    favorite.operatorDecision = "pick";
+    const resumed = await runLayeredPipeline({
+      ...params,
+      photos,
+      portfolioConfig: { ...params.portfolioConfig, minSharpnessGate: 95 },
+    });
+    expect(resumed.photos.every((p) => !p.isBurstLeader)).toBe(true);
+    expect(resumed.photos.filter((p) => p.layer3).map((p) => p.id)).toEqual([favorite.id]);
+    expect(resumed.selectedPhotos.map((p) => p.id)).toEqual([favorite.id]);
+    const restored = await runLayeredPipeline({ ...params, photos: resumed.photos });
+    expect(restored.photos.find((p) => p.isBurstLeader)?.id).toBe(first.photos.find((p) => p.isBurstLeader)?.id);
+    expect(restored.photos.every((p) => p.stageStatus !== "rejected_blur")).toBe(true);
   });
 
   it("pauses prefetched poses, cancels both stages and resumes unfinished focus without repeating pose", async () => {
@@ -699,14 +740,13 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       },
     });
 
-    expect(phasesSeen.has("layer1_metrics")).toBe(true);
+    expect(phasesSeen.has("scanning")).toBe(true);
     expect(phasesSeen.has("layer2_pose")).toBe(true);
     expect(phasesSeen.has("layer3_siglip")).toBe(true);
     expect(phasesSeen.has("complete")).toBe(true);
     expect(snapshots.length).toBeGreaterThanOrEqual(3);
 
-    // Blurry photos (multiples of 7) must NEVER be selected
-    expect(ranked.selectedPhotos.every((p) => !p.layer1?.isBlurry)).toBe(true);
+    expect(ranked.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
     expect(ranked.selectedPhotos).toHaveLength(32);
 
     // Stop at representation, then honor the preferred second photo wherever identified.
@@ -765,7 +805,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     );
     const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "edit-session");
     const rejectedId = initialPhotos[0]!.id;
-    const pinnedId = initialPhotos[6]!.id; // 0Q2A0007 is blurry in the fake worker
+    const pinnedId = initialPhotos[6]!.id;
     const live = new Map(initialPhotos.map((p) => [p.id, { ...p }]));
     const modelOrder: string[] = [];
     const original = initialPhotos[1]!;
@@ -927,7 +967,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     });
     expect(attempts).toBe(3);
     expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
-    expect(lastMessage).toContain("Jersey numbers were not read on 5 photos: ");
+    expect(lastMessage).toContain(`Jersey numbers were not read on ${files.length} photos: `);
     expect(lastMessage).toContain("GPU buffer mismatch");
     expect(lastMessage).toContain("No confirmed selected photo for #14 Casey, #88 Robin");
   });
@@ -1315,7 +1355,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       score: 0.9,
     }));
 
-    // Photo #2 has a sharp rink background (passes Layer 1!) but a back-focused soft player.
+    // Photo #2 has a sharp rink background but a back-focused soft player.
     const backFocusedPhotoId = initialPhotos[1]!.id;
 
     const ranked = await runLayeredPipeline({
@@ -1416,13 +1456,9 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       },
     });
 
-    // Secondary layer2_player_sharp phase must run strictly after layer2_pose and before layer3_siglip
-    const poseIdx = phasesSeen.indexOf("layer2_pose");
-    const playerSharpIdx = phasesSeen.indexOf("layer2_player_sharp");
-    const siglipIdx = phasesSeen.indexOf("layer3_siglip");
-    expect(poseIdx).toBeGreaterThanOrEqual(0);
-    expect(playerSharpIdx).toBeGreaterThan(poseIdx);
-    expect(siglipIdx).toBeGreaterThan(playerSharpIdx);
+    expect(phasesSeen.slice(0, 5)).toEqual([
+      "scanning", "layer2_pose", "layer2_player_sharp", "grouping_bursts", "layer3_siglip",
+    ]);
 
     // Every posed photo was measured by the Player Sharp worker using pose keypoints
     expect(playerSharpRequestedIds.sort()).toEqual(initialPhotos.map((p) => p.id).sort());
@@ -1430,14 +1466,13 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     // The back-focused player was rejected at Player Sharp, never reached Layer 3, and shows in dropped:player_sharp
     expect(layer3RequestedIds).not.toContain(backFocusedPhotoId);
     const backFocused = ranked.photos.find((p) => p.id === backFocusedPhotoId)!;
-    expect(backFocused.layer1?.isBlurry).toBe(false);
     expect(backFocused.layer2?.playerSharpnessChecked).toBe(true);
     expect(backFocused.layer2?.playerFocusQuality).toBe("back_focused");
     expect(backFocused.layer2).toMatchObject({ eyeDetailScore: 23, torsoSharpnessScore: 36 });
     expect(backFocused.stageStatus).toBe("rejected_blur");
     expect(backFocused.selectedForGame).toBe(false);
     expect(droppedAt(backFocused, "player_sharp")).toBe(true);
-    expect(droppedAt(backFocused, "sharp")).toBe(false);
+    expect(droppedAt(backFocused, "distinct")).toBe(false);
 
     // The remaining 3 tack-sharp players survived Player Sharp and ran Layer 3
     const sharpSurvivors = ranked.photos.filter((p) => p.id !== backFocusedPhotoId);

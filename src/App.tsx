@@ -151,8 +151,6 @@ function progressFromResults(photos: readonly PhotoRecord[]): PipelineProgress {
   return {
     ...createInitialProgress(photos.length),
     layer1Completed,
-    layer1Survivors: count((p) => p.layer1 !== null && !p.layer1.isBlurry),
-    burstDistinctCount: count((p) => p.isBurstLeader),
     layer2Completed,
     layer2Total: layer2Completed,
     playerSharpCompleted,
@@ -166,7 +164,7 @@ function progressFromResults(photos: readonly PhotoRecord[]): PipelineProgress {
 
 export function App() {
   const [learning] = useState(() => new LearningSession());
-  const { settings: learningSettings, results, corpus, writing } = useSyncExternalStore(
+  const { settings: learningSettings, results, corpus, writing, progress: learningProgress } = useSyncExternalStore(
     learning.subscribe, learning.snapshot,
   );
   useEffect(() => {
@@ -1642,6 +1640,7 @@ export function App() {
           isChecking={isCheckingPlatform}
           onRecheck={recheck}
           diagnosticsOpen={diagnosticsOpen}
+          storageBusy={!settingsReady || busy || saveReserved || !!writing || !!learningProgress}
           onCloseDiagnostics={() => setDiagnosticsOpen(false)}
         />
       ) : null}
