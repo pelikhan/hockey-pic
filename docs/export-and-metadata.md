@@ -49,7 +49,10 @@ Up to three local workers:
 - estimate neutral white balance from the ice
 - apply a limited percentile contrast stretch
 - lift dark midtones
+- protect shaded eyes behind helmet cages
 - write a high-quality JPEG outside the source folder
+
+If the global correction would darken an already shaded eye area, the shadow guard gently lifts shadows around the main player's visible eyes. It skips uncertain detections, tiny or partially cropped eye regions and well-lit faces. Use the Loupe's **Before/After** view to preview the correction.
 
 Output names include rank and source photo name, for example `R0001_IMG_1234.jpg`. RAW+JPEG pairs use the JPEG. RAW-only picks use the embedded camera JPEG.
 

@@ -1,9 +1,9 @@
 import type {
-  BoundingBoxNormalized,
   BurstSelectionPolicy,
   ComputeWorkerRequest,
   ComputeWorkerResponse,
   DiscoveredAsset,
+  EnhancementPreviewOptions,
   PhotoRecord,
   PlayerPoseCorpus,
   PortfolioConfig,
@@ -16,9 +16,11 @@ import type {
 } from "../types";
 import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
-import type { EnhancedPreviewResult } from "./enhancePicks";
+import { shadowGuardEyeBox, type EnhancedPreviewResult } from "./enhancePicks";
 import { selectPhotosForExportScope } from "./exporter";
 import { buildSmartCropInput } from "./smartCrop";
+
+type PreviewParams = EnhancementPreviewOptions & { blob: Blob };
 
 interface ProgressCallbacks {
   onScanProgress?: (count: number) => void;
@@ -86,11 +88,7 @@ export class ComputeWorkerClient {
   // Latest-wins coalescing for interactive Loupe enhancement previews
   private enhancePreviewInFlight = false;
   private latestQueuedEnhancePreview: {
-    params: {
-      blob: Blob;
-      cropRect?: BoundingBoxNormalized | null;
-      maxDim?: number;
-    };
+    params: PreviewParams;
     resolve: (result: EnhancedPreviewResult | null) => void;
     reject: (err: Error) => void;
   } | null = null;
@@ -342,11 +340,7 @@ export class ComputeWorkerClient {
       });
   }
 
-  async enhancePreview(params: {
-    blob: Blob;
-    cropRect?: BoundingBoxNormalized | null;
-    maxDim?: number;
-  }): Promise<EnhancedPreviewResult> {
+  async enhancePreview(params: PreviewParams): Promise<EnhancedPreviewResult> {
     const res = await this.send<
       Extract<ComputeWorkerResponse, { type: "enhance_preview_result" }>
     >((requestId) => ({
@@ -354,6 +348,7 @@ export class ComputeWorkerClient {
       requestId,
       blob: params.blob,
       cropRect: params.cropRect ?? null,
+      eyeBox: params.eyeBox,
       ...(params.maxDim !== undefined ? { maxDim: params.maxDim } : {}),
     }));
     return {
@@ -369,11 +364,7 @@ export class ComputeWorkerClient {
    * Superseded queued requests resolve immediately with `null` so only the
    * most recent photo/crop runs after the active worker job finishes.
    */
-  enhancePreviewLatest(params: {
-    blob: Blob;
-    cropRect?: BoundingBoxNormalized | null;
-    maxDim?: number;
-  }): Promise<EnhancedPreviewResult | null> {
+  enhancePreviewLatest(params: PreviewParams): Promise<EnhancedPreviewResult | null> {
     if (this.disposed) {
       return Promise.reject(new Error("ComputeWorkerClient has been terminated"));
     }
@@ -459,6 +450,7 @@ export class ComputeWorkerClient {
               fileSize,
               lastModified,
               rank: photo.selectionRank ?? photo.globalRank,
+              eyeBox: shadowGuardEyeBox(photo.layer2),
               ...(crop ? { crop } : {}),
             },
           }));
