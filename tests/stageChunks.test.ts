@@ -148,6 +148,26 @@ describe("ChunkChannel", () => {
     await expect(blockedPush).rejects.toThrow("boom");
     await expect(failChannel.pull()).rejects.toThrow("boom");
   });
+
+  it("drains waiting pushers before closing pullers so overlapping close never drops chunks", async () => {
+    const channel = new ChunkChannel<string>(1);
+    await channel.push("first");
+
+    let secondResolved = false;
+    const blockedPush = channel.push("second").then(() => {
+      secondResolved = true;
+    });
+    await Promise.resolve();
+    expect(secondResolved).toBe(false);
+
+    channel.close();
+    await blockedPush;
+    expect(secondResolved).toBe(true);
+
+    expect(await channel.pull()).toBe("first");
+    expect(await channel.pull()).toBe("second");
+    expect(await channel.pull()).toBeNull();
+  });
 });
 
 describe("allocateProportionalQuotas", () => {
@@ -302,6 +322,61 @@ describe("CaptureOutputChunker", () => {
     expect(rejectedResumeChunker.expectedPoseTotal).toBe(6);
     const [replacementWindow] = rejectedResumeChunker.drainReadyWindows();
     expect(replacementWindow!.selected).toHaveLength(6);
+  });
+
+  it("reclaims Pose quota from fully deferred windows on finishCapture without double-finalizing them", () => {
+    // 3 windows of 12 (36 photos), total Pose budget 6 -> base quotas [2, 2, 2].
+    // Capture reads 5 photos in window 0, then pauses (deferring photos 5..35).
+    const photos = Array.from({ length: 36 }, (_, i) =>
+      makePhoto(`p${i + 1}`, { layer1: null, stageStatus: "discovered" }),
+    );
+    const chunker = new CaptureOutputChunker(photos, 6, CAPTURE_CHUNK_SIZE);
+
+    for (let i = 0; i < 5; i += 1) {
+      photos[i]!.layer1 = makePhoto(`p${i + 1}`).layer1;
+      photos[i]!.stageStatus = "layer1_passed";
+      expect(chunker.recordPhoto(0, photos[i]!, new Blob([`b${i}`]))).toEqual([]);
+    }
+
+    const deferredIds = new Set(photos.slice(5).map((p) => p.id));
+    const flushed = chunker.finishCapture(undefined, deferredIds);
+
+    // Windows 1 and 2 were fully deferred and closed; their 4 quota slots reclaim into window 0,
+    // so all 5 captured photos in window 0 advance to Pose instead of only 2.
+    expect(flushed).toHaveLength(1);
+    expect(flushed[0]!.windowIndex).toBe(0);
+    expect(flushed[0]!.selected).toHaveLength(5);
+    expect(flushed[0]!.skipped).toHaveLength(0);
+    expect(chunker.expectedPoseTotal).toBe(5);
+  });
+});
+
+describe("FocusOutputChunker timestamp order resilience", () => {
+  it("detects burst gaps and wide scene transitions even when late EXIF timestamps invert against lastModified order", () => {
+    const a = makePhoto("p1", {
+      lastModified: 100_000,
+      exif: { ...makePhoto("p1").exif, captureTimeMs: null },
+      layer1: { ...makePhoto("p1").layer1!, dHashHex: "0000000000000000", dominantSwatchHex: "#102448" },
+      layer2: makeLayer2(true),
+    });
+    const b = makePhoto("p2", {
+      lastModified: 100_500,
+      exif: { ...makePhoto("p2").exif, captureTimeMs: null },
+      layer1: { ...makePhoto("p2").layer1!, dHashHex: "00000000ffff0000", dominantSwatchHex: "#102448" },
+      layer2: makeLayer2(true),
+    });
+
+    // Chunker orders [a, b] using initial lastModified before Capture extracts EXIF.
+    const chunker = new FocusOutputChunker([a, b], 2_500, 18);
+    // Capture later populates EXIF where b's captureTimeMs is 12s earlier than a's.
+    a.exif = { ...a.exif, captureTimeMs: 100_000 };
+    b.exif = { ...b.exif, captureTimeMs: 88_000 };
+
+    expect(isWideSceneTransition(a, b, 18)).toBe(true);
+    const chunks = chunker.addChunks([a, b]);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]!.photos.map((p) => p.id)).toEqual(["p1"]);
+    expect(chunks[0]!.sceneEnded).toBe(true);
   });
 });
 

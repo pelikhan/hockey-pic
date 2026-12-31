@@ -484,6 +484,78 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
     client.terminate();
   });
 
+  it("prioritizes queued Pose work ahead of queued SigLIP scoring on the single GPU worker", async () => {
+    const dispatched: string[] = [];
+    const responders: Array<() => void> = [];
+
+    const createControlledInferenceWorker = (): WorkerLike => {
+      const worker: WorkerLike = {
+        onmessage: null,
+        onerror: null,
+        terminate: () => {},
+        postMessage(raw) {
+          const req = raw as InferenceWorkerRequest;
+          if (req.type === "run_layer2_pose") {
+            dispatched.push(`pose:${req.photoId}`);
+            responders.push(() => {
+              worker.onmessage?.({
+                data: {
+                  type: "layer2_pose_result",
+                  requestId: req.requestId,
+                  photoId: req.photoId,
+                  ok: true,
+                  analysis: {
+                    playerCount: 1,
+                    primarySubjectBox: { x1: 0.2, y1: 0.1, x2: 0.7, y2: 0.9 },
+                    jerseyCropBox: { x1: 0.22, y1: 0.15, x2: 0.68, y2: 0.65 },
+                    eyeFocusBox: { x1: 0.38, y1: 0.12, x2: 0.52, y2: 0.24 },
+                    primaryKeypoints: [],
+                    faceEyeScore: 88,
+                    eyesVisible: true,
+                    faceOrientation: "frontal",
+                    poseMovementScore: 80,
+                    framingType: "whole_body",
+                    framingScore: 85,
+                  },
+                },
+              });
+            });
+          } else if (req.type === "run_layer3_siglip") {
+            dispatched.push(`siglip:${req.photoId}`);
+            responders.push(() => {
+              worker.onmessage?.({
+                data: {
+                  type: "layer3_siglip_result",
+                  requestId: req.requestId,
+                  photoId: req.photoId,
+                  ok: true,
+                  siglipActionScore: 84,
+                  siglipPortraitScore: 76,
+                  siglipFramingScore: 82,
+                },
+              });
+            });
+          }
+        },
+      };
+      return worker;
+    };
+
+    const client = new InferenceWorkerClient(createControlledInferenceWorker);
+    const s1 = client.runLayer3Siglip("s1", new Blob(["1"]), "siglip");
+    const s2 = client.runLayer3Siglip("s2", new Blob(["2"]), "siglip");
+    const p1 = client.runLayer2Pose("p1", new Blob(["3"]), "Xenova/RTMO-l");
+    const p2 = client.runLayer2Pose("p2", new Blob(["4"]), "Xenova/RTMO-l");
+
+    while (responders.length > 0) {
+      responders.shift()!();
+    }
+    await Promise.all([s1, s2, p1, p2]);
+    // s1 was already in flight; queued p1 and p2 run ahead of queued s2 in FIFO order.
+    expect(dispatched).toEqual(["siglip:s1", "pose:p1", "pose:p2", "siglip:s2"]);
+    client.terminate();
+  });
+
   it("immediately rejects in-flight and queued MetricsWorkerPool jobs on abort and strips AbortSignal from postMessage", async () => {
     let terminatedCount = 0;
     const sentMessages: Array<Record<string, unknown>> = [];

@@ -657,7 +657,7 @@ export class FocusOutputChunker {
       // Carry the entire trailing burst forward, even if it spans the window edge.
       if (
         this.lastGap > this.start &&
-        (time - getEffectiveTimestampMs(this.ordered[this.start]!) >= DISTINCT_WINDOW_MS ||
+        (Math.abs(time - getEffectiveTimestampMs(this.ordered[this.start]!)) >= DISTINCT_WINDOW_MS ||
           (sceneGap && this.lastGap - this.start >= CAPTURE_CHUNK_SIZE))
       ) {
         chunks.push({
