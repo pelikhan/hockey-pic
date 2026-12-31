@@ -236,8 +236,11 @@ export function allocateProportionalQuotas(
 export interface CaptureWindowPlan {
   readonly windowIndex: number;
   readonly photos: readonly PhotoRecord[];
+  readonly pendingCapturePhotos: readonly PhotoRecord[];
   readonly baseNonPickQuota: number;
-  readonly initialPickCount: number;
+  readonly alreadyPosedNonPicks: number;
+  readonly unposedPickCount: number;
+  readonly unposedNonPickCapacity: number;
   readonly needsCapture: boolean;
 }
 
@@ -247,14 +250,18 @@ export interface CaptureWindowGroupingResult {
   readonly expectedPoseTotal: number;
 }
 
+const isCachedPose = (photo: PhotoRecord) => hasPreview(photo) && photo.layer2 !== null;
+
 /**
  * Phase 1 (Capture) -> Phase 2 (Pose & Eyes) output grouper.
  *
- * Groups Capture outputs into deterministic contiguous windows (`CAPTURE_CHUNK_SIZE`)
- * and applies per-window proportional `layer2Cap` candidate selection as soon as all
- * photos in a window finish Capture. Operator `"pick"` photos always advance, unused
- * quota from unreadable/rejected photos rolls forward to subsequent windows, and
- * `previewBlob`s are passed directly to Pose without waiting for the rest of Capture.
+ * Groups the full game-ordered photo list into deterministic contiguous windows
+ * (`CAPTURE_CHUNK_SIZE`) and applies per-window proportional `layer2Cap` candidate
+ * selection strictly in ascending window order. Already-posed photos subtract from
+ * their own window's quota so resumed runs do not starve uncaptured windows or spend
+ * budget on previously rejected losers; operator `"pick"` photos always advance;
+ * `"reject"` photos are excluded from quota sizing; and unused quota rolls forward
+ * deterministically across windows.
  */
 export class CaptureOutputChunker {
   readonly windows: readonly CaptureWindowPlan[];
@@ -262,84 +269,128 @@ export class CaptureOutputChunker {
   private readonly windowSlots: Map<string, PhotoChunkItem>[];
   private readonly windowRemaining: number[];
   private readonly windowClosed: boolean[];
+  private nextWindowToFinalize = 0;
   private carryOverNonPickQuota = 0;
   private emittedCount = 0;
 
   constructor(
-    alreadyCapturedUnposed: readonly PhotoRecord[],
-    pendingCapture: readonly PhotoRecord[],
-    remainingPoseBudget: number,
+    allPhotos: readonly PhotoRecord[],
+    totalPoseBudget: number,
     chunkSize = CAPTURE_CHUNK_SIZE,
   ) {
-    const clampedBudget = Math.max(0, Math.floor(remainingPoseBudget));
-    const cachedGroups = partitionIntoChunks(alreadyCapturedUnposed, chunkSize);
-    const pendingGroups = partitionIntoChunks(pendingCapture, chunkSize);
+    const clampedBudget = Math.max(0, Math.floor(totalPoseBudget));
+    const rawWindows = partitionIntoChunks(allPhotos, chunkSize).map((g) => g.items);
 
-    const allPhotos = [...alreadyCapturedUnposed, ...pendingCapture];
     const knownPicks = allPhotos.filter((p) => p.operatorDecision === "pick").length;
     const nonPickBudget = Math.max(0, clampedBudget - knownPicks);
 
-    const rawWindows: Array<{ photos: readonly PhotoRecord[]; needsCapture: boolean }> = [
-      ...cachedGroups.map((g) => ({ photos: g.items, needsCapture: false })),
-      ...pendingGroups.map((g) => ({ photos: g.items, needsCapture: true })),
-    ];
-
+    // Size per-window quotas against eligible non-picks only (excluding operator rejects).
     const nonPickSizes = rawWindows.map(
-      (w) => w.photos.filter((p) => p.operatorDecision !== "pick").length,
+      (photos) =>
+        photos.filter((p) => p.operatorDecision !== "pick" && p.operatorDecision !== "reject")
+          .length,
     );
     const nonPickQuotas = allocateProportionalQuotas(nonPickSizes, nonPickBudget);
 
-    this.windows = rawWindows.map((w, windowIndex) => ({
-      windowIndex,
-      photos: w.photos,
-      baseNonPickQuota: nonPickQuotas[windowIndex] ?? 0,
-      initialPickCount: w.photos.filter((p) => p.operatorDecision === "pick").length,
-      needsCapture: w.needsCapture,
-    }));
+    this.windows = rawWindows.map((photos, windowIndex) => {
+      const pendingCapturePhotos = photos.filter((p) => p.layer1 === null);
+      const alreadyPosedNonPicks = photos.filter(
+        (p) => isCachedPose(p) && p.operatorDecision !== "pick",
+      ).length;
+      const unposedCandidate = (p: PhotoRecord) =>
+        !isCachedPose(p) && (p.layer1 === null || hasPreview(p));
+      const unposedPickCount = photos.filter(
+        (p) => unposedCandidate(p) && p.operatorDecision === "pick",
+      ).length;
+      const unposedNonPickCapacity = photos.filter(
+        (p) =>
+          unposedCandidate(p) &&
+          p.operatorDecision !== "pick" &&
+          p.operatorDecision !== "reject",
+      ).length;
 
-    this.plannedPoseCount = Math.min(allPhotos.length, Math.max(clampedBudget, knownPicks));
-    this.windowSlots = this.windows.map(() => new Map<string, PhotoChunkItem>());
-    this.windowRemaining = this.windows.map((w) => w.photos.length);
+      return {
+        windowIndex,
+        photos,
+        pendingCapturePhotos,
+        baseNonPickQuota: nonPickQuotas[windowIndex] ?? 0,
+        alreadyPosedNonPicks,
+        unposedPickCount,
+        unposedNonPickCapacity,
+        needsCapture: pendingCapturePhotos.length > 0,
+      };
+    });
+
+    this.windowSlots = this.windows.map((plan) => {
+      const slots = new Map<string, PhotoChunkItem>();
+      for (const photo of plan.photos) {
+        if (photo.layer1 !== null && !isCachedPose(photo)) {
+          slots.set(photo.id, { photo, previewBlob: null });
+        }
+      }
+      return slots;
+    });
+    this.windowRemaining = this.windows.map((w) => w.pendingCapturePhotos.length);
     this.windowClosed = this.windows.map(() => false);
+    this.plannedPoseCount = this.expectedPoseTotal;
   }
 
   get expectedPoseTotal(): number {
-    let remainingCapacity = 0;
-    let remainingPlanned = 0;
+    let simCarry = this.carryOverNonPickQuota;
+    let expectedRemaining = 0;
     for (let i = 0; i < this.windows.length; i += 1) {
       if (this.windowClosed[i]) continue;
       const plan = this.windows[i]!;
-      remainingCapacity += plan.photos.length;
-      remainingPlanned += plan.baseNonPickQuota + plan.initialPickCount;
+      const netNonPick = Math.max(
+        0,
+        plan.baseNonPickQuota - plan.alreadyPosedNonPicks + simCarry,
+      );
+      const usedNonPick = Math.min(plan.unposedNonPickCapacity, netNonPick);
+      simCarry = Math.max(0, netNonPick - usedNonPick);
+      expectedRemaining += plan.unposedPickCount + usedNonPick;
     }
-    return (
-      this.emittedCount +
-      Math.min(remainingCapacity, remainingPlanned + this.carryOverNonPickQuota)
-    );
+    return this.emittedCount + expectedRemaining;
   }
 
   /**
-   * Records a completed Capture result (or cached Layer 1 photo) in its window.
-   * Returns the Pose-ready chunk as soon as every photo in that window has arrived,
-   * or `null` while other photos in the same window are still in flight.
+   * Finalizes all consecutive ready windows starting at `nextWindowToFinalize` in
+   * strict ascending `windowIndex` order so carry-over quota and candidate selection
+   * stay deterministic regardless of Capture lane completion order.
+   */
+  drainReadyWindows(
+    syncOperatorEdits?: (photos: PhotoRecord[]) => void,
+  ): CaptureWindowGroupingResult[] {
+    const results: CaptureWindowGroupingResult[] = [];
+    while (
+      this.nextWindowToFinalize < this.windows.length &&
+      this.windowRemaining[this.nextWindowToFinalize] === 0
+    ) {
+      results.push(this.finalizeWindow(this.nextWindowToFinalize, syncOperatorEdits));
+      this.nextWindowToFinalize += 1;
+    }
+    return results;
+  }
+
+  /**
+   * Records a completed Capture result in its window and returns any windows that are
+   * now ready to finalize in ascending window order.
    */
   recordPhoto(
     windowIndex: number,
     photo: PhotoRecord,
     previewBlob: Blob | null,
     syncOperatorEdits?: (photos: PhotoRecord[]) => void,
-  ): CaptureWindowGroupingResult | null {
-    if (this.windowClosed[windowIndex]) return null;
+  ): CaptureWindowGroupingResult[] {
+    if (this.windowClosed[windowIndex]) return [];
     this.windowSlots[windowIndex]!.set(photo.id, { photo, previewBlob });
-    this.windowRemaining[windowIndex]! -= 1;
-    if (this.windowRemaining[windowIndex]! > 0) return null;
-    return this.finalizeWindow(windowIndex, syncOperatorEdits);
+    this.windowRemaining[windowIndex] = Math.max(0, this.windowRemaining[windowIndex]! - 1);
+    return this.drainReadyWindows(syncOperatorEdits);
   }
 
   /**
    * Finalizes a window once all of its photos have completed Capture (or been loaded from cache).
-   * Selects candidates using `selectLayer2Candidates`, preserving picks and carrying unused
-   * non-pick quota forward if any frame failed Capture or was rejected by the operator.
+   * Selects unposed candidates using `selectLayer2Candidates`, preserving picks, honoring
+   * already-posed slots in the window, and carrying unused non-pick quota forward.
    */
   finalizeWindow(
     windowIndex: number,
@@ -349,28 +400,33 @@ export class CaptureOutputChunker {
     this.windowClosed[windowIndex] = true;
     const slotMap = this.windowSlots[windowIndex]!;
 
-    const orderedPhotos: PhotoRecord[] = [];
+    const orderedUnposed: PhotoRecord[] = [];
     for (const original of plan.photos) {
       const recorded = slotMap.get(original.id);
-      if (recorded) orderedPhotos.push(recorded.photo);
+      if (recorded && !isCachedPose(recorded.photo)) {
+        orderedUnposed.push(recorded.photo);
+      }
     }
 
-    syncOperatorEdits?.(orderedPhotos);
+    syncOperatorEdits?.(orderedUnposed);
 
-    const eligiblePicks = orderedPhotos.filter(
+    const eligiblePicks = orderedUnposed.filter(
       (p) => p.operatorDecision === "pick" && hasPreview(p),
     );
-    const eligibleNonPicks = orderedPhotos.filter(
+    const eligibleNonPicks = orderedUnposed.filter(
       (p) => p.operatorDecision !== "pick" && p.operatorDecision !== "reject" && hasPreview(p),
     );
 
-    const availableNonPickQuota = plan.baseNonPickQuota + this.carryOverNonPickQuota;
+    // Subtract already-posed non-picks (which may exceed baseNonPickQuota if this window
+    // absorbed carry-over in a prior run) before adding current carry-over.
+    const deficit = plan.baseNonPickQuota - plan.alreadyPosedNonPicks;
+    const availableNonPickQuota = Math.max(0, deficit + this.carryOverNonPickQuota);
     const usedNonPickQuota = Math.min(eligibleNonPicks.length, availableNonPickQuota);
     this.carryOverNonPickQuota = Math.max(0, availableNonPickQuota - usedNonPickQuota);
 
     const windowCap = eligiblePicks.length + usedNonPickQuota;
     const chosenPhotos =
-      windowCap > 0 ? selectLayer2Candidates(orderedPhotos, windowCap) : [];
+      windowCap > 0 ? selectLayer2Candidates(orderedUnposed, windowCap) : [];
     const selected: PhotoChunkItem[] = chosenPhotos.map((photo) => ({
       photo,
       previewBlob: slotMap.get(photo.id)?.previewBlob ?? null,

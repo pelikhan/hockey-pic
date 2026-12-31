@@ -78,6 +78,7 @@ export function currentStepIndex(p: PipelineProgress): number {
       return 4;
     default:
       if (p.layer3Total > 0) return 4;
+      if (p.totalDiscovered > 0 && p.layer1Completed < p.totalDiscovered) return 0;
       if (p.layer2Completed < p.layer2Total) return 1;
       if (p.playerSharpTotal > 0) return 2;
       return p.layer2Total > 0 ? 1 : 0;
@@ -115,14 +116,6 @@ export function summarizeFunnel(
       } else if (id === "player_sharp" && p.playerSharpTotal > 0 && p.playerSharpCompleted > 0) {
         status = "current";
       }
-    }
-    if (
-      id === "captured" &&
-      p.phase === "paused" &&
-      p.layer1Completed > 0 &&
-      p.layer1Completed < captured
-    ) {
-      status = "current";
     }
     const base = { id, status, done: null, total: null } as const;
     if (id === "captured") {

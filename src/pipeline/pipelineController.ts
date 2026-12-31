@@ -57,6 +57,7 @@ import {
   JERSEY_CHUNK_SIZE,
   partitionIntoChunks,
   PoseOutputChunker,
+  type CaptureWindowGroupingResult,
   type PhotoChunkItem,
   type StageChunk,
 } from "./stageChunks";
@@ -510,8 +511,29 @@ export async function runLayeredPipeline(
 
   // Share one pause/resume transition across the read, inference and metrics lanes.
   let resuming: Promise<void> | undefined;
-  const waitToDispatch = async () => {
-    throwIfAborted(signal);
+  const waitForResuming = (activeSignal: AbortSignal) => {
+    if (!resuming || activeSignal === signal) return resuming;
+    return new Promise<void>((resolve, reject) => {
+      const onStageAbort = () => reject(new DOMException("Pipeline cancelled", "AbortError"));
+      if (activeSignal.aborted) {
+        onStageAbort();
+        return;
+      }
+      activeSignal.addEventListener("abort", onStageAbort, { once: true });
+      resuming!.then(
+        () => {
+          activeSignal.removeEventListener("abort", onStageAbort);
+          resolve();
+        },
+        (err) => {
+          activeSignal.removeEventListener("abort", onStageAbort);
+          reject(err);
+        },
+      );
+    });
+  };
+  const waitToDispatch = async (activeSignal: AbortSignal = signal) => {
+    throwIfAborted(activeSignal);
     if (pauseController.isPaused()) {
       flushUnflushedInBackground("paused");
       if (!resuming) {
@@ -525,8 +547,8 @@ export async function runLayeredPipeline(
           metricsPool.setPaused(false);
         });
       }
-      await resuming;
-      throwIfAborted(signal);
+      await waitForResuming(activeSignal);
+      throwIfAborted(activeSignal);
     }
   };
 
@@ -581,9 +603,6 @@ export async function runLayeredPipeline(
     // without blocking downstream stages on new Capture reads.
     const cachedPoses = workingPhotos.filter((p) => hasPreview(p) && p.layer2 !== null);
     const pendingCachedFocus = cachedPoses.filter((p) => !p.layer2?.playerSharpnessChecked);
-    const alreadyCapturedUnposed = workingPhotos.filter(
-      (p) => p.layer1 !== null && hasPreview(p) && p.layer2 === null,
-    );
     const pendingLayer1 = workingPhotos.filter((p) => p.layer1 === null);
 
     let playerSharpSurvivors = 0;
@@ -593,11 +612,9 @@ export async function runLayeredPipeline(
       }
     }
 
-    const remainingPoseBudget = Math.max(0, layer2Cap - cachedPoses.length);
     const captureChunker = new CaptureOutputChunker(
-      alreadyCapturedUnposed,
-      pendingLayer1,
-      remainingPoseBudget,
+      workingPhotos,
+      layer2Cap,
       CAPTURE_CHUNK_SIZE,
     );
 
@@ -617,7 +634,7 @@ export async function runLayeredPipeline(
     });
 
     let captureDone = pendingLayer1.length === 0;
-    let poseDone = false;
+    let poseDone = captureDone && captureChunker.expectedPoseTotal === 0;
 
     const activePreDistinctPhase = (): PipelineProgress["phase"] => {
       if (!captureDone) return "scanning";
@@ -697,6 +714,7 @@ export async function runLayeredPipeline(
     const evaluatePlayerSharpness = async (
       photo: PhotoRecord,
       previewBlob: Blob | null,
+      activeSignal: AbortSignal,
     ): Promise<void> => {
       const l2 = photo.layer2;
       if (!l2 || l2.playerSharpnessChecked) return;
@@ -717,9 +735,9 @@ export async function runLayeredPipeline(
             primaryKeypoints: l2.primaryKeypoints,
             eyesVisible: l2.eyesVisible,
             framingType: l2.framingType,
-            signal,
+            signal: activeSignal,
           });
-          throwIfAborted(signal);
+          throwIfAborted(activeSignal);
           photo.layer2 = {
             ...l2,
             subjectSharpnessScore: measured.subjectSharpnessScore,
@@ -733,7 +751,7 @@ export async function runLayeredPipeline(
             playerSharpnessChecked: true,
           };
         } catch (err) {
-          if (signal.aborted) throw err;
+          if (activeSignal.aborted) throw err;
           photo.layer2 = { ...l2, playerSharpnessChecked: true };
         }
       } else {
@@ -754,40 +772,35 @@ export async function runLayeredPipeline(
     signal.addEventListener("abort", forwardAbort, { once: true });
     const stageSignal = stageAbort.signal;
 
+    let firstStageError: { error: unknown } | undefined;
     const failPreDistinct = (err: unknown) => {
+      if (!firstStageError) firstStageError = { error: err };
       captureToPoseChannel.fail(err);
       poseToFocusChannel.fail(err);
       stageAbort.abort();
     };
 
+    const pushReadyCaptureWindows = async (
+      groupedWindows: readonly CaptureWindowGroupingResult[],
+    ) => {
+      for (const grouped of groupedWindows) {
+        layer2Total = cachedPoses.length + grouped.expectedPoseTotal;
+        if (grouped.selected.length > 0) {
+          await captureToPoseChannel.push(grouped.selected, stageSignal);
+        }
+      }
+    };
+
     // Stage 1: Capture — reads files in bounded parallel lanes and groups each completed
-    // window via CaptureOutputChunker into Pose-ready chunks.
+    // window via CaptureOutputChunker into Pose-ready chunks in deterministic window order.
     const runCaptureStage = async () => {
       try {
-        // Emit already-captured unposed windows first so Pose starts immediately on resume.
-        for (const plan of captureChunker.windows) {
-          if (plan.needsCapture) continue;
-          let grouped = null;
-          for (const photo of plan.photos) {
-            grouped = captureChunker.recordPhoto(
-              plan.windowIndex,
-              photo,
-              null,
-              syncOperatorEdits,
-            );
-          }
-          if (grouped) {
-            layer2Total = cachedPoses.length + grouped.expectedPoseTotal;
-            if (grouped.selected.length > 0) {
-              await captureToPoseChannel.push(grouped.selected, stageSignal);
-            }
-          }
-        }
+        // Emit any already-captured leading windows immediately so Pose starts on resume.
+        await pushReadyCaptureWindows(captureChunker.drainReadyWindows(syncOperatorEdits));
 
         const captureJobs: Array<{ windowIndex: number; photo: PhotoRecord }> = [];
         for (const plan of captureChunker.windows) {
-          if (!plan.needsCapture) continue;
-          for (const photo of plan.photos) {
+          for (const photo of plan.pendingCapturePhotos) {
             captureJobs.push({ windowIndex: plan.windowIndex, photo });
           }
         }
@@ -797,15 +810,16 @@ export async function runLayeredPipeline(
         const laneCount = Math.min(metricsPool.size * 2, captureJobs.length);
         const runCaptureLane = async () => {
           try {
-            while (!laneFailure && cursor < captureJobs.length) {
+            while (!laneFailure && !stageSignal.aborted && cursor < captureJobs.length) {
               const job = captureJobs[cursor++]!;
               const { photo, windowIndex } = job;
-              await waitToDispatch();
+              await waitToDispatch(stageSignal);
               let previewBlob: Blob | null = null;
               const asset = assetMap.get(photo.id);
               const fileBlob = asset ? await resolveAssetBlob(asset) : null;
+              throwIfAborted(stageSignal);
               if (asset && fileBlob) {
-                await waitToDispatch();
+                await waitToDispatch(stageSignal);
                 try {
                   const res: MetricsWorkerAnalyzeSuccess = await metricsPool.analyzeFile({
                     collectIdentity: params.collectIdentity,
@@ -813,9 +827,9 @@ export async function runLayeredPipeline(
                     fileName: asset.fileName,
                     relativePath: asset.relativePath,
                     lastModified: photo.cameraLastModified ?? asset.lastModified,
-                    signal,
+                    signal: stageSignal,
                   });
-                  throwIfAborted(signal);
+                  throwIfAborted(stageSignal);
                   photo.fingerprint = res.fingerprint;
                   if (params.collectIdentity) {
                     photo.learningId = res.learningId;
@@ -831,46 +845,45 @@ export async function runLayeredPipeline(
                     savePreview(photo.id, res.analysisBlob),
                   ]);
                 } catch (err) {
-                  if (signal.aborted) throw err;
+                  if (stageSignal.aborted) throw err;
                   photo.stageStatus = "error";
                   unflushedById.set(photo.id, photo);
                 }
-                throwIfAborted(signal);
+                throwIfAborted(stageSignal);
                 layer1Done += 1;
                 onPhotoProcessed?.(photo);
                 emitPreDistinctProgress("capture", captureSpeedMeter.add(layer1Done));
               }
 
-              const grouped = captureChunker.recordPhoto(
+              const groupedWindows = captureChunker.recordPhoto(
                 windowIndex,
                 photo,
                 previewBlob,
                 syncOperatorEdits,
               );
-              if (grouped) {
-                layer2Total = cachedPoses.length + grouped.expectedPoseTotal;
-                if (grouped.selected.length > 0) {
-                  await captureToPoseChannel.push(grouped.selected, stageSignal);
-                }
-              }
+              await pushReadyCaptureWindows(groupedWindows);
 
-              if (pauseController.isPaused()) await waitToDispatch();
+              if (pauseController.isPaused()) await waitToDispatch(stageSignal);
               if (unflushedById.size >= 12) {
                 await persistCheckpoint([...unflushedById.values()]);
               }
             }
           } catch (error) {
-            if (signal.aborted || stageSignal.aborted) throw error;
+            if (stageSignal.aborted) throw error;
             laneFailure ??= { error };
+            failPreDistinct(error);
           }
         };
 
         if (laneCount > 0) {
-          await Promise.all(Array.from({ length: laneCount }, runCaptureLane));
+          await Promise.allSettled(Array.from({ length: laneCount }, runCaptureLane));
         }
         if (laneFailure) throw laneFailure.error;
+        throwIfAborted(stageSignal);
 
-        throwIfAborted(signal);
+        await pushReadyCaptureWindows(captureChunker.drainReadyWindows(syncOperatorEdits));
+
+        throwIfAborted(stageSignal);
         captureDone = true;
         layer2Total = cachedPoses.length + captureChunker.expectedPoseTotal;
         captureToPoseChannel.close();
@@ -890,27 +903,16 @@ export async function runLayeredPipeline(
       try {
         const poseChunker = new PoseOutputChunker(focusChunkSize);
 
-        // Seed pre-posed photos needing focus (from resumed runs) straight into Player Sharp.
-        if (pendingCachedFocus.length > 0) {
-          const cachedFocusChunks = partitionIntoChunks(pendingCachedFocus, focusChunkSize);
-          for (const chunk of cachedFocusChunks) {
-            await poseToFocusChannel.push(
-              chunk.items.map((photo) => ({ photo, previewBlob: null })),
-              stageSignal,
-            );
-          }
-        }
-
         while (true) {
           const chunk = await captureToPoseChannel.pull(stageSignal);
           if (chunk === null) break;
 
           for (const item of chunk) {
-            await waitToDispatch();
+            await waitToDispatch(stageSignal);
             const { photo } = item;
             const previewBlob = item.previewBlob ?? (await loadPreview(photo.id));
             item.previewBlob = null;
-            throwIfAborted(signal);
+            throwIfAborted(stageSignal);
 
             if (previewBlob) {
               try {
@@ -918,26 +920,26 @@ export async function runLayeredPipeline(
                   photo.id,
                   previewBlob,
                   pipelineConfig.poseModelId,
-                  signal,
+                  stageSignal,
                   pipelineConfig.poseRefinementModelId,
                 );
-                throwIfAborted(signal);
+                throwIfAborted(stageSignal);
                 if (analysis.fallbackReason) noteModelProblem("pose", analysis.fallbackReason);
                 applyLayer2PoseResult(photo, analysis);
                 unflushedById.set(photo.id, photo);
                 onPhotoProcessed?.(photo);
               } catch (err) {
-                if (signal.aborted) throw err;
+                if (stageSignal.aborted) throw err;
                 // Non-fatal: keep Layer 1 metrics if a single frame fails pose inference.
                 noteModelProblem("pose", err);
               }
             }
-            throwIfAborted(signal);
-            if (resuming) await resuming;
+            throwIfAborted(stageSignal);
+            if (resuming) await waitForResuming(stageSignal);
             layer2Done += 1;
             if (!photo.layer2) poseFailures += 1;
             emitPreDistinctProgress("pose", poseSpeedMeter.add(layer2Done), true);
-            if (pauseController.isPaused()) await waitToDispatch();
+            if (pauseController.isPaused()) await waitToDispatch(stageSignal);
 
             if (photo.layer2) {
               const readyFocusChunk = poseChunker.add(
@@ -968,7 +970,7 @@ export async function runLayeredPipeline(
           await poseToFocusChannel.push([...trailing.items], stageSignal);
         }
 
-        throwIfAborted(signal);
+        throwIfAborted(stageSignal);
         poseDone = true;
         poseToFocusChannel.close();
         if (!resuming) {
@@ -981,34 +983,45 @@ export async function runLayeredPipeline(
       }
     };
 
-    // Stage 3: Player Sharp — pulls Pose chunks and runs prioritized CPU focus checks
-    // concurrently across the worker pool while releasing in-memory preview blobs.
+    // Stage 3: Player Sharp — runs any resumed cached-pose focus chunks directly first
+    // (without stalling Pose), then pulls Pose chunks concurrently across the CPU pool.
     const runFocusStage = async () => {
+      const processFocusChunk = async (chunk: readonly PhotoChunkItem[]) => {
+        await Promise.all(
+          chunk.map(async (item) => {
+            const { photo } = item;
+            await waitToDispatch(stageSignal);
+            const blob = item.previewBlob ?? (await loadPreview(photo.id));
+            item.previewBlob = null;
+            await evaluatePlayerSharpness(photo, blob, stageSignal);
+            throwIfAborted(stageSignal);
+            if (applyPlayerGate(photo)) playerSharpSurvivors += 1;
+            unflushedById.set(photo.id, photo);
+            onPhotoProcessed?.(photo);
+            playerSharpCompleted += 1;
+            emitPreDistinctProgress("focus", focusSpeedMeter.add(playerSharpCompleted));
+          }),
+        );
+
+        if (pauseController.isPaused()) await waitToDispatch(stageSignal);
+        if (unflushedById.size >= 12) {
+          await persistCheckpoint([...unflushedById.values()]);
+        }
+      };
+
       try {
+        if (pendingCachedFocus.length > 0) {
+          const cachedFocusChunks = partitionIntoChunks(pendingCachedFocus, focusChunkSize);
+          for (const chunk of cachedFocusChunks) {
+            throwIfAborted(stageSignal);
+            await processFocusChunk(chunk.items.map((photo) => ({ photo, previewBlob: null })));
+          }
+        }
+
         while (true) {
           const chunk = await poseToFocusChannel.pull(stageSignal);
           if (chunk === null) break;
-
-          await Promise.all(
-            chunk.map(async (item) => {
-              const { photo } = item;
-              await waitToDispatch();
-              const blob = item.previewBlob ?? (await loadPreview(photo.id));
-              item.previewBlob = null;
-              await evaluatePlayerSharpness(photo, blob);
-              throwIfAborted(signal);
-              if (applyPlayerGate(photo)) playerSharpSurvivors += 1;
-              unflushedById.set(photo.id, photo);
-              onPhotoProcessed?.(photo);
-              playerSharpCompleted += 1;
-              emitPreDistinctProgress("focus", focusSpeedMeter.add(playerSharpCompleted));
-            }),
-          );
-
-          if (pauseController.isPaused()) await waitToDispatch();
-          if (unflushedById.size >= 12) {
-            await persistCheckpoint([...unflushedById.values()]);
-          }
+          await processFocusChunk(chunk);
         }
       } catch (err) {
         failPreDistinct(err);
@@ -1017,7 +1030,16 @@ export async function runLayeredPipeline(
     };
 
     try {
-      await Promise.all([runCaptureStage(), runPoseStage(), runFocusStage()]);
+      const stageResults = await Promise.allSettled([
+        runCaptureStage(),
+        runPoseStage(),
+        runFocusStage(),
+      ]);
+      if (firstStageError) throw firstStageError.error;
+      const rejected = stageResults.find(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+      if (rejected) throw rejected.reason;
     } finally {
       signal.removeEventListener("abort", forwardAbort);
     }
@@ -1091,9 +1113,10 @@ export async function runLayeredPipeline(
       photo: PhotoRecord,
       model: SemanticModel,
       prefetchedBlob: Blob | null,
+      activeSignal: AbortSignal,
     ) => {
       const previewBlob = prefetchedBlob ?? (await loadPreview(photo.id));
-      throwIfAborted(signal);
+      throwIfAborted(activeSignal);
       syncOperatorEdits([photo]);
       if (!previewBlob || photo.operatorDecision === "reject") return false;
       if (model === "vlm" && !needsRead(photo)) return false;
@@ -1105,9 +1128,9 @@ export async function runLayeredPipeline(
             photo.id,
             previewBlob,
             pipelineConfig.siglipModelId,
-            signal,
+            activeSignal,
           );
-          throwIfAborted(signal);
+          throwIfAborted(activeSignal);
           if (scores.siglipFallbackReason) {
             noteModelProblem("siglip", scores.siglipFallbackReason);
           }
@@ -1124,14 +1147,14 @@ export async function runLayeredPipeline(
               config: pipelineConfig,
               rosterHint: roster,
             },
-            signal,
+            activeSignal,
           );
-          throwIfAborted(signal);
+          throwIfAborted(activeSignal);
           layer3 = { ...layer3, ...semantic };
           vlmFailuresInARow = 0;
         }
       } catch (error) {
-        if (signal.aborted) throw error;
+        if (activeSignal.aborted) throw error;
         // Keep the scores from the other layers if one model fails on a photo.
         noteModelProblem(model, error);
         if (model === "vlm") {
@@ -1192,11 +1215,18 @@ export async function runLayeredPipeline(
       const passAbort = new AbortController();
       const onPassAbort = () => passAbort.abort();
       signal.addEventListener("abort", onPassAbort, { once: true });
+      const passSignal = passAbort.signal;
+      let firstPassError: { error: unknown } | undefined;
+      const failPass = (err: unknown) => {
+        if (!firstPassError) firstPassError = { error: err };
+        passAbort.abort();
+        prefetchChannel.fail(err);
+      };
 
       const prefetchTask = async () => {
         try {
           for (const chunk of chunks) {
-            if (passAbort.signal.aborted || signal.aborted) break;
+            if (passSignal.aborted || signal.aborted) break;
             if (vlmHasStopped()) break;
             if (stillNeeded && !stillNeeded()) break;
             const loaded = await Promise.all(
@@ -1205,16 +1235,16 @@ export async function runLayeredPipeline(
                 previewBlob: await loadPreview(photo.id),
               })),
             );
-            if (passAbort.signal.aborted || signal.aborted) break;
-            await prefetchChannel.push(loaded, passAbort.signal);
+            if (passSignal.aborted || signal.aborted) break;
+            await prefetchChannel.push(loaded, passSignal);
           }
           prefetchChannel.close();
         } catch (err) {
-          if (passAbort.signal.aborted || signal.aborted) {
+          if (passSignal.aborted || signal.aborted) {
             prefetchChannel.close();
             return;
           }
-          prefetchChannel.fail(err);
+          failPass(err);
           throw err;
         }
       };
@@ -1224,10 +1254,10 @@ export async function runLayeredPipeline(
         let stoppedEarly = false;
         try {
           while (!stoppedEarly) {
-            const items = await prefetchChannel.pull(signal);
+            const items = await prefetchChannel.pull(passSignal);
             if (items === null) break;
             for (const item of items) {
-              throwIfAborted(signal);
+              throwIfAborted(passSignal);
               if (vlmHasStopped()) {
                 unread += total - done;
                 stoppedEarly = true;
@@ -1241,7 +1271,7 @@ export async function runLayeredPipeline(
                 emitProgress({ phase: "paused", message: `Paused. ${describe(done)}` });
                 flushUnflushedInBackground("paused");
                 batch.length = 0;
-                await pauseController.waitIfPaused(signal);
+                await pauseController.waitIfPaused(passSignal);
                 layer3SpeedMeter.reset();
                 report();
                 if (stillNeeded && !stillNeeded()) {
@@ -1251,8 +1281,8 @@ export async function runLayeredPipeline(
               }
               const blob = item.previewBlob;
               item.previewBlob = null;
-              const attempted = await analyzeWithModel(item.photo, model, blob);
-              throwIfAborted(signal);
+              const attempted = await analyzeWithModel(item.photo, model, blob, passSignal);
+              throwIfAborted(passSignal);
               if (!attempted) {
                 total -= 1;
                 report();
@@ -1266,6 +1296,10 @@ export async function runLayeredPipeline(
               await persistCheckpoint(batch.splice(0));
             }
           }
+          if (!stoppedEarly && vlmHasStopped() && done < total) {
+            unread += total - done;
+            stoppedEarly = true;
+          }
           if (stoppedEarly) {
             passAbort.abort();
             prefetchChannel.close();
@@ -1277,14 +1311,18 @@ export async function runLayeredPipeline(
           }
           await persistCheckpoint(batch);
         } catch (err) {
-          passAbort.abort();
-          prefetchChannel.fail(err);
+          failPass(err);
           throw err;
         }
       };
 
       try {
-        await Promise.all([prefetchTask(), consumeTask()]);
+        const passResults = await Promise.allSettled([prefetchTask(), consumeTask()]);
+        if (firstPassError) throw firstPassError.error;
+        const rejected = passResults.find(
+          (result): result is PromiseRejectedResult => result.status === "rejected",
+        );
+        if (rejected) throw rejected.reason;
       } finally {
         signal.removeEventListener("abort", onPassAbort);
       }

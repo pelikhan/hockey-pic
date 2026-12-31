@@ -157,37 +157,52 @@ describe("allocateProportionalQuotas", () => {
 });
 
 describe("CaptureOutputChunker", () => {
-  it("emits Pose-ready chunks as soon as each window completes, even out of order", () => {
-    const photos = Array.from({ length: 24 }, (_, i) => makePhoto(`p${i + 1}`));
-    const chunker = new CaptureOutputChunker([], photos, 12, CAPTURE_CHUNK_SIZE);
+  it("finalizes windows strictly in ascending game order even when later windows finish first", () => {
+    const photos = Array.from({ length: 24 }, (_, i) =>
+      makePhoto(`p${i + 1}`, { layer1: null, stageStatus: "discovered" }),
+    );
+    const chunker = new CaptureOutputChunker(photos, 12, CAPTURE_CHUNK_SIZE);
     expect(chunker.windows).toHaveLength(2);
     expect(chunker.expectedPoseTotal).toBe(12);
 
-    // Complete window 1 before window 0 finishes.
-    let window1Result = null;
+    // Complete window 1 before window 0 finishes: window 1 waits for window 0 so carry-over
+    // and selection order stay deterministic regardless of Capture lane timing.
     for (let i = 12; i < 24; i += 1) {
-      window1Result = chunker.recordPhoto(1, photos[i]!, new Blob([`b${i}`]));
-      if (i < 23) expect(window1Result).toBeNull();
+      photos[i]!.layer1 = makePhoto(`p${i + 1}`).layer1;
+      photos[i]!.stageStatus = "layer1_passed";
+      expect(chunker.recordPhoto(1, photos[i]!, new Blob([`b${i}`]))).toEqual([]);
     }
-    expect(window1Result).not.toBeNull();
-    expect(window1Result!.windowIndex).toBe(1);
-    expect(window1Result!.selected).toHaveLength(6);
-    expect(window1Result!.selected.every((item) => item.previewBlob !== null)).toBe(true);
 
-    // Now complete window 0.
-    let window0Result = null;
+    // Complete window 0 with 8 Capture failures -> only 4 eligible, so 2 carry-over slots
+    // must roll deterministically into window 1 when both windows flush in order [0, 1].
+    let flushed: ReturnType<CaptureOutputChunker["recordPhoto"]> = [];
     for (let i = 0; i < 12; i += 1) {
-      window0Result = chunker.recordPhoto(0, photos[i]!, new Blob([`b${i}`]));
+      if (i < 8) {
+        photos[i]!.stageStatus = "error";
+        photos[i]!.layer1 = null;
+        flushed = chunker.recordPhoto(0, photos[i]!, null);
+      } else {
+        photos[i]!.layer1 = makePhoto(`p${i + 1}`).layer1;
+        photos[i]!.stageStatus = "layer1_passed";
+        flushed = chunker.recordPhoto(0, photos[i]!, new Blob([`b${i}`]));
+      }
+      if (i < 11) expect(flushed).toEqual([]);
     }
-    expect(window0Result!.selected).toHaveLength(6);
-    expect(window0Result!.expectedPoseTotal).toBe(12);
+
+    expect(flushed.map((r) => r.windowIndex)).toEqual([0, 1]);
+    expect(flushed[0]!.selected).toHaveLength(4);
+    expect(flushed[1]!.selected).toHaveLength(8);
+    expect(flushed[1]!.selected.every((item) => item.previewBlob !== null)).toBe(true);
+    expect(flushed[1]!.expectedPoseTotal).toBe(12);
   });
 
-  it("preserves operator picks and rolls unused quota from failed frames forward", () => {
-    const photos = Array.from({ length: 8 }, (_, i) => makePhoto(`p${i + 1}`));
+  it("preserves operator picks, excludes pre-existing rejects from quotas, and rolls unused quota forward", () => {
+    const photos = Array.from({ length: 8 }, (_, i) =>
+      makePhoto(`p${i + 1}`, { layer1: null, stageStatus: "discovered" }),
+    );
     photos[5]!.operatorDecision = "pick";
     // 2 windows of 4, total pose budget 4 (1 pick + 3 non-picks -> base quotas [2, 1]).
-    const chunker = new CaptureOutputChunker([], photos, 4, 4);
+    const chunker = new CaptureOutputChunker(photos, 4, 4);
 
     // Window 0: 3 photos fail Capture (stageStatus = "error", layer1 = null), only 1 survives.
     for (let i = 0; i < 3; i += 1) {
@@ -195,19 +210,70 @@ describe("CaptureOutputChunker", () => {
       photos[i]!.layer1 = null;
       chunker.recordPhoto(0, photos[i]!, null);
     }
-    const res0 = chunker.recordPhoto(0, photos[3]!, new Blob(["ok"]))!;
-    expect(res0.selected.map((s) => s.photo.id)).toEqual(["p4"]);
+    photos[3]!.layer1 = makePhoto("p4").layer1;
+    photos[3]!.stageStatus = "layer1_passed";
+    const [res0] = chunker.recordPhoto(0, photos[3]!, new Blob(["ok"]));
+    expect(res0!.selected.map((s) => s.photo.id)).toEqual(["p4"]);
     // Unused slot from window 0 stays available for window 1.
-    expect(res0.expectedPoseTotal).toBe(4);
+    expect(res0!.expectedPoseTotal).toBe(4);
 
     // Window 1: 1 pick (p6) + 2 non-picks (1 base + 1 rollover) = 3 photos!
-    let res1 = null;
+    let flushed1: ReturnType<CaptureOutputChunker["recordPhoto"]> = [];
     for (let i = 4; i < 8; i += 1) {
-      res1 = chunker.recordPhoto(1, photos[i]!, new Blob([`ok${i}`]));
+      photos[i]!.layer1 = makePhoto(`p${i + 1}`).layer1;
+      photos[i]!.stageStatus = "layer1_passed";
+      flushed1 = chunker.recordPhoto(1, photos[i]!, new Blob([`ok${i}`]));
     }
-    expect(res1!.selected).toHaveLength(3);
-    expect(res1!.selected.map((s) => s.photo.id)).toContain("p6");
-    expect(res1!.expectedPoseTotal).toBe(4);
+    expect(flushed1).toHaveLength(1);
+    expect(flushed1[0]!.selected).toHaveLength(3);
+    expect(flushed1[0]!.selected.map((s) => s.photo.id)).toContain("p6");
+    expect(flushed1[0]!.expectedPoseTotal).toBe(4);
+
+    // Pre-existing operator "reject" photos must not absorb window quotas.
+    const withRejects = Array.from({ length: 8 }, (_, i) =>
+      makePhoto(`r${i + 1}`, {
+        layer1: null,
+        stageStatus: "discovered",
+        operatorDecision: i >= 4 ? "reject" : "auto",
+      }),
+    );
+    const rejectChunker = new CaptureOutputChunker(withRejects, 4, 4);
+    expect(rejectChunker.windows.map((w) => w.baseNonPickQuota)).toEqual([4, 0]);
+    expect(rejectChunker.expectedPoseTotal).toBe(4);
+  });
+
+  it("preserves uncaptured window Pose quotas on resume without re-posing already-rejected Capture losers", () => {
+    // 24 photos in 2 windows of 12, totalPoseBudget = 12 (base quotas [6, 6]).
+    // Window 0 already completed Capture + Pose (6 posed, 6 unposed losers); Window 1 is uncaptured.
+    const photos = Array.from({ length: 24 }, (_, i) => {
+      if (i < 6) {
+        return makePhoto(`p${i + 1}`, { layer2: makeLayer2(true), stageStatus: "layer2_scored" });
+      }
+      if (i < 12) {
+        return makePhoto(`p${i + 1}`, { layer2: null, stageStatus: "layer1_passed" });
+      }
+      return makePhoto(`p${i + 1}`, { layer1: null, layer2: null, stageStatus: "discovered" });
+    });
+
+    const chunker = new CaptureOutputChunker(photos, 12, CAPTURE_CHUNK_SIZE);
+    expect(chunker.expectedPoseTotal).toBe(6);
+
+    // Leading already-captured Window 0 drains with 0 new non-pick poses.
+    const resumedLeading = chunker.drainReadyWindows();
+    expect(resumedLeading).toHaveLength(1);
+    expect(resumedLeading[0]!.windowIndex).toBe(0);
+    expect(resumedLeading[0]!.selected).toEqual([]);
+
+    // Window 1 keeps its full 6-photo Pose budget instead of losing slots to Window 0 losers.
+    let flushed: ReturnType<CaptureOutputChunker["recordPhoto"]> = [];
+    for (let i = 12; i < 24; i += 1) {
+      photos[i]!.layer1 = makePhoto(`p${i + 1}`).layer1;
+      photos[i]!.stageStatus = "layer1_passed";
+      flushed = chunker.recordPhoto(1, photos[i]!, new Blob([`w1_${i}`]));
+    }
+    expect(flushed).toHaveLength(1);
+    expect(flushed[0]!.windowIndex).toBe(1);
+    expect(flushed[0]!.selected).toHaveLength(6);
   });
 });
 

@@ -378,6 +378,20 @@ describe("filter funnel", () => {
     });
     expect(paused[1]).toMatchObject({ id: "pose", status: "current", done: 20 });
 
+    // Interrupted/errored/paused mid-scan before Pose finishes any photo must keep Captured current
+    // and Pose upcoming even though layer2Total is precomputed at scan start.
+    for (const phase of ["idle", "error", "paused"] as const) {
+      const midScan = summarizeFunnel([], {
+        ...createInitialProgress(100),
+        phase,
+        layer1Completed: 0,
+        layer2Total: 50,
+        layer2Completed: 0,
+      });
+      expect(midScan[0], phase).toMatchObject({ id: "captured", status: "current" });
+      expect(midScan[1], phase).toMatchObject({ id: "pose", status: "upcoming" });
+    }
+
     const playerSharpSteps = summarizeFunnel([], {
       ...createInitialProgress(100),
       phase: "layer2_player_sharp",
