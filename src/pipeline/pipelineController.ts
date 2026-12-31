@@ -337,6 +337,8 @@ export interface RunPipelineParams {
   pauseController: PauseController;
   onProgress: (progress: PipelineProgress, photosPerSecond?: number) => void;
   onRankedSnapshot: (ranked: RankedGameOutput) => void;
+  /** Latest changed records between ranked snapshots, batched for live review. */
+  onLivePhotos?: (photos: PhotoRecord[]) => void;
   /** Publish the subset for review while its remaining analysis drains. */
   onCapturePaused?: (photos: PhotoRecord[]) => void;
   /**
@@ -382,6 +384,7 @@ export async function runLayeredPipeline(
     pauseController,
     onProgress,
     onRankedSnapshot,
+    onLivePhotos,
     onCancelPhotos,
     onPhotoProcessed,
     getOperatorFields,
@@ -395,6 +398,32 @@ export async function runLayeredPipeline(
   for (const p of workingPhotos) {
     photoById.set(p.id, p);
   }
+
+  const liveById = new Map<string, PhotoRecord>();
+  let liveTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearLivePhotos = () => {
+    clearTimeout(liveTimer);
+    liveTimer = undefined;
+    liveById.clear();
+  };
+  const flushLivePhotos = () => {
+    const photos = Array.from(liveById.values(), (photo) => ({ ...photo }));
+    clearLivePhotos();
+    if (photos.length > 0 && !signal.aborted) onLivePhotos?.(photos);
+  };
+  const queueLivePhoto = (photo: PhotoRecord) => {
+    if (!onLivePhotos) return;
+    liveById.set(photo.id, photo);
+    liveTimer ??= setTimeout(flushLivePhotos, 1000);
+  };
+  const reportPhotoProcessed = (photo: PhotoRecord) => {
+    queueLivePhoto(photo);
+    onPhotoProcessed?.(photo);
+  };
+  const publishRankedSnapshot = (ranked: RankedGameOutput) => {
+    clearLivePhotos();
+    onRankedSnapshot(ranked);
+  };
 
   let progress: PipelineProgress = {
     ...createInitialProgress(workingPhotos.length),
@@ -531,6 +560,7 @@ export async function runLayeredPipeline(
   const onAbort = () => {
     if (abortHandled) return;
     abortHandled = true;
+    clearLivePhotos();
     metricsPool.terminate();
     inferenceClient.terminate();
     if (onCancelPhotos) {
@@ -636,9 +666,10 @@ export async function runLayeredPipeline(
 
     let playerSharpSurvivors = 0;
     for (const photo of cachedPoses) {
-      if (photo.layer2?.playerSharpnessChecked && applyPlayerGate(photo)) {
-        playerSharpSurvivors += 1;
-      }
+      if (!photo.layer2?.playerSharpnessChecked) continue;
+      const previousStatus = photo.stageStatus;
+      if (applyPlayerGate(photo)) playerSharpSurvivors += 1;
+      if (previousStatus !== photo.stageStatus) queueLivePhoto(photo);
     }
 
     const captureChunker = new CaptureOutputChunker(
@@ -913,7 +944,7 @@ export async function runLayeredPipeline(
       }
       photo.stageStatus = "layer3_scored";
       unflushedById.set(photo.id, photo);
-      onPhotoProcessed?.(photo);
+      reportPhotoProcessed(photo);
       return true;
     };
 
@@ -1060,7 +1091,7 @@ export async function runLayeredPipeline(
                 }
                 throwIfAborted(stageSignal);
                 layer1Done += 1;
-                onPhotoProcessed?.(photo);
+                reportPhotoProcessed(photo);
                 emitPreDistinctProgress("capture", captureSpeedMeter.add(layer1Done));
               }
 
@@ -1147,7 +1178,7 @@ export async function runLayeredPipeline(
                 if (analysis.fallbackReason) noteModelProblem("pose", analysis.fallbackReason);
                 applyLayer2PoseResult(photo, analysis);
                 unflushedById.set(photo.id, photo);
-                onPhotoProcessed?.(photo);
+                reportPhotoProcessed(photo);
               } catch (err) {
                 if (stageSignal.aborted) throw err;
                 // Non-fatal: keep Layer 1 metrics if a single frame fails pose inference.
@@ -1222,7 +1253,7 @@ export async function runLayeredPipeline(
               throwIfAborted(stageSignal);
               if (applyPlayerGate(photo)) playerSharpSurvivors += 1;
               unflushedById.set(photo.id, photo);
-              onPhotoProcessed?.(photo);
+              reportPhotoProcessed(photo);
               playerSharpCompleted += 1;
               emitPreDistinctProgress("focus", focusSpeedMeter.add(playerSharpCompleted));
             } catch (err) {
@@ -1314,6 +1345,7 @@ export async function runLayeredPipeline(
         photo.stageStatus = result.stageStatus;
         distinctGroups[distinctGroups.length - 1]!.push(photo);
         unflushedById.set(photo.id, photo);
+        queueLivePhoto(photo);
         countDistinct(photo);
       }
       distinctCompleted += grouped.length;
@@ -1465,7 +1497,7 @@ export async function runLayeredPipeline(
       workingPhotos[i] = afterBursts.photos[i];
       photoById.set(afterBursts.photos[i].id, afterBursts.photos[i]);
     }
-    onRankedSnapshot(afterBursts);
+    publishRankedSnapshot(afterBursts);
     emitProgress({
       distinctSurvivors,
       distinctDuplicates,
@@ -1728,7 +1760,7 @@ export async function runLayeredPipeline(
           }
           verifyBatch.push(photo);
           unflushedById.set(photo.id, photo);
-          onPhotoProcessed?.(photo);
+          reportPhotoProcessed(photo);
         } catch (err) {
           if (signal.aborted) throw err;
         }
@@ -1745,7 +1777,7 @@ export async function runLayeredPipeline(
       workingPhotos[index] = photo;
       photoById.set(photo.id, photo);
     }
-    onRankedSnapshot(provisional);
+    publishRankedSnapshot(provisional);
     emitProgress({
       selectedCount: provisional.selectedPhotos.length,
       message: "Checking roster coverage in the provisional selection...",
@@ -1833,7 +1865,7 @@ export async function runLayeredPipeline(
     if (propagatedAfterL3.length > 0) {
       for (const photo of propagatedAfterL3) {
         unflushedById.set(photo.id, photo);
-        onPhotoProcessed?.(photo);
+        reportPhotoProcessed(photo);
       }
       await persistCheckpoint(propagatedAfterL3);
     }
@@ -1892,7 +1924,7 @@ export async function runLayeredPipeline(
 
     await persistCheckpoint(finalRanked.photos, "complete");
     throwIfAborted(signal);
-    onRankedSnapshot(finalRanked);
+    publishRankedSnapshot(finalRanked);
 
     const metCount = finalRanked.rosterCoverage.filter((c) => c.status === "met").length;
     const totalRoster = finalRanked.rosterCoverage.length;
@@ -1932,12 +1964,14 @@ export async function runLayeredPipeline(
       // the ranked partial work so it can be reviewed and is not repeated next time.
       if (!onCancelPhotos) {
         const partialRanked = await rankWorkingPhotos().catch(() => null);
-        if (partialRanked) onRankedSnapshot(partialRanked);
+        if (partialRanked) publishRankedSnapshot(partialRanked);
       }
       throw new DOMException("Pipeline cancelled", "AbortError");
     }
+    flushLivePhotos();
     throw error;
   } finally {
+    clearLivePhotos();
     signal.removeEventListener("abort", onAbort);
     metricsPool.terminate();
     if (!signal.aborted) {

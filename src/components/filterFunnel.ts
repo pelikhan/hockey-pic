@@ -104,8 +104,7 @@ export function summarizeFunnel(
   }
   const current = currentStepIndex(p);
   const captured = p.capturePaused ? p.layer1Completed : Math.max(p.totalDiscovered, photos.length);
-  // The first ranked snapshot arrives after grouping. Until then, the gallery
-  // may still contain only the original, unprocessed photo records.
+  // Use stage totals while the gallery is catching up to live progress.
   if (p.phase === "layer2_player_sharp" || p.phase === "grouping_bursts") {
     reached[0] = p.layer1Completed;
     reached[1] = p.playerSharpTotal;

@@ -13,6 +13,7 @@ import {
   type RankedGameOutput,
 } from "../src/types";
 import { droppedAt } from "../src/components/filterFunnel";
+import { countByFilter } from "../src/components/photoPresentation";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { exportPhotosToFinder } from "../src/lib/exporter";
 import { withSavedFile } from "../src/lib/photoAnalysis";
@@ -1751,8 +1752,13 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
 
     // Photo #2 has a sharp rink background but a back-focused soft player.
     const backFocusedPhotoId = initialPhotos[1]!.id;
+    let heldFocus = false;
+    let releaseFocus: () => void = () => {};
+    const focusGate = new Promise<void>((resolve) => { releaseFocus = resolve; });
+    const liveBatches: PhotoRecord[][] = [];
+    const rankedSnapshot = vi.fn();
 
-    const ranked = await runLayeredPipeline({
+    const run = runLayeredPipeline({
       sessionId: "player-sharp-session",
       sourceName: "EOS_DIGITAL",
       photos: initialPhotos,
@@ -1766,7 +1772,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       onProgress: (p) => {
         if (phasesSeen.at(-1) !== p.phase) phasesSeen.push(p.phase);
       },
-      onRankedSnapshot: () => {},
+      onRankedSnapshot: rankedSnapshot,
+      onLivePhotos: (photos) => liveBatches.push(photos),
       hooks: {
         createMetricsWorker: () => {
           const base = createFakeMetricsWorker();
@@ -1779,7 +1786,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
               if (req.type === "measure_player_sharpness") {
                 playerSharpRequestedIds.push(req.photoId);
                 const isBackFocused = req.photoId === backFocusedPhotoId;
-                queueMicrotask(() => {
+                const respond = () => {
                   worker.onmessage?.({
                     data: {
                       type: "player_sharpness_result",
@@ -1796,7 +1803,11 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
                       playerFocusQuality: isBackFocused ? "back_focused" : "tack_sharp",
                     },
                   });
-                });
+                };
+                if (!isBackFocused && !heldFocus && playerSharpRequestedIds.includes(backFocusedPhotoId)) {
+                  heldFocus = true;
+                  void focusGate.then(respond);
+                } else queueMicrotask(respond);
                 return;
               }
               base.onmessage = worker.onmessage;
@@ -1849,6 +1860,23 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
         memoryBlobs: { thumbnails: new Map(), previews: new Map() },
       },
     });
+
+    try {
+      await vi.waitFor(() => {
+        expect(heldFocus).toBe(true);
+        expect(liveBatches.map((batch) => countByFilter(batch).rejected)).toContain(1);
+      }, { timeout: 3000 });
+      expect(rankedSnapshot).not.toHaveBeenCalled();
+      for (const batch of liveBatches) {
+        expect(new Set(batch.map((photo) => photo.id)).size).toBe(batch.length);
+      }
+      expect(liveBatches.flat().find((photo) => photo.id === backFocusedPhotoId &&
+        photo.stageStatus === "rejected_blur")?.layer2?.playerFocusQuality).toBe("back_focused");
+    } finally {
+      releaseFocus();
+      await run;
+    }
+    const ranked = await run;
 
     expect(phasesSeen.slice(0, 5)).toEqual([
       "scanning", "layer2_pose", "layer2_player_sharp", "grouping_bursts", "layer3_siglip",

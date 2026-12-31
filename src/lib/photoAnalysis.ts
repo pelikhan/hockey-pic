@@ -131,8 +131,8 @@ export function matchPhotoFiles(
 }
 
 /**
- * During a run the ranked list is updated only between stages. This adds the results
- * that a photo already had when the operator opened it from the latest results.
+ * The ranked list refreshes in batches. This adds results that a photo already
+ * had when the operator opened it from the latest results.
  */
 export function withLatestAnalysis(ranked: PhotoRecord, latest: PhotoRecord | undefined): PhotoRecord {
   if (!latest) return ranked;
