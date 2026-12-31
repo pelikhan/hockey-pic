@@ -1,4 +1,5 @@
 import type {
+  BurstSelectionPolicy,
   ComputeWorkerRequest,
   ComputeWorkerResponse,
   DiscoveredAsset,
@@ -215,6 +216,8 @@ export class ComputeWorkerClient {
     burstGapMs: number;
     burstHashSplitDistance: number;
     maxSurvivorsPerSubBurst: number;
+    burstSelectionPolicy?: BurstSelectionPolicy;
+    minSharpnessGate?: number;
   }): Promise<PhotoRecord[]> {
     const res = await this.send<
       Extract<ComputeWorkerResponse, { type: "assign_bursts_result" }>

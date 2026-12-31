@@ -23,7 +23,7 @@ import { livePhotoFields, type OperatorFields } from "../lib/operatorEdits";
 import { hasPreview, isPhotoBlurry, isSameFile } from "../lib/photoAnalysis";
 import { POSE_IDENTITY_VERSION } from "../lib/poseIdentity";
 import { coverageNotice, isConfirmedMatch, normalizeJerseyNumber } from "../lib/roster";
-import { scanFileList } from "../lib/sdScanner";
+import { applyBurstSelectionToGroup, scanFileList } from "../lib/sdScanner";
 import { computePhotoAutoCrop } from "../lib/smartCrop";
 import { matchPhotoPlayers } from "../lib/teamJersey";
 import {
@@ -1054,17 +1054,58 @@ export async function runLayeredPipeline(
       ...focusCounts(),
       message: "Choosing distinct photos from each burst...",
     });
+    const burstOperatorSignature = (p: PhotoRecord): string =>
+      `${p.operatorDecision}|${p.starRating}|${p.manualJerseyNumber ?? ""}|${p.manualPlayerName ?? ""}`;
+    const burstPolicy = pipelineConfig.burstSelectionPolicy ?? "distinct-v1";
     syncOperatorEdits(workingPhotos);
+    const preBurstOperatorSigs = new Map<string, string>();
+    for (const p of workingPhotos) {
+      preBurstOperatorSigs.set(p.id, burstOperatorSignature(p));
+    }
     const withBursts = await computeClient.assignBursts({
       photos: workingPhotos,
       burstGapMs: pipelineConfig.burstGapMs,
       burstHashSplitDistance: pipelineConfig.burstHashSplitDistance,
       maxSurvivorsPerSubBurst: pipelineConfig.maxSurvivorsPerSubBurst,
+      burstSelectionPolicy: burstPolicy,
+      minSharpnessGate: portfolioConfig.minSharpnessGate,
     });
     throwIfAborted(signal);
     for (let i = 0; i < withBursts.length; i += 1) {
       workingPhotos[i] = withBursts[i];
       photoById.set(withBursts[i].id, withBursts[i]);
+    }
+    // Re-sync late operator edits made while the compute worker was running and
+    // re-evaluate any affected burst groups so operator pins/rejects are respected.
+    syncOperatorEdits(workingPhotos);
+    const dirtyBurstIds = new Set<string>();
+    for (const p of workingPhotos) {
+      if (p.burstId && preBurstOperatorSigs.get(p.id) !== burstOperatorSignature(p)) {
+        dirtyBurstIds.add(p.burstId);
+      }
+    }
+    if (dirtyBurstIds.size > 0) {
+      const dirtyGroups = new Map<string, PhotoRecord[]>();
+      for (const p of workingPhotos) {
+        if (p.burstId && dirtyBurstIds.has(p.burstId)) {
+          let grp = dirtyGroups.get(p.burstId);
+          if (!grp) {
+            grp = [];
+            dirtyGroups.set(p.burstId, grp);
+          }
+          grp.push(p);
+        }
+      }
+      for (const [burstId, grp] of dirtyGroups) {
+        grp.sort((a, b) => a.burstIndex - b.burstIndex);
+        applyBurstSelectionToGroup(
+          grp,
+          burstId,
+          pipelineConfig.maxSurvivorsPerSubBurst,
+          burstPolicy,
+          { minSharpnessGate: portfolioConfig.minSharpnessGate },
+        );
+      }
     }
 
     const afterBursts = await rankWorkingPhotos();

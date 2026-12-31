@@ -60,6 +60,10 @@ export async function handleComputeWorkerRequest(
           request.burstGapMs,
           request.burstHashSplitDistance,
           request.maxSurvivorsPerSubBurst,
+          request.burstSelectionPolicy,
+          request.minSharpnessGate !== undefined
+            ? { minSharpnessGate: request.minSharpnessGate }
+            : undefined,
         );
         emit({
           type: "assign_bursts_result",
