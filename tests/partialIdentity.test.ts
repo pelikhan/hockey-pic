@@ -780,4 +780,178 @@ describe("Pan-compensated multi-player burst tracklets & cross-frame partial fus
     );
     expect(anchors.map((a) => a.id)).toEqual(["anc-clean"]);
   });
+
+  it("never hard-locks a player from a 1-letter privacy-roster initial alone", () => {
+    const privacyRoster: RosterPlayer[] = [
+      { jerseyNumber: "14", playerName: "Alex S", team: "Wildcats", position: "F" },
+      { jerseyNumber: "24", playerName: "Jamie R", team: "Wildcats", position: "D" },
+    ];
+    const scored = scoreNameplateCandidates(
+      { nameplateText: "S", confidence: 0.9, isGoalie: false },
+      privacyRoster,
+    );
+    expect(scored.hardMatches.size).toBe(0);
+    expect(scored.logScores.get("14")!).toBeGreaterThan(scored.logScores.get("24")!);
+
+    // A noisy 1-letter nameplate observation must not silently resolve #14 without corroborating evidence.
+    const photo = makePhoto("priv-1", {
+      layer3: makeEmptyLayer3({
+        detectedPlayers: [
+          { team: "Wildcats", jerseyNumber: null, confidence: 0.75, isPrimary: true },
+        ],
+        partialObservations: [
+          {
+            playerIndex: 0,
+            isPrimary: true,
+            team: "Wildcats",
+            nameplateText: "S",
+            confidence: 0.9,
+          },
+        ],
+      }),
+    });
+    const enriched = applyHockeyIdentityHeuristics(photo.layer3!, TEST_CONFIG, privacyRoster);
+    expect(enriched.detectedPlayers[0]?.jerseyNumber).toBeNull();
+  });
+
+  it("never leaks a secondary teammate jersey onto an unresolved primary skater in Pass 2 fallback or contradicts primary partial digits", () => {
+    // Frame 0 has NO primary bounding box (so Pass 1 tracklets cannot link it and Pass 2 runs),
+    // and shows secondary teammate #88 while the primary skater has partial digits "1_" (compatible with #14, not #88).
+    const f0 = makePhoto("leak-0", {
+      burstId: "burst-leak",
+      burstIndex: 0,
+      burstSize: 2,
+      lastModified: 1_700_000_000_000,
+      layer2: makeLayer2({
+        playerCount: 2,
+        primarySubjectBox: undefined,
+        faceOrientation: "away",
+      }),
+      layer3: makeEmptyLayer3({
+        detectedPlayers: [
+          { team: "Wildcats", jerseyNumber: null, confidence: 0.7, isPrimary: true },
+          { team: "Wildcats", jerseyNumber: "88", confidence: 0.95, isPrimary: false },
+        ],
+        partialObservations: [
+          {
+            playerIndex: 0,
+            isPrimary: true,
+            team: "Wildcats",
+            partialDigits: "1_",
+            occludedSide: "right",
+            digitCountHint: 2,
+            isGoalie: false,
+            confidence: 0.9,
+          },
+        ],
+      }),
+    });
+    const f1 = makePhoto("leak-1", {
+      burstId: "burst-leak",
+      burstIndex: 1,
+      burstSize: 2,
+      lastModified: 1_700_000_000_120,
+      layer2: makeLayer2({
+        playerCount: 2,
+        primarySubjectBox: undefined,
+        faceOrientation: "away",
+      }),
+      layer3: makeEmptyLayer3({
+        detectedPlayers: [
+          { team: "Wildcats", jerseyNumber: null, confidence: 0.7, isPrimary: true },
+          { team: "Wildcats", jerseyNumber: "88", confidence: 0.95, isPrimary: false },
+        ],
+      }),
+    });
+
+    propagateCrossFrameHockeyIdentities([f0, f1], TEST_CONFIG, SAMPLE_ROSTER);
+    expect(f0.layer3?.detectedPlayers.find((p) => p.isPrimary)?.jerseyNumber).toBeNull();
+    expect(f1.layer3?.detectedPlayers.find((p) => p.isPrimary)?.jerseyNumber).toBeNull();
+  });
+
+  it("solves crowded 12-player scrums fast without exponential dead-end backtracking", () => {
+    const wildcats = SAMPLE_ROSTER.filter((r) => r.team === "Wildcats");
+    const slots = [
+      buildSlotFromObservations("confirmed_88", [], wildcats, "88"),
+      buildSlotFromObservations("confirmed_14", [], wildcats, "14"),
+      buildSlotFromObservations(
+        "partial_8x",
+        [
+          {
+            playerIndex: 2,
+            isPrimary: true,
+            partialDigits: "8_",
+            digitCountHint: 2,
+            isGoalie: false,
+            confidence: 0.9,
+          },
+        ],
+        wildcats,
+        null,
+      ),
+      ...Array.from({ length: 9 }, (_, i) =>
+        buildSlotFromObservations(`uninformative_${i}`, [], wildcats, null),
+      ),
+    ];
+
+    const t0 = performance.now();
+    const solved = solveAllDifferentAssignment(slots, wildcats);
+    const elapsedMs = performance.now() - t0;
+
+    expect(elapsedMs).toBeLessThan(100);
+    expect(solved[2]?.resolved).toBe(true);
+    expect(solved[2]?.bestJerseyNumber).toBe("87");
+    for (let i = 3; i < slots.length; i += 1) {
+      expect(solved[i]?.resolved).toBe(false);
+    }
+  });
+
+  it("does not let Pass 2 copy Skater A onto a geometrically distinct unresolved Skater B in the same burst", () => {
+    const leftBox = box(0.10, 0.25, 0.26, 0.78);
+    const rightBox = box(0.70, 0.25, 0.86, 0.78);
+
+    const f0 = makePhoto("sep-0", {
+      burstId: "burst-sep",
+      burstIndex: 0,
+      burstSize: 2,
+      lastModified: 1_700_000_000_000,
+      layer2: makeLayer2({
+        playerCount: 2,
+        primarySubjectBox: leftBox,
+        otherPlayerBoxes: [{ box: rightBox, score: 0.9, isReferee: false }],
+        faceOrientation: "away",
+      }),
+      layer3: makeEmptyLayer3({
+        detectedPlayers: [
+          { team: "Wildcats", jerseyNumber: "14", confidence: 0.94, isPrimary: true },
+          { team: "Wildcats", jerseyNumber: null, confidence: 0.6, isPrimary: false },
+        ],
+      }),
+    });
+
+    // Frame 1 switches primary focus to the right-side skater (unresolved) while left-side skater
+    // is still visible as a secondary box without a confirmed jersey read on frame 1.
+    const f1 = makePhoto("sep-1", {
+      burstId: "burst-sep",
+      burstIndex: 1,
+      burstSize: 2,
+      lastModified: 1_700_000_000_120,
+      layer2: makeLayer2({
+        playerCount: 2,
+        primarySubjectBox: rightBox,
+        otherPlayerBoxes: [{ box: leftBox, score: 0.9, isReferee: false }],
+        faceOrientation: "frontal",
+      }),
+      layer3: makeEmptyLayer3({
+        detectedPlayers: [
+          { team: "Wildcats", jerseyNumber: null, confidence: 0.65, isPrimary: true },
+          { team: "Wildcats", jerseyNumber: null, confidence: 0.6, isPrimary: false },
+        ],
+      }),
+    });
+
+    propagateCrossFrameHockeyIdentities([f0, f1], TEST_CONFIG, SAMPLE_ROSTER);
+    // Right-side primary skater must NOT inherit left-side #14
+    expect(f1.layer3?.detectedPlayers.find((p) => p.isPrimary)?.jerseyNumber).toBeNull();
+  });
 });

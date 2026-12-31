@@ -102,6 +102,7 @@ function extractSkaterReadsFromPhoto(
   photo: PhotoRecord,
   targetTeamName: string,
   targetGoalieNumbers: Set<string>,
+  primaryOnly = false,
 ): BurstSiblingJerseyRead[] {
   if (photo.operatorDecision === "reject") {
     return [];
@@ -126,7 +127,11 @@ function extractSkaterReadsFromPhoto(
     return reads;
   }
 
-  for (const player of playersByJersey(photo, targetTeamName)) {
+  const players = playersByJersey(photo, targetTeamName);
+  for (const player of players) {
+    if (primaryOnly && !player.isPrimary && players.length > 1) {
+      continue;
+    }
     if (!player.jerseyNumber || player.confidence < 0.65) {
       continue;
     }
@@ -501,6 +506,7 @@ export function propagateCrossFrameHockeyIdentities(
   }
 
   // Pass 1: Multi-player pan-compensated burst tracklets + cross-frame partial fusion + burst AllDifferent
+  const trackletEvaluatedBurstPrimaryIds = new Set<string>();
   if (targetRoster.length > 0) {
     const photosByBurst = new Map<string, PhotoRecord[]>();
     for (const photo of photos) {
@@ -517,6 +523,12 @@ export function propagateCrossFrameHockeyIdentities(
       const tracklets = buildBurstTracklets(group, burstTeamJersey);
       if (tracklets.length === 0) continue;
 
+      for (const tr of tracklets) {
+        for (const pid of tr.primaryPhotoIds) {
+          trackletEvaluatedBurstPrimaryIds.add(pid);
+        }
+      }
+
       const photoById = new Map(group.map((p) => [p.id, p]));
       const trackletSlots: PlayerAssignmentSlot[] = [];
       const trackletMeta: Array<{
@@ -525,6 +537,43 @@ export function propagateCrossFrameHockeyIdentities(
         confirmedMaxConf: number;
       }> = [];
       const lockedTrackletNums = new Set<string>();
+
+      // Pre-assign each partial observation with a bounding box to its single highest-IoU
+      // tracklet detection on that photo (preventing cross-player cue bleed in crowded scrums).
+      const bestDetForObs = new Map<string, string>();
+      for (const p of group) {
+        const obsList = p.layer3?.partialObservations ?? [];
+        if (obsList.length === 0) continue;
+        const frameDets: Array<{
+          trackletId: string;
+          isPrimary: boolean;
+          box: NonNullable<PartialIdentityObservation["box"]>;
+        }> = [];
+        for (const tr of tracklets) {
+          for (const d of tr.detections) {
+            if (d.photoId === p.id) {
+              frameDets.push({ trackletId: tr.trackletId, isPrimary: d.isPrimary, box: d.box });
+            }
+          }
+        }
+        for (let oi = 0; oi < obsList.length; oi += 1) {
+          const obs = obsList[oi]!;
+          if (!obs.box) continue;
+          let bestTid: string | null = null;
+          let bestScore = 0.5;
+          for (const fd of frameDets) {
+            if (obs.isPrimary !== undefined && obs.isPrimary !== fd.isPrimary) continue;
+            const iou = boxIoU(obs.box, fd.box);
+            if (iou >= bestScore) {
+              bestScore = iou;
+              bestTid = fd.trackletId;
+            }
+          }
+          if (bestTid) {
+            bestDetForObs.set(`${p.id}:${oi}`, bestTid);
+          }
+        }
+      }
 
       for (const tracklet of tracklets) {
         const confirmedNums = new Set<string>();
@@ -535,7 +584,7 @@ export function propagateCrossFrameHockeyIdentities(
           const p = photoById.get(det.photoId);
           if (!p) continue;
 
-          // Collect confirmed primary read on photos where this tracklet is primary
+          // Collect confirmed read on photos for this tracklet (primary or aligned secondary box)
           if (det.isPrimary) {
             const manual = p.manualJerseyNumber ? normalizeJerseyNumber(p.manualJerseyNumber) : "";
             if (manual && !targetGoalieNumbers.has(manual)) {
@@ -555,13 +604,33 @@ export function propagateCrossFrameHockeyIdentities(
                 }
               }
             }
+          } else if (p.layer3?.vlmAnalyzed && det.otherBoxIndex !== undefined) {
+            const players = playersByJersey(p, targetTeam);
+            const alignedIdx = 1 + det.otherBoxIndex;
+            const sec = players[alignedIdx];
+            if (
+              sec &&
+              !sec.isPrimary &&
+              sec.jerseyNumber &&
+              sec.confidence >= 0.65 &&
+              (!sec.team || !targetTeam || teamsFuzzyMatch(sec.team, targetTeam))
+            ) {
+              const normNum = normalizeJerseyNumber(sec.jerseyNumber);
+              if (normNum && !targetGoalieNumbers.has(normNum)) {
+                confirmedNums.add(normNum);
+                confirmedMaxConf = Math.max(confirmedMaxConf, sec.confidence);
+              }
+            }
           }
 
-          // Collect partial observations aligned to this tracklet (primary or box-overlapped)
+          // Collect partial observations uniquely matched to this tracklet
           const obsList = p.layer3?.partialObservations ?? [];
-          for (const obs of obsList) {
+          for (let oi = 0; oi < obsList.length; oi += 1) {
+            const obs = obsList[oi]!;
             if (obs.team && targetTeam && !teamsFuzzyMatch(obs.team, targetTeam)) continue;
-            const matchesBox = obs.box ? boxIoU(obs.box, det.box) >= 0.35 : false;
+            const matchesBox = obs.box
+              ? bestDetForObs.get(`${p.id}:${oi}`) === tracklet.trackletId
+              : false;
             const matchesPrimary = det.isPrimary && obs.isPrimary && !obs.box;
             if (matchesBox || matchesPrimary) {
               partialEvidence.push({
@@ -642,11 +711,52 @@ export function propagateCrossFrameHockeyIdentities(
             updated.set(targetPhoto.id, targetPhoto);
           }
         }
+
+        // Also propagate resolved secondary tracklets back onto their aligned unresolved secondary slots
+        for (const det of meta.tracklet.detections) {
+          if (det.isPrimary || det.otherBoxIndex === undefined) continue;
+          const targetPhoto = photoById.get(det.photoId);
+          if (!targetPhoto?.layer3?.vlmAnalyzed) continue;
+          const detected = playersByJersey(targetPhoto, config.targetTeamName).map((p) => ({
+            ...p,
+          }));
+          const alignedIdx = 1 + det.otherBoxIndex;
+          const slotPlayer = detected[alignedIdx];
+          if (!slotPlayer || slotPlayer.isPrimary || slotPlayer.jerseyNumber) continue;
+          if (slotPlayer.team && targetTeam && !teamsFuzzyMatch(slotPlayer.team, targetTeam)) {
+            continue;
+          }
+          const alreadyOnPhoto = detected.some(
+            (p) =>
+              p.jerseyNumber &&
+              normalizeJerseyNumber(p.jerseyNumber) === res.bestJerseyNumber &&
+              (!p.team || !targetTeam || teamsFuzzyMatch(p.team, targetTeam)),
+          );
+          if (alreadyOnPhoto) continue;
+
+          detected[alignedIdx] = {
+            ...slotPlayer,
+            team: slotPlayer.team ?? (targetTeam || null),
+            jerseyNumber: res.bestJerseyNumber,
+            confidence: Math.max(slotPlayer.confidence, propConf),
+            source: propSource,
+          };
+          targetPhoto.layer3 = {
+            ...targetPhoto.layer3,
+            detectedPlayers: detected,
+          };
+          targetPhoto.matchedPlayers = matchPhotoPlayers(
+            targetPhoto,
+            roster,
+            config.targetTeamName,
+          );
+          updated.set(targetPhoto.id, targetPhoto);
+        }
       }
     }
   }
 
-  // Index skater reads by burst and chronologically for Pass 2 fallback lookup
+  // Index primary skater reads by burst and chronologically for Pass 2 fallback lookup
   const readsByBurst = new Map<
     string,
     Array<{ photoId: string; photo: PhotoRecord; read: BurstSiblingJerseyRead }>
@@ -659,7 +769,7 @@ export function propagateCrossFrameHockeyIdentities(
   }> = [];
 
   for (const photo of photos) {
-    const reads = extractSkaterReadsFromPhoto(photo, targetTeam, targetGoalieNumbers);
+    const reads = extractSkaterReadsFromPhoto(photo, targetTeam, targetGoalieNumbers, true);
     if (reads.length === 0) {
       continue;
     }
@@ -676,20 +786,23 @@ export function propagateCrossFrameHockeyIdentities(
     }
   }
 
-  // Pass 2: Fallback propagate unanimous burst/temporal skater reads to forward-facing frames
+  // Pass 2: Fallback propagate unanimous burst/temporal primary skater reads to forward-facing frames
   // (handles frames without layer2 boxes and cross-burst ±2.5s temporal siblings)
   for (const photo of photos) {
     if (!isUnresolvedTargetSkater(photo, targetTeam) || !photo.layer3) {
       continue;
     }
     const burstKey = photo.burstId || photo.id;
-    const sameBurstReads = (readsByBurst.get(burstKey) ?? [])
-      .filter(
-        (entry) =>
-          entry.photoId !== photo.id &&
-          poseConsistencyCompatible(entry.photo, photo),
-      )
-      .map((entry) => entry.read);
+    const burstAlreadyTracked = trackletEvaluatedBurstPrimaryIds.has(photo.id);
+    const sameBurstReads = burstAlreadyTracked
+      ? []
+      : (readsByBurst.get(burstKey) ?? [])
+          .filter(
+            (entry) =>
+              entry.photoId !== photo.id &&
+              poseConsistencyCompatible(entry.photo, photo),
+          )
+          .map((entry) => entry.read);
 
     let siblingReads = sameBurstReads;
     if (siblingReads.length === 0) {
@@ -698,11 +811,39 @@ export function propagateCrossFrameHockeyIdentities(
         .filter(
           (entry) =>
             entry.photoId !== photo.id &&
+            !(burstAlreadyTracked && (entry.photo.burstId || entry.photo.id) === burstKey) &&
             Math.abs(entry.timestampMs - ts) <= TEMPORAL_SIBLING_WINDOW_MS &&
             poseConsistencyCompatible(entry.photo, photo),
         )
         .map((entry) => entry.read);
     }
+
+    // AllDifferent + partial-cue contradiction guard: never assign a sibling number that already
+    // belongs to a confirmed teammate in this frame or contradicts this primary's partial cues.
+    const samePhotoExcluded = new Set<string>();
+    for (const p of playersByJersey(photo, targetTeam)) {
+      if (
+        !p.isPrimary &&
+        p.jerseyNumber &&
+        p.confidence >= 0.65 &&
+        (!p.team || !targetTeam || teamsFuzzyMatch(p.team, targetTeam))
+      ) {
+        const n = normalizeJerseyNumber(p.jerseyNumber);
+        if (n) samePhotoExcluded.add(n);
+      }
+    }
+    const primaryPartialObs = (photo.layer3.partialObservations ?? []).filter((o) => o.isPrimary);
+    const primarySlot =
+      primaryPartialObs.length > 0 && targetRoster.length > 0
+        ? buildSlotFromObservations("pass2_primary", primaryPartialObs, targetRoster)
+        : null;
+    siblingReads = siblingReads.filter((r) => {
+      if (samePhotoExcluded.has(r.jerseyNumber)) return false;
+      if (primarySlot?.hardDomain && primarySlot.hardDomain.size > 0) {
+        return primarySlot.hardDomain.has(r.jerseyNumber);
+      }
+      return true;
+    });
 
     if (siblingReads.length === 0) {
       continue;

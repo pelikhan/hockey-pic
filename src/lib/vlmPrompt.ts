@@ -476,7 +476,13 @@ function parseDetectedPlayers(
     const digitCountHint = parseDigitCountHint(rec.digitCountHint ?? rec.digit_count_hint);
     const location = parseReadLocation(rec.numberLocation ?? rec.number_location ?? rec.location);
     const nameplateText = parseCleanNameplateCue(
-      rec.nameplate ?? rec.backName ?? rec.back_name ?? rec.namebar ?? rec.name_bar,
+      rec.nameplate ??
+        rec.nameplateText ??
+        rec.nameplate_text ??
+        rec.backName ??
+        rec.back_name ??
+        rec.namebar ??
+        rec.name_bar,
     );
     const rawNameplateLen = Number(
       rec.nameplateEstimatedLength ?? rec.nameplate_estimated_length ?? rec.nameplateLength,

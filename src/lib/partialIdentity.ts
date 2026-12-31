@@ -596,12 +596,11 @@ export function scoreNameplateCandidates(
         resolved.isInitialOnly,
       );
       if (resolved.isInitialOnly) {
-        // Privacy initial narrows modestly without overclaiming
+        // Privacy initial narrows softly as a tie-breaker without ever hard-locking from 1 letter alone
         if (sim >= 0.7) {
-          hardMatches.add(num);
-          score += 1.2 * sim * conf;
+          score += 0.55 * sim * conf;
         } else {
-          score -= 2.4 * conf;
+          score -= 0.85 * conf;
         }
       } else {
         if (sim >= 0.78) {
@@ -659,7 +658,7 @@ export function learnShiftCooccurrence(
   for (const photo of photos) {
     if (photo.operatorDecision === "reject") continue;
     const nums = new Set<string>();
-    for (const mp of photo.matchedPlayers) {
+    for (const mp of photo.matchedPlayers ?? []) {
       if (!mp.isTargetTeam || !teamsFuzzyMatch(mp.team, targetTeamName)) continue;
       if (!isConfirmedMatch(photo, mp)) continue;
       const n = normalizeJerseyNumber(mp.jerseyNumber);
@@ -924,7 +923,30 @@ export function solveAllDifferentAssignment(
     return removed.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   });
 
-  // Order candidate lists per slot by unary score and cap for fast exact enumeration
+  // Partition slots: only confirmed slots and slots with direct visual cues participate in
+  // combinatorial AllDifferent enumeration. Uninformative slots (no confirmed jersey and no
+  // partial visual cue) have uniform scores, cannot constrain others, and can never resolve
+  // unless deterministic pruning already narrowed them to a singleton — excluding them prevents
+  // exponential dead-end blowup on crowded 10+ player hockey scrums or bench shots.
+  const activeIndices: number[] = [];
+  for (let i = 0; i < slots.length; i += 1) {
+    const slot = slots[i]!;
+    if (
+      slot.confirmedJerseyNumber ||
+      slot.hasDirectVisualCue ||
+      prunedDomains[i]!.size === 1
+    ) {
+      activeIndices.push(i);
+    }
+  }
+
+  // Order candidate lists per slot by unary score and cap for fast exact enumeration.
+  // Ensure the per-slot cap is at least activeIndices.length when possible so injective
+  // assignments exist instead of hitting pigeonhole dead ends.
+  const effectiveCap = Math.min(
+    allRosterNums.length,
+    Math.max(maxCandidatesPerSlot, activeIndices.length),
+  );
   const slotCandidateLists: Array<Array<{ num: string; unary: number }>> = slots.map((slot, i) => {
     const domain = prunedDomains[i]!;
     const scored = [...domain].map((num) => ({
@@ -932,17 +954,18 @@ export function solveAllDifferentAssignment(
       unary: slot.unaryLogScores.get(num) ?? 0,
     }));
     scored.sort((a, b) => b.unary - a.unary);
-    if (scored.length <= maxCandidatesPerSlot) return scored;
+    if (scored.length <= effectiveCap) return scored;
     const best = scored[0]!.unary;
-    return scored
-      .filter((item, idx) => idx < maxCandidatesPerSlot && best - item.unary <= 8.5)
-      .slice(0, maxCandidatesPerSlot);
+    const narrowed = scored.filter((item, idx) => idx < effectiveCap && best - item.unary <= 8.5);
+    return narrowed.length >= Math.min(activeIndices.length, scored.length)
+      ? narrowed.slice(0, effectiveCap)
+      : scored.slice(0, effectiveCap);
   });
 
-  // Sort traversal order: smallest domains first (MRV heuristic) for rapid backtracking
-  const order = slots
-    .map((_, idx) => idx)
-    .sort((a, b) => slotCandidateLists[a]!.length - slotCandidateLists[b]!.length);
+  // Sort active traversal order: smallest domains first (MRV heuristic) for rapid backtracking
+  const order = [...activeIndices].sort(
+    (a, b) => slotCandidateLists[a]!.length - slotCandidateLists[b]!.length,
+  );
 
   // Exact injective enumeration accumulating marginal log-sums per (slot, num)
   const marginalLogAcc: Array<Map<string, number>> = slots.map(() => new Map());
@@ -950,7 +973,9 @@ export function solveAllDifferentAssignment(
   const chosen = new Array<string>(slots.length).fill("");
   const used = new Set<string>();
   let visitedAssignments = 0;
-  const MAX_ASSIGNMENTS = 120_000;
+  let visitedNodes = 0;
+  const MAX_ASSIGNMENTS = 80_000;
+  const MAX_NODES = 200_000;
 
   const enumerate = (
     depth: number,
@@ -958,19 +983,21 @@ export function solveAllDifferentAssignment(
     goalieCount: number,
     defenseCount: number,
   ) => {
-    if (visitedAssignments >= MAX_ASSIGNMENTS) return;
-    if (depth === slots.length) {
+    visitedNodes += 1;
+    if (visitedAssignments >= MAX_ASSIGNMENTS || visitedNodes >= MAX_NODES) return;
+    if (depth === order.length) {
       visitedAssignments += 1;
       let totalScore = runningLogScore;
 
       // Soft hockey lineup priors (only meaningful when multiple players are on ice)
-      if (usePositionPriors && slots.length >= 2) {
+      if (usePositionPriors && order.length >= 2) {
         if (goalieCount > 1) totalScore -= 4.0 * (goalieCount - 1);
         if (defenseCount > 2) totalScore -= 0.9 * (defenseCount - 2);
       }
 
       totalLogZ = logSumExp(totalLogZ, totalScore);
-      for (let i = 0; i < slots.length; i += 1) {
+      for (let k = 0; k < order.length; k += 1) {
+        const i = order[k]!;
         const num = chosen[i]!;
         const acc = marginalLogAcc[i]!;
         acc.set(num, logSumExp(acc.get(num) ?? -Infinity, totalScore));
@@ -982,6 +1009,7 @@ export function solveAllDifferentAssignment(
     const candidates = slotCandidateLists[slotIdx]!;
 
     for (let c = 0; c < candidates.length; c += 1) {
+      if (visitedAssignments >= MAX_ASSIGNMENTS || visitedNodes >= MAX_NODES) break;
       const { num, unary } = candidates[c]!;
       if (used.has(num)) continue;
 
@@ -1005,7 +1033,9 @@ export function solveAllDifferentAssignment(
     }
   };
 
-  enumerate(0, 0, 0, 0);
+  if (order.length > 0) {
+    enumerate(0, 0, 0, 0);
+  }
 
   // Build calibrated marginal outputs per slot
   return slots.map((slot, i) => {
@@ -1127,7 +1157,11 @@ export function buildSlotFromObservations(
     if (obs.nameplateText || obs.nameplateEstimatedLength) {
       const nameRes = scoreNameplateCandidates(obs, roster);
       if (nameRes.logScores.size > 0) {
-        hasVisualCue = true;
+        // Only full-surname nameplate matches count as a standalone direct visual cue;
+        // 1-letter privacy initials and width-only hints remain soft corroborating priors.
+        if (nameRes.hardMatches.size > 0) {
+          hasVisualCue = true;
+        }
         for (const [num, score] of nameRes.logScores.entries()) {
           combinedLogScores.set(num, (combinedLogScores.get(num) ?? 0) + score);
         }
@@ -1175,6 +1209,8 @@ export interface TrackletFrameDetection {
   frameIndex: number;
   box: BoundingBoxNormalized;
   isPrimary: boolean;
+  /** 0-based index into Layer2PoseAnalysis.otherPlayerBoxes when non-primary (undefined if primary or candidate-only). */
+  otherBoxIndex?: number;
   jerseyColor: JerseyColor | null;
   keypoints: Keypoint2D[] | null;
 }
@@ -1267,7 +1303,8 @@ function extractFramePlayerBoxes(
 
   // Fallback to non-referee secondary boxes when candidatePoses isn't populated
   if (l2.otherPlayerBoxes) {
-    for (const other of l2.otherPlayerBoxes) {
+    for (let idx = 0; idx < l2.otherPlayerBoxes.length; idx += 1) {
+      const other = l2.otherPlayerBoxes[idx]!;
       if (other.isReferee) continue;
       if (isDuplicateBox(other.box)) continue;
       results.push({
@@ -1275,6 +1312,7 @@ function extractFramePlayerBoxes(
         frameIndex,
         box: other.box,
         isPrimary: false,
+        otherBoxIndex: idx,
         jerseyColor: null,
         keypoints: null,
       });
