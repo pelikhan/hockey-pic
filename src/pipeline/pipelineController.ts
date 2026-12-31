@@ -16,6 +16,8 @@ import {
   getSharedComputeWorkerClient,
   type ComputeWorkerClient,
 } from "../lib/computeWorkerClient";
+import { inspectPhotoContainer } from "../lib/canonContainer";
+import { orientEmbeddedJpeg } from "../lib/imageMetrics";
 import { operatorFields, type OperatorFields } from "../lib/operatorEdits";
 import { isPhotoBlurry, isPlayerBlurry, isSameFile } from "../lib/photoAnalysis";
 import { POSE_IDENTITY_VERSION } from "../lib/poseIdentity";
@@ -24,6 +26,7 @@ import { scanFileList } from "../lib/sdScanner";
 import { matchPhotoPlayers } from "../lib/teamJersey";
 import {
   loadAnalysisPreview,
+  loadDirectoryHandle,
   loadPhotoThumbnail,
   saveAnalysisPreview,
   savePhotosBatch,
@@ -1236,7 +1239,7 @@ export async function runLayeredPipeline(
 export async function resolvePhotoDisplayBlob(
   photo: PhotoRecord,
   kind: "thumbnail" | "preview",
-  assetMap: Map<string, DiscoveredAsset>,
+  assetMap: Map<string, DiscoveredAsset> | null,
   memoryBlobs?: { thumbnails: Map<string, Blob>; previews: Map<string, Blob> },
 ): Promise<Blob | null> {
   if (kind === "thumbnail") {
@@ -1250,7 +1253,39 @@ export async function resolvePhotoDisplayBlob(
     const fromIdb = await loadAnalysisPreview(photo.id).catch(() => null);
     if (fromIdb) return fromIdb;
   }
-  const asset = assetMap.get(photo.id);
+  const asset = assetMap?.get(photo.id);
   if (!asset) return null;
   return resolveAssetBlob(asset);
+}
+
+/** On reload, try only this file, without prompting for access or rescanning the card. */
+async function readRestoredOriginal(photo: PhotoRecord): Promise<File | null> {
+  let dir = await loadDirectoryHandle("source_dir");
+  if (!dir || (await dir.queryPermission?.({ mode: "read" })) !== "granted") return null;
+  const parts = photo.relativePath.split("/");
+  const name = parts.pop();
+  if (!name) return null;
+  for (const part of parts) dir = await dir.getDirectoryHandle(part);
+  const file = await (await dir.getFileHandle(name)).getFile();
+  return isSameFile(photo, { fileSize: file.size, lastModified: file.lastModified }) ? file : null;
+}
+
+/** Only the active Loupe photo reads from the card. Never cache it as an analysis preview. */
+export async function resolveLoupeOriginal(
+  photo: PhotoRecord,
+  assetMap: ReadonlyMap<string, DiscoveredAsset>,
+): Promise<Blob | null> {
+  const asset = assetMap.get(photo.id);
+  if (!asset && assetMap.size > 0) return null;
+  const file = asset ? await resolveAssetBlob(asset) : await readRestoredOriginal(photo);
+  if (!file || !/\.cr[23]$/i.test(photo.fileName)) return file;
+
+  const { previewBlob, previewHasOwnOrientation, exif } = await inspectPhotoContainer(
+    file,
+    photo.fileName,
+  );
+  if (previewBlob.type !== "image/jpeg") return null;
+  return !previewHasOwnOrientation && exif.orientation > 1
+    ? orientEmbeddedJpeg(previewBlob, exif.orientation)
+    : previewBlob;
 }

@@ -117,6 +117,7 @@ import {
   createInitialProgress,
   createPauseController,
   discoverAssetsFromDirectory,
+  resolveLoupeOriginal,
   resolvePhotoDisplayBlob,
   runLayeredPipeline,
 } from "./pipeline/pipelineController";
@@ -1181,6 +1182,10 @@ export function App() {
       resolvePhotoDisplayBlob(photo, kind, assetMap, memoryBlobsRef.current),
     [assetMap],
   );
+  const handleLoadOriginal = useCallback(
+    (photo: PhotoRecord) => resolveLoupeOriginal(photo, assetMap),
+    [assetMap],
+  );
 
   const handleSave = useCallback(async () => {
     const photos = photosToSave(rankedOutput.photos);
@@ -1504,7 +1509,10 @@ export function App() {
           roster={roster}
           coverage={rankedOutput.rosterCoverage}
           history={historyControls}
-          loadImage={handleLoadImage}
+          loadImage={(photo, kind) =>
+            resolvePhotoDisplayBlob(photo, kind, null, memoryBlobsRef.current)
+          }
+          loadOriginal={handleLoadOriginal}
           onNavigate={(nextId) =>
             setLoupeState((prev) => (prev ? { ...prev, photoId: nextId } : null))
           }

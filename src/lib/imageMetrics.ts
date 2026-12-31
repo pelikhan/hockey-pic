@@ -681,6 +681,21 @@ function applyExifOrientationTransform(
   }
 }
 
+/** Some RAW files store the orientation outside the camera-rendered JPEG. */
+export async function orientEmbeddedJpeg(blob: Blob, orientation: number): Promise<Blob> {
+  const bitmap = await createImageBitmap(blob, { imageOrientation: "none" });
+  try {
+    const { width, height } = bitmap;
+    const swap = orientation >= 5 && orientation <= 8;
+    const surface = createCanvasSurface(swap ? height : width, swap ? width : height);
+    applyExifOrientationTransform(surface.ctx, orientation, width, height);
+    surface.ctx.drawImage(bitmap, 0, 0);
+    return await encodeSurfaceToJpeg(surface.canvas, 0.98);
+  } finally {
+    bitmap.close();
+  }
+}
+
 /**
  * Decode a preview/photo Blob in Browser or Web Worker via `createImageBitmap` + `OffscreenCanvas`,
  * applying EXIF orientation 1..8 cleanly without double-rotation, measuring Layer 1 metrics,

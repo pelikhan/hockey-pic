@@ -59,7 +59,7 @@ export const DEFAULT_GALLERY_VIEW: GalleryView = {
   time: null,
 };
 
-/** `thumbnail` is for grid cards; `preview` is the larger Loupe image. */
+/** Thumbnails for cards and strips, analysis previews for fast Loupe navigation. */
 export type LoadPhotoImage = (
   photo: PhotoRecord,
   variant: "thumbnail" | "preview",
