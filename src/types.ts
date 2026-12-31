@@ -385,7 +385,8 @@ export interface RosterPlayer {
 }
 
 export interface ScoringWeights {
-  sharpness: number; // Default 36
+  sharpness: number; // Layer 1 frame estimate
+  playerSharpness: number; // Layer 2 player focus
   faceEyes: number;  // Default 20
   movement: number;  // Default 24
   framing: number;   // Default 13
@@ -393,7 +394,8 @@ export interface ScoringWeights {
 }
 
 export const DEFAULT_SCORING_WEIGHTS: ScoringWeights = {
-  sharpness: 36,
+  sharpness: 0,
+  playerSharpness: 36,
   faceEyes: 20,
   movement: 24,
   framing: 13,

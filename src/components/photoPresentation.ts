@@ -1,6 +1,6 @@
 import { isPhotoBlurry } from "../lib/photoAnalysis";
 import { isConfirmedMatch } from "../lib/roster";
-import { captureTime, droppedAt, type DroppableStepId, type TimeRange } from "./filterFunnel";
+import { captureTime, droppedAt, keptAt, type DroppableStepId, type TimeRange } from "./filterFunnel";
 import type {
   ExifMetadata,
   FramingType,
@@ -30,8 +30,8 @@ export type PlayerFilter = string;
 
 export type GalleryTab = "selected" | "all" | "favorites" | "rejected";
 
-/** `dropped:` shows the photos that left the funnel at one step. */
-export type GalleryFilter = GalleryTab | `dropped:${DroppableStepId}`;
+/** A step shows survivors; `dropped:` shows only photos that left at that step. */
+export type GalleryFilter = GalleryTab | DroppableStepId | `dropped:${DroppableStepId}`;
 
 export type GallerySort =
   | "rank"
@@ -204,6 +204,12 @@ function matchesFilter(photo: PhotoRecord, filter: GalleryFilter): boolean {
       return isRejected(photo);
     case "all":
       return true;
+    case "sharp":
+    case "distinct":
+    case "pose":
+    case "player_sharp":
+    case "jersey":
+      return keptAt(photo, filter);
     default:
       return droppedAt(photo, filter.slice("dropped:".length) as DroppableStepId);
   }

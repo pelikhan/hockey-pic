@@ -81,9 +81,12 @@ describe("shareable gallery links", () => {
     expect(parseGalleryLink("#team=14UAA")).toEqual({
       team: "14UAA", filter: "selected", sort: "rank", game: null, photo: null,
     });
+    for (const filter of ["sharp", "distinct", "pose", "player_sharp", "jersey"]) {
+      expect(parseGalleryLink(`#team=14UAA&filter=${filter}`)?.filter).toBe(filter);
+    }
     for (const hash of [
       "", "#photo-gallery-main", "#team=unknown", "#team=18UC&team=14UAA",
-      "#team=18UC&filter=dropped:captured", "#team=18UC&sort=constructor",
+      "#team=18UC&filter=dropped:captured", "#team=18UC&filter=captured", "#team=18UC&sort=constructor",
       "#team=18UC&game=-1", "#team=18UC&game=1e9", "#team=18UC&photo=DCIM%2FABC",
       "#team=18UC&run=true", "#team=18UC&photo=%ZZ",
     ]) {
@@ -281,6 +284,31 @@ describe("filter funnel", () => {
     }),
     photo("chosen", { stageStatus: "layer1_passed", layer1: sharp, selectedForGame: true }),
   ];
+
+  it("shows every survivor counted by a stage, including photos that advanced further", () => {
+    const shots = [...photos, photo("pending")];
+    const steps = summarizeFunnel(shots, {
+      ...createInitialProgress(shots.length),
+      phase: "complete",
+    });
+    const expected = [
+      ["blurry", "unreadable", "duplicate", "noPose", "playerBlurry", "posed", "checked", "chosen", "pending"],
+      ["duplicate", "noPose", "playerBlurry", "posed", "checked", "chosen"],
+      ["noPose", "playerBlurry", "posed", "checked", "chosen"],
+      ["playerBlurry", "posed", "checked", "chosen"],
+      ["posed", "checked", "chosen"],
+      ["checked", "chosen"],
+      ["chosen"],
+    ];
+    for (const [i, { id, kept }] of steps.entries()) {
+      const listed = filterAndSortPhotos(shots, {
+        ...DEFAULT_GALLERY_VIEW,
+        filter: id === "captured" ? "all" : id,
+      });
+      expect(listed.map((p) => p.id), id).toEqual(expected[i]);
+      expect(listed, id).toHaveLength(kept!);
+    }
+  });
 
   it("drops at each step exactly the photos that its gallery filter lists", () => {
     const steps = summarizeFunnel(photos, {

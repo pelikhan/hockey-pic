@@ -27,6 +27,7 @@ import {
   type OperatorEdit,
   type OperatorVerdict,
 } from "../lib/operatorEdits";
+import { measuredPlayerSharpness } from "../lib/photoAnalysis";
 import { readScopedLocalStorage, writeScopedLocalStorage } from "../lib/storage";
 import type {
   BoundingBoxNormalized,
@@ -237,6 +238,7 @@ export function LoupeModal({
   if (!queued || !photo) return null;
 
   const { layer1, layer2, layer3 } = photo;
+  const playerSharpness = measuredPlayerSharpness(photo);
   const player = resolvePhotoPlayer(photo);
   const previous = photos[index - 1];
   const next = photos[index + 1];
@@ -749,7 +751,11 @@ export function LoupeModal({
           <h3 id={`${id}-final`}>Final score</h3>
           <Meter label="Score" value={photo.finalScore} strong />
           <Meter label="Face and eyes" value={photo.faceEyeSubScore} />
-          <Meter label="Sharpness" value={photo.sharpnessSubScore} />
+          <Meter
+            label={playerSharpness === null ? "Player sharpness (frame estimate)" : "Player sharpness"}
+            value={playerSharpness ?? layer1?.sharpnessScore ?? 0}
+          />
+          <Meter label="Frame sharpness" value={layer1?.sharpnessScore ?? 0} />
           <Meter label="Motion" value={photo.movementSubScore} />
           <Meter label="Framing" value={photo.framingSubScore} />
           <Meter label="Semantic quality" value={photo.editorialSubScore} />
