@@ -135,7 +135,6 @@ const EMPTY_RANKED_OUTPUT: RankedGameOutput = {
 
 const ALL_GAMES_ID = "__all_games__";
 const RECENT_PHOTO_COUNT = 10;
-const RECENT_PHOTO_INTERVAL_MS = 400;
 const PROGRESS_INTERVAL_MS = 200;
 const STAGE_SPEEDS_KEY = "stage-speeds";
 
@@ -814,10 +813,16 @@ export function App() {
       if (!isCurrentRun()) return;
     }
 
-    const recent: PhotoRecord[] = [];
-    let lastRecentUpdate = 0;
+    const recent = new Map<string, PhotoRecord>();
+    let recentChanged = false;
+    const publishRecent = () => {
+      if (!recentChanged) return;
+      recentChanged = false;
+      setRecentPhotos([...recent.values()].reverse());
+    };
     let lastProgressUpdate = 0;
     let lastPhase: PipelineProgress["phase"] | null = null;
+    let progressTimer: ReturnType<typeof setTimeout> | undefined;
     let editSource: PhotoRecord[] | null = null;
     let editsById = new Map<string, PhotoRecord>();
     setRecentPhotos([]);
@@ -830,6 +835,21 @@ export function App() {
           return updated ? { ...updated, ...livePhotoFields(updated, photo) } : photo;
         }),
       );
+    };
+
+    const publishProgress = (nextProgress: PipelineProgress, pps?: number) => {
+      if (!isCurrentRun()) return;
+      const { phase } = nextProgress;
+      const isSamePhase = phase === lastPhase;
+      lastPhase = phase;
+      lastProgressUpdate = performance.now();
+      setProgress(nextProgress);
+      if (phase === "complete" && enhanceAfterRun) setPendingEnhancement(enhancedFolder);
+      if (phase !== "paused") setActivePhase(phase);
+      if (pps !== undefined) setPhotosPerSecond(pps);
+      else if (!isSamePhase) setPhotosPerSecond(undefined);
+      const stage = timedStageOf(phase);
+      if (stage && pps !== undefined) setStageSpeeds((prev) => ({ ...prev, [stage]: pps }));
     };
 
     try {
@@ -848,40 +868,40 @@ export function App() {
         pauseController: pauseCtrl.controller,
         onProgress: (nextProgress, pps) => {
           if (!isCurrentRun()) return;
-          const { phase } = nextProgress;
-          const now = performance.now();
-          // Several updates per second would only slow down the page.
-          const isSamePhase = phase === lastPhase;
-          if (isSamePhase && now - lastProgressUpdate < PROGRESS_INTERVAL_MS) return;
-          lastPhase = phase;
-          lastProgressUpdate = now;
-          setProgress(nextProgress);
-          if (phase === "complete" && enhanceAfterRun) setPendingEnhancement(enhancedFolder);
-          if (phase !== "paused") setActivePhase(phase);
-          if (pps !== undefined) setPhotosPerSecond(pps);
-          else if (!isSamePhase) setPhotosPerSecond(undefined);
-          const stage = timedStageOf(phase);
-          if (stage && pps !== undefined) setStageSpeeds((prev) => ({ ...prev, [stage]: pps }));
+          clearTimeout(progressTimer);
+          const remaining = PROGRESS_INTERVAL_MS - (performance.now() - lastProgressUpdate);
+          if (nextProgress.phase !== lastPhase || remaining <= 0) {
+            publishProgress(nextProgress, pps);
+          } else {
+            // Publish the trailing update even if this stage stops producing events.
+            progressTimer = setTimeout(() => publishProgress(nextProgress, pps), remaining);
+          }
         },
         onRankedSnapshot: (snapshot) => {
           if (!isCurrentRun()) return;
           mergePhotosIntoState(snapshot.photos);
+          publishRecent();
+        },
+        onLivePhotos: (photos) => {
+          if (!isCurrentRun()) return;
+          mergePhotosIntoState(photos);
+          publishRecent();
         },
         onCapturePaused: (captured) => {
-          if (isCurrentRun()) mergePhotosIntoState(captured);
+          if (!isCurrentRun()) return;
+          mergePhotosIntoState(captured);
+          publishRecent();
         },
         onCancelPhotos: (partialPhotos) => {
           mergePhotosIntoState(partialPhotos);
+          publishRecent();
         },
         onPhotoProcessed: (photo) => {
           if (!isCurrentRun()) return;
-          recent.unshift({ ...photo });
-          recent.length = Math.min(recent.length, RECENT_PHOTO_COUNT);
-          const now = performance.now();
-          if (now - lastRecentUpdate < RECENT_PHOTO_INTERVAL_MS) return;
-          lastRecentUpdate = now;
-          const seen = new Set<string>();
-          setRecentPhotos(recent.filter((p) => !seen.has(p.id) && seen.add(p.id)));
+          recent.delete(photo.id);
+          recent.set(photo.id, { ...photo });
+          if (recent.size > RECENT_PHOTO_COUNT) recent.delete(recent.keys().next().value!);
+          recentChanged = true;
         },
         getOperatorFields: (photoId) => {
           if (editSource !== allPhotosRef.current) {
@@ -934,6 +954,8 @@ export function App() {
         errorDetail: detail,
       }));
       setAssertiveAnnouncement(`Pipeline error: ${detail}`);
+    } finally {
+      clearTimeout(progressTimer);
     }
   }, [
     assetMap,
