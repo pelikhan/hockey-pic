@@ -87,13 +87,20 @@ export const POSE_ARCHETYPE_LABELS: Record<HockeyPoseArchetype, string> = {
   unknown: "Unknown",
 };
 
-export const PLAYER_FOCUS_LABELS: Record<PlayerFocusQuality, string> = {
-  tack_sharp: "Tack sharp",
+const PLAYER_FOCUS_LABELS: Record<PlayerFocusQuality, string> = {
+  tack_sharp: "Ultra sharp",
   sharp: "Sharp",
   soft: "Soft focus",
   back_focused: "Back-focused",
   blurry: "Blurry player",
 };
+
+export function formatPlayerFocus(layer2: NonNullable<PhotoRecord["layer2"]>): string {
+  const quality = layer2.playerFocusQuality;
+  // Cached results predating the separate torso check have not earned the new grade.
+  if (quality === "tack_sharp" && layer2.torsoSharpnessScore === undefined) return "Tack sharp";
+  return quality ? PLAYER_FOCUS_LABELS[quality] : "";
+}
 
 export const POSE_SCORE_ENTRIES: ReadonlyArray<{
   key: keyof PoseArchetypeScores;
@@ -257,7 +264,7 @@ export function filterAndSortPhotos(
         ? `${photo.layer2.poseArchetype} ${POSE_ARCHETYPE_LABELS[photo.layer2.poseArchetype]}`
         : "",
       photo.layer2?.playerFocusQuality
-        ? `${photo.layer2.playerFocusQuality} ${PLAYER_FOCUS_LABELS[photo.layer2.playerFocusQuality]}`
+        ? `${photo.layer2.playerFocusQuality} ${formatPlayerFocus(photo.layer2)}`
         : "",
       ...(photo.layer3?.actions ?? []),
       photo.layer3?.caption ?? "",

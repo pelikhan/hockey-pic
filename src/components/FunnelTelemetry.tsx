@@ -25,6 +25,7 @@ import {
   formatPlayer,
   formatTimeRange,
   FRAMING_LABELS,
+  formatPlayerFocus,
   resolvePhotoPlayer,
   type LoadPhotoImage,
 } from "./photoPresentation";
@@ -381,8 +382,12 @@ function describeResult(photo: PhotoRecord): { text: string; tone: "pass" | "fai
       : { text: "No jersey", tone: "plain" };
   }
   if (photo.layer2) {
-    if (photo.layer2.playerSharpnessChecked && photo.layer2.playerFocusQuality === "tack_sharp") {
-      return { text: "Tack sharp", tone: "pass" };
+    const focus = photo.layer2.playerFocusQuality;
+    if (photo.layer2.playerSharpnessChecked && focus) {
+      return {
+        text: formatPlayerFocus(photo.layer2),
+        tone: focus === "sharp" || focus === "tack_sharp" ? "pass" : "plain",
+      };
     }
     return photo.layer2.eyesVisible
       ? { text: "Eyes visible", tone: "pass" }

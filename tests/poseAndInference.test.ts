@@ -15,6 +15,7 @@ import {
 } from "../src/types";
 import {
   computeBoxIoU,
+  evaluateFramedPlayerSharpness,
   evaluatePoseAndFraming,
   postProcessYoloPoseOutput,
   transposeYoloOutput,
@@ -751,6 +752,60 @@ describe("Athletic skating kinematics & framing classification", () => {
     );
     expect(depthPerspectiveCheck.poseArchetype).not.toBe("flying");
     expect(depthPerspectiveCheck.poseScores!.flying).toBe(0);
+  });
+
+  it("requires resolved eyes and jersey detail even on a sharply isolated helmet cage", () => {
+    const size = 240;
+    const box = { x1: 0.225, y1: 0.05, x2: 0.775, y2: 0.95 };
+    const eyes = { x1: 0.35, y1: 0.1, x2: 0.65, y2: 0.3 };
+    const points = makeKeypoints({
+      1: { x: 0.55, y: 0.19, score: 0.95 },
+      2: { x: 0.45, y: 0.19, score: 0.95 },
+      5: { x: 0.65, y: 0.36, score: 0.95 },
+      6: { x: 0.35, y: 0.36, score: 0.95 },
+      11: { x: 0.62, y: 0.7, score: 0.95 },
+      12: { x: 0.38, y: 0.7, score: 0.95 },
+    });
+    const check = (blur: "none" | "eyes" | "jersey" | "motion", head = eyes) => {
+      const pixels = new Uint8ClampedArray(size * size * 4).fill(180);
+      const grid = (x: number, y: number) =>
+        (Math.floor(x / 6) + Math.floor(y / 6)) % 2 ? 236 : 16;
+      for (let y = 12; y < 228; y++) {
+        for (let x = 54; x < 186; x++) {
+          let value = grid(x, y);
+          if (blur === "motion") {
+            value = 0;
+            for (let dx = -2; dx <= 2; dx++) value += grid(x + dx, y) / 5;
+          } else if (
+            (blur === "jersey" && y >= 80) ||
+            (blur === "eyes" && Math.abs(x - 120) < 25 && Math.abs(y - 46) < 13)
+          ) {
+            value = 126;
+          }
+          const offset = (y * size + x) * 4;
+          pixels.fill(value, offset, offset + 3);
+        }
+      }
+      return evaluateFramedPlayerSharpness(
+        pixels, size, size, box, head, points, true, "portrait_closeup",
+      )!;
+    };
+
+    expect(check("none").playerFocusQuality).toBe("tack_sharp");
+    const lostEyes = check("eyes");
+    expect(lostEyes.eyeDetailScore).toBeLessThan(20);
+    expect(lostEyes.torsoSharpnessScore).toBeGreaterThan(80);
+    expect(lostEyes.playerFocusQuality).toBe("soft");
+    const lostJersey = check("jersey");
+    expect(lostJersey.headSharpnessScore).toBeGreaterThan(80);
+    expect(lostJersey.torsoSharpnessScore).toBeLessThan(20);
+    expect(lostJersey.playerFocusQuality).toBe("soft");
+    const motion = check("motion");
+    expect(motion.subjectFocusRatio).toBeGreaterThan(4);
+    expect(motion.playerFocusQuality).toBe("soft");
+    const tiny = check("none", { x1: 0.48, y1: 0.17, x2: 0.52, y2: 0.21 });
+    expect(tiny.eyeDetailScore).toBeUndefined();
+    expect(tiny.playerFocusQuality).toBe("sharp");
   });
 
   it("measures framed-player optical sharpness, detects AF back-focus on rink boards, and rejects high-ISO noisy blur", () => {

@@ -739,6 +739,8 @@ export async function runLayeredPipeline(
             subjectBackgroundBlurRatio: measured.subjectBackgroundBlurRatio,
             playerSharpnessScore: measured.playerSharpnessScore,
             headSharpnessScore: measured.headSharpnessScore,
+            eyeDetailScore: measured.eyeDetailScore,
+            torsoSharpnessScore: measured.torsoSharpnessScore,
             subjectFocusRatio: measured.subjectFocusRatio,
             playerFocusQuality: measured.playerFocusQuality,
             playerSharpnessChecked: true,
@@ -774,7 +776,7 @@ export async function runLayeredPipeline(
         {
           phase: "layer2_player_sharp",
           ...focusCounts(),
-          message: `Player sharp: ${playerSharpCompleted.toLocaleString()} / ${playerSharpTotal.toLocaleString()} (${playerSharpSurvivors.toLocaleString()} sharp players)`,
+          message: `Player sharp: ${playerSharpCompleted.toLocaleString()} / ${playerSharpTotal.toLocaleString()} (${playerSharpSurvivors.toLocaleString()} kept)`,
         },
         speedMeter.add(playerSharpCompleted),
       );
@@ -866,7 +868,7 @@ export async function runLayeredPipeline(
     emitProgress({
       ...focusCounts(),
       selectedCount: afterPlayerSharp.selectedPhotos.length,
-      message: `Player sharp complete: ${playerSharpSurvivors.toLocaleString()} / ${playerSharpTotal.toLocaleString()} players in sharp focus`,
+      message: `Player sharp complete: ${playerSharpSurvivors.toLocaleString()} / ${playerSharpTotal.toLocaleString()} photos kept`,
     });
 
     // -------------------------------------------------------------------------

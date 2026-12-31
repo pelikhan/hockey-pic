@@ -1500,6 +1500,18 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(sSoft.isBlurry).toBe(false);
     expect(sTack.sharpnessSubScore).toBeGreaterThan(sSoft.sharpnessSubScore + 30);
     expect(sTack.finalScore).toBeGreaterThan(sSoft.finalScore + 15);
+
+    // Under the old bonuses the first shot's isolation, cage, and crisp boards
+    // could beat the second shot even though its player detail was weaker.
+    const isolated = mkFocusPhoto("isolated", 96, 74, 96, 4.94, "sharp");
+    const detailed = mkFocusPhoto("detailed", 52, 83, 81, 1.05, "tack_sharp");
+    const select = (photos: PhotoRecord[]) => scoreAndRankAllPhotos(
+      photos, DEFAULT_SCORING_WEIGHTS, [], { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 }, "",
+    ).selectedPhotos;
+    expect(select([isolated, detailed]).map((p) => p.id)).toEqual(["detailed"]);
+    expect(select([{ ...softPlayer, operatorDecision: "pick" }, detailed])).toMatchObject([
+      { id: "soft-player", selectionReason: "manual_pick" },
+    ]);
   });
 
   it("identifies underrepresentedPlayers when a rostered player has < preferredMinPerPlayer candidates", () => {

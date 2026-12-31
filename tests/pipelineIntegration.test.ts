@@ -1290,6 +1290,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
                       subjectBackgroundBlurRatio: isBackFocused ? 0.45 : 1.75,
                       playerSharpnessScore: isBackFocused ? 34 : 86,
                       headSharpnessScore: isBackFocused ? 29 : 88,
+                      eyeDetailScore: isBackFocused ? 23 : 85,
+                      torsoSharpnessScore: isBackFocused ? 36 : 83,
                       subjectFocusRatio: isBackFocused ? 0.52 : 1.65,
                       playerFocusQuality: isBackFocused ? "back_focused" : "tack_sharp",
                     },
@@ -1365,6 +1367,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(backFocused.layer1?.isBlurry).toBe(false);
     expect(backFocused.layer2?.playerSharpnessChecked).toBe(true);
     expect(backFocused.layer2?.playerFocusQuality).toBe("back_focused");
+    expect(backFocused.layer2).toMatchObject({ eyeDetailScore: 23, torsoSharpnessScore: 36 });
     expect(backFocused.stageStatus).toBe("rejected_blur");
     expect(backFocused.selectedForGame).toBe(false);
     expect(droppedAt(backFocused, "player_sharp")).toBe(true);

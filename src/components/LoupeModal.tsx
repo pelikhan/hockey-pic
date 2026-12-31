@@ -47,7 +47,7 @@ import {
   formatPlayer,
   FRAMING_LABELS,
   playerKey,
-  PLAYER_FOCUS_LABELS,
+  formatPlayerFocus,
   POSE_ARCHETYPE_LABELS,
   POSE_SCORE_ENTRIES,
   resolvePhotoPlayer,
@@ -710,7 +710,13 @@ export function LoupeModal({
               {layer2.headSharpnessScore !== undefined && (
                 <Meter label="Head / eye sharpness" value={layer2.headSharpnessScore} />
               )}
-              <Meter label="Face and eyes" value={layer2.faceEyeScore} />
+              {layer2.eyeDetailScore !== undefined && (
+                <Meter label="Eye area detail" value={layer2.eyeDetailScore} />
+              )}
+              {layer2.torsoSharpnessScore !== undefined && (
+                <Meter label="Jersey / torso sharpness" value={layer2.torsoSharpnessScore} />
+              )}
+              <Meter label="Face and eye visibility" value={layer2.faceEyeScore} />
               <Meter label="Pose movement" value={layer2.poseMovementScore} />
               {layer2.poseAestheticScore !== undefined && (
                 <Meter label="Pose aesthetic" value={layer2.poseAestheticScore} />
@@ -720,7 +726,7 @@ export function LoupeModal({
                 {layer2.playerFocusQuality && (
                   <>
                     <dt>Player focus</dt>
-                    <dd>{PLAYER_FOCUS_LABELS[layer2.playerFocusQuality]}</dd>
+                    <dd>{formatPlayerFocus(layer2)}</dd>
                   </>
                 )}
                 {layer2.subjectFocusRatio !== undefined ? (

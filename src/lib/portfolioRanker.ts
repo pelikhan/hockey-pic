@@ -112,7 +112,6 @@ export function computePhotoScores(
   // 1. Sharpness sub-score (0..100)
   // Once Layer 2 measures true framed-player sharpness (head + torso/jersey vs background),
   // it supersedes blind whole-frame sharpness so crisp rink boards can never mask a soft player.
-  const l1Sharpness = layer1 ? clamp100(layer1.sharpnessScore) : 0;
   const hasPlayerSharpness =
     layer2 !== null &&
     layer2.playerSharpnessScore !== undefined &&
@@ -122,14 +121,9 @@ export function computePhotoScores(
   let rawSharpness: number;
   if (hasPlayerSharpness) {
     const playerSharp = clamp100(layer2!.playerSharpnessScore!);
-    rawSharpness = layer1
-      ? 0.8 * playerSharp + 0.2 * l1Sharpness
-      : playerSharp;
-
-    // Prevent sharp background boards/glass (high Layer 1) from rescuing a soft/blurry framed player
-    if (playerSharp < portfolioConfig.minSharpnessGate + 8) {
-      rawSharpness = Math.min(rawSharpness, playerSharp + 6);
-    }
+    // The framed score already includes the head. Background separation
+    // can reveal a focus miss, but cannot prove sharp player detail.
+    rawSharpness = playerSharp;
 
     if (playerFocusQuality === "back_focused") {
       rawSharpness = Math.max(0, rawSharpness - 14);
@@ -137,25 +131,6 @@ export function computePhotoScores(
         rawSharpness = Math.min(
           rawSharpness,
           Math.max(0, portfolioConfig.minSharpnessGate - 2),
-        );
-      }
-    } else if (
-      !layer1?.isBlurry &&
-      playerSharp >= portfolioConfig.minSharpnessGate
-    ) {
-      // Reward nailed telephoto focus isolation on the framed player + crisp head/eye plane
-      const focusRatio = layer2!.subjectFocusRatio ?? 1.0;
-      if (focusRatio > 1.15) {
-        rawSharpness = clamp100(
-          rawSharpness + Math.min(8, (focusRatio - 1.15) * 3.2),
-        );
-      }
-      if (
-        layer2!.headSharpnessScore !== undefined &&
-        layer2!.headSharpnessScore >= 78
-      ) {
-        rawSharpness = clamp100(
-          rawSharpness + Math.min(4, (layer2!.headSharpnessScore - 78) * 0.2),
         );
       }
     }

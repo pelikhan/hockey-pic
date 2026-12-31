@@ -242,6 +242,16 @@ describe("operator history", () => {
 
 describe("filter funnel", () => {
   const pose = { playerSharpnessChecked: true, playerFocusQuality: "sharp" } as PhotoRecord["layer2"];
+  it("finds only remeasured top-grade photos when searching for ultra sharp", () => {
+    const top = { ...pose!, playerFocusQuality: "tack_sharp" as const };
+    const results = filterAndSortPhotos([
+      photo("cached", { layer2: top }),
+      photo("ordinary", { layer2: pose }),
+      photo("remeasured", { layer2: { ...top, torsoSharpnessScore: 86 } }),
+    ], { ...DEFAULT_GALLERY_VIEW, filter: "all", query: "ultra sharp" });
+    expect(results.map((p) => p.id)).toEqual(["remeasured"]);
+  });
+
   const blurryPlayerPose = {
     playerSharpnessChecked: true,
     playerSharpnessScore: 28,

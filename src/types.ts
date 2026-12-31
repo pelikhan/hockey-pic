@@ -204,7 +204,9 @@ export interface Layer2PoseAnalysis {
   poseAestheticScore?: number; // 0..100 hockey-photojournalism pose aesthetic & drama score
   playerSharpnessScore?: number; // 0..100 noise-resistant framed-player edge sharpness (head + torso/jersey)
   headSharpnessScore?: number;   // 0..100 local head/helmet/eye-plane focus sharpness
-  subjectFocusRatio?: number;    // framed-player HF edge steepness / outside-player background (>1.1 = nailed focus, <0.85 = back-focused)
+  eyeDetailScore?: number;       // Close-up eye neighborhoods, when resolved on the preview
+  torsoSharpnessScore?: number;  // Shoulder-to-hip detail, excluding the cage
+  subjectFocusRatio?: number;    // Relative edge steepness vs background, not absolute player detail
   playerFocusQuality?: PlayerFocusQuality;
   /** True once the secondary Player Sharp phase has evaluated sharpness on the detected pose. */
   playerSharpnessChecked?: boolean;
@@ -671,6 +673,8 @@ export interface MetricsWorkerPlayerSharpSuccess {
   subjectBackgroundBlurRatio: number | null;
   playerSharpnessScore?: number;
   headSharpnessScore?: number;
+  eyeDetailScore?: number;
+  torsoSharpnessScore?: number;
   subjectFocusRatio?: number;
   playerFocusQuality?: PlayerFocusQuality;
 }
