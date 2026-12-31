@@ -9,7 +9,7 @@ Hosted statically on **GitHub Pages** and executed locally inside **Google Chrom
 - **Google Chrome or Microsoft Edge (124+)**: Enforced at startup via the built-in capability gate, which verifies **File System Access API** (`window.showDirectoryPicker`), **WebGPU** (`navigator.gpu` + adapter inspection), **Web Workers**, **OffscreenCanvas**, and **IndexedDB** before opening the culling studio.
 - **All-Worker Architecture (60 fps UI)**: Every heavy stage runs off the UI main thread:
   - **`MetricsWorkerPool`** (parallel Dedicated Web Workers + `OffscreenCanvas`): Canon EXIF parsing, fingerprinting, oriented 768 px/320 px preview rendering, exposure, motion, 64-bit `dHash`, and player sharpness after pose detection.
-  - **`InferenceWorker`** (serialized WebGPU Web Worker + `OffscreenCanvas`): YOLOv8n-pose, SigLIP-2 zero-shot scoring, and Qwen3-VL-2B in-browser WebGPU VLM inference.
+  - **`InferenceWorker`** (serialized WebGPU Web Worker + `OffscreenCanvas`): `Xenova/RTMO-l` + WebGPU `onnx-community/vitpose-plus-base-ONNX` two-stage pose estimation, SigLIP-2 zero-shot scoring, and Qwen3-VL-2B in-browser WebGPU VLM inference.
   - **`ComputeWorker`** (Dedicated Web Worker): 14,000+ file SD card directory scanning, burst deduplication, live portfolio scoring/re-ranking (with latest-wins coalescing while dragging sliders), saving XMP metadata into the original JPEGs, and optional enhanced JPEG export.
 - **GitHub Pages Shared-Origin Storage Safety**: Because all repositories published under `https://<owner>.github.io/<repo>/` share one browser origin, every IndexedDB database name and `localStorage` key is prefixed with the repository namespace (e.g., `pelikhan__hockey-pic:idb:...` on GitHub Pages, `hockey-pic:idb:...` locally) so studio checkpoints never collide with other sites on the same GitHub Pages account.
 - **Model downloads**: The studio tries to save Hugging Face weights and configuration files in IndexedDB for reuse across runs and reloads. If browser storage is full, unavailable or evicted, models may download again.
@@ -25,7 +25,7 @@ Hockey Pic Studio runs a **5-layer funnel** engineered for removable SD card thr
 ```mermaid
 flowchart LR
   SD["Layer 0\nCanon SD Card\nBlob.slice() EXIF & Preview\nRAW+JPG Pairing"] --> L1["Layer 1 (Web Workers)\nRead Previews\nIce Exposure & Panning\n64-bit dHash"]
-  L1 --> L2["Layer 2 (WebGPU & Workers)\nYOLOv8n-Pose, Eyes & Framing\nPlayer Sharpness Gate\nDistinct Burst Picks"]
+  L1 --> L2["Layer 2 (WebGPU & Workers)\nRTMO-l + ViTPose-Base, Eyes & Framing\nPlayer Sharpness Gate\nDistinct Burst Picks"]
   L2 --> L3["Layer 3 (WebGPU)\nSigLIP-2 Zero-Shot Aesthetics\nQwen3-VL-2B Jersey & Action\nTargeted Roster Recovery"]
   L3 --> L4["Layer 4 (Optimizer)\nRank All 4k–8k Photos\nExtract ~200 Game Picks\n>=1 (Target >=2) per Player"]
   L4 --> F["Save to Folder\nRatings, Players & Rank\nin the Original JPEGs"]
@@ -47,7 +47,7 @@ For proposed improvements, see the [photo ranking research](docs/hockey-photo-ra
    - Reads and caches previews with 2–4 workers and at most two files in flight per worker. Each preview gets a 64-bit perceptual `dHash` for later burst grouping.
    - Prioritizes favorites, then exposure and motion cues (panning, ice spray and shutter speed) for the pose budget. No photo is rejected for focus or burst similarity at this point.
 
-3. **Layer 2 — WebGPU Pose, Eyes, Movement & Cinematographic Framing (`Xenova/yolov8n-pose`)**
+3. **Layer 2 — WebGPU Pose, Eyes, Movement & Cinematographic Framing (`Xenova/RTMO-l` + WebGPU `onnx-community/vitpose-plus-base-ONNX`)**
    - Prefetches at most one preview per metrics worker plus one for the GPU. Each pose passes its preview directly to a Player Sharp worker while WebGPU processes the next frame. Ranking and finalist selection wait for all focus results; GPU models still run one at a time.
    - **Player selection**: Checks each detected torso for repeated vertical black-and-white referee stripes before choosing the main player. Other players in the same frame remain eligible. Frames with only recognized officials show **No Player Found**. Manual picks and jersey assignments still apply.
    - **Face Facing & Eyes Visible**: Scores frontal symmetry and confidence of `left_eye`, `right_eye`, and `nose` vs. `ears` (heavily penalizing back-of-helmet frames) plus local pixel focus inside the helmet cage/visor eye box.
@@ -67,7 +67,7 @@ For proposed improvements, see the [photo ranking research](docs/hockey-photo-ra
 
 5. **Layer 4 — Global Ranking & Constrained 200-Photo Player-Quota Optimizer**
    - Ranks **every** photo in the game (`1..N`) with live-adjustable sliders (re-ranking 8,000 photos in `<20 ms`).
-   - **Player sharpness** weights focus on the detected player (36% by default). **Minimum player sharpness** controls the blur gate separately. When player focus cannot be measured, the photo earns no sharpness points and is not rejected for missing focus data.
+   - **Player sharpness** weights focus on the detected player (44% by default). **Minimum player sharpness** controls the blur gate separately. When player focus cannot be measured, the photo earns no sharpness points and is not rejected for missing focus data.
    - Lowers the score when a large, out-of-focus foreground object enters from the sides or bottom. Layer 1 looks for soft transitions from a darker silhouette to the rink in the existing preview. The penalty rises from zero at 15% estimated coverage to 18 points at 40%, without changing the blur gate or overriding favorites. Older runs need **Reset** and **Run** to measure this.
    - Extracts **200 photos per game** (configurable):
      - **Pass 1**: Reserves the minimum number of **portraits** and **whole-body photos** for each identified target-team player (1 each by default, set separately under **Portfolio quotas**). Every player gets a first photo before anyone gets a second, starting with the players who have the fewest photos. If a player has no photo of one kind, another photo of that player is used.

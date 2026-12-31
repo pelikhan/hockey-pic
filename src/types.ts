@@ -347,10 +347,25 @@ export interface PosePlayerInference {
   sampleCount: number; // Number of confirmed frames that built the matched player's pose model
 }
 
+export interface SiglipMomentScores {
+  /** Shot loading / release vs pass, poke check, faceoff, coasting (0..100). */
+  effortScore: number;
+  /** Active goalie save / lateral reach vs idle butterfly / stoppage (0..100). */
+  goalieSaveScore: number;
+  /** Goal net / red posts visible with crease play vs open ice / boards / mesh (0..100). */
+  netActionScore: number;
+  /** Goal celebration / raised arms / bench cheer vs line change / referee signal (0..100). */
+  reactionScore: number;
+}
+
 export interface Layer3SemanticAnalysis {
   siglipActionScore: number | null;    // 0..100 zero-shot hockey action/movement
   siglipPortraitScore: number | null;  // 0..100 zero-shot close-up eye/portrait aesthetic
   siglipFramingScore: number | null;   // 0..100 zero-shot whole-body/clean framing
+  /** Hockey-specific SigLIP contrast axes captured in the same full-frame pass. */
+  siglipMoments?: SiglipMomentScores;
+  /** Version marker for SigLIP prompt sets so cached runs remain distinguishable. */
+  siglipPromptVersion?: number;
   /** Set when the SigLIP model could not run and the three scores are a pixel estimate. */
   siglipFallbackReason?: string | null;
   vlmAnalyzed: boolean;
@@ -438,19 +453,19 @@ export interface RosterPlayer {
 }
 
 export interface ScoringWeights {
-  playerSharpness: number; // Layer 2 player focus
-  faceEyes: number;  // Default 20
-  movement: number;  // Default 24
-  framing: number;   // Default 13
-  editorial: number; // Default 7
+  playerSharpness: number; // Layer 2 player focus (Default 44)
+  faceEyes: number;  // Default 16
+  movement: number;  // Default 22
+  framing: number;   // Default 12
+  editorial: number; // Default 6
 }
 
 export const DEFAULT_SCORING_WEIGHTS: ScoringWeights = {
-  playerSharpness: 36,
-  faceEyes: 20,
-  movement: 24,
-  framing: 13,
-  editorial: 7,
+  playerSharpness: 44,
+  faceEyes: 16,
+  movement: 22,
+  framing: 12,
+  editorial: 6,
 };
 
 export interface PortfolioConfig {
@@ -482,6 +497,8 @@ export interface PipelineConfig {
   maxVlmCandidates: number;      // Shared jersey read limit, including recovery (default 450)
   enableRosterRecoveryPass: boolean; // Default true
   poseModelId: string;
+  /** Optional Stage-2 WebGPU top-down pose refinement model (e.g. ViTPose); null disables refinement. */
+  poseRefinementModelId?: string | null;
   siglipModelId: string;
   vlmModelId: string;
 }
@@ -531,7 +548,8 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   maxSurvivorsPerSubBurst: 2,
   maxVlmCandidates: 450,
   enableRosterRecoveryPass: true,
-  poseModelId: "Xenova/yolov8n-pose",
+  poseModelId: "Xenova/RTMO-l",
+  poseRefinementModelId: "onnx-community/vitpose-plus-base-ONNX",
   siglipModelId: "onnx-community/siglip2-base-patch16-256-ONNX",
   vlmModelId: "onnx-community/Qwen3-VL-2B-Instruct-ONNX",
 };
@@ -794,6 +812,7 @@ export type InferenceWorkerRequest =
       photoId: string;
       imageBlob: Blob;
       poseModelId: string;
+      poseRefinementModelId?: string | null;
     }
   | {
       type: "run_layer3_siglip";
@@ -853,6 +872,8 @@ export type InferenceWorkerResponse =
       siglipActionScore: number;
       siglipPortraitScore: number;
       siglipFramingScore: number;
+      siglipMoments?: SiglipMomentScores;
+      siglipPromptVersion?: number;
       siglipFallbackReason: string | null;
     }
   | {

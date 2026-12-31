@@ -416,6 +416,31 @@ export function assignBursts(
       return idxA - idxB;
     });
 
+    // When keeping >= 2 survivors from a sub-burst of >= 3 sharp frames, keep slot 1 as the
+    // sharpest leader; if slot 2 is immediately adjacent (|idx2 - idx1| <= 1), promote the best
+    // non-adjacent sharp frame within 5 player-focus points so downstream action scoring sees
+    // temporally distinct moments from the burst.
+    if (kSurvivors >= 2 && eligibleIndices.length >= 3) {
+      const slot1Idx = eligibleIndices[0]!;
+      const slot2Idx = eligibleIndices[1]!;
+      if (Math.abs(slot2Idx - slot1Idx) <= 1) {
+        const slot2Focus = measuredPlayerSharpness(group[slot2Idx]!);
+        if (slot2Focus !== null) {
+          const minFocus = slot2Focus - 5;
+          const promotedPos = eligibleIndices.findIndex(
+            (candIdx, pos) =>
+              pos >= 2 &&
+              Math.abs(candIdx - slot1Idx) >= 2 &&
+              (measuredPlayerSharpness(group[candIdx]!) ?? -Infinity) >= minFocus,
+          );
+          if (promotedPos >= 2) {
+            const [promotedIdx] = eligibleIndices.splice(promotedPos, 1);
+            eligibleIndices.splice(1, 0, promotedIdx!);
+          }
+        }
+      }
+    }
+
     for (let rank = 0; rank < eligibleIndices.length; rank++) {
       const frame = group[eligibleIndices[rank]!]!;
       if (rank === 0) {

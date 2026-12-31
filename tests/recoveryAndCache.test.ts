@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { droppedAt, funnelDepth } from "../src/components/filterFunnel";
 import { isRejected } from "../src/components/photoPresentation";
+import { assignBursts } from "../src/lib/sdScanner";
 import {
+  computePreSemanticPriority,
   selectLayer2Candidates,
   selectLayer3VlmCandidates,
+  selectPreSiglipCandidates,
   selectRecoveryCandidates,
 } from "../src/pipeline/recoveryPlanner";
 import { ThumbnailObjectUrlCache } from "../src/pipeline/thumbnailCache";
@@ -213,5 +216,126 @@ describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
     expect(selectRecoveryCandidates(photos, [body], 8).map((p) => p.layer2?.framingType))
       .toEqual(Array(8).fill("whole_body"));
     expect(selectRecoveryCandidates(photos, [], 8)).toEqual([]);
+  });
+
+  it("spaces burst survivors temporally in assignBursts, prioritizes player sharpness, and reserves 10% action-cue slots for SigLIP", () => {
+    // 1. Temporal burst spacing: frame 0 (92) and distant frame 5 (88, within 5 focus pts of frame 1's 91) survive over adjacent frame 1
+    const focuses = [92, 91, 84, 83, 82, 88];
+    const burst = focuses.map((focus, i) => ({
+      ...makePhoto(`t${i}`, {
+        captureTimeMs: 1_700_000_000_000 + i * 100,
+        sharpness: focus,
+      }),
+      layer2: {
+        ...makePhoto(`t${i}`).layer2!,
+        playerSharpnessScore: focus,
+      },
+    }));
+    const bursted = assignBursts(burst, 450, 14, 2);
+    expect(bursted.filter((p) => p.stageStatus !== "burst_duplicate").map((p) => p.id)).toEqual(["t0", "t5"]);
+    expect(bursted.find((p) => p.id === "t0")?.isBurstLeader).toBe(true);
+
+    // 2. Pre-semantic priority ranks a tack-sharp skater above a soft/blurry portrait
+    const sharpSkater: PhotoRecord = {
+      ...makePhoto("sharpSkater", { framingType: "whole_body", eyesVisible: false, faceEyeScore: 30 }),
+      layer2: {
+        ...makePhoto("sharpSkater").layer2!,
+        framingType: "whole_body",
+        eyesVisible: false,
+        faceEyeScore: 30,
+        playerSharpnessScore: 88,
+      },
+    };
+    const softPortrait: PhotoRecord = {
+      ...makePhoto("softPortrait", { framingType: "portrait_closeup", eyesVisible: true, faceEyeScore: 86 }),
+      layer2: {
+        ...makePhoto("softPortrait").layer2!,
+        framingType: "portrait_closeup",
+        eyesVisible: true,
+        faceEyeScore: 86,
+        playerSharpnessScore: 48,
+      },
+    };
+    expect(computePreSemanticPriority(sharpSkater)).toBeGreaterThan(computePreSemanticPriority(softPortrait));
+
+    // 3. selectPreSiglipCandidates reserves 10% for genuine-keypoint action cues, filters blurry players, and avoids duplicates
+    const genuineKeypoints = Array.from({ length: 17 }, () => ({ x: 0.5, y: 0.5, score: 0.9 }));
+    const pool: PhotoRecord[] = Array.from({ length: 18 }, (_, i) => ({
+      ...makePhoto(`base${i}`, {
+        burstGroupId: `bg_${i}`,
+        framingType: "portrait_closeup",
+        eyesVisible: true,
+        faceEyeScore: 88,
+      }),
+      layer2: {
+        ...makePhoto(`base${i}`).layer2!,
+        framingType: "portrait_closeup",
+        eyesVisible: true,
+        faceEyeScore: 88,
+        playerSharpnessScore: 85,
+        primaryKeypoints: genuineKeypoints,
+      },
+    }));
+    const shooter: PhotoRecord = {
+      ...makePhoto("actionShooter", { burstGroupId: "bg_shoot", framingType: "whole_body", eyesVisible: false, faceEyeScore: 25 }),
+      layer2: {
+        ...makePhoto("actionShooter").layer2!,
+        framingType: "whole_body",
+        eyesVisible: false,
+        faceEyeScore: 25,
+        playerSharpnessScore: 76,
+        primaryKeypoints: genuineKeypoints,
+        poseScores: {
+          onSkates: 80,
+          skatingStride: 40,
+          shootingReach: 68,
+          collision: 15,
+          falling: 0,
+          flying: 0,
+          goalieSave: 0,
+          celebration: 10,
+        },
+      },
+    };
+    const fakeNoKeypointsCue: PhotoRecord = {
+      ...makePhoto("noKpCue", { burstGroupId: "bg_nokp", framingType: "whole_body", eyesVisible: false, faceEyeScore: 20 }),
+      layer2: {
+        ...makePhoto("noKpCue").layer2!,
+        framingType: "whole_body",
+        eyesVisible: false,
+        faceEyeScore: 20,
+        playerSharpnessScore: 75,
+        primaryKeypoints: null,
+        poseScores: {
+          onSkates: 80,
+          skatingStride: 20,
+          shootingReach: 90,
+          collision: 0,
+          falling: 0,
+          flying: 0,
+          goalieSave: 0,
+          celebration: 0,
+        },
+      },
+    };
+    const blurryShooter: PhotoRecord = {
+      ...shooter,
+      id: "blurryShooter",
+      burstId: "bg_blur",
+      layer2: { ...shooter.layer2!, playerSharpnessScore: 32 },
+    };
+
+    const selected = selectPreSiglipCandidates(
+      [...pool, shooter, fakeNoKeypointsCue, blurryShooter],
+      10,
+      2,
+      { minSharpnessGate: 42 },
+    );
+    const ids = selected.map((p) => p.id);
+    expect(ids).toHaveLength(10);
+    expect(new Set(ids).size).toBe(10);
+    expect(ids).toContain("actionShooter");
+    expect(ids).not.toContain("noKpCue");
+    expect(ids).not.toContain("blurryShooter");
   });
 });
