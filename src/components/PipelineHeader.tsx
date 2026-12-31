@@ -15,12 +15,19 @@ import {
 import type { EnhanceCropMode, JerseyColor, PipelineProgress } from "../types";
 import type { PlatformGateReport } from "../lib/platformGate";
 import { ActionButton } from "./ActionButton";
+import { CopyButton } from "./CopyButton";
 import { ModalDialog } from "./ModalDialog";
 import { PlatformStatusBar } from "./PlatformGateModal";
 import { useLatestCallback } from "./useLatestCallback";
 
 export const GITHUB_REPO_URL = "https://github.com/pelikhan/hockey-pic";
 export const PRIVACY_URL = "./privacy.html";
+
+const MPB_SEARCH_PROMPT = `Search MPB US (https://www.mpb.com/en-us/) for these exact used items:
+- Canon EOS 7D Mark II (camera body)
+- Tamron SP 70–200mm f/2.8 G2 (Canon EF mount, not the original version)
+
+For each, show the lowest-priced in-stock listing you can verify, with its price in USD, condition, and direct MPB link. If you can't verify a listing, say so and give the MPB product or search link instead. Don't guess prices or stock, and don't buy anything.`;
 
 export interface DetectedGame {
   id: string;
@@ -72,6 +79,7 @@ export interface PipelineHeaderProps {
 export function PipelineHeader(props: PipelineHeaderProps) {
   const { platformReport, phase, isSaving, photoCount, selectedCount, detectedGames = [] } = props;
   const [showGear, setShowGear] = useState(false);
+  const gearPromptId = useId();
   const gameSelectId = useId();
   const teamSelectId = useId();
   const jerseySelectId = useId();
@@ -187,6 +195,11 @@ export function PipelineHeader(props: PipelineHeaderProps) {
               <li>Tamron SP 70–200mm f/2.8 G2 — Canon EF</li>
             </ul>
             <p>This setup is not required, but results will vary with other gear and shooting conditions.</p>
+            <div className="field">
+              <label htmlFor={gearPromptId}>Find used gear on MPB: copy this prompt into an AI agent that can browse the web.</label>
+              <textarea id={gearPromptId} rows={8} readOnly value={MPB_SEARCH_PROMPT} />
+              <CopyButton value={MPB_SEARCH_PROMPT} label="Copy prompt" />
+            </div>
           </ModalDialog>
         )}
       </div>

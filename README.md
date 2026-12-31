@@ -13,6 +13,8 @@ Hockey Pic Studio’s photo ranking was optimized using hockey photos shot with:
 
 This setup is not required, but results will vary with other gear and shooting conditions.
 
+Open **Photographic gear** in the studio header to copy a prompt that asks a web-browsing AI agent to find current used listings for both items on MPB US.
+
 ## Platform Requirements & Origin Isolation
 
 - **Google Chrome or Microsoft Edge (124+)**: Enforced at startup via the built-in capability gate, which verifies **File System Access API** (`window.showDirectoryPicker`), **WebGPU** (`navigator.gpu` + adapter inspection), **Web Workers**, **OffscreenCanvas**, and **IndexedDB** before opening the culling studio.
