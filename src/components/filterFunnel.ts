@@ -105,7 +105,25 @@ export function summarizeFunnel(
   }
 
   return FUNNEL_STEPS.map((id, i) => {
-    const status = i < current ? "done" : i === current ? "current" : "upcoming";
+    let status: "done" | "current" | "upcoming" =
+      i < current ? "done" : i === current ? "current" : "upcoming";
+    // Capture, Pose & Eyes, and Player Sharp run concurrently via chunks before Distinct.
+    // Show Pose and Player Sharp as active as soon as they have processed at least one photo.
+    if (status === "upcoming" && current <= 1) {
+      if (id === "pose" && p.layer2Total > 0 && p.layer2Completed > 0) {
+        status = "current";
+      } else if (id === "player_sharp" && p.playerSharpTotal > 0 && p.playerSharpCompleted > 0) {
+        status = "current";
+      }
+    }
+    if (
+      id === "captured" &&
+      p.phase === "paused" &&
+      p.layer1Completed > 0 &&
+      p.layer1Completed < captured
+    ) {
+      status = "current";
+    }
     const base = { id, status, done: null, total: null } as const;
     if (id === "captured") {
       const reading = p.phase === "scanning" || p.phase === "paused";

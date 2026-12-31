@@ -567,11 +567,104 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(focusProgress.at(-1)).toBeGreaterThan(0);
     expect(focusProgress).toEqual([...focusProgress].sort((a, b) => a - b));
     expect(focusAtSiglip).toBe(poses);
-    expect(previewReadsAtSiglip).toBe(poses);
+    expect(previewReadsAtSiglip).toBe(0);
     expect(ranked).toEqual(reference);
     expect(ranked.selectedPhotos.map((p) => p.fileName)).toEqual(
-      [16, 52, 71, 49, 14, 47, 83, 76].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
+      [89, 52, 71, 68, 87, 47, 12, 28].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
     );
+  });
+
+  it("streams Capture chunks into Pose and Player Sharp before Capture finishes while Distinct waits for all pictures", async () => {
+    const params = await syntheticRun(36);
+    const latePick = params.photos[34]!;
+    latePick.operatorDecision = "pick";
+
+    let captureCompleted = 0;
+    let poseCompleted = 0;
+    let focusCompleted = 0;
+    let captureAtFirstPose = -1;
+    let captureAtFirstFocus = -1;
+    let captureAtDistinct = -1;
+    let poseAtDistinct = -1;
+    let focusAtDistinct = -1;
+    let activeGpu = 0;
+    let peakGpu = 0;
+    const modelOrder: string[] = [];
+
+    const ranked = await runLayeredPipeline({
+      ...params,
+      hooks: {
+        ...params.hooks,
+        createMetricsWorker: () =>
+          intercept(createFakeMetricsWorker(), (req, send) => {
+            // Delay later Capture windows so earlier chunks clearly overlap with Pose & Player Sharp.
+            if (req.type === "analyze_file") {
+              const num = Number(req.fileName.slice(4, 8));
+              if (num > 12) {
+                setTimeout(send, 8);
+                return;
+              }
+            }
+            send();
+          }),
+        createInferenceWorker: () =>
+          intercept(params.hooks.createInferenceWorker(), (req, send) => {
+            if (
+              req.type === "run_layer2_pose" ||
+              req.type === "run_layer3_siglip" ||
+              req.type === "run_layer3_vlm"
+            ) {
+              if (modelOrder.at(-1) !== req.type) modelOrder.push(req.type);
+              peakGpu = Math.max(peakGpu, ++activeGpu);
+              if (req.type === "run_layer2_pose" && captureAtFirstPose < 0) {
+                captureAtFirstPose = captureCompleted;
+              }
+            }
+            send();
+          }),
+      },
+      onPhotoProcessed: (photo) => {
+        if (photo.stageStatus === "layer1_passed") {
+          captureCompleted += 1;
+        } else if (photo.layer2 && !photo.layer3) {
+          if (photo.layer2.playerSharpnessChecked) {
+            focusCompleted += 1;
+            if (captureAtFirstFocus < 0) captureAtFirstFocus = captureCompleted;
+          } else {
+            poseCompleted += 1;
+            activeGpu -= 1;
+          }
+        } else if (photo.layer3) {
+          activeGpu -= 1;
+        }
+      },
+      onProgress: (p) => {
+        if (p.phase === "grouping_bursts" && captureAtDistinct < 0) {
+          captureAtDistinct = captureCompleted;
+          poseAtDistinct = poseCompleted;
+          focusAtDistinct = focusCompleted;
+        }
+      },
+    });
+
+    // Pose and Player Sharp both started while Capture still had photos remaining.
+    expect(captureAtFirstPose).toBeGreaterThanOrEqual(12);
+    expect(captureAtFirstPose).toBeLessThan(36);
+    expect(captureAtFirstFocus).toBeGreaterThanOrEqual(12);
+    expect(captureAtFirstFocus).toBeLessThan(36);
+
+    // Distinct waited until 100% of Capture, Pose, and Player Sharp finished.
+    expect(captureAtDistinct).toBe(36);
+    expect(poseAtDistinct).toBeGreaterThan(0);
+    expect(focusAtDistinct).toBe(poseAtDistinct);
+
+    // GPU stays strictly serialized and model phases never interleave.
+    expect(peakGpu).toBe(1);
+    expect(modelOrder.slice(0, 2)).toEqual(["run_layer2_pose", "run_layer3_siglip"]);
+
+    // Operator pick in a later Capture window still advanced through Pose & Player Sharp.
+    const latePickFinal = ranked.photos.find((p) => p.id === latePick.id)!;
+    expect(latePickFinal.layer2?.playerSharpnessChecked).toBe(true);
   });
 
   it("checks every player in a burst before advancing only the sharpest to action scoring", async () => {
