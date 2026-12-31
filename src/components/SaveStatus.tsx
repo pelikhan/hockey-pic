@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { Square, X } from "lucide-react";
 import type { SaveProgress, SaveSummary } from "../types";
+import { formatClock, formatForecast } from "../lib/timeForecast";
 import { ActionButton } from "./ActionButton";
 
 export interface SaveStatusProps {
@@ -17,6 +18,14 @@ const MAX_LISTED_FILES = 5;
 
 const count = (n: number, one: string, many: string) =>
   `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
+function describeEstimate(estimate: SaveProgress["estimate"]): string {
+  if (!estimate) return "Estimating finish time...";
+  const { secondsLeft, finishAtMs } = estimate;
+  const short = secondsLeft < 60;
+  const duration = short ? `${secondsLeft} sec` : formatForecast(secondsLeft);
+  return `About ${duration} left · Finish around ${formatClock(finishAtMs, short)}`;
+}
 
 export function describeSave(summary: SaveSummary): { title: string; notes: string[] } {
   const { saved, unchanged, skippedNoJpeg, skippedOtherEdits, failedFiles } = summary;
@@ -47,12 +56,15 @@ export function SaveStatus({ progress, summary, error, onStop, onDismiss }: Save
   const id = useId();
 
   if (progress) {
-    const { completed, total, currentFile } = progress;
-    const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
+    const { completed, total, currentFile, estimate } = progress;
+    const percent = total > 0 ? Math.floor((completed / total) * 100) : 0;
     return (
       <section className="save-status" aria-label={progress.enhancedFolder ? "Enhance picks" : "Save to Folder"}>
         <p id={id} className="save-status__title num">
           {progress.enhancedFolder ? "Enhancing" : "Saving"} {completed.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
+          {completed < total && (
+            <span className="save-status__estimate hint">{describeEstimate(estimate)}</span>
+          )}
         </p>
         <div
           className="bar bar--large"

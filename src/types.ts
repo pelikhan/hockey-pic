@@ -626,6 +626,7 @@ export interface SaveProgress {
   total: number;
   currentFile?: string;
   enhancedFolder?: string;
+  estimate?: { secondsLeft: number; finishAtMs: number };
 }
 
 export interface SaveSummary {

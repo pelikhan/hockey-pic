@@ -106,7 +106,9 @@ import {
 } from "./lib/storage";
 import {
   forecastRun,
+  forecastSave,
   parseStageSpeeds,
+  SpeedMeter,
   timedStageOf,
   type StageSpeeds,
 } from "./lib/timeForecast";
@@ -1250,7 +1252,9 @@ export function App() {
         throw new Error("Choose an output folder outside the source folder.");
       }
       setPoliteAnnouncement(`${enhance ? "Enhancing" : "Saving"} ${total.toLocaleString()} photos.`);
-      let lastUpdate = 0;
+      const meter = new SpeedMeter();
+      meter.add(0, performance.now());
+      let lastUpdate = -Infinity;
       const options = {
         photos,
         assets: photos.flatMap((p) => files.get(p.id) ?? []),
@@ -1260,7 +1264,7 @@ export function App() {
           const now = performance.now();
           if (now - lastUpdate < PROGRESS_INTERVAL_MS) return;
           lastUpdate = now;
-          setSaveProgress(next);
+          setSaveProgress({ ...next, estimate: forecastSave(next, meter.add(next.completed, now)) });
         },
       };
       const summary = enhance

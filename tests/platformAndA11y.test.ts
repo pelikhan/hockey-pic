@@ -11,6 +11,7 @@ import {
 } from "../src/lib/platformGate";
 import { PlatformGateModal } from "../src/components/PlatformGateModal";
 import { PipelineHeader, type PipelineHeaderProps } from "../src/components/PipelineHeader";
+import { SaveStatus } from "../src/components/SaveStatus";
 import { filterAndSortPhotos, DEFAULT_GALLERY_VIEW } from "../src/components/photoPresentation";
 import { normalizeJerseyNumber, parseRosterCsv } from "../src/components/rosterCsv";
 import { updatePortfolio } from "../src/components/WeightControls";
@@ -193,6 +194,23 @@ describe("platform gate", () => {
 });
 
 describe("Save and import actions", () => {
+  it("labels the progress bar with the local finish time once export speed is known", () => {
+    const render = (completed: number, estimate?: { secondsLeft: number; finishAtMs: number }) =>
+      renderToStaticMarkup(createElement(SaveStatus, {
+        progress: { completed, total: 200, enhancedFolder: "Prints", estimate },
+        summary: null, error: null, onStop: vi.fn(), onDismiss: vi.fn(),
+      }));
+    expect(render(0)).toContain("Estimating finish time...");
+    const finishAtMs = new Date(2026, 0, 2, 15, 45, 33).getTime();
+    const midway = render(100, { secondsLeft: 120, finishAtMs });
+    expect(midway).toContain("Enhancing 100 of 200");
+    expect(midway).toMatch(/role="progressbar"[^>]*aria-valuenow="50"/);
+    expect(midway).toContain("About 2 min left · Finish around 3:45 PM");
+    const last = render(199, { secondsLeft: 3, finishAtMs });
+    expect(last).toContain("3 sec left · Finish around 3:45:33 PM");
+    expect(last).toContain('aria-valuenow="99"');
+  });
+
   const header = (platformReport: PlatformGateReport, phase: PipelineHeaderProps["phase"], selectedCount = 2, isSaving = false, enhancedFolder: string | null = null) => {
     const noop = vi.fn();
     return renderToStaticMarkup(createElement(PipelineHeader, {

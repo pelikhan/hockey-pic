@@ -97,7 +97,7 @@ Open **Enhance picks → Choose output folder** and choose a folder **outside th
 
 The worker processes one selected photo at a time, locally. It estimates white balance from bright, nearly neutral areas such as ice, applies a limited percentile contrast stretch and lifts dark midtones with gamma correction. It uses the original image at its oriented dimensions, not the small analysis preview. RAW+JPEG pairs use the JPEG; RAW-only picks use the camera’s embedded JPEG, which can be smaller than the sensor image.
 
-The output is a new high-quality JPEG named by rank and source, such as `R0001_IMG_1234.jpg`. If the name is taken, the new copy gets a numeric suffix. Camera metadata and roster names are not added. Originals, rankings and gallery previews stay unchanged. **Stop** ends the export after the current file and keeps completed copies.
+The output is a new high-quality JPEG named by rank and source, such as `R0001_IMG_1234.jpg`. If the name is taken, the new copy gets a numeric suffix. Camera metadata and roster names are not added. Originals, rankings and gallery previews stay unchanged. After the first photo, the progress bar shows time remaining and the expected local finish time based on recent export speed. **Stop** ends the export after the current file and keeps completed copies.
 
 ## Save to Folder
 
