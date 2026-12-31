@@ -2,9 +2,10 @@
 
 ## Download a shared photo collection
 
-On macOS with Node.js 22+, Python 3, and Google Chrome, pass the original anonymous SharePoint sharing URL and a destination outside the repository:
+On macOS with Node.js 22.18+ and Google Chrome, install the npm dependencies and pass the original anonymous SharePoint sharing URL and a destination outside the repository:
 
 ```sh
+npm ci
 node scripts/download-onedrive-photos.mjs 'SHARE_URL' /path/to/local/photos
 ```
 
@@ -25,4 +26,4 @@ Dry-run lists eligible files and sizes without a token or network access. For a 
 
 The uploader selects visible, top-level regular image files by extension, ignores subfolders and symlinks, and stops on errors or same-name conflicts without overwriting files. After an interruption, check the destination and retry with only the missing files.
 
-Run the offline uploader tests with `node --test scripts/upload-photos.test.mjs`.
+Run the offline transfer tests with `node --test scripts/*.test.mjs`.

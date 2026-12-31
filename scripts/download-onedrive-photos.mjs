@@ -4,17 +4,16 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { extractPhotos, filenameKey } from "./extract-onedrive-photos.mjs";
 
 const usage = `Usage: node scripts/download-onedrive-photos.mjs SHARE_URL DESTINATION [--folder NAME]
 Downloads photos from an anonymous SharePoint folder share using Chrome Incognito.
-Requires Node.js 22+, Python 3, and Google Chrome on macOS. Use --chrome PATH to override.
+Requires Node.js 22.18+, npm dependencies (npm ci), and Google Chrome on macOS. Use --chrome PATH to override.
 For a password-protected share, the script prompts without echoing the password.
 For noninteractive use, --password-stdin reads one line from standard input.`;
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-const helper = fileURLToPath(new URL("./extract-onedrive-photos.py", import.meta.url));
 const gridSetup = `
   const grid = [...document.querySelectorAll('[role=grid],[role=treegrid]')]
     .find(el => el.querySelectorAll('[role=row]').length > 1);
@@ -245,14 +244,6 @@ async function listFolders(browser) {
   return result;
 }
 
-function extract(archive, destination, name, expected) {
-  return new Promise((done, fail) => {
-    const child = spawn("python3", [helper, archive, destination, name, String(expected)], { stdio: ["ignore", "inherit", "inherit"] });
-    child.once("error", fail);
-    child.once("close", (code) => code === 0 ? done() : fail(Error(`Failed to validate or extract ${name}.`)));
-  });
-}
-
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -309,14 +300,15 @@ async function main() {
     }
     const wanted = all.filter(([name]) => values.folder === undefined || name === values.folder);
     const nonempty = wanted.filter(([, count]) => count > 0).sort((a, b) => a[1] - b[1]);
-    const existing = new Set((await readdir(dest)).map((name) => name.normalize("NFD").toLowerCase()));
-    const plan = nonempty.filter(([name]) => !existing.has(name.normalize("NFD").toLowerCase()));
+    const existing = new Set((await readdir(dest)).map(filenameKey));
+    const plan = nonempty.filter(([name]) => !existing.has(filenameKey(name)));
     const skipped = nonempty.length - plan.length;
     if (skipped) console.log(`Leaving ${skipped} existing destination folders untouched.`);
     for (const [name, count] of plan) {
       const stage = await mkdtemp(join(work, "folder-"));
       const archive = await browser.download(name, stage);
-      await extract(archive, dest, name, count);
+      const result = await extractPhotos(archive, dest, name, count);
+      console.log(`Saved ${name}: ${result.count} verified photos, ${result.bytes} bytes, ${result.skipped} nonphoto files skipped.`);
       await rm(stage, { recursive: true });
     }
     console.log(`Saved ${plan.length} folders; ${wanted.length - nonempty.length} empty, ${skipped} already present.`);
