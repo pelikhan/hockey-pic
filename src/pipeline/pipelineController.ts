@@ -650,6 +650,13 @@ export async function runLayeredPipeline(
     // Capture -> Pose & Eyes -> Player Sharp -> Distinct run concurrently.
     // -------------------------------------------------------------------------
     syncOperatorEdits(workingPhotos);
+    // Align Capture window order with FocusOutputChunker's chronological order so
+    // out-of-order paths/mtimes (e.g. Canon folder rollovers) never stall Distinct streaming.
+    workingPhotos.sort(
+      (a, b) =>
+        getEffectiveTimestampMs(a) - getEffectiveTimestampMs(b) ||
+        a.relativePath.localeCompare(b.relativePath),
+    );
     const layer2Cap = layer2Limit(workingPhotos.length, pipelineConfig, portfolioConfig);
 
     const applyPlayerGate = (photo: PhotoRecord) => {
@@ -955,13 +962,15 @@ export async function runLayeredPipeline(
         photo.layer3?.siglipActionScore != null,
     ).length;
 
-    // Bounded channels connect Capture -> Pose -> Player Sharp -> Distinct -> Action
-    // with backpressure so in-memory previewBlobs stay small even on 10,000+ photo cards.
+    // Bounded channels connect Capture -> Pose -> Player Sharp with backpressure so
+    // in-memory previewBlobs stay small even on 10,000+ photo cards. Downstream channels
+    // (Focus -> Distinct -> Action) carry only lightweight PhotoRecord references (zero
+    // blobs) so slow SigLIP loading or scoring never backpressure-stalls upstream stages.
     const captureToPoseChannel = new ChunkChannel<PhotoChunkItem[]>(2);
     const focusChunkSize = computeFocusChunkSize(metricsPool.size);
     const poseToFocusChannel = new ChunkChannel<PhotoChunkItem[]>(0);
-    const focusToDistinctChannel = new ChunkChannel<PhotoRecord[]>(2);
-    const distinctToActionChannel = new ChunkChannel<PhotoRecord[]>(2);
+    const focusToDistinctChannel = new ChunkChannel<PhotoRecord[]>(Number.MAX_SAFE_INTEGER);
+    const distinctToActionChannel = new ChunkChannel<PhotoRecord[]>(Number.MAX_SAFE_INTEGER);
     const focusChunker = new FocusOutputChunker(
       workingPhotos,
       pipelineConfig.burstGapMs,
@@ -1025,9 +1034,10 @@ export async function runLayeredPipeline(
       for (const grouped of groupedWindows) {
         if (grouped.selected.length || grouped.skipped.length) pendingCapturePushes.push(grouped);
       }
-      if (pendingCapturePushes.length === 0) return Promise.resolve();
-      capturePushDrain ??= drainCapturePushes();
-      return capturePushDrain;
+      if (pendingCapturePushes.length > 0 && !capturePushDrain) {
+        capturePushDrain = drainCapturePushes();
+      }
+      return capturePushDrain ?? Promise.resolve();
     };
 
     // Stage 1: Capture — reads files in bounded parallel lanes and groups each completed
@@ -1122,17 +1132,20 @@ export async function runLayeredPipeline(
         throwIfAborted(stageSignal);
 
         const deferred = captureJobs.slice(cursor).map((job) => job.photo);
+        let deferredIds: Set<string> | undefined;
         if (deferred.length > 0) {
           // Cached photos may be interleaved with unread jobs, even in later windows.
-          const deferredIds = new Set(deferred.map((photo) => photo.id));
-          workingPhotos = workingPhotos.filter((photo) => !deferredIds.has(photo.id));
+          deferredIds = new Set(deferred.map((photo) => photo.id));
+          workingPhotos = workingPhotos.filter((photo) => !deferredIds!.has(photo.id));
           focusChunker.excludeDeferred(deferredIds);
           distinctChunker.setTotalPhotos(workingPhotos.length);
           progress = { ...progress, capturePaused: true };
           params.onCapturePaused?.(workingPhotos.map((photo) => ({ ...photo })));
         }
         captureDone = true;
-        const trailing = pushReadyCaptureWindows(captureChunker.finishCapture(syncOperatorEdits));
+        const trailing = pushReadyCaptureWindows(
+          captureChunker.finishCapture(syncOperatorEdits, deferredIds),
+        );
         if (!resuming) {
           poseSpeedMeter.reset();
           emitPreDistinctProgress("pose");

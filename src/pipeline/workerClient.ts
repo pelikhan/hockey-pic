@@ -445,9 +445,19 @@ export class InferenceWorkerClient {
     return worker;
   }
 
+  private nextJobIndex(): number {
+    // Keep upstream Pose & Eyes moving ahead of streamed Action (SigLIP) when both are
+    // waiting on the single WebGPU worker, while preserving FIFO order for all other work.
+    if (this.queue[0]?.request.type === "run_layer3_siglip") {
+      const poseIdx = this.queue.findIndex((job) => job.request.type === "run_layer2_pose");
+      if (poseIdx > 0) return poseIdx;
+    }
+    return 0;
+  }
+
   private pump(): void {
     while (!this.disposed && this.inFlight === null && this.queue.length > 0) {
-      const job = this.queue.shift()!;
+      const job = this.queue.splice(this.nextJobIndex(), 1)[0]!;
       if (job.signal?.aborted) {
         job.cleanup?.();
         job.reject(createAbortError("Inference request aborted"));
