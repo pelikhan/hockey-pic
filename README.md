@@ -39,12 +39,14 @@ flowchart LR
    - Uses an 8 KB head/tail slice fingerprint + IndexedDB checkpointing so interrupted 8,000-photo runs resume instantaneously.
 
 2. **Layer 1 — Parallel Web Worker Technical Gate & Burst Sub-Clustering**
+   - Keeps 2–4 metrics workers busy with a rolling queue of at most two files per worker, including reads and cache writes. Burst grouping and the pose budget wait for all technical scores.
    - Evaluates **ice-rink-tuned sharpness** on an $8 \times 8$ tile grid (separating high-contrast/saturated skaters from bright white rink ice so back-focused boards don't fool global sharpness and white ice isn't penalized as overexposed).
    - Rejects blurry frames below the configurable sharpness gate while keeping deterministic ranks across all 4,000–8,000 photos.
    - Measures **optical movement cues** (subject-to-background panning blur ratio, ice-spray highlights, shutter speed prior).
    - Computes a 64-bit perceptual `dHash` to split camera bursts when panning to a new player and advances the sharpest distinct frames per sub-burst.
 
 3. **Layer 2 — WebGPU Pose, Eyes, Movement & Cinematographic Framing (`Xenova/yolov8n-pose`)**
+   - Prefetches at most one preview per metrics worker plus one for the GPU. Each pose passes its preview directly to a Player Sharp worker while WebGPU processes the next frame. Ranking and finalist selection wait for all focus results; GPU models still run one at a time.
    - **Face Facing & Eyes Visible**: Scores frontal symmetry and confidence of `left_eye`, `right_eye`, and `nose` vs. `ears` (heavily penalizing back-of-helmet frames) plus local pixel focus inside the helmet cage/visor eye box.
    - **Movement Kinematics**: Measures knee flexion crouch, skating stride ankle spread, forward/lateral torso lean, and shooting/stickhandling arm extension.
    - **Jersey Color**: Compares the main player's torso with the ice to tell white jerseys from colored ones. Unclear jerseys are left undecided.
@@ -97,5 +99,7 @@ npm run test:fast  # Fast deterministic PR unit test suite
 npm run test:full  # Full test suite (unit + integration + EOS_DIGITAL read-only checks)
 npm run build      # Build static GitHub Pages bundle in dist/
 ```
+
+To measure scheduling without a card or model downloads, run `HOCKEY_PIC_BENCH=1 npm test -- tests/pipelineIntegration.test.ts -t 'benchmarks synthetic'`. It logs elapsed milliseconds at each phase over three runs of 96 synthetic frames with fixed worker delays. Compare median time to `layer3_siglip` and `complete` on the same machine. These are scheduling measurements, not predictions of SD card or WebGPU speed.
 
 Pull requests run the fast lint, typecheck, `test:fast`, and build workflow; pushes to `main` run the full test suite before deploying `./dist` to GitHub Pages. All workflow files are SHA-pinned with least-privilege permissions and validated clean with `actionlint` and `zizmor`.

@@ -471,6 +471,61 @@ export async function runLayeredPipeline(
   };
   signal.addEventListener("abort", onAbort, { once: true });
 
+  // Share one pause/resume transition across the read, inference and metrics lanes.
+  let resuming: Promise<void> | undefined;
+  const waitToDispatch = async () => {
+    throwIfAborted(signal);
+    if (pauseController.isPaused()) {
+      flushUnflushedInBackground("paused");
+      if (!resuming) {
+        const { phase, message } = progress;
+        metricsPool.setPaused(true);
+        emitProgress({ phase: "paused", message: `Paused. ${message}` });
+        resuming = pauseController.waitIfPaused(signal).then(() => {
+          resuming = undefined;
+          speedMeter.reset();
+          emitProgress({ phase, message });
+          metricsPool.setPaused(false);
+        });
+      }
+      await resuming;
+      throwIfAborted(signal);
+    }
+  };
+
+  const runPhotoLanes = async (
+    photos: PhotoRecord[],
+    limit: number,
+    checkpointEvery: number,
+    process: (photo: PhotoRecord) => Promise<void>,
+  ) => {
+    let cursor = 0;
+    let failure: { error: unknown } | undefined;
+    const runLane = async () => {
+      try {
+        while (!failure && cursor < photos.length) {
+          const photo = photos[cursor++];
+          await waitToDispatch();
+          await process(photo);
+          throwIfAborted(signal);
+          if (pauseController.isPaused()) await waitToDispatch();
+          if (unflushedById.size >= checkpointEvery) {
+            await persistCheckpoint([...unflushedById.values()]);
+          }
+        }
+      } catch (error) {
+        if (signal.aborted) throw error;
+        // Stop admission, but don't tear down workers under another active lane.
+        failure ??= { error };
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, photos.length) }, runLane));
+    if (failure) throw failure.error;
+    await waitToDispatch();
+    await persistCheckpoint([...unflushedById.values()]);
+    throwIfAborted(signal);
+  };
+
   try {
     if (signal.aborted) {
       onAbort();
@@ -489,67 +544,45 @@ export async function runLayeredPipeline(
     speedMeter.reset();
     speedMeter.add(layer1Done);
     const pendingLayer1 = workingPhotos.filter((p) => p.layer1 === null);
-    const BATCH_SIZE = 12;
+    let survivors = workingPhotos.filter((p) => p.layer1 !== null && !isPhotoBlurry(p)).length;
 
-    for (let i = 0; i < pendingLayer1.length; i += BATCH_SIZE) {
-      throwIfAborted(signal);
-      if (pauseController.isPaused()) {
-        emitProgress({ phase: "paused", message: "Paused during Layer 1 metrics" });
-        flushUnflushedInBackground("paused");
-        await pauseController.waitIfPaused(signal);
-        speedMeter.reset();
-        speedMeter.add(layer1Done);
-        emitProgress({ phase: "layer1_metrics", message: "Resumed Layer 1 metrics..." });
+    // Keep at most one extra file per worker in read/cache I/O. A slow frame
+    // no longer holds up the next checkpoint's worth of work.
+    await runPhotoLanes(pendingLayer1, metricsPool.size * 2, 12, async (photo) => {
+      const asset = assetMap.get(photo.id);
+      if (!asset) return;
+      const fileBlob = await resolveAssetBlob(asset);
+      if (!fileBlob) return;
+      await waitToDispatch();
+      try {
+        const res: MetricsWorkerAnalyzeSuccess = await metricsPool.analyzeFile({
+          file: fileBlob,
+          fileName: asset.fileName,
+          relativePath: asset.relativePath,
+          lastModified: photo.cameraLastModified ?? asset.lastModified,
+          minSharpnessGate: portfolioConfig.minSharpnessGate,
+          signal,
+        });
+        throwIfAborted(signal);
+        photo.fingerprint = res.fingerprint;
+        photo.exif = res.exif;
+        photo.layer1 = res.layer1;
+        photo.stageStatus = res.layer1.isBlurry ? "rejected_blur" : "layer1_passed";
+        unflushedById.set(photo.id, photo);
+        await Promise.all([
+          saveThumbnail(photo.id, res.thumbnailBlob),
+          savePreview(photo.id, res.analysisBlob),
+        ]);
+      } catch (err) {
+        if (signal.aborted) throw err;
+        photo.stageStatus = "error";
+        unflushedById.set(photo.id, photo);
       }
-
-      const slice = pendingLayer1.slice(i, i + BATCH_SIZE);
-      const completedBatch: PhotoRecord[] = [];
-
-      await Promise.all(
-        slice.map(async (photo) => {
-          if (signal.aborted) return;
-          const asset = assetMap.get(photo.id);
-          if (!asset) return;
-          const fileBlob = await resolveAssetBlob(asset);
-          if (!fileBlob || signal.aborted) return;
-          try {
-            const res: MetricsWorkerAnalyzeSuccess = await metricsPool.analyzeFile({
-              file: fileBlob,
-              fileName: asset.fileName,
-              relativePath: asset.relativePath,
-              lastModified: photo.cameraLastModified ?? asset.lastModified,
-              minSharpnessGate: portfolioConfig.minSharpnessGate,
-              signal,
-            });
-            if (signal.aborted) return;
-            photo.fingerprint = res.fingerprint;
-            photo.exif = res.exif;
-            photo.layer1 = res.layer1;
-            photo.stageStatus = res.layer1.isBlurry ? "rejected_blur" : "layer1_passed";
-            layer1Done += 1;
-            completedBatch.push(photo);
-            unflushedById.set(photo.id, photo);
-            await Promise.all([
-              saveThumbnail(photo.id, res.thumbnailBlob),
-              savePreview(photo.id, res.analysisBlob),
-            ]);
-            if (!signal.aborted) onPhotoProcessed?.(photo);
-          } catch {
-            if (signal.aborted) return;
-            photo.stageStatus = "error";
-            layer1Done += 1;
-            completedBatch.push(photo);
-            unflushedById.set(photo.id, photo);
-            onPhotoProcessed?.(photo);
-          }
-        }),
-      );
-
       throwIfAborted(signal);
-      await persistCheckpoint(completedBatch);
-      const survivors = workingPhotos.filter(
-        (p) => p.layer1 !== null && !isPhotoBlurry(p),
-      ).length;
+      layer1Done += 1;
+      if (photo.layer1 && !isPhotoBlurry(photo)) survivors += 1;
+      onPhotoProcessed?.(photo);
+      if (resuming) return;
       emitProgress(
         {
           layer1Completed: layer1Done,
@@ -558,7 +591,7 @@ export async function runLayeredPipeline(
         },
         speedMeter.add(layer1Done),
       );
-    }
+    });
 
     // Assign Canon continuous-burst clusters & select sub-burst leaders off the main thread
     throwIfAborted(signal);
@@ -635,11 +668,22 @@ export async function runLayeredPipeline(
     );
     const pendingLayer2 = layer2Candidates.filter((p) => p.layer2 === null);
 
+    // Resumed runs can have unchecked poses even outside the current pose budget.
+    const needsFocus = (p: PhotoRecord) => p.layer1 !== null && !p.layer1.isBlurry;
+    const cachedPoses = workingPhotos.filter((p) => needsFocus(p) && p.layer2 !== null);
+    const pendingFocus = cachedPoses.filter((p) => !p.layer2?.playerSharpnessChecked);
+    let playerSharpTotal = cachedPoses.length + pendingLayer2.filter(needsFocus).length;
+    let playerSharpCompleted = cachedPoses.length - pendingFocus.length;
+    let playerSharpSurvivors = cachedPoses.filter(
+      (p) => p.layer2?.playerSharpnessChecked && !isPlayerBlurry(p, portfolioConfig.minSharpnessGate),
+    ).length;
+    const focusCounts = () => ({ playerSharpTotal, playerSharpCompleted, playerSharpSurvivors });
     let layer2Done = layer2Candidates.length - pendingLayer2.length;
     emitProgress({
       phase: "layer2_pose",
       layer2Total: layer2Candidates.length,
       layer2Completed: layer2Done,
+      ...focusCounts(),
       message: `Layer 2: running WebGPU pose, eyes & framing on ${layer2Candidates.length.toLocaleString()} sharp candidates...`,
     });
 
@@ -710,21 +754,24 @@ export async function runLayeredPipeline(
     };
 
     speedMeter.reset();
-    const l2Batch: PhotoRecord[] = [];
-    for (const candidate of pendingLayer2) {
-      throwIfAborted(signal);
-      if (pauseController.isPaused()) {
-        emitProgress({ phase: "paused", message: "Paused during Layer 2 pose analysis" });
-        flushUnflushedInBackground("paused");
-        l2Batch.length = 0;
-        await pauseController.waitIfPaused(signal);
-        speedMeter.reset();
-        emitProgress({ phase: "layer2_pose", message: "Resumed Layer 2 pose analysis..." });
+    const reportFocus = () => {
+      if (resuming) return;
+      if (layer2Done < layer2Candidates.length) {
+        emitProgress(focusCounts());
+        return;
       }
-
-      const photo = photoById.get(candidate.id) ?? candidate;
-      const previewBlob = await loadPreview(photo.id);
-      throwIfAborted(signal);
+      if (progress.phase !== "layer2_player_sharp") speedMeter.reset();
+      emitProgress(
+        {
+          phase: "layer2_player_sharp",
+          ...focusCounts(),
+          message: `Player sharp: ${playerSharpCompleted.toLocaleString()} / ${playerSharpTotal.toLocaleString()} (${playerSharpSurvivors.toLocaleString()} sharp players)`,
+        },
+        speedMeter.add(playerSharpCompleted),
+      );
+    };
+    const runPose = async (photo: PhotoRecord, previewBlob: Blob | null) => {
+      await waitToDispatch();
       if (previewBlob) {
         try {
           const analysis: Layer2PoseAnalysis = await inferenceClient.runLayer2Pose(
@@ -736,7 +783,6 @@ export async function runLayeredPipeline(
           throwIfAborted(signal);
           if (analysis.fallbackReason) noteModelProblem("pose", analysis.fallbackReason);
           applyLayer2PoseResult(photo, analysis);
-          l2Batch.push(photo);
           unflushedById.set(photo.id, photo);
           onPhotoProcessed?.(photo);
         } catch (err) {
@@ -746,129 +792,61 @@ export async function runLayeredPipeline(
         }
       }
       throwIfAborted(signal);
+      if (resuming) await resuming;
       layer2Done += 1;
-      if (l2Batch.length >= 20) {
-        await persistCheckpoint(l2Batch.splice(0, l2Batch.length));
-      }
+      if (!photo.layer2 && needsFocus(photo)) playerSharpTotal -= 1;
       emitProgress(
         {
           layer2Completed: layer2Done,
+          ...focusCounts(),
           modelDownloadPercent: null,
           activeModelLabel: null,
           message: withModelProblem(
-            `Layer 2 pose: ${layer2Done.toLocaleString()} / ${layer2Candidates.length.toLocaleString()}`,
+            `Layer 2 pose: ${layer2Done.toLocaleString()} / ${layer2Candidates.length.toLocaleString()} · Player sharp: ${playerSharpCompleted.toLocaleString()} / ${playerSharpTotal.toLocaleString()}`,
             "pose",
           ),
         },
         speedMeter.add(layer2Done),
       );
-    }
-    throwIfAborted(signal);
-    await persistCheckpoint(l2Batch);
-
-    const afterL2 = await rankWorkingPhotos();
-    throwIfAborted(signal);
-    for (let i = 0; i < afterL2.photos.length; i += 1) {
-      workingPhotos[i] = afterL2.photos[i];
-      photoById.set(afterL2.photos[i].id, afterL2.photos[i]);
-    }
-    onRankedSnapshot(afterL2);
-    emitProgress({
-      selectedCount: afterL2.selectedPhotos.length,
-    });
+      if (layer2Done === layer2Candidates.length) reportFocus();
+    };
 
     // -------------------------------------------------------------------------
     // LAYER 2B: Player Sharp — Pose-Guided Subject Focus Verification
-    // Ensures the detected player itself (not the rink background) is sharp.
+    // One preview per lane. Only pose calls are chained, in candidate order;
+    // the next pose can run while the CPU pool measures the previous player.
     // -------------------------------------------------------------------------
-    const playerSharpCandidates = workingPhotos.filter(
-      (p) => p.layer1 !== null && !p.layer1.isBlurry && p.layer2 !== null,
-    );
-    const pendingPlayerSharp = playerSharpCandidates.filter(
-      (p) => !p.layer2?.playerSharpnessChecked,
-    );
-    let playerSharpCompleted =
-      playerSharpCandidates.length - pendingPlayerSharp.length;
-    let playerSharpSurvivors = playerSharpCandidates.filter(
-      (p) =>
-        p.layer2?.playerSharpnessChecked &&
-        !isPlayerBlurry(p, portfolioConfig.minSharpnessGate),
-    ).length;
-
-    emitProgress({
-      phase: "layer2_player_sharp",
-      playerSharpTotal: playerSharpCandidates.length,
-      playerSharpCompleted,
-      playerSharpSurvivors,
-      message: `Player sharp: verifying focus on ${playerSharpCandidates.length.toLocaleString()} detected players...`,
-    });
-
-    speedMeter.reset();
-    let psCursor = 0;
-    const psBatch: PhotoRecord[] = [];
-    const playerSharpWorkerCount = Math.min(
-      4,
-      Math.max(1, pendingPlayerSharp.length),
-    );
-
-    const runPlayerSharpWorker = async () => {
-      while (true) {
-        throwIfAborted(signal);
-        if (pauseController.isPaused()) {
-          emitProgress({ phase: "paused", message: "Paused during Player Sharp verification" });
-          flushUnflushedInBackground("paused");
-          psBatch.length = 0;
-          await pauseController.waitIfPaused(signal);
-          speedMeter.reset();
-          emitProgress({ phase: "layer2_player_sharp", message: "Resumed Player Sharp verification..." });
+    let poseTail = Promise.resolve();
+    if (pendingLayer2.length === 0) reportFocus();
+    await runPhotoLanes(
+      [...pendingLayer2, ...pendingFocus],
+      metricsPool.size + 1,
+      20,
+      async (photo) => {
+        const preview = loadPreview(photo.id);
+        if (!photo.layer2) {
+          poseTail = Promise.all([poseTail, preview]).then(([, blob]) => runPose(photo, blob));
+          await poseTail;
         }
-
-        const idx = psCursor;
-        if (idx >= pendingPlayerSharp.length) break;
-        psCursor += 1;
-
-        const candidate = pendingPlayerSharp[idx]!;
-        const photo = photoById.get(candidate.id) ?? candidate;
-        const previewBlob = await loadPreview(photo.id);
-        throwIfAborted(signal);
-
-        const isSharpPlayer = await evaluateAndGatePlayerSharpness(photo, previewBlob);
-        throwIfAborted(signal);
-
-        if (isSharpPlayer) {
-          playerSharpSurvivors += 1;
+        const blob = await preview;
+        if (photo.layer2 && needsFocus(photo)) {
+          if (photo.layer2.playerSharpnessChecked) {
+            if (!isPlayerBlurry(photo, portfolioConfig.minSharpnessGate)) playerSharpSurvivors += 1;
+          } else {
+            await waitToDispatch();
+            const sharp = await evaluateAndGatePlayerSharpness(photo, blob);
+            throwIfAborted(signal);
+            if (sharp) playerSharpSurvivors += 1;
+            unflushedById.set(photo.id, photo);
+            onPhotoProcessed?.(photo);
+          }
+          playerSharpCompleted += 1;
+          reportFocus();
         }
-        playerSharpCompleted += 1;
-        psBatch.push(photo);
-        unflushedById.set(photo.id, photo);
-        onPhotoProcessed?.(photo);
+      },
+    );
 
-        if (psBatch.length >= 25) {
-          const toFlush = psBatch.splice(0, psBatch.length);
-          await persistCheckpoint(toFlush);
-        }
-
-        emitProgress(
-          {
-            phase: "layer2_player_sharp",
-            playerSharpTotal: playerSharpCandidates.length,
-            playerSharpCompleted,
-            playerSharpSurvivors,
-            message: `Player sharp: ${playerSharpCompleted.toLocaleString()} / ${playerSharpCandidates.length.toLocaleString()} (${playerSharpSurvivors.toLocaleString()} sharp players)`,
-          },
-          speedMeter.add(playerSharpCompleted),
-        );
-      }
-    };
-
-    if (pendingPlayerSharp.length > 0) {
-      await Promise.all(
-        Array.from({ length: playerSharpWorkerCount }, () => runPlayerSharpWorker()),
-      );
-    }
-    throwIfAborted(signal);
-    await persistCheckpoint(psBatch);
-
+    // Rank once after both stages drain, never on a timing-dependent subset of focus results.
     const afterPlayerSharp = await rankWorkingPhotos();
     throwIfAborted(signal);
     for (let i = 0; i < afterPlayerSharp.photos.length; i += 1) {
@@ -877,11 +855,9 @@ export async function runLayeredPipeline(
     }
     onRankedSnapshot(afterPlayerSharp);
     emitProgress({
-      playerSharpTotal: playerSharpCandidates.length,
-      playerSharpCompleted: playerSharpCandidates.length,
-      playerSharpSurvivors,
+      ...focusCounts(),
       selectedCount: afterPlayerSharp.selectedPhotos.length,
-      message: `Player sharp complete: ${playerSharpSurvivors.toLocaleString()} / ${playerSharpCandidates.length.toLocaleString()} players in sharp focus`,
+      message: `Player sharp complete: ${playerSharpSurvivors.toLocaleString()} / ${playerSharpTotal.toLocaleString()} players in sharp focus`,
     });
 
     // -------------------------------------------------------------------------

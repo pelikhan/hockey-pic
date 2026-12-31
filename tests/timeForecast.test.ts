@@ -38,8 +38,21 @@ describe("time forecast", () => {
       action: 90,
       jersey: 1800,
     });
-    expect(result.totalSeconds).toBe(3079);
+    expect(result.totalSeconds).toBe(3025);
     expect(result.isRough).toBe(false);
+  });
+
+  it("counts only the longer remaining pose or focus workload while both are running", () => {
+    const result = forecast({
+      phase: "layer2_pose",
+      layer2Total: 100,
+      layer2Completed: 95,
+      playerSharpTotal: 80,
+      playerSharpCompleted: 55,
+    })!;
+    expect(result.seconds.pose).toBe(0.5);
+    expect(result.seconds.playerSharp).toBe(1);
+    expect(result.totalSeconds).toBe(1 + 80 / speeds.action + 80 / speeds.jersey);
   });
 
   it("uses exact counts once a stage starts and drops finished stages", () => {

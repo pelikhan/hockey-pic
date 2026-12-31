@@ -96,7 +96,7 @@ export function forecastRun({
       ? p.layer2Total
       : Math.min(layer2Limit(photos.length, config, portfolio), Math.ceil(photos.length * sharpShare));
   const playerSharpTotal =
-    at > 2 || (at === 2 && p.playerSharpTotal > 0) ? p.playerSharpTotal : poseTotal;
+    at > 2 || (at >= 1 && p.playerSharpTotal > 0) ? p.playerSharpTotal : poseTotal;
   const finalists =
     at >= 3 && p.layer3Total > 0
       ? p.layer3Total
@@ -111,7 +111,9 @@ export function forecastRun({
   const work: Record<TimedStage, number> = {
     sharpness: left(0, photos.length, p.layer1Completed, measured),
     pose: left(1, poseTotal, p.layer2Completed, posed),
-    playerSharp: left(2, playerSharpTotal, p.playerSharpCompleted, playerSharpChecked),
+    playerSharp: left(
+      2, playerSharpTotal, p.playerSharpCompleted, at === 1 ? p.playerSharpCompleted : playerSharpChecked,
+    ),
     action: left(3, finalists, p.layer3Completed, scored),
     jersey: left(4, finalists, p.layer3Completed, read),
   };
@@ -131,6 +133,8 @@ export function forecastRun({
     totalSeconds += seconds[stage];
     if (work[stage] > 0 && speeds[stage] === undefined) isRough = true;
   }
+  // Pose and focus run together; only the slower stage adds to the total.
+  totalSeconds -= Math.min(seconds.pose, seconds.playerSharp);
   return { totalSeconds, seconds, isRough };
 }
 

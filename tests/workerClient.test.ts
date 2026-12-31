@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createCancelledProgress,
   createInitialProgress,
@@ -16,6 +16,41 @@ import {
 } from "../src/types";
 
 describe("MetricsWorkerPool & InferenceWorkerClient", () => {
+  it("holds queued work while paused and replaces a timed-out decoder before resuming", async () => {
+    const workers: WorkerLike[] = [];
+    const dispatched: WorkerLike[] = [];
+    const pool = new MetricsWorkerPool(() => {
+      const worker: WorkerLike = {
+        onmessage: null,
+        onerror: null,
+        terminate: vi.fn(),
+        postMessage: () => dispatched.push(worker),
+      };
+      workers.push(worker);
+      return worker;
+    }, 1, 100);
+    const analyze = (fileName: string) => pool.analyzeFile({
+      file: new Blob(["image"]), fileName, relativePath: fileName, lastModified: 1, minSharpnessGate: 26,
+    });
+    vi.useFakeTimers();
+    try {
+      const first = analyze("slow.JPG");
+      const queued = analyze("next.JPG");
+      pool.setPaused(true);
+      vi.advanceTimersByTime(100);
+      await expect(first).rejects.toThrow("timed out on slow.JPG");
+      expect(workers[0].terminate).toHaveBeenCalledOnce();
+      expect(dispatched).toEqual([workers[0]]);
+      pool.setPaused(false);
+      expect(dispatched).toEqual([workers[0], workers[1]]);
+      pool.terminate();
+      await expect(queued).rejects.toThrow("terminated");
+    } finally {
+      pool.terminate();
+      vi.useRealTimers();
+    }
+  });
+
   it("throttles concurrent file reads across the worker pool and resolves all jobs", async () => {
     let activeCount = 0;
     let maxObservedConcurrency = 0;

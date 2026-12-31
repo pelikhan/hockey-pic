@@ -263,6 +263,16 @@ describe("filter funnel", () => {
     });
     expect(steps[2]).toMatchObject({ status: "upcoming", kept: null });
 
+    const paused = summarizeFunnel([], {
+      ...createInitialProgress(100),
+      phase: "paused",
+      layer2Total: 50,
+      layer2Completed: 20,
+      playerSharpTotal: 50,
+      playerSharpCompleted: 18,
+    });
+    expect(paused[3]).toMatchObject({ id: "pose", status: "current", done: 20 });
+
     const playerSharpSteps = summarizeFunnel([], {
       ...createInitialProgress(100),
       phase: "layer2_player_sharp",

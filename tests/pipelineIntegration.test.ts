@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_EXPORT_OPTIONS,
   DEFAULT_PIPELINE_CONFIG,
@@ -16,6 +16,7 @@ import {
   createPauseController,
   discoverAssetsFromFiles,
   runLayeredPipeline,
+  type RunPipelineParams,
 } from "../src/pipeline/pipelineController";
 import type { WorkerLike } from "../src/pipeline/workerClient";
 
@@ -181,7 +182,7 @@ function createFakeMetricsWorker(): WorkerLike {
   return worker;
 }
 
-function createFakeInferenceWorker(rosterJerseys: string[]): WorkerLike {
+function createFakeInferenceWorker(rosterJerseys: string[], keypoints: Keypoint2D[] | null = null): WorkerLike {
   const worker: WorkerLike = {
     onmessage: null,
     onerror: null,
@@ -208,7 +209,7 @@ function createFakeInferenceWorker(rosterJerseys: string[]): WorkerLike {
                 primarySubjectBox: { x1: 0.2, y1: 0.12, x2: 0.72, y2: 0.9 },
                 jerseyCropBox: { x1: 0.28, y1: 0.2, x2: 0.65, y2: 0.58 },
                 eyeFocusBox: { x1: 0.4, y1: 0.16, x2: 0.54, y2: 0.26 },
-                primaryKeypoints: null,
+                primaryKeypoints: keypoints,
                 faceEyeScore: 76 + (idx % 20),
                 eyesVisible: true,
                 faceOrientation: idx % 3 === 0 ? "three_quarter" : "frontal",
@@ -269,7 +270,215 @@ function createFakeInferenceWorker(rosterJerseys: string[]): WorkerLike {
   return worker;
 }
 
+async function syntheticRun(count: number) {
+  const files = Array.from({ length: count }, (_, i) =>
+    new File([buildMinimalJpeg(i)], `IMG_${String(i + 1).padStart(4, "0")}.JPG`, {
+      type: "image/jpeg",
+      lastModified: Date.UTC(2026, 2, 14, 18) + Math.floor(i / 3) * 2000 + (i % 3) * 100,
+    }),
+  );
+  const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "stream");
+  return {
+    sessionId: "stream",
+    sourceName: "synthetic",
+    photos: initialPhotos,
+    assetMap,
+    roster: [],
+    pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: 16 },
+    scoringWeights: DEFAULT_SCORING_WEIGHTS,
+    portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 8 },
+    signal: new AbortController().signal,
+    pauseController: createPauseController().controller,
+    onProgress: () => {},
+    onRankedSnapshot: () => {},
+    hooks: {
+      createMetricsWorker: createFakeMetricsWorker,
+      createInferenceWorker: () => createFakeInferenceWorker(["14"], [{ x: 0.4, y: 0.2, score: 0.9 }]),
+      persistToIndexedDb: false,
+      memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+    },
+  } satisfies RunPipelineParams;
+}
+
+function intercept(
+  worker: WorkerLike,
+  handle: (request: MetricsWorkerRequest | InferenceWorkerRequest, send: () => void) => void,
+): WorkerLike {
+  const send = worker.postMessage.bind(worker);
+  worker.postMessage = (raw) =>
+    handle(raw as MetricsWorkerRequest | InferenceWorkerRequest, () => send(raw));
+  return worker;
+}
+
 describe("Full 5-layer hockey photo pipeline integration", () => {
+  it.runIf(process.env.HOCKEY_PIC_BENCH)("benchmarks synthetic worker scheduling", async () => {
+    const delayed = (worker: WorkerLike) => intercept(worker, (req, send) => {
+      const ms = req.type === "analyze_file"
+        ? (Number(req.fileName.slice(4, 8)) % 12 === 0 ? 14 : 3)
+        : {
+            measure_player_sharpness: 7,
+            run_layer2_pose: 4,
+            run_layer3_siglip: 3,
+            run_layer3_vlm: 8,
+            check_capabilities: 0,
+            unload_models: 0,
+          }[req.type];
+      setTimeout(send, ms);
+    });
+    for (let i = 0; i < 3; i++) {
+      const params = await syntheticRun(96);
+      const start = performance.now();
+      const times = new Map<string, number>();
+      const result = await runLayeredPipeline({
+        ...params,
+        hooks: {
+          ...params.hooks,
+          createMetricsWorker: () => delayed(params.hooks.createMetricsWorker()),
+          createInferenceWorker: () => delayed(params.hooks.createInferenceWorker()),
+        },
+        onProgress: ({ phase }) => {
+          if (!times.has(phase)) times.set(phase, Math.round(performance.now() - start));
+        },
+      });
+      console.log(
+        "Synthetic 96 frames, elapsed ms:", Object.fromEntries(times),
+        result.selectedPhotos.map((p) => p.fileName),
+      );
+      expect(result.photos.filter((p) => p.layer2?.playerSharpnessChecked)).toHaveLength(48);
+    }
+  }, 15_000);
+
+  it("refills metrics lanes and overlaps ordered poses with bounded focus checks without changing ranks", async () => {
+    const params = await syntheticRun(96);
+    const reference = await runLayeredPipeline(await syntheticRun(96));
+    const reads = vi.spyOn(params.hooks.memoryBlobs.previews, "get");
+    let workers = 0;
+    let metricsStarted = 0;
+    let metricsAtFirstReturn = 0;
+    let poses = 0;
+    let focusDone = 0;
+    let maxPendingFocus = 0;
+    let activeGpu = 0;
+    let peakGpu = 0;
+    let focusAtSiglip = 0;
+    let previewReadsAtSiglip = 0;
+    const focusProgress: number[] = [];
+    const ranked = await runLayeredPipeline({
+      ...params,
+      hooks: {
+        ...params.hooks,
+        createMetricsWorker: () => {
+          workers++;
+          return intercept(createFakeMetricsWorker(), (req, send) => {
+            if (req.type === "measure_player_sharpness") {
+              setImmediate(send);
+            } else if (++metricsStarted === 1) {
+              setImmediate(() => {
+                metricsAtFirstReturn = metricsStarted;
+                send();
+              });
+            } else send();
+          });
+        },
+        createInferenceWorker: () => intercept(params.hooks.createInferenceWorker(), (req, send) => {
+          if (req.type === "run_layer2_pose") {
+            poses++;
+            peakGpu = Math.max(peakGpu, ++activeGpu);
+            maxPendingFocus = Math.max(maxPendingFocus, poses - focusDone);
+          }
+          send();
+        }),
+      },
+      onPhotoProcessed: (photo) => {
+        if (photo.layer3 || !photo.layer2) return;
+        if (photo.layer2.playerSharpnessChecked) focusDone++;
+        else activeGpu--;
+      },
+      onProgress: (p) => {
+        if (p.phase === "layer2_pose" && p.layer2Completed < p.layer2Total) {
+          focusProgress.push(p.playerSharpCompleted);
+        }
+        if (p.phase === "layer3_siglip" && p.layer3Completed === 0) {
+          focusAtSiglip = focusDone;
+          previewReadsAtSiglip = reads.mock.calls.length;
+        }
+      },
+    });
+    expect(metricsAtFirstReturn).toBeGreaterThan(12);
+    expect(poses).toBe(48);
+    expect(peakGpu).toBe(1);
+    expect(maxPendingFocus).toBeGreaterThan(1);
+    expect(maxPendingFocus).toBeLessThanOrEqual(workers + 1);
+    expect(focusProgress.at(-1)).toBeGreaterThan(0);
+    expect(focusProgress).toEqual([...focusProgress].sort((a, b) => a - b));
+    expect(focusAtSiglip).toBe(poses);
+    expect(previewReadsAtSiglip).toBe(poses);
+    expect(ranked).toEqual(reference);
+    // Original batch scheduler's selection, in rank order.
+    expect(ranked.selectedPhotos.map((p) => p.fileName)).toEqual(
+      [71, 17, 48, 15, 74, 96, 58, 53].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
+    );
+  });
+
+  it("pauses prefetched poses, cancels both stages and resumes unfinished focus without repeating pose", async () => {
+    const params = await syntheticRun(12);
+    const abort = new AbortController();
+    const pause = createPauseController();
+    const posed: string[] = [];
+    const focus: string[] = [];
+    let partial: PhotoRecord[] = [];
+    let pauses = 0;
+    let dispatchedDuringPause = false;
+    const run = runLayeredPipeline({
+      ...params,
+      signal: abort.signal,
+      pauseController: pause.controller,
+      onCancelPhotos: (photos) => { partial = photos; },
+      onProgress: (p) => {
+        if (p.phase === "layer2_pose" && p.layer2Completed === 1 && !pauses) pause.pause();
+        if (p.phase === "paused") {
+          pauses++;
+          setImmediate(pause.resume);
+        }
+      },
+      hooks: {
+        ...params.hooks,
+        createMetricsWorker: () => intercept(createFakeMetricsWorker(), (req, send) => {
+          if (req.type !== "measure_player_sharpness") return send();
+          dispatchedDuringPause ||= pause.controller.isPaused();
+          focus.push(req.photoId); // Keep focus in flight until cancellation.
+        }),
+        createInferenceWorker: () => intercept(params.hooks.createInferenceWorker(), (req, send) => {
+          if (req.type !== "run_layer2_pose") return send();
+          dispatchedDuringPause ||= pause.controller.isPaused();
+          posed.push(req.photoId);
+          if (posed.length === 2) setImmediate(() => abort.abort());
+          else send();
+        }),
+      },
+    });
+    await expect(run).rejects.toMatchObject({ name: "AbortError" });
+    expect(pauses).toBe(1);
+    expect(dispatchedDuringPause).toBe(false);
+    expect(focus).toEqual([posed[0]]);
+    expect(partial.filter((p) => p.layer2).map((p) => p.id)).toEqual([posed[0]]);
+    const retried: string[] = [];
+    const ranked = await runLayeredPipeline({
+      ...params,
+      photos: partial,
+      hooks: {
+        ...params.hooks,
+        createInferenceWorker: () => intercept(params.hooks.createInferenceWorker(), (req, send) => {
+          if (req.type === "run_layer2_pose") retried.push(req.photoId);
+          send();
+        }),
+      },
+    });
+    expect(retried).not.toContain(posed[0]);
+    expect(retried).toContain(posed[1]);
+    expect(ranked).toEqual(await runLayeredPipeline(await syntheticRun(12)));
+  });
+
   it("runs discovery -> Layer 1 -> Layer 2 -> Layer 3 -> Layer 4 quotas -> lossless Finder write-back", async () => {
     const roster = parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV);
     const rosterJerseys = roster.map((p) => p.jerseyNumber);
