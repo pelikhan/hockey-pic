@@ -30,7 +30,7 @@ flowchart LR
   L4 -.-> E["Enhance picks (optional)\nCorrected JPEG copies\nin a separate folder"]
 ```
 
-For proposed improvements to shot, save, puck and referee detection, see the [photo ranking research](docs/hockey-photo-ranking.md) and [evaluation and rollout plan](docs/hockey-ranking-plan.md). These experiments are not part of the current pipeline.
+For proposed improvements, see the [photo ranking research](docs/hockey-photo-ranking.md), [evaluation and rollout plan](docs/hockey-ranking-plan.md) and [Distinct burst selection spec](docs/distinct-bursts.md). These experiments are not part of the current pipeline.
 
 ### Layer Breakdown
 
