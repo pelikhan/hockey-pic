@@ -703,6 +703,39 @@ describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
 });
 
 describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
+  it("ranks clear frames ahead of obstructed ones without changing focus or overriding picks", () => {
+    const clear = makePhotoRecord({ id: "clear" }); // Legacy metrics have no obstruction field.
+    const obstructed = (id: string, ratio: number) => makePhotoRecord({
+      id,
+      layer1: { ...clear.layer1!, foregroundObstructionRatio: ratio },
+    });
+    const small = obstructed("small", 0.07);
+    const partial = obstructed("partial", 0.2);
+    const large = obstructed("large", 0.33);
+    const rank = (photos: PhotoRecord[]) =>
+      scoreAndRankAllPhotos(
+        photos,
+        DEFAULT_SCORING_WEIGHTS,
+        [],
+        { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
+        "",
+      );
+    const out = rank([large, partial, clear]);
+    expect(out.photos.map((p) => p.id)).toEqual(["clear", "partial", "large"]);
+    expect(out.selectedPhotos.map((p) => p.id)).toEqual(["clear"]);
+    const score = (p: PhotoRecord) =>
+      computePhotoScores(p, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
+    expect(score(small)).toEqual(score(clear));
+    expect(score(partial).finalScore).toBeLessThan(score(clear).finalScore);
+    expect(score(partial).finalScore).toBeGreaterThan(score(large).finalScore);
+    expect(score(clear).finalScore - score(large).finalScore).toBeGreaterThan(10);
+    expect(score(large).sharpnessSubScore).toBe(score(clear).sharpnessSubScore);
+    expect(score(large).isBlurry).toBe(false);
+    expect(rank([large]).selectedPhotos[0]?.id).toBe("large");
+    const picked = rank([clear, { ...large, operatorDecision: "pick" }]);
+    expect(picked.selectedPhotos[0]).toMatchObject({ id: "large", selectionReason: "manual_pick" });
+  });
+
   it("replaces a photo that the operator flagged as blurry", () => {
     const photos = [
       makePhotoRecord({ id: "p1", operatorDecision: "reject", operatorBlurry: true }),

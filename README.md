@@ -58,6 +58,7 @@ flowchart LR
 
 5. **Layer 4 — Global Ranking & Constrained 200-Photo Player-Quota Optimizer**
    - Ranks **every** photo in the game (`1..N`) with live-adjustable sliders (re-ranking 8,000 photos in `<20 ms`).
+   - Lowers the score when a large, out-of-focus foreground object enters from the sides or bottom. Layer 1 looks for soft transitions from a darker silhouette to the rink in the existing preview. The penalty rises from zero at 15% estimated coverage to 18 points at 40%, without changing the blur gate or overriding favorites. Older runs need **Reset** and **Run** to measure this.
    - Extracts **200 photos per game** (configurable):
      - **Pass 1**: Reserves the minimum number of **portraits** and **whole-body photos** for each identified target-team player (1 each by default, set separately under **Portfolio quotas**). Every player gets a first photo before anyone gets a second, starting with the players who have the fewest photos. If a player has no photo of one kind, another photo of that player is used.
      - **Pass 2**: Targets **2+ burst-distinct photos** per player with framing complementarity (e.g., pairing a full-body skating stride with a close-up portrait).

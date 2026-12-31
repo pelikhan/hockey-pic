@@ -389,6 +389,8 @@ function createHockeyRgbaFrame(options: {
   height?: number;
   blurRadius?: number;
   panningBackground?: boolean;
+  softBackground?: boolean;
+  obstruction?: { edge: "left" | "right" | "bottom"; depth: number; crisp?: boolean };
   iceSpray?: boolean;
   exposureMode?: "bright_ice" | "eos7d_protect_highlights" | "blown_white" | "crushed_dark";
   skaterShiftX?: number;
@@ -421,7 +423,12 @@ function createHockeyRgbaFrame(options: {
             ? Math.floor(height * 0.52)
             : Math.floor(height * 0.26);
 
-        if (y < standsBoundary) {
+        if (options.softBackground) {
+          const level = 112 +
+            65 * Math.sin(28 * x / width + 2 * y / height) * Math.sin(12 * y / height) +
+            24 * Math.cos(23 * y / height);
+          r = g = b = level;
+        } else if (y < standsBoundary) {
           if (options.panningBackground) {
             // Horizontal streaks only (gy >> gx)
             const band = ((y >> 2) & 1) === 0 ? 48 : 22;
@@ -482,6 +489,21 @@ function createHockeyRgbaFrame(options: {
             }
           }
         }
+      }
+
+      if (options.obstruction) {
+        const { edge, depth, crisp } = options.obstruction;
+        const distance =
+          edge === "bottom" ? 1 - y / height : edge === "right" ? 1 - x / width : x / width;
+        const along = edge === "bottom" ? x / width : y / height;
+        const boundary = depth + 0.03 * Math.sin(5 * along);
+        const opacity = crisp
+          ? Number(distance < boundary)
+          : 1 / (1 + Math.exp(55 * (distance - boundary)));
+        const shade = 30 + 8 * Math.sin(10 * along) + (x * 13 + y * 7) % 11;
+        r += (shade - r) * opacity;
+        g += (shade - g) * opacity;
+        b += (shade + 15 - b) * opacity;
       }
 
       rgba[idx] = r;
@@ -965,6 +987,36 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
 });
 
 describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
+  it("measures a large soft foreground silhouette without failing the sharp skater", () => {
+    const measure = (depth: number, edge: "left" | "right" | "bottom" = "left") => {
+      const { rgba, width, height } = createHockeyRgbaFrame({
+        width: 768, height: 512, obstruction: { edge, depth },
+      });
+      const metrics = computeLayer1MetricsFromRgba(rgba, width, height, defaultExifMetadata());
+      expect(metrics.isBlurry).toBe(false);
+      return metrics.foregroundObstructionRatio!;
+    };
+    expect(measure(0.07)).toBeLessThanOrEqual(0.1);
+    const partial = measure(0.21);
+    expect(partial).toBeGreaterThan(0.15);
+    const large = measure(0.33);
+    expect(large).toBeGreaterThan(partial + 0.06);
+    expect(measure(0.38)).toBeGreaterThan(large);
+    expect(measure(0.33, "right")).toBeGreaterThan(0.2);
+    expect(measure(0.33, "bottom")).toBeGreaterThan(0.2);
+  });
+
+  it("does not mistake smooth ice, background bokeh, or a sharply outlined dark jersey for an obstruction", () => {
+    for (const { rgba, width, height } of [
+      createHockeyRgbaFrame({}),
+      createHockeyRgbaFrame({ softBackground: true }),
+      createHockeyRgbaFrame({ obstruction: { edge: "left", depth: 0.33, crisp: true } }),
+    ]) {
+      const metrics = computeLayer1MetricsFromRgba(rgba, width, height, defaultExifMetadata());
+      expect(metrics.foregroundObstructionRatio).toBeLessThanOrEqual(0.1);
+    }
+  });
+
   it("scores tack-sharp hockey frames well above blurry frames and flags isBlurry accurately", () => {
     const exif = { ...defaultExifMetadata(), exposureTimeSec: 1 / 1250 };
     const sharpFrame = createHockeyRgbaFrame({ blurRadius: 0 });
