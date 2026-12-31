@@ -16,7 +16,7 @@ export interface GalleryLink extends Pick<GalleryView, "filter" | "sort"> {
 }
 
 const filters: readonly GalleryFilter[] = [
-  "selected", "panoramic", "all", "favorites", "rejected",
+  "selected", "panoramic", "off_balance", "all", "favorites", "rejected",
   ...FUNNEL_STEPS.filter((step) => step !== "captured" && step !== "selected"),
   ...FUNNEL_STEPS.filter((step) => step !== "captured").map((step) => `dropped:${step}` as const),
 ];

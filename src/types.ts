@@ -78,6 +78,7 @@ export type SelectionReason =
   | "top_ranked"
   | "not_selected"
   | "excluded_blurry"
+  | "excluded_review"
   | "excluded_wrong_team"
   | "excluded_manual";
 
@@ -473,6 +474,7 @@ export interface CandidatePlayerPose {
   jerseyColor?: JerseyColor | null;
   shootingReachScore?: number;
   goalieSaveScore?: number;
+  offBalance?: OffBalanceCue;
   facingDirX?: number;
   sharpnessPreview?: number | null;
   sharpnessHiRes?: number | null;
@@ -747,6 +749,12 @@ export interface PosePlayerInference {
   sampleCount: number; // Number of confirmed frames that built the matched player's pose model
 }
 
+export interface OffBalanceCue {
+  kind: "fall" | "airborne" | "bracing" | "stumble";
+  score: number;
+  possibleContact: boolean;
+}
+
 export interface SiglipMomentScores {
   /** Shot loading / release vs pass, poke check, faceoff, coasting (0..100). */
   effortScore: number;
@@ -760,9 +768,11 @@ export interface SiglipMomentScores {
   panoShotOnGoalScore?: number;
   /** Panoramic complete-play story vs routine wide rink (0..100; SigLIP prompt version >= 3). */
   panoActionStoryScore?: number;
-  /** Arena scoreboard display vs on-ice hockey action (0..100; SigLIP prompt version >= 4). */
+  /** Independent full-frame contrasts, not calibrated probabilities (prompt set v4). */
+  offBalance?: { lossOfControl: number; injury: number; foul: number };
+  /** Arena scoreboard display vs on-ice hockey action (0..100; SigLIP prompt version >= 5). */
   scoreboardScore?: number;
-  /** Referee penalty call, roughing collision, or penalty box stoppage (0..100; SigLIP prompt version >= 4). */
+  /** Referee penalty call, roughing collision, or penalty box stoppage (0..100; SigLIP prompt version >= 5). */
   penaltyScore?: number;
 }
 
@@ -1448,6 +1458,23 @@ export type InferenceWorkerResponse =
       error: string;
     };
 
+export interface WhiteBalanceGains {
+  gr: number;
+  gg: number;
+  gb: number;
+}
+
+export interface EnhancementMetrics {
+  whiteBalance: WhiteBalanceGains;
+  low: number;
+  median: number;
+  high: number;
+  black: number;
+  white: number;
+  gamma: number;
+  contrastStretched: boolean;
+}
+
 export type ComputeWorkerRequest =
   | {
       type: "scan_directory";
@@ -1487,6 +1514,13 @@ export type ComputeWorkerRequest =
       destination: FileSystemDirectoryHandle;
       source: EnhancementSource;
       organizePanoramicSubfolders?: boolean;
+    }
+  | {
+      type: "enhance_preview";
+      requestId: string;
+      blob: Blob;
+      cropRect?: BoundingBoxNormalized | null;
+      maxDim?: number;
     }
   | {
       type: "save_metadata";
@@ -1546,6 +1580,15 @@ export type ComputeWorkerResponse =
       ok: true;
       cropped?: boolean;
       panoramic?: boolean;
+    }
+  | {
+      type: "enhance_preview_result";
+      requestId: string;
+      ok: true;
+      bitmap: ImageBitmap;
+      width: number;
+      height: number;
+      metrics: EnhancementMetrics;
     }
   | {
       type: "save_metadata_result";

@@ -46,6 +46,7 @@ import {
   formatPlayer,
   FRAMING_LABELS,
   isRejected,
+  offBalanceLabel,
   formatPlayerFocus,
   PANORAMIC_PHASE_LABELS,
   PANORAMIC_TYPE_LABELS,
@@ -503,6 +504,7 @@ export function PhotoGrid({
   const filters: Array<{ value: GalleryTab; label: string }> = [
     { value: "selected", label: `Selected (~${targetCount})` },
     { value: "panoramic", label: "Panoramic" },
+    { value: "off_balance", label: "Off balance" },
     { value: "all", label: "All Ranked" },
     { value: "favorites", label: "Favorites" },
     { value: "rejected", label: "Blurry / Rejected" },
@@ -531,6 +533,11 @@ export function PhotoGrid({
             </button>
           ))}
         </div>
+        {filter === "off_balance" && (
+          <span className="muted">
+            Possible slips and falls. Check for injuries or fouls before sharing.
+          </span>
+        )}
         {FUNNEL_FILTER_LABELS[filter] && (
           <button
             type="button"
@@ -692,6 +699,8 @@ export function PhotoGrid({
                   ? "Press Run. The best photos appear here while the filters work, and you can start choosing at once."
                   : filter === "favorites" && counts.favorites === 0 && !time
                   ? "Press F or click the heart on a photo. Favorites are always selected."
+                  : filter === "off_balance" && counts.off_balance === 0 && !time && player === "all"
+                  ? "No clear slips or falls found. For older results, use Reset, then Run to check these photos."
                   : "Change the filter, player, time, or search."}
             </p>
           </div>
@@ -781,6 +790,7 @@ const PhotoCard = memo(function PhotoCard({
   const player = resolvePhotoPlayer(photo);
   const action = primaryAction(photo);
   const groupBadge = formatGroupBadge(photo);
+  const balance = offBalanceLabel(photo);
   const exif = formatExif(photo.exif);
   const verdict = operatorVerdict(photo);
   const activeCrop = effectivePhotoAutoCrop(photo);
@@ -838,6 +848,7 @@ const PhotoCard = memo(function PhotoCard({
         </span>
         <span className="card__details">
           <span className="card__chips">
+            {balance && <span className="chip">Off balance · {balance}</span>}
             {photo.layer2?.playerFocusQuality === "blurry" ||
             photo.layer2?.playerFocusQuality === "back_focused" ? (
               <span className="chip chip--fail">
@@ -912,7 +923,7 @@ const PhotoCard = memo(function PhotoCard({
             {photo.layer2 && (
               <span className="chip">{FRAMING_LABELS[photo.layer2.framingType]}</span>
             )}
-            {photo.layer2?.poseArchetype &&
+            {!balance && photo.layer2?.poseArchetype &&
               photo.layer2.poseArchetype !== "unknown" &&
               !(
                 photo.layer2.poseArchetype === "portrait_upper" &&

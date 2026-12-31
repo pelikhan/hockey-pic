@@ -30,10 +30,13 @@ import {
 } from "../src/lib/roster";
 import { photosToSave, saveMetadataToOriginals } from "../src/lib/metadataSave";
 import {
+  enhanceFramePixels,
+  formatWhiteBalanceSummary,
   injectOrientedExifApp1,
   measureRinkWhiteBalance,
   rebalancePixels,
 } from "../src/lib/enhancePicks";
+import { normalizedRectToPixelRect } from "../src/lib/smartCrop";
 import { inspectPhotoContainer } from "../src/lib/canonContainer";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { buildPhotosImportScript } from "../src/lib/applePhotos";
@@ -653,6 +656,74 @@ describe("Enhanced picks", () => {
     rebalancePixels(darkCrop, wb);
     // Warm tint (205 vs 155, delta 50) is strongly neutralized within clamped WB gains.
     expect(Math.abs(darkCrop[0]! - darkCrop[2]!)).toBeLessThan(20);
+
+    // Preview helper `enhanceFramePixels` matches export pixel-for-pixel inside cropRect
+    // while keeping full-frame dimensions and measuring rink WB on the full frame.
+    const width = 20;
+    const height = 10;
+    const source = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        const inSubject = x >= 6 && x < 14 && y >= 2 && y < 8;
+        if (inSubject) {
+          const shade = ((x - 6) * 14 + (y - 2) * 11) % 90;
+          source[i] = 28 + shade;
+          source[i + 1] = 36 + shade;
+          source[i + 2] = 65 + shade;
+        } else {
+          // Warm/yellow rink ice around the player
+          source[i] = 208;
+          source[i + 1] = 196;
+          source[i + 2] = 158;
+        }
+        source[i + 3] = 255;
+      }
+    }
+    const cropRect = { x1: 0.25, y1: 0.2, x2: 0.75, y2: 0.8 };
+    const { sx, sy, sw, sh } = normalizedRectToPixelRect(cropRect, width, height);
+
+    const previewCropped = source.slice();
+    const metrics = enhanceFramePixels(previewCropped, width, height, cropRect);
+    expect(metrics.whiteBalance.gb).toBeGreaterThan(metrics.whiteBalance.gr);
+    expect(metrics.contrastStretched).toBe(true);
+    expect(formatWhiteBalanceSummary(metrics.whiteBalance)).toMatch(/^R -.*B \+/);
+    expect(formatWhiteBalanceSummary({ gr: 1, gg: 1, gb: 1 })).toBe("Neutral");
+
+    // Extract the exact same crop and run the export sequence: full-frame WB + cropped rebalancePixels.
+    const exportWb = measureRinkWhiteBalance(source);
+    const exportCrop = new Uint8ClampedArray(sw * sh * 4);
+    for (let row = 0; row < sh; row++) {
+      for (let col = 0; col < sw; col++) {
+        const srcIdx = ((sy + row) * width + (sx + col)) * 4;
+        const dstIdx = (row * sw + col) * 4;
+        exportCrop[dstIdx] = source[srcIdx]!;
+        exportCrop[dstIdx + 1] = source[srcIdx + 1]!;
+        exportCrop[dstIdx + 2] = source[srcIdx + 2]!;
+        exportCrop[dstIdx + 3] = source[srcIdx + 3]!;
+      }
+    }
+    rebalancePixels(exportCrop, exportWb);
+
+    const previewSlice = new Uint8ClampedArray(sw * sh * 4);
+    for (let row = 0; row < sh; row++) {
+      for (let col = 0; col < sw; col++) {
+        const srcIdx = ((sy + row) * width + (sx + col)) * 4;
+        const dstIdx = (row * sw + col) * 4;
+        previewSlice[dstIdx] = previewCropped[srcIdx]!;
+        previewSlice[dstIdx + 1] = previewCropped[srcIdx + 1]!;
+        previewSlice[dstIdx + 2] = previewCropped[srcIdx + 2]!;
+        previewSlice[dstIdx + 3] = previewCropped[srcIdx + 3]!;
+      }
+    }
+    expect(previewSlice).toEqual(exportCrop);
+
+    // Without a cropRect, `enhanceFramePixels` matches full-frame `rebalancePixels` byte-for-byte.
+    const previewFull = source.slice();
+    const exportFull = source.slice();
+    enhanceFramePixels(previewFull, width, height, null);
+    rebalancePixels(exportFull);
+    expect(previewFull).toEqual(exportFull);
 
     // End-to-end enhancePicks: crops enabled photo and leaves disableAutoCrop photo full-frame.
     const destination = new MockDirectoryHandle("Cropped");
