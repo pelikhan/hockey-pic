@@ -879,10 +879,11 @@ export async function runLayeredPipeline(
     };
 
     const needsModel = (photo: PhotoRecord, model: SemanticModel) => {
+      // Recovery picks its batch before running pose, so it may now contain officials only.
       if (
         model !== "pose" &&
-        isPhotoBlurry(photo, portfolioConfig.minSharpnessGate) &&
-        photo.operatorDecision !== "pick"
+        photo.operatorDecision !== "pick" &&
+        (photo.layer2?.playerCount === 0 || isPhotoBlurry(photo, portfolioConfig.minSharpnessGate))
       ) {
         return false;
       }
