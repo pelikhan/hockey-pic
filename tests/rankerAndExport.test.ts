@@ -55,6 +55,7 @@ import {
   restoreScoringWeights,
   saveAnalysisPreview,
   saveDirectoryHandle,
+  saveFileIdentity,
   savePhotosBatch,
   savePhotoThumbnail,
   saveSessionMeta,
@@ -2899,6 +2900,24 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
 });
 
 describe("Save to Folder", () => {
+  it("updates file details without replacing newer analysis with the gallery snapshot", async () => {
+    const snapshot = makePhotoRecord({ id: "mid-run", sessionId: "saving", layer3: null });
+    const checkpoint = makePhotoRecord({ id: snapshot.id, sessionId: snapshot.sessionId });
+    await savePhotosBatch([checkpoint]);
+    await saveFileIdentity(snapshot, {
+      photoId: snapshot.id,
+      fileSize: 5_000_000,
+      lastModified: snapshot.lastModified + 60_000,
+    });
+    const [saved] = await loadSessionPhotos(snapshot.sessionId);
+    expect(saved).toMatchObject({
+      layer3: checkpoint.layer3,
+      fileSize: 5_000_000,
+      cameraLastModified: snapshot.lastModified,
+      lastModified: snapshot.lastModified + 60_000,
+    });
+  });
+
   const FILE_TIME = 1_735_600_000_000;
   const CAMERA_XMP = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"><xmp:Rating>0</xmp:Rating></rdf:Description></rdf:RDF></x:xmpmeta>${" ".repeat(4096)}<?xpacket end="w"?>`;
   const LIGHTROOM_XMP = CAMERA_XMP.replace(

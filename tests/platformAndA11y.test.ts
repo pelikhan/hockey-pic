@@ -10,6 +10,7 @@ import {
   type PlatformScope,
 } from "../src/lib/platformGate";
 import { PlatformGateModal } from "../src/components/PlatformGateModal";
+import { PipelineHeader, type PipelineHeaderProps } from "../src/components/PipelineHeader";
 import { filterAndSortPhotos, DEFAULT_GALLERY_VIEW } from "../src/components/photoPresentation";
 import { normalizeJerseyNumber, parseRosterCsv } from "../src/components/rosterCsv";
 import { updatePortfolio } from "../src/components/WeightControls";
@@ -188,6 +189,28 @@ describe("platform gate", () => {
     );
     expect(report.canReadWriteFilesystem).toBe(false);
     expect(report.allRequiredPassed).toBe(false);
+  });
+});
+
+describe("Save to Folder", () => {
+  it("allows saving a selection during analysis or pause, but not during a folder switch or another save", async () => {
+    const platformReport = await runPlatformPreflight(chromeScope());
+    const saveButton = (phase: PipelineHeaderProps["phase"], selectedCount = 2, isSaving = false) => {
+      const noop = vi.fn();
+      const html = renderToStaticMarkup(createElement(PipelineHeader, {
+        platformReport, phase, selectedCount, isSaving, photoCount: 10, rosterCount: 0,
+        teams: [], selectedTeamId: "", teamJersey: null, canReset: true,
+        onSelectTeam: noop, onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
+        onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
+        onOpenRoster: noop, onSave: noop, onOpenDiagnostics: noop,
+      }));
+      return html.match(/<button[^>]*aria-keyshortcuts="Meta\+E"[^>]*>/)?.[0];
+    };
+    expect(saveButton("layer2_pose")).not.toContain('aria-disabled="true"');
+    expect(saveButton("paused")).not.toContain('aria-disabled="true"');
+    expect(saveButton("layer1_metrics", 0)).toContain('aria-disabled="true"');
+    expect(saveButton("layer3_vlm", 2, true)).toContain('aria-disabled="true"');
+    expect(saveButton("scanning")).toContain('aria-disabled="true"');
   });
 });
 

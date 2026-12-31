@@ -9,8 +9,10 @@ import {
   type PipelineConfig,
   type PipelineProgress,
   type PortfolioConfig,
+  type SavedFile,
   type ScoringWeights,
 } from "../types";
+import { withSavedFile } from "./photoAnalysis";
 import { migrateSingleRoster, type RosterEdits } from "./teamRosters";
 
 export const DEFAULT_REPO_SLUG = "hockey-pic";
@@ -325,6 +327,21 @@ export async function savePhotosBatch(photos: PhotoRecord[]): Promise<void> {
   for (const photo of photos) {
     void tx.store.put(photo);
   }
+  await tx.done;
+}
+
+/** A pipeline checkpoint may have newer analysis than the gallery's snapshot. */
+export async function saveFileIdentity(photo: PhotoRecord, file: SavedFile): Promise<void> {
+  const merge = (stored?: PhotoRecord) =>
+    withSavedFile(stored?.sessionId === photo.sessionId ? stored : photo, file);
+  if (!hasIndexedDbSupport()) {
+    memoryStore.photos.set(photo.id, structuredClone(merge(memoryStore.photos.get(photo.id))));
+    return;
+  }
+  const db = await getStudioDb();
+  const tx = db.transaction("photos", "readwrite");
+  const stored = await tx.store.get(photo.id);
+  await tx.store.put(merge(stored));
   await tx.done;
 }
 

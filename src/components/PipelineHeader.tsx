@@ -75,13 +75,14 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const saving = isSaving ? "Wait for saving to finish." : null;
   const busy = isActive ? "Cancel the current run first." : saving;
   const openReason = fsBlocked ?? busy;
-  const runReason =
-    saving ?? (isStopped && photoCount === 0 ? "Open a card or folder first." : null);
+  const runReason = isStopped
+    ? saving ?? (photoCount === 0 ? "Open a card or folder first." : null)
+    : null;
   const saveReason =
     fsBlocked ??
     saving ??
-    (isActive
-      ? "Wait for the run to finish, or cancel it."
+    (phase === "scanning"
+      ? "Wait for the folder to open."
       : selectedCount === 0
         ? "No photos are selected yet."
         : null);
@@ -258,6 +259,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           shortcut="⌘E"
           aria-keyshortcuts="Meta+E"
           disabledReason={saveReason}
+          title={!saveReason && isActive ? "Save the current selection. Rankings may still change." : undefined}
           onClick={props.onSave}
         >
           Save to Folder

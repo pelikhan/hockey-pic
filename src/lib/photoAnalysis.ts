@@ -125,16 +125,22 @@ export const isSameFile = (a: FileIdentity, b: FileIdentity): boolean =>
   a.fileSize === b.fileSize &&
   Math.abs(a.lastModified - b.lastModified) <= FILE_TIME_TOLERANCE_MS;
 
-/** Keeps a photo linked to its file, whose size and time changed when metadata was saved. */
-export function withSavedFile(photo: PhotoRecord, file: SavedFile): PhotoRecord {
-  const cameraLastModified = photo.cameraLastModified ?? photo.lastModified;
+export function savedFileFields(
+  photo: PhotoRecord,
+  file: Pick<SavedFile, "fileSize" | "lastModified">,
+  cameraLastModified = photo.cameraLastModified ?? photo.lastModified,
+) {
   return {
-    ...photo,
     cameraLastModified,
     fileSize: file.fileSize,
     lastModified: file.lastModified,
     exif: { ...photo.exif, captureTimeMs: photo.exif.captureTimeMs ?? cameraLastModified },
   };
+}
+
+/** Keeps a photo linked to its file, whose size and time changed when metadata was saved. */
+export function withSavedFile(photo: PhotoRecord, file: SavedFile): PhotoRecord {
+  return { ...photo, ...savedFileFields(photo, file) };
 }
 
 /** File snapshots taken before the save can no longer be read. The handles still work. */

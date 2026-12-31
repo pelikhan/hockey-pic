@@ -68,6 +68,8 @@ flowchart LR
 
 **Save to Folder** (`⌘E`) writes the results into the metadata of the original JPEGs. There is no dialog: a progress bar shows each file, you can stop at any time, and you can keep choosing photos while it runs. The browser asks once for permission to change the folder.
 
+You can save as soon as photos are selected, even while analysis is running or paused. Saving uses the selection and ranks at the moment you click. Save again after the run to write any later changes.
+
 - **What is written**: the rating (`xmp:Rating` 1–5), a green label and the `Selected-Top-200` keyword for selected photos, and a caption and keywords with player, `#Jersey`, team, action, framing, and rank. Finder and Spotlight can search the keywords, and photo apps such as Lightroom, Capture One, and Adobe Bridge show the ratings.
 - **What never changes**: the image data, the file names, and the folders. No copies are made, and `.CR3`/`.CR2` files are not touched. The modified date of saved JPEGs does change.
 - **Which photos**: the selected photos, plus photos saved earlier, so that their metadata stays correct after you change the selection.

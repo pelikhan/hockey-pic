@@ -16,7 +16,7 @@ import {
   getSharedComputeWorkerClient,
   type ComputeWorkerClient,
 } from "../lib/computeWorkerClient";
-import { operatorFields, type OperatorFields } from "../lib/operatorEdits";
+import { livePhotoFields, type OperatorFields } from "../lib/operatorEdits";
 import { isPhotoBlurry, isPlayerBlurry, isSameFile } from "../lib/photoAnalysis";
 import { POSE_IDENTITY_VERSION } from "../lib/poseIdentity";
 import { scanFileList } from "../lib/sdScanner";
@@ -290,10 +290,9 @@ export interface RunPipelineParams {
   /** Called after each photo finishes a layer. Do not keep the record: copy it. */
   onPhotoProcessed?: (photo: Readonly<PhotoRecord>) => void;
   /**
-   * The operator can favor, exclude, and assign photos during a run. The run works on
-   * copies, so it reads the latest values here before it saves or ranks.
+   * Read edits and saved file details from the UI before checkpointing or ranking.
    */
-  getOperatorFields?: (photoId: string) => OperatorFields | undefined;
+  getOperatorFields?: (photoId: string) => PhotoRecord | OperatorFields | undefined;
   hooks?: PipelineRuntimeHooks;
 }
 
@@ -393,7 +392,7 @@ export async function runLayeredPipeline(
     if (!getOperatorFields) return;
     for (const photo of batch) {
       const latest = getOperatorFields(photo.id);
-      if (latest) Object.assign(photo, operatorFields(latest));
+      if (latest) Object.assign(photo, livePhotoFields(photo, latest));
     }
   };
 

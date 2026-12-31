@@ -11,6 +11,8 @@ import {
 } from "../src/types";
 import { droppedAt } from "../src/components/filterFunnel";
 import { exportPhotosToFinder } from "../src/lib/exporter";
+import { withSavedFile } from "../src/lib/photoAnalysis";
+import { loadSessionPhotos } from "../src/lib/storage";
 import { DEFAULT_14UAA_ROSTER_CSV, parseRosterCsv } from "../src/lib/roster";
 import {
   createPauseController,
@@ -383,7 +385,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ascii).toContain('xmp:Rating="5"');
   });
 
-  it("keeps decisions made during the run, and loads each model once", async () => {
+  it("keeps decisions and saved JPEG details through later rankings and checkpoints", async () => {
     const files = Array.from(
       { length: 8 },
       (_, i) =>
@@ -397,6 +399,12 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     const pinnedId = initialPhotos[6]!.id; // 0Q2A0007 is blurry in the fake worker
     const live = new Map(initialPhotos.map((p) => [p.id, { ...p }]));
     const modelOrder: string[] = [];
+    const original = initialPhotos[1]!;
+    const file = {
+      photoId: original.id,
+      fileSize: original.fileSize + 4096,
+      lastModified: original.lastModified + 86_400_000,
+    };
 
     const ranked = await runLayeredPipeline({
       sessionId: "edit-session",
@@ -410,7 +418,11 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       signal: new AbortController().signal,
       pauseController: createPauseController().controller,
       onProgress: () => {},
-      onRankedSnapshot: () => {},
+      onRankedSnapshot: () => {
+        if (!live.get(original.id)?.cameraLastModified) {
+          live.set(original.id, withSavedFile(original, file));
+        }
+      },
       onPhotoProcessed: () => {
         live.get(rejectedId)!.operatorDecision = "reject";
         live.get(pinnedId)!.operatorDecision = "pick";
@@ -430,7 +442,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
             },
           };
         },
-        persistToIndexedDb: false,
+        persistToIndexedDb: true,
         memoryBlobs: { thumbnails: new Map(), previews: new Map() },
       },
     });
@@ -444,6 +456,14 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       selectedForGame: false,
     });
     expect(result.get(pinnedId)).toMatchObject({ operatorDecision: "pick", selectedForGame: true });
+    const identity = {
+      cameraLastModified: original.lastModified,
+      fileSize: file.fileSize,
+      lastModified: file.lastModified,
+    };
+    expect(result.get(original.id)).toMatchObject(identity);
+    const stored = await loadSessionPhotos("edit-session");
+    expect(stored.find((p) => p.id === original.id)).toMatchObject(identity);
   });
 
   it("stops a jersey model that keeps failing, and says so", async () => {

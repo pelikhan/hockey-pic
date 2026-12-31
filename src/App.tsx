@@ -57,6 +57,7 @@ import { photosToSave } from "./lib/metadataSave";
 import {
   applyEdits,
   EMPTY_OPERATOR_HISTORY,
+  livePhotoFields,
   operatorFields,
   recordEdits,
   redoEdits,
@@ -95,6 +96,7 @@ import {
   loadUserSettings,
   readScopedLocalStorage,
   saveDirectoryHandle,
+  saveFileIdentity,
   savePhotosBatch,
   saveSessionMeta,
   saveUserSettings,
@@ -407,7 +409,7 @@ export function App() {
         const updatedById = new Map(result.photos.map((p) => [p.id, p]));
         const merged = allPhotosRef.current.map((photo) => {
           const updated = updatedById.get(photo.id);
-          return updated ? { ...updated, ...operatorFields(photo) } : photo;
+          return updated ? { ...updated, ...livePhotoFields(updated, photo) } : photo;
         });
         updatePhotos(merged);
 
@@ -673,11 +675,13 @@ export function App() {
       }
       if (isConnected && dirHandle === sourceDirHandle) return assetMap;
       const { name } = dirHandle;
-      setProgress((prev) => ({
-        ...prev,
-        phase: "scanning",
-        message: `Looking for the original photos in "${name}"...`,
-      }));
+      if (mode === "read") {
+        setProgress((prev) => ({
+          ...prev,
+          phase: "scanning",
+          message: `Looking for the original photos in "${name}"...`,
+        }));
+      }
       const discovered = await discoverAssetsFromDirectory(dirHandle, sessionId).catch(() => {
         throw new Error(`Cannot read "${name}". Insert the card, then try again.`);
       });
@@ -749,7 +753,7 @@ export function App() {
       updatePhotos(
         allPhotosRef.current.map((photo) => {
           const updated = updatedMap.get(photo.id);
-          return updated ? { ...updated, ...operatorFields(photo) } : photo;
+          return updated ? { ...updated, ...livePhotoFields(updated, photo) } : photo;
         }),
       );
     };
@@ -1125,7 +1129,12 @@ export function App() {
 
   const handleSave = useCallback(async () => {
     const photos = photosToSave(rankedOutput.photos);
-    if (saveAbortRef.current || photos.length === 0 || !platformReport?.canReadWriteFilesystem) {
+    if (
+      saveAbortRef.current ||
+      progress.phase === "scanning" ||
+      photos.length === 0 ||
+      !platformReport?.canReadWriteFilesystem
+    ) {
       return;
     }
     const controller = new AbortController();
@@ -1144,13 +1153,15 @@ export function App() {
       // The page needs these values only after the save. Stored at once, so that
       // closing the tab does not lose the link between a photo and its changed file.
       allPhotosRef.current = allPhotosRef.current.map((p) => (p === photo ? next : p));
-      void savePhotosBatch([next]).catch(() => {});
+      void saveFileIdentity(photo, file).catch(() => {
+        setSaveError("The photo was saved, but its file details could not be stored. Reopen the folder.");
+      });
     };
 
     // Its own worker, because ranking must not wait for the card.
     const client = new ComputeWorkerClient();
     try {
-      const files = await connectSource(photos, "readwrite").finally(() => setProgress(progress));
+      const files = await connectSource(photos, "readwrite");
       if (controller.signal.aborted) return;
       setPoliteAnnouncement(`Saving ${total.toLocaleString()} photos.`);
       let lastUpdate = 0;
@@ -1192,7 +1203,7 @@ export function App() {
         });
       }
     }
-  }, [connectSource, platformReport, progress, rankedOutput.photos, updatePhotos]);
+  }, [connectSource, platformReport, progress.phase, rankedOutput.photos, updatePhotos]);
 
   const isSaving = saveProgress !== null;
   useEffect(() => {
