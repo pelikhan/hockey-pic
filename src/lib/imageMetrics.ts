@@ -205,6 +205,23 @@ export function previewQuality(exposureScore: number, opticalMotionScore: number
   return round1((5 * exposureScore + 2 * opticalMotionScore) / 7);
 }
 
+const NUM_COLOR_BINS = 512;
+const NUM_TILES = GRID_DIM * GRID_DIM;
+let scratchLuma: Float32Array<ArrayBuffer> = new Float32Array(0);
+let scratchXTile: Uint8Array<ArrayBuffer> = new Uint8Array(0);
+let scratchYTileOffset: Uint8Array<ArrayBuffer> = new Uint8Array(0);
+const scratchLumaHist = new Uint32Array(256);
+const scratchBinWeight = new Float64Array(NUM_COLOR_BINS);
+const scratchBinSumR = new Float64Array(NUM_COLOR_BINS);
+const scratchBinSumG = new Float64Array(NUM_COLOR_BINS);
+const scratchBinSumB = new Float64Array(NUM_COLOR_BINS);
+const scratchTileSumL = new Float64Array(NUM_TILES);
+const scratchTileSumL2 = new Float64Array(NUM_TILES);
+const scratchTileSumChroma = new Float64Array(NUM_TILES);
+const scratchTileSumSat = new Float64Array(NUM_TILES);
+const scratchTileDarkCount = new Uint32Array(NUM_TILES);
+const scratchTilePixCount = new Uint32Array(NUM_TILES);
+
 /**
  * Pure pixel-buffer Layer 1 metrics analyzer (100% deterministic & testable in Node without DOM).
  * Tuned specifically for 14UAA indoor ice hockey photography.
@@ -229,16 +246,56 @@ export function computeLayer1MetricsFromRgba(
     };
   }
 
-  const luma = new Float32Array(totalPixels);
-  const satArr = new Float32Array(totalPixels);
-  const lumaHist = new Uint32Array(256);
+  if (scratchLuma.length < totalPixels) {
+    scratchLuma = new Float32Array(totalPixels);
+  }
+  if (scratchXTile.length < width) {
+    scratchXTile = new Uint8Array(width);
+  }
+  if (scratchYTileOffset.length < height) {
+    scratchYTileOffset = new Uint8Array(height);
+  }
+
+  const luma = scratchLuma.subarray(0, totalPixels);
+  const xTile = scratchXTile.subarray(0, width);
+  const yTileOffset = scratchYTileOffset.subarray(0, height);
+  const lumaHist = scratchLumaHist;
+  lumaHist.fill(0);
 
   // 8x8x8 RGB color quantization bins for dominant foreground jersey swatch
-  const NUM_COLOR_BINS = 512;
-  const binWeight = new Float64Array(NUM_COLOR_BINS);
-  const binSumR = new Float64Array(NUM_COLOR_BINS);
-  const binSumG = new Float64Array(NUM_COLOR_BINS);
-  const binSumB = new Float64Array(NUM_COLOR_BINS);
+  const binWeight = scratchBinWeight;
+  const binSumR = scratchBinSumR;
+  const binSumG = scratchBinSumG;
+  const binSumB = scratchBinSumB;
+  binWeight.fill(0);
+  binSumR.fill(0);
+  binSumG.fill(0);
+  binSumB.fill(0);
+
+  // Precompute exact 8x8 tile indices so tile stats fuse into Pass 1 with 0 ULP drift
+  const tileSumL = scratchTileSumL;
+  const tileSumL2 = scratchTileSumL2;
+  const tileSumChroma = scratchTileSumChroma;
+  const tileSumSat = scratchTileSumSat;
+  const tileDarkCount = scratchTileDarkCount;
+  const tilePixCount = scratchTilePixCount;
+  tileSumL.fill(0);
+  tileSumL2.fill(0);
+  tileSumChroma.fill(0);
+  tileSumSat.fill(0);
+  tileDarkCount.fill(0);
+  tilePixCount.fill(0);
+
+  for (let tx = 0; tx < GRID_DIM; tx++) {
+    const x0 = Math.floor((tx * width) / GRID_DIM);
+    const x1 = Math.floor(((tx + 1) * width) / GRID_DIM);
+    xTile.fill(tx, x0, x1);
+  }
+  for (let ty = 0; ty < GRID_DIM; ty++) {
+    const y0 = Math.floor((ty * height) / GRID_DIM);
+    const y1 = Math.floor(((ty + 1) * height) / GRID_DIM);
+    yTileOffset.fill(ty * GRID_DIM, y0, y1);
+  }
 
   let fallbackFgR = 0;
   let fallbackFgG = 0;
@@ -254,6 +311,7 @@ export function computeLayer1MetricsFromRgba(
     const ny = (y + 0.5) / height;
     const dy = (ny - 0.52) / 0.5;
     const rowOff = y * width;
+    const rowTileOff = yTileOffset[y]!;
 
     for (let x = 0; x < width; x++) {
       const i = rowOff + x;
@@ -263,7 +321,8 @@ export function computeLayer1MetricsFromRgba(
       const b = rgba[p + 2]!;
 
       const l = 0.299 * r + 0.587 * g + 0.114 * b;
-      luma[i] = l;
+      const lf = Math.fround(l);
+      luma[i] = lf;
       totalLumaSum += l;
 
       const lBin = clamp(Math.round(l), 0, 255);
@@ -283,7 +342,15 @@ export function computeLayer1MetricsFromRgba(
       const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
       const chroma = maxC - minC;
       const sat = maxC > 0 ? chroma / maxC : 0;
-      satArr[i] = sat;
+      const satf = Math.fround(sat);
+
+      const tileIdx = rowTileOff + xTile[x]!;
+      tileSumL[tileIdx]! += lf;
+      tileSumL2[tileIdx]! += lf * lf;
+      tileSumChroma[tileIdx]! += chroma;
+      tileSumSat[tileIdx]! += satf;
+      if (lf < 140) tileDarkCount[tileIdx]!++;
+      tilePixCount[tileIdx]!++;
 
       // Foreground swatch sampling: exclude bright/cool-tinted LED rink ice,
       // cool-lavender shadowed plexiglass/boards (#7773a8 family), & crushed black
@@ -358,41 +425,16 @@ export function computeLayer1MetricsFromRgba(
       const x0 = Math.floor((tx * width) / GRID_DIM);
       const x1 = Math.floor(((tx + 1) * width) / GRID_DIM);
       const cx = (tx + 0.5) / GRID_DIM;
+      const tileIdx = ty * GRID_DIM + tx;
 
-      let sumL = 0;
-      let sumL2 = 0;
-      let sumChroma = 0;
-      let sumSat = 0;
-      let darkCount = 0;
-      let pixCount = 0;
-
-      for (let y = y0; y < y1; y++) {
-        const rowOff = y * width;
-        for (let x = x0; x < x1; x++) {
-          const i = rowOff + x;
-          const p = i * 4;
-          const r = rgba[p]!;
-          const g = rgba[p + 1]!;
-          const b = rgba[p + 2]!;
-          const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
-          const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
-          const l = luma[i]!;
-          sumL += l;
-          sumL2 += l * l;
-          sumChroma += maxC - minC;
-          sumSat += satArr[i]!;
-          if (l < 140) darkCount++;
-          pixCount++;
-        }
-      }
-
+      const pixCount = tilePixCount[tileIdx]!;
       const safeCount = Math.max(1, pixCount);
-      const meanL = sumL / safeCount;
-      const varL = Math.max(0, sumL2 / safeCount - meanL * meanL);
+      const meanL = tileSumL[tileIdx]! / safeCount;
+      const varL = Math.max(0, tileSumL2[tileIdx]! / safeCount - meanL * meanL);
       const stdL = Math.sqrt(varL);
-      const meanChroma = sumChroma / safeCount;
-      const meanSat = sumSat / safeCount;
-      const darkRatio = darkCount / safeCount;
+      const meanChroma = tileSumChroma[tileIdx]! / safeCount;
+      const meanSat = tileSumSat[tileIdx]! / safeCount;
+      const darkRatio = tileDarkCount[tileIdx]! / safeCount;
 
       // Directional gradients for panning, with ice spray in the lower third.
       const iy0 = Math.max(1, y0);
@@ -431,8 +473,17 @@ export function computeLayer1MetricsFromRgba(
             lowerThirdPixels++;
             const mc = luma[currRow + x]!;
             const lap = 4 * mc - tc - bc - ml - mr;
-            if (mc >= 190 && satArr[currRow + x]! < 0.26 && Math.abs(lap) >= 26) {
-              iceSpraySparklePixels++;
+            if (mc >= 190 && Math.abs(lap) >= 26) {
+              const p = (currRow + x) * 4;
+              const r = rgba[p]!;
+              const g = rgba[p + 1]!;
+              const b = rgba[p + 2]!;
+              const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+              const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+              const satf = maxC > 0 ? Math.fround((maxC - minC) / maxC) : 0;
+              if (satf < 0.26) {
+                iceSpraySparklePixels++;
+              }
             }
           }
         }

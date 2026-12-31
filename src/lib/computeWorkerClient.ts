@@ -16,6 +16,7 @@ import type {
 import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
 import { selectPhotosForExportScope } from "./exporter";
+import { buildSmartCropInput } from "./smartCrop";
 
 interface ProgressCallbacks {
   onScanProgress?: (count: number) => void;
@@ -328,16 +329,23 @@ export class ComputeWorkerClient {
   }
 
   async enhancePicks({
-    photos, assetMap, destination, cropMode = "original", signal, onProgress,
+    photos,
+    assetMap,
+    destination,
+    cropMode = "original",
+    organizePanoramicSubfolders,
+    signal,
+    onProgress,
   }: SaveOptions & {
     assetMap: ReadonlyMap<string, DiscoveredAsset>;
     destination: FileSystemDirectoryHandle;
     cropMode?: import("../types").EnhanceCropMode;
+    organizePanoramicSubfolders?: boolean;
   }): Promise<SaveSummary> {
     signal.throwIfAborted();
     const picks = selectPhotosForExportScope(photos, "selected_only");
     const summary: SaveSummary = {
-      enhancedFolder: destination.name, saved: 0, cropped: 0, unchanged: 0, skippedNoJpeg: 0,
+      enhancedFolder: destination.name, saved: 0, cropped: 0, panoramic: 0, unchanged: 0, skippedNoJpeg: 0,
       skippedOtherEdits: 0, failedFiles: [], stopped: false, error: null,
     };
     let next = 0;
@@ -354,20 +362,15 @@ export class ComputeWorkerClient {
           const { fileSize, lastModified } = asset;
           const crop =
             cropMode !== "none" && !photo.disableAutoCrop
-              ? {
-                  mode: cropMode,
-                  layer2: photo.layer2,
-                  actions: photo.layer3?.actions,
-                  iso: photo.exif.iso,
-                  foregroundObstructionRatio: photo.layer1?.foregroundObstructionRatio,
-                  panoramicAction: photo.panoramicAction,
-                  panoramicOverride: photo.panoramicOverride,
-                }
+              ? buildSmartCropInput(photo, cropMode)
               : undefined;
           const res = await client.send<
             Extract<ComputeWorkerResponse, { type: "enhance_pick_result" }>
           >((requestId) => ({
-            type: "enhance_pick", requestId, destination,
+            type: "enhance_pick",
+            requestId,
+            destination,
+            ...(organizePanoramicSubfolders !== undefined ? { organizePanoramicSubfolders } : {}),
             source: {
               original,
               fileSize,
@@ -378,6 +381,7 @@ export class ComputeWorkerClient {
           }));
           summary.saved++;
           if (res.cropped) summary.cropped = (summary.cropped ?? 0) + 1;
+          if (res.panoramic) summary.panoramic = (summary.panoramic ?? 0) + 1;
           consecutiveFailures = 0;
         } catch (error) {
           summary.failedFiles.push(photo.fileName);

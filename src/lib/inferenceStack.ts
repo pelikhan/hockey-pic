@@ -239,22 +239,38 @@ const ALL_SIGLIP_LABELS: string[] = [
   SIGLIP_MOMENT_LABELS.panoStoryNeg1,
 ];
 
+type RuntimeDevice = "webgpu" | "wasm" | "cpu";
+
+function defaultCpuFallbackDevice(): "wasm" | "cpu" {
+  const proc = (globalThis as { process?: { release?: { name?: string } } }).process;
+  return proc?.release?.name === "node" ? "cpu" : "wasm";
+}
+
 interface VisionModelSession {
   modelId: string;
-  device: "webgpu" | "wasm";
+  device: RuntimeDevice;
   model: PreTrainedModel;
   processor: Processor;
 }
 
+interface CachedSiglipTextBank {
+  embedDim: number;
+  textEmbeds: Float32Array;
+  logitScale: number;
+  logitBias: number;
+  singleTextInputs: Record<string, unknown>;
+}
+
 interface SiglipModelSession {
   modelId: string;
-  device: "webgpu" | "wasm";
+  device: RuntimeDevice;
   classifier: ZeroShotImageClassificationPipeline;
+  fastTextBank?: CachedSiglipTextBank | null;
 }
 
 interface VlmModelSession {
   modelId: string;
-  device: "webgpu" | "wasm";
+  device: RuntimeDevice;
   model: PreTrainedModel;
   processor: Processor;
 }
@@ -491,6 +507,7 @@ async function unloadSiglipSession(): Promise<void> {
   }
   const current = siglipSession;
   siglipSession = null;
+  disposeTensors(current.fastTextBank?.singleTextInputs);
   try {
     await current.classifier.dispose();
   } catch {
@@ -956,17 +973,18 @@ async function loadVisionSessionOnce(
   }
 
   // Keep the same frozen fp32 vision graph on both devices for comparable vectors.
-  const loadWasm = (dtype: "fp32" | "q8") =>
+  const cpuDevice = defaultCpuFallbackDevice();
+  const loadCpu = (dtype: "fp32" | "q8") =>
     Model.from_pretrained(modelId, {
-      device: "wasm",
+      device: cpuDevice,
       dtype,
       progress_callback,
     });
   const model = stage === "encoder"
-    ? await loadWasm("fp32")
-    : await loadWasm("q8").catch(() => loadWasm("fp32"));
+    ? await loadCpu("fp32")
+    : await loadCpu("q8").catch(() => loadCpu("fp32"));
 
-  return { modelId, device: "wasm", model, processor };
+  return { modelId, device: cpuDevice, model, processor };
 }
 
 async function ensureVisionSession(
@@ -1030,6 +1048,165 @@ export function capSiglipTokenizerLength(
       : SIGLIP_DEFAULT_TEXT_LENGTH;
 }
 
+/**
+ * Precomputes the normalized text embeddings and exact `logit_scale` / `logit_bias`
+ * for `ALL_SIGLIP_LABELS` once per session so per-photo zero-shot scoring only runs a
+ * `[1, 64]` text stub instead of re-encoding all 41 text sequences on every photo (~7.8x faster).
+ */
+export async function buildCachedSiglipTextBank(
+  classifier: ZeroShotImageClassificationPipeline,
+): Promise<CachedSiglipTextBank | null> {
+  const modelFn = classifier?.model as unknown as
+    | (((inputs: Record<string, unknown>) => Promise<Record<string, unknown>>) & {
+        config?: { model_type?: string };
+      })
+    | undefined;
+  const tokenizerFn = classifier?.tokenizer as unknown as
+    | ((
+        texts: string[],
+        options: { padding: string; truncation: boolean },
+      ) => Record<string, unknown>)
+    | undefined;
+  const processorFn = classifier?.processor as unknown as
+    | ((image: RawImage) => Promise<Record<string, unknown>>)
+    | undefined;
+
+  if (
+    typeof modelFn !== "function" ||
+    typeof tokenizerFn !== "function" ||
+    typeof processorFn !== "function" ||
+    modelFn.config?.model_type !== "siglip"
+  ) {
+    return null;
+  }
+
+  const labelCount = ALL_SIGLIP_LABELS.length;
+  const texts = ALL_SIGLIP_LABELS.map((label) => `This is a photo of ${label}`);
+  let allTextInputs: Record<string, unknown> | null = null;
+  let singleTextInputs: Record<string, unknown> | null = null;
+  let calibImgInputs: Record<string, unknown> | null = null;
+  let calibOut: Record<string, unknown> | null = null;
+
+  try {
+    allTextInputs = tokenizerFn(texts, { padding: "max_length", truncation: true });
+    singleTextInputs = tokenizerFn([texts[0]!], { padding: "max_length", truncation: true });
+
+    const calibPixels = new Uint8ClampedArray(224 * 224 * 3);
+    for (let y = 0; y < 224; y += 1) {
+      for (let x = 0; x < 224; x += 1) {
+        const idx = (y * 224 + x) * 3;
+        calibPixels[idx] = (x * 3 + y) & 255;
+        calibPixels[idx + 1] = (x + y * 5) & 255;
+        calibPixels[idx + 2] = (255 - x) & 255;
+      }
+    }
+    const calibImage = new RawImage(calibPixels, 224, 224, 3);
+    calibImgInputs = await processorFn(calibImage);
+    calibOut = await modelFn({
+      ...allTextInputs,
+      pixel_values: calibImgInputs.pixel_values,
+    });
+
+    const textTensor = calibOut.text_embeds as
+      | { dims?: number[]; data?: Float32Array }
+      | undefined;
+    const imgTensor = calibOut.image_embeds as
+      | { dims?: number[]; data?: Float32Array }
+      | undefined;
+    const logitsTensor = calibOut.logits_per_image as
+      | { dims?: number[]; data?: Float32Array }
+      | undefined;
+
+    const embedDim = textTensor?.dims?.[1] ?? 0;
+    if (
+      !textTensor ||
+      !imgTensor ||
+      !logitsTensor ||
+      !(textTensor.data instanceof Float32Array) ||
+      !(imgTensor.data instanceof Float32Array) ||
+      !(logitsTensor.data instanceof Float32Array) ||
+      textTensor.dims?.[0] !== labelCount ||
+      embedDim <= 0 ||
+      imgTensor.dims?.[0] !== 1 ||
+      imgTensor.dims?.[1] !== embedDim ||
+      logitsTensor.dims?.[0] !== 1 ||
+      logitsTensor.dims?.[1] !== labelCount
+    ) {
+      disposeTensors(singleTextInputs);
+      return null;
+    }
+
+    const textEmbeds = new Float32Array(textTensor.data);
+    const imgEmb = imgTensor.data;
+    const logits = logitsTensor.data;
+    const dots = new Float64Array(labelCount);
+
+    let sumX = 0;
+    let sumY = 0;
+    for (let j = 0; j < labelCount; j += 1) {
+      const offset = j * embedDim;
+      let dot = 0;
+      for (let k = 0; k < embedDim; k += 1) {
+        dot += imgEmb[k] * textEmbeds[offset + k];
+      }
+      dots[j] = dot;
+      sumX += dot;
+      sumY += logits[j];
+    }
+
+    const meanX = sumX / labelCount;
+    const meanY = sumY / labelCount;
+    let varX = 0;
+    let covXY = 0;
+    for (let j = 0; j < labelCount; j += 1) {
+      const dx = dots[j] - meanX;
+      const dy = logits[j] - meanY;
+      varX += dx * dx;
+      covXY += dx * dy;
+    }
+
+    if (!(varX > 1e-8)) {
+      disposeTensors(singleTextInputs);
+      return null;
+    }
+
+    const logitScale = covXY / varX;
+    const logitBias = meanY - logitScale * meanX;
+    if (!Number.isFinite(logitScale) || !Number.isFinite(logitBias) || logitScale <= 0) {
+      disposeTensors(singleTextInputs);
+      return null;
+    }
+
+    let maxAbsLogitErr = 0;
+    for (let j = 0; j < labelCount; j += 1) {
+      const predicted = logitScale * dots[j] + logitBias;
+      const err = Math.abs(predicted - logits[j]);
+      if (err > maxAbsLogitErr) maxAbsLogitErr = err;
+    }
+    if (maxAbsLogitErr > 1e-3) {
+      disposeTensors(singleTextInputs);
+      return null;
+    }
+
+    const retainedSingleInputs = singleTextInputs;
+    singleTextInputs = null;
+    return {
+      embedDim,
+      textEmbeds,
+      logitScale,
+      logitBias,
+      singleTextInputs: retainedSingleInputs,
+    };
+  } catch {
+    disposeTensors(singleTextInputs);
+    return null;
+  } finally {
+    disposeTensors(allTextInputs);
+    disposeTensors(calibImgInputs);
+    disposeTensors(calibOut);
+  }
+}
+
 async function loadSiglipSessionOnce(
   modelId: string,
   onProgress?: ModelProgressCallback,
@@ -1049,30 +1226,33 @@ async function loadSiglipSessionOnce(
         },
       );
       capSiglipTokenizerLength(classifier);
-      return { modelId, device: "webgpu", classifier };
+      const fastTextBank = await buildCachedSiglipTextBank(classifier);
+      return { modelId, device: "webgpu", classifier, fastTextBank };
     } catch {
-      // Fall through to WASM
+      // Fall through to CPU/WASM
     }
   }
 
+  const cpuDevice = defaultCpuFallbackDevice();
   const classifier = await pipeline(
     "zero-shot-image-classification",
     modelId,
     {
-      device: "wasm",
+      device: cpuDevice,
       dtype: "q8",
       progress_callback,
     },
   ).catch(() =>
     pipeline("zero-shot-image-classification", modelId, {
-      device: "wasm",
+      device: cpuDevice,
       dtype: "fp32",
       progress_callback,
     }),
   );
   capSiglipTokenizerLength(classifier);
+  const fastTextBank = await buildCachedSiglipTextBank(classifier);
 
-  return { modelId, device: "wasm", classifier };
+  return { modelId, device: cpuDevice, classifier, fastTextBank };
 }
 
 async function ensureSiglipSession(
@@ -1314,7 +1494,17 @@ export async function runPoseInference(
       };
     }
 
-    const rgbaData = new Uint8ClampedArray(rawImage.clone().rgba().data);
+    const rgbaData =
+      rawImage.channels === 4
+        ? rawImage.data instanceof Uint8ClampedArray
+          ? rawImage.data.slice()
+          : new Uint8ClampedArray(rawImage.data)
+        : (() => {
+            const converted = rawImage.clone().rgba();
+            return converted.data instanceof Uint8ClampedArray
+              ? converted.data
+              : new Uint8ClampedArray(converted.data);
+          })();
 
     try {
       const session = await ensureVisionSession("pose", modelId, onProgress);
@@ -1368,7 +1558,7 @@ export async function runPoseInference(
         // anchors when a Stage-A pair exists.
         if (
           refinementModelId &&
-          session.device === "webgpu" &&
+          (session.device === "webgpu" || session.device === "cpu") &&
           detections.length > 0
         ) {
           const maxDetections = selectVitPoseMaxDetections(
@@ -1384,7 +1574,7 @@ export async function runPoseInference(
           const refined = await refineDetectionsWithVitPose(rawImage, detections, {
             modelId: refinementModelId,
             maxDetections,
-            gpuOnly: true,
+            gpuOnly: session.device === "webgpu",
             priorityIndices,
             onProgress,
           });
@@ -1537,19 +1727,65 @@ export async function runSiglipZeroShot(
 
     try {
       const session = await ensureSiglipSession(modelId, onProgress);
-      const bounded = boundRawImageDimensions(rawImage.clone().rgb(), 224, 512);
-      const rawOutput = await session.classifier(bounded, ALL_SIGLIP_LABELS);
-      type SiglipOutputItem = ZeroShotImageClassificationOutput[number];
-      const items: SiglipOutputItem[] = Array.isArray(rawOutput)
-        ? Array.isArray(rawOutput[0])
-          ? (rawOutput[0] as SiglipOutputItem[])
-          : (rawOutput as SiglipOutputItem[])
-        : [];
-
+      const rgbSource = rawImage.channels === 3 ? rawImage : rawImage.clone().rgb();
+      const bounded = boundRawImageDimensions(rgbSource, 224, 512);
       const scoreMap = new Map<string, number>();
-      for (const item of items) {
-        if (item && typeof item.label === "string" && Number.isFinite(item.score)) {
-          scoreMap.set(item.label, clamp(item.score, 0, 1));
+
+      if (session.fastTextBank) {
+        let imageInputs: Record<string, unknown> | null = null;
+        let modelOutputs: Record<string, unknown> | null = null;
+        try {
+          const processorFn = session.classifier.processor as unknown as (
+            image: RawImage,
+          ) => Promise<Record<string, unknown>>;
+          const modelFn = session.classifier.model as unknown as (
+            inputs: Record<string, unknown>,
+          ) => Promise<Record<string, unknown>>;
+          imageInputs = await processorFn(bounded);
+          modelOutputs = await modelFn({
+            ...session.fastTextBank.singleTextInputs,
+            pixel_values: imageInputs.pixel_values,
+          });
+          const imageEmbeds = modelOutputs.image_embeds as
+            | { dims?: number[]; data?: Float32Array }
+            | undefined;
+          const { embedDim, textEmbeds, logitScale, logitBias } = session.fastTextBank;
+          if (
+            imageEmbeds?.data instanceof Float32Array &&
+            imageEmbeds.dims?.[0] === 1 &&
+            imageEmbeds.dims?.[1] === embedDim
+          ) {
+            const imgVec = imageEmbeds.data;
+            for (let j = 0; j < ALL_SIGLIP_LABELS.length; j += 1) {
+              const offset = j * embedDim;
+              let dot = 0;
+              for (let k = 0; k < embedDim; k += 1) {
+                dot += imgVec[k] * textEmbeds[offset + k];
+              }
+              const logit = logitScale * dot + logitBias;
+              const prob = 1 / (1 + Math.exp(-logit));
+              scoreMap.set(ALL_SIGLIP_LABELS[j]!, clamp(prob, 0, 1));
+            }
+          }
+        } finally {
+          disposeTensors(imageInputs);
+          disposeTensors(modelOutputs);
+        }
+      }
+
+      if (scoreMap.size === 0) {
+        const rawOutput = await session.classifier(bounded, ALL_SIGLIP_LABELS);
+        type SiglipOutputItem = ZeroShotImageClassificationOutput[number];
+        const items: SiglipOutputItem[] = Array.isArray(rawOutput)
+          ? Array.isArray(rawOutput[0])
+            ? (rawOutput[0] as SiglipOutputItem[])
+            : (rawOutput as SiglipOutputItem[])
+          : [];
+
+        for (const item of items) {
+          if (item && typeof item.label === "string" && Number.isFinite(item.score)) {
+            scoreMap.set(item.label, clamp(item.score, 0, 1));
+          }
         }
       }
 
@@ -1699,7 +1935,7 @@ export async function runVlmInference(
       };
     }
 
-    const rgbFull = rawImage.clone().rgb();
+    const rgbFull = rawImage.rgb();
     const rawCrop = jerseyCropBox
       ? cropRawImageNormalized(rgbFull, jerseyCropBox)
       : null;

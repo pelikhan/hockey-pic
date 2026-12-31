@@ -253,4 +253,86 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
     expect(r3.photos[0]!.finalScore).toBe(r4.photos[0]!.finalScore);
     client.terminate();
   });
+
+  it("forwards group crop overrides, panoramic subfolder option, and tracks panoramic summary count in enhancePicks", async () => {
+    const requests: ComputeWorkerRequest[] = [];
+    const client = new ComputeWorkerClient(() => {
+      const worker: WorkerLike = {
+        onmessage: null,
+        onerror: null,
+        terminate() {},
+        postMessage(request: ComputeWorkerRequest) {
+          requests.push(request);
+          queueMicrotask(() => {
+            worker.onmessage?.({
+              data: {
+                type: "enhance_pick_result",
+                requestId: request.requestId,
+                ok: true,
+                cropped: true,
+                panoramic: true,
+              },
+            });
+          });
+        },
+      };
+      return worker;
+    });
+
+    const photo: PhotoRecord = {
+      ...makePhoto("group-pano-1", 1_700_000_000_000, 88),
+      selectedForGame: true,
+      selectionRank: 1,
+      disableGroupAutoCrop: true,
+      manualGroupCategory: "group_celebration",
+      manualExcludedSubjectIds: ["det_2"],
+    };
+    const assetMap = new Map([
+      [
+        photo.id,
+        {
+          id: photo.id,
+          stemKey: photo.stemKey,
+          fileName: photo.fileName,
+          relativePath: photo.relativePath,
+          fileSize: photo.fileSize,
+          lastModified: photo.lastModified,
+          primaryFile: new File([], photo.fileName),
+          primaryHandle: { name: photo.fileName } as FileSystemFileHandle,
+        },
+      ],
+    ]);
+
+    try {
+      const summary = await client.enhancePicks({
+        photos: [photo],
+        assetMap,
+        destination: { name: "Prints" } as FileSystemDirectoryHandle,
+        signal: new AbortController().signal,
+        onProgress: () => {},
+        organizePanoramicSubfolders: true,
+      });
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        type: "enhance_pick",
+        organizePanoramicSubfolders: true,
+        source: {
+          crop: {
+            disableGroupAutoCrop: true,
+            manualGroupCategory: "group_celebration",
+            manualExcludedSubjectIds: ["det_2"],
+          },
+        },
+      });
+      expect(summary).toMatchObject({
+        saved: 1,
+        cropped: 1,
+        panoramic: 1,
+        failedFiles: [],
+      });
+    } finally {
+      client.terminate();
+    }
+  });
 });

@@ -559,6 +559,81 @@ interface RegionSharpnessMetrics {
   areaPx: number;
 }
 
+// Reusable synchronous scratch buffers to avoid per-region array allocations & full O(N log N) sorts.
+let sharpLumaScratch = new Float32Array(0);
+let sharpG1Scratch = new Float64Array(0);
+let sharpG2Scratch = new Float64Array(0);
+let sharpLapScratch = new Float64Array(0);
+let sharpPeakScratch = new Float64Array(0);
+let sharpSelectScratch = new Float64Array(0);
+
+function ensureFloat32Scratch(
+  buf: Float32Array<ArrayBuffer>,
+  minLen: number,
+): Float32Array<ArrayBuffer> {
+  return buf.length >= minLen ? buf : new Float32Array(Math.max(minLen, buf.length * 2, 1024));
+}
+
+function ensureFloat64Scratch(
+  buf: Float64Array<ArrayBuffer>,
+  minLen: number,
+): Float64Array<ArrayBuffer> {
+  return buf.length >= minLen ? buf : new Float64Array(Math.max(minLen, buf.length * 2, 1024));
+}
+
+/**
+ * Exact O(N) quickselect returning the k-th smallest value (0 <= k < n),
+ * bit-identical to `[...arr.subarray(0, n)].sort((a, b) => a - b)[k]`.
+ */
+function selectKthFloat64(src: Float64Array, n: number, k: number): number {
+  sharpSelectScratch = ensureFloat64Scratch(sharpSelectScratch, n);
+  const work = sharpSelectScratch;
+  work.set(src.subarray(0, n));
+
+  let left = 0;
+  let right = n - 1;
+  while (left < right) {
+    const mid = (left + right) >>> 1;
+    // Median-of-three pivot selection to prevent O(N^2) worst case on monotonic ramps
+    if (work[mid]! < work[left]!) {
+      const t = work[left]!;
+      work[left] = work[mid]!;
+      work[mid] = t;
+    }
+    if (work[right]! < work[left]!) {
+      const t = work[left]!;
+      work[left] = work[right]!;
+      work[right] = t;
+    }
+    if (work[mid]! < work[right]!) {
+      const t = work[mid]!;
+      work[mid] = work[right]!;
+      work[right] = t;
+    }
+    const pivot = work[right]!;
+    let i = left;
+    let j = right - 1;
+    for (;;) {
+      while (work[i]! < pivot) i++;
+      while (j > left && work[j]! > pivot) j--;
+      if (i >= j) break;
+      const tmp = work[i]!;
+      work[i] = work[j]!;
+      work[j] = tmp;
+      i++;
+      j--;
+    }
+    const tmp = work[i]!;
+    work[i] = work[right]!;
+    work[right] = tmp;
+
+    if (i === k) return work[i]!;
+    if (k < i) right = i - 1;
+    else left = i + 1;
+  }
+  return work[left]!;
+}
+
 /**
  * Measures noise-resistant optical edge sharpness inside an image rectangle.
  * Compares 1px fine gradients/Laplacian against 2px coarse gradients on the
@@ -597,7 +672,8 @@ function measureRegionSharpness(
   const patchY0 = y0 - 2;
   const patchW = rw + 4;
   const patchH = rh + 4;
-  const luma = new Float32Array(patchW * patchH);
+  sharpLumaScratch = ensureFloat32Scratch(sharpLumaScratch, patchW * patchH);
+  const luma = sharpLumaScratch;
   for (let py = 0; py < patchH; py++) {
     const srcRow = (patchY0 + py) * imageWidth + patchX0;
     const dstRow = py * patchW;
@@ -611,11 +687,17 @@ function measureRegionSharpness(
   // Subsample interior grid positions on very large boxes while preserving exact 1px/2px stencils
   const stepX = Math.max(1, Math.floor(rw / 180));
   const stepY = Math.max(1, Math.floor(rh / 180));
+  const maxSamples = Math.ceil(rw / stepX) * Math.ceil(rh / stepY);
+  sharpG1Scratch = ensureFloat64Scratch(sharpG1Scratch, maxSamples);
+  sharpG2Scratch = ensureFloat64Scratch(sharpG2Scratch, maxSamples);
+  sharpLapScratch = ensureFloat64Scratch(sharpLapScratch, maxSamples);
+  sharpPeakScratch = ensureFloat64Scratch(sharpPeakScratch, maxSamples);
+  const g1s = sharpG1Scratch;
+  const g2s = sharpG2Scratch;
+  const laps = sharpLapScratch;
+  const peakMetric = sharpPeakScratch;
 
-  const g1s: number[] = [];
-  const g2s: number[] = [];
-  const laps: number[] = [];
-  const peakMetric: number[] = [];
+  let n = 0;
   let fineX = 0;
   let coarseX = 0;
   let fineY = 0;
@@ -672,14 +754,14 @@ function measureRegionSharpness(
         edgesY++;
       }
 
-      g1s.push(g1);
-      g2s.push(g2);
-      laps.push(lap);
-      peakMetric.push(g1 + 0.5 * g2);
+      g1s[n] = g1;
+      g2s[n] = g2;
+      laps[n] = lap;
+      peakMetric[n] = g1 + 0.5 * g2;
+      n++;
     }
   }
 
-  const n = g1s.length;
   if (n < 16) {
     return null;
   }
@@ -688,12 +770,9 @@ function measureRegionSharpness(
   // around crisp step edges), and estimate ISO grain only on genuinely flat pixels
   // (low in both g1 and g2, so periodic textures like helmet cages or jersey stripes
   // do not inflate the noise floor).
-  const peakSorted = [...peakMetric].sort((a, b) => a - b);
-  const g1Sorted = [...g1s].sort((a, b) => a - b);
-  const g2Sorted = [...g2s].sort((a, b) => a - b);
-  const peakP85 = Math.max(10, peakSorted[Math.floor((n - 1) * 0.85)]!);
-  const g1P50 = g1Sorted[Math.floor((n - 1) * 0.5)]!;
-  const g2P35 = g2Sorted[Math.floor((n - 1) * 0.35)]!;
+  const peakP85 = Math.max(10, selectKthFloat64(peakMetric, n, Math.floor((n - 1) * 0.85)));
+  const g1P50 = selectKthFloat64(g1s, n, Math.floor((n - 1) * 0.5));
+  const g2P35 = selectKthFloat64(g2s, n, Math.floor((n - 1) * 0.35));
 
   let edgeG1Sq = 0;
   let edgeG1 = 0;
@@ -886,7 +965,12 @@ export function evaluateFramedPlayerSharpness(
     resolvedHead = shortSide >= 16;
     // On close-ups inspect the eye neighborhoods separately: the helmet rim
     // and outer cage can be crisp even when detail behind the wires is lost.
-    if (eyesVisible && shortSide >= 24) {
+    // On medium/full-body action shots at 768px preview scale, shortSide is
+    // ~24-46px while individual eyes behind 2px cage wires are sub-pixel and
+    // shadowed; gating non-portraits to >= 56px prevents refined ViTPose eye
+    // keypoints from falsely capping sharp skaters at 50.0.
+    const minEyePatchHeadSide = framingType === "portrait_closeup" ? 24 : 56;
+    if (eyesVisible && shortSide >= minEyePatchHeadSide) {
       const radius = Math.max(8, shortSide * 0.2);
       const eyeScores: number[] = [];
       for (const index of [KP_LEFT_EYE, KP_RIGHT_EYE]) {
