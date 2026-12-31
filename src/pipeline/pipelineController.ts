@@ -78,20 +78,24 @@ import {
 
 export interface PauseController {
   isPaused: () => boolean;
+  isCapturePaused: () => boolean;
   waitIfPaused: (signal: AbortSignal) => Promise<void>;
 }
 
 export function createPauseController(): {
   controller: PauseController;
   pause: () => void;
+  pauseCapture: () => void;
   resume: () => void;
 } {
   let paused = false;
+  let capturePaused = false;
   let waiters: Array<() => void> = [];
 
   return {
     controller: {
       isPaused: () => paused,
+      isCapturePaused: () => capturePaused,
       waitIfPaused: (signal: AbortSignal) => {
         if (signal.aborted) {
           return Promise.reject(new DOMException("Pipeline cancelled", "AbortError"));
@@ -113,6 +117,10 @@ export function createPauseController(): {
     },
     pause: () => {
       paused = true;
+    },
+    pauseCapture: () => {
+      // Resume only releases the global pause. A new Run reopens Capture.
+      capturePaused = true;
     },
     resume: () => {
       paused = false;
@@ -318,6 +326,8 @@ export interface RunPipelineParams {
   pauseController: PauseController;
   onProgress: (progress: PipelineProgress, photosPerSecond?: number) => void;
   onRankedSnapshot: (ranked: RankedGameOutput) => void;
+  /** Publish the subset for review while its remaining analysis drains. */
+  onCapturePaused?: (photos: PhotoRecord[]) => void;
   /**
    * Called synchronously when `signal` aborts with a snapshot of all completed
    * working photos so the UI can preserve partial progress immediately without
@@ -369,7 +379,7 @@ export async function runLayeredPipeline(
 
   const persistToIdb = hooks?.persistToIndexedDb !== false;
   const startedAtMs = Date.now();
-  const workingPhotos = params.photos.map((p) => ({ ...p }));
+  let workingPhotos = params.photos.map((p) => ({ ...p }));
   const photoById = new Map<string, PhotoRecord>();
   for (const p of workingPhotos) {
     photoById.set(p.id, p);
@@ -474,7 +484,8 @@ export async function runLayeredPipeline(
       id: sessionId,
       name: sourceName,
       sourceFolderName: sourceName,
-      totalPhotos: workingPhotos.length,
+      totalPhotos: params.photos.length,
+      capturePaused: progress.capturePaused,
       selectedCount: workingPhotos.filter((p) => p.selectedForGame).length,
       phase,
       poseCorpusVersion,
@@ -855,6 +866,7 @@ export async function runLayeredPipeline(
         const runCaptureLane = async () => {
           try {
             while (!laneFailure && !stageSignal.aborted && cursor < captureJobs.length) {
+              if (pauseController.isCapturePaused()) break;
               const job = captureJobs[cursor++]!;
               const { photo, windowIndex } = job;
               await waitToDispatch(stageSignal);
@@ -925,16 +937,25 @@ export async function runLayeredPipeline(
         if (laneFailure) throw laneFailure.error;
         throwIfAborted(stageSignal);
 
-        await pushReadyCaptureWindows(captureChunker.drainReadyWindows(syncOperatorEdits));
-
-        throwIfAborted(stageSignal);
+        const deferred = captureJobs.slice(cursor).map((job) => job.photo);
+        if (deferred.length > 0) {
+          // Cached photos may be interleaved with unread jobs, even in later windows.
+          const deferredIds = new Set(deferred.map((photo) => photo.id));
+          workingPhotos = workingPhotos.filter((photo) => !deferredIds.has(photo.id));
+          progress = { ...progress, capturePaused: true };
+          params.onCapturePaused?.(workingPhotos.map((photo) => ({ ...photo })));
+        }
         captureDone = true;
-        layer2Total = cachedPoses.length + captureChunker.expectedPoseTotal;
-        captureToPoseChannel.close();
+        const trailing = pushReadyCaptureWindows(captureChunker.finishCapture(syncOperatorEdits));
         if (!resuming) {
           poseSpeedMeter.reset();
           emitPreDistinctProgress("pose");
         }
+        await trailing;
+        throwIfAborted(stageSignal);
+        captureToPoseChannel.close();
+        // Keep unread records in the saved session so Run can resume after a reload.
+        if (deferred.length > 0) await persistCheckpoint(deferred);
       } catch (err) {
         failPreDistinct(err);
         throw err;

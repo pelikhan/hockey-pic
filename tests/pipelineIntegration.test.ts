@@ -16,7 +16,7 @@ import { droppedAt } from "../src/components/filterFunnel";
 import { exportPhotosToFinder } from "../src/lib/exporter";
 import { withSavedFile } from "../src/lib/photoAnalysis";
 import { evaluatePoseAndFraming } from "../src/lib/poseScoring";
-import { loadSessionPhotos } from "../src/lib/storage";
+import { loadSessionMeta, loadSessionPhotos } from "../src/lib/storage";
 import { DEFAULT_14UAA_ROSTER_CSV, parseRosterCsv } from "../src/lib/roster";
 import {
   createPauseController,
@@ -684,6 +684,73 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     // Operator pick in a later Capture window still advanced through Pose & Player Sharp.
     const latePickFinal = ranked.photos.find((p) => p.id === latePick.id)!;
     expect(latePickFinal.layer2?.playerSharpnessChecked).toBe(true);
+  });
+
+  it("pauses only Capture, ranks a partial window and resumes unread files from the saved session", async () => {
+    const params = await syntheticRun(36);
+    const sessionId = "partial-capture";
+    const pause = createPauseController();
+    const progress: PipelineProgress[] = [];
+    const reads: string[] = [];
+    const photos = params.photos.map((photo) => ({ ...photo, sessionId }));
+    const latePick = photos.at(-1)!;
+    latePick.operatorDecision = "pick";
+    const hooks = {
+      ...params.hooks,
+      persistToIndexedDb: true,
+      createMetricsWorker: () => intercept(createFakeMetricsWorker(), (req, send) => {
+        if (req.type === "analyze_file") reads.push(req.fileName);
+        send();
+      }),
+    };
+    const subset = await runLayeredPipeline({
+      ...params, sessionId, photos, hooks,
+      pauseController: pause.controller,
+      onProgress: (p) => {
+        progress.push(p);
+        if (p.layer1Completed === 1) pause.pauseCapture();
+      },
+    });
+    const count = reads.length;
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBeLessThan(12);
+    expect(subset.photos).toHaveLength(count);
+    expect(subset.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
+    expect(subset.selectedPhotos.length).toBeGreaterThan(0);
+    expect(subset.photos.some((p) => p.layer3)).toBe(true);
+    expect(progress.some((p) => p.phase === "paused")).toBe(false);
+    expect(progress.at(-1)).toMatchObject({
+      phase: "complete", capturePaused: true, totalDiscovered: 36, layer1Completed: count,
+      layer2Completed: count, layer2Total: count, playerSharpCompleted: count, playerSharpTotal: count,
+    });
+
+    const saved = await loadSessionPhotos(sessionId);
+    expect(await loadSessionMeta(sessionId)).toMatchObject({ totalPhotos: 36, capturePaused: true });
+    expect(saved.filter((p) => p.stageStatus === "discovered")).toHaveLength(36 - count);
+    const resumed = await runLayeredPipeline({ ...params, sessionId, photos: saved, hooks });
+    expect(reads.sort()).toEqual(photos.map((p) => p.fileName).sort());
+    expect(resumed.photos).toHaveLength(36);
+    expect(resumed.selectedPhotos.map((p) => p.id)).toContain(latePick.id);
+    expect((await loadSessionMeta(sessionId))?.capturePaused).toBeFalsy();
+  });
+
+  it("keeps later cached previews in a capture subset and drains them through focus", async () => {
+    const params = await syntheticRun(36);
+    const last = params.photos.at(-1)!;
+    const cached = await runLayeredPipeline({ ...params, photos: [last] });
+    last.layer1 = cached.photos[0]!.layer1;
+    last.stageStatus = "layer1_passed";
+    const pause = createPauseController();
+    const ranked = await runLayeredPipeline({
+      ...params,
+      pauseController: pause.controller,
+      onProgress: (p) => {
+        if (p.layer1Completed === 14) pause.pauseCapture();
+      },
+    });
+    expect(ranked.photos.length).toBeLessThan(36);
+    expect(ranked.photos.find((p) => p.id === last.id)?.layer2?.playerSharpnessChecked).toBe(true);
+    expect(ranked.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
   });
 
   it("checks every player in a burst before advancing only the sharpest to action scoring", async () => {

@@ -372,6 +372,12 @@ export class CaptureOutputChunker {
     return results;
   }
 
+  /** No more reads are in flight. Flush partial windows and any later cached previews. */
+  finishCapture(syncOperatorEdits?: (photos: PhotoRecord[]) => void): CaptureWindowGroupingResult[] {
+    this.windowRemaining.fill(0, this.nextWindowToFinalize);
+    return this.drainReadyWindows(syncOperatorEdits);
+  }
+
   /**
    * Records a completed Capture result in its window and returns any windows that are
    * now ready to finalize in ascending window order.

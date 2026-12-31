@@ -961,6 +961,8 @@ export interface PipelineProgress {
     | "error";
   message: string;
   totalDiscovered: number;
+  /** Capture stopped early; the remaining stages only see this run's subset. */
+  capturePaused?: boolean;
   layer1Completed: number;
   layer2Completed: number;
   layer2Total: number;

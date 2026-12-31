@@ -333,6 +333,7 @@ export function App() {
         loadPhotos(hydratedPhotos);
         setProgress({
           ...progressFromResults(cachedPhotos),
+          capturePaused: latestMeta.capturePaused,
           phase: latestMeta.phase === "complete" ? "complete" : "idle",
           message: `Restored ${cachedPhotos.length.toLocaleString()} cached photos from "${latestMeta.sourceFolderName || latestMeta.name}"`,
         });
@@ -359,6 +360,13 @@ export function App() {
     loupeState.recent?.find((p) => p.id === loupeState.photoId) ?? photoByIdMap.get(loupeState.photoId)
   );
   const keepLinkedView = useRef(false);
+  const changeGame = (start: number | null) => {
+    if (progress.capturePaused && detectedGames.length > 1 && start !== gameStart) {
+      const game = detectedGames.find((g) => g.startTimeMs === start);
+      setProgress(createInitialProgress(game?.photoCount ?? allPhotos.length));
+    }
+    setGameStart(start);
+  };
   const busy =
     !["idle", "complete", "error"].includes(progress.phase) ||
     !!saveProgress || rosterModalOpen || resetModalOpen;
@@ -395,7 +403,7 @@ export function App() {
         );
       }
       if (link.game !== gameStart || link.team !== team.id) setRankedOutput(EMPTY_RANKED_OUTPUT);
-      setGameStart(link.game);
+      changeGame(link.game);
       setGalleryView({ ...DEFAULT_GALLERY_VIEW, filter: link.filter, sort: link.sort });
       setLoupeState(null);
       setLinkedFingerprint(link.photo);
@@ -435,12 +443,13 @@ export function App() {
   }, [learning, learningIds, learningSettings.mode, learningSettings.history, learningSettings.burst, corpus]);
   const rankInputs = useMemo(() => {
     const { mode, strength } = learningSettings;
-    if (mode === "off" || !results.size) return activeGamePhotos;
-    return activeGamePhotos.map((p) => {
+    const photos = progress.capturePaused ? activeGamePhotos.filter(isProcessed) : activeGamePhotos;
+    if (mode === "off" || !results.size) return photos;
+    return photos.map((p) => {
       const result = p.layer1 && p.learningId && results.get(p.learningId);
       return result ? { ...p, personalization: { prediction: result.prediction, mode, strength } } : p;
     });
-  }, [activeGamePhotos, learningSettings, results]);
+  }, [activeGamePhotos, learningSettings, progress.capturePaused, results]);
 
   // Automatic off-main-thread pose learning & re-filtering when a session ran
   // without learned player poses (e.g. restored from cache, reopened folder, or
@@ -848,6 +857,9 @@ export function App() {
           if (!isCurrentRun()) return;
           mergePhotosIntoState(snapshot.photos);
         },
+        onCapturePaused: (captured) => {
+          if (isCurrentRun()) mergePhotosIntoState(captured);
+        },
         onCancelPhotos: (partialPhotos) => {
           mergePhotosIntoState(partialPhotos);
         },
@@ -940,6 +952,11 @@ export function App() {
     setPoliteAnnouncement("Pausing pipeline after active frame.");
   }, []);
 
+  const handlePauseCapture = useCallback(() => {
+    pauseRef.current?.pauseCapture();
+    setPoliteAnnouncement("Finishing active reads. Analysis will continue on the captured photos.");
+  }, []);
+
   const handleResume = useCallback(() => {
     pauseRef.current?.resume();
     setPoliteAnnouncement("Resumed pipeline.");
@@ -1027,6 +1044,7 @@ export function App() {
           await saveSessionMeta({
             ...meta,
             phase: "idle",
+            capturePaused: false,
             selectedCount: 0,
             poseCorpusVersion: undefined,
             learnedPosePlayers: undefined,
@@ -1445,7 +1463,7 @@ export function App() {
         phase={progress.phase}
         isSaving={isSaving || saveReserved}
         sourceName={sourceName}
-        photoCount={rankedOutput.photos.length}
+        photoCount={activeGamePhotos.length}
         selectedCount={rankedOutput.selectedPhotos.length}
         teams={TEAM_ROSTERS}
         selectedTeamId={team.id}
@@ -1455,7 +1473,7 @@ export function App() {
         selectedGameId={missingGame ? undefined : selectedGame?.id ?? ALL_GAMES_ID}
         onSelectGame={(id) => {
           setLinkedFingerprint(null);
-          setGameStart(detectedGames.find((game) => game.id === id)?.startTimeMs ?? null);
+          changeGame(detectedGames.find((game) => game.id === id)?.startTimeMs ?? null);
           setGalleryView((prev) => ({ ...prev, time: null }));
         }}
         teamJersey={sharedTeamJersey(activeGamePhotos)}
@@ -1538,6 +1556,7 @@ export function App() {
 
       <FunnelTelemetry
         progress={progress}
+        onPauseCapture={handlePauseCapture}
         targetCount={portfolioConfig.targetCount}
         photosPerSecond={photosPerSecond}
         forecast={forecast}
