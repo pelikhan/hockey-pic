@@ -12,7 +12,22 @@ import {
 import { isPhotoBlurry } from "../lib/photoAnalysis";
 import { poseConsistencyCompatible } from "../lib/poseIdentity";
 import { matchPhotoPlayers, playersByJersey } from "../lib/teamJersey";
-import type { PhotoRecord, PipelineConfig, RosterPlayer } from "../types";
+import {
+  boxIoU,
+  buildBurstTracklets,
+  buildSlotFromObservations,
+  computePrimaryBoxOcclusion,
+  learnShiftCooccurrence,
+  solveAllDifferentAssignment,
+  type PlayerAssignmentSlot,
+} from "../lib/partialIdentity";
+import type {
+  DetectedJerseyPlayer,
+  PartialIdentityObservation,
+  PhotoRecord,
+  PipelineConfig,
+  RosterPlayer,
+} from "../types";
 import { computePreSemanticPriority } from "./recoveryPlanner";
 
 const TEMPORAL_SIBLING_WINDOW_MS = 2_500;
@@ -87,6 +102,7 @@ function extractSkaterReadsFromPhoto(
   photo: PhotoRecord,
   targetTeamName: string,
   targetGoalieNumbers: Set<string>,
+  primaryOnly = false,
 ): BurstSiblingJerseyRead[] {
   if (photo.operatorDecision === "reject") {
     return [];
@@ -111,7 +127,11 @@ function extractSkaterReadsFromPhoto(
     return reads;
   }
 
-  for (const player of playersByJersey(photo, targetTeamName)) {
+  const players = playersByJersey(photo, targetTeamName);
+  for (const player of players) {
+    if (primaryOnly && !player.isPrimary && players.length > 1) {
+      continue;
+    }
     if (!player.jerseyNumber || player.confidence < 0.65) {
       continue;
     }
@@ -242,6 +262,11 @@ export function selectBurstIdentityAnchorCandidates(
       if (Math.abs(oriDiff) > 0.05) {
         return oriDiff;
       }
+      // Prefer unoccluded sibling frames (lower overlap with neighboring players)
+      const occDiff = computePrimaryBoxOcclusion(a) - computePrimaryBoxOcclusion(b);
+      if (Math.abs(occDiff) > 0.08) {
+        return occDiff;
+      }
       return (b.layer1?.technicalQuality ?? 0) - (a.layer1?.technicalQuality ?? 0);
     });
 
@@ -334,13 +359,61 @@ function resolveActiveGoalieForTimestamp(
   return null;
 }
 
+function applyDeducedPrimaryToPhoto(
+  photo: PhotoRecord,
+  jerseyNumber: string,
+  confidence: number,
+  source: "burst_propagation" | "partial_deduction",
+  config: PipelineConfig,
+  roster: RosterPlayer[],
+  targetRoster: readonly RosterPlayer[],
+): boolean {
+  if (!photo.layer3) return false;
+  const targetTeam = config.targetTeamName.trim();
+  const rosterHit = targetRoster.find(
+    (r) => normalizeJerseyNumber(r.jerseyNumber) === jerseyNumber,
+  );
+  const corrected = playersByJersey(photo, config.targetTeamName).map((p) => ({ ...p }));
+  let primaryIdx = corrected.findIndex((p) => p.isPrimary);
+  if (primaryIdx === -1 && corrected.length > 0) {
+    primaryIdx = 0;
+  }
+  const currentPrimary = primaryIdx >= 0 ? corrected[primaryIdx]! : null;
+  if (currentPrimary?.jerseyNumber) {
+    return false;
+  }
+
+  const resolvedEntry: DetectedJerseyPlayer = {
+    team: rosterHit?.team ?? currentPrimary?.team ?? (targetTeam || null),
+    jerseyNumber,
+    source,
+    confidence: Math.round(Math.max(currentPrimary?.confidence ?? 0, confidence) * 1000) / 1000,
+    isPrimary: true,
+    ...(currentPrimary?.jerseyColor ? { jerseyColor: currentPrimary.jerseyColor } : {}),
+  };
+  if (primaryIdx >= 0) {
+    corrected[primaryIdx] = resolvedEntry;
+  } else {
+    corrected.unshift(resolvedEntry);
+  }
+
+  photo.layer3 = {
+    ...photo.layer3,
+    detectedPlayers: corrected,
+  };
+  photo.matchedPlayers = matchPhotoPlayers(photo, roster, config.targetTeamName);
+  return true;
+}
+
 /**
- * Applies two game-wide hockey identity propagation passes after VLM inference:
- * 1. Forward-facing skaters (no front chest numbers): propagates unanimous confident
- *    skater reads from same-burst or ±2.5s sibling frames.
- * 2. Front-facing goalies (never photographed from the back): retroactively backfills
- *    earlier/later unresolved target-team goalie frames once an active goalie is confirmed
- *    anywhere in the game (or when the roster has a single goalie).
+ * Applies game-wide hockey identity inference and propagation passes after VLM inference:
+ * 0. Same-frame partial-information & AllDifferent mutual-exclusion deduction (occluded
+ *    digits, back nameplates, captaincy letters, and confirmed teammate exclusions).
+ * 1. Multi-player pan-compensated burst tracklets: links individual player boxes across
+ *    burst frames, fuses partial digits/nameplates along each tracklet, and solves
+ *    per-burst AllDifferent exclusion (handling multi-skater bursts cleanly).
+ * 2. Fallback unanimous burst / ±2.5s temporal sibling skater propagation.
+ * 3. Retroactive game-level goalie backfill.
  *
  * Returns the list of mutated PhotoRecord objects so callers can checkpoint them.
  */
@@ -358,8 +431,332 @@ export function propagateCrossFrameHockeyIdentities(
   );
 
   const updated = new Map<string, PhotoRecord>();
+  const shiftCooccurrence = learnShiftCooccurrence(photos, targetTeam);
 
-  // Index skater reads by burst and chronologically for fast lookup
+  // Pass 0: Same-frame partial-digit / nameplate / captaincy + AllDifferent exclusion
+  if (targetRoster.length > 0) {
+    for (const photo of photos) {
+      if (photo.operatorDecision === "reject" || isPhotoBlurry(photo)) continue;
+      if (photo.manualJerseyNumber?.trim() || photo.manualPlayerName?.trim()) continue;
+      const l3 = photo.layer3;
+      if (!l3?.vlmAnalyzed) continue;
+      const partialObs = l3.partialObservations ?? [];
+      if (partialObs.length === 0) continue;
+
+      const corrected = playersByJersey(photo, config.targetTeamName).map((p) => ({ ...p }));
+      const slots: PlayerAssignmentSlot[] = [];
+      const slotPlayerIndices: number[] = [];
+      const frameIsGoalie = isGoalieVisualCue(l3);
+
+      for (let i = 0; i < corrected.length; i += 1) {
+        const p = corrected[i]!;
+        const isOpp = Boolean(p.team && targetTeam && !teamsFuzzyMatch(p.team, targetTeam));
+        if (isOpp) continue;
+
+        const matchingObs = partialObs.filter((obs) => {
+          if (obs.playerIndex === i) return true;
+          if (obs.playerIndex < 0 && obs.isPrimary === p.isPrimary) return true;
+          return false;
+        });
+        const normNum = p.jerseyNumber ? normalizeJerseyNumber(p.jerseyNumber) : "";
+        if (normNum) {
+          slots.push(buildSlotFromObservations(`f${i}`, matchingObs, targetRoster, normNum));
+          slotPlayerIndices.push(i);
+        } else if (matchingObs.length > 0) {
+          const obsWithRole = matchingObs.map((obs) => ({
+            ...obs,
+            isGoalie: obs.isGoalie ?? (p.isPrimary ? frameIsGoalie : false),
+          }));
+          slots.push(buildSlotFromObservations(`f${i}`, obsWithRole, targetRoster, null));
+          slotPlayerIndices.push(i);
+        }
+      }
+
+      if (slots.length === 0) continue;
+      const solved = solveAllDifferentAssignment(slots, targetRoster, { shiftCooccurrence });
+      let changed = false;
+
+      for (let s = 0; s < solved.length; s += 1) {
+        const res = solved[s]!;
+        const pIdx = slotPlayerIndices[s]!;
+        if (!res.resolved || !res.bestJerseyNumber || corrected[pIdx]!.jerseyNumber !== null) {
+          continue;
+        }
+        const rosterHit = targetRoster.find(
+          (r) => normalizeJerseyNumber(r.jerseyNumber) === res.bestJerseyNumber,
+        );
+        const deducedConf =
+          Math.round(Math.min(0.84, Math.max(0.68, res.bestMarginalProb * 0.88)) * 1000) / 1000;
+        corrected[pIdx] = {
+          ...corrected[pIdx]!,
+          team: rosterHit?.team ?? corrected[pIdx]!.team ?? (targetTeam || null),
+          jerseyNumber: res.bestJerseyNumber,
+          source: "partial_deduction",
+          confidence: Math.max(corrected[pIdx]!.confidence, deducedConf),
+        };
+        changed = true;
+      }
+
+      if (changed) {
+        photo.layer3 = { ...l3, detectedPlayers: corrected };
+        photo.matchedPlayers = matchPhotoPlayers(photo, roster, config.targetTeamName);
+        updated.set(photo.id, photo);
+      }
+    }
+  }
+
+  // Pass 1: Multi-player pan-compensated burst tracklets + cross-frame partial fusion + burst AllDifferent
+  const trackletEvaluatedBurstPrimaryIds = new Set<string>();
+  if (targetRoster.length > 0) {
+    const photosByBurst = new Map<string, PhotoRecord[]>();
+    for (const photo of photos) {
+      if (photo.operatorDecision === "reject" || isPhotoBlurry(photo)) continue;
+      const burstKey = photo.burstId || photo.id;
+      const list = photosByBurst.get(burstKey);
+      if (list) list.push(photo);
+      else photosByBurst.set(burstKey, [photo]);
+    }
+
+    for (const group of photosByBurst.values()) {
+      if (group.length < 2) continue;
+      const burstTeamJersey = group.find((p) => p.teamJersey)?.teamJersey ?? null;
+      const tracklets = buildBurstTracklets(group, burstTeamJersey);
+      if (tracklets.length === 0) continue;
+
+      for (const tr of tracklets) {
+        for (const pid of tr.primaryPhotoIds) {
+          trackletEvaluatedBurstPrimaryIds.add(pid);
+        }
+      }
+
+      const photoById = new Map(group.map((p) => [p.id, p]));
+      const trackletSlots: PlayerAssignmentSlot[] = [];
+      const trackletMeta: Array<{
+        tracklet: (typeof tracklets)[number];
+        hasDirectConfirmed: boolean;
+        confirmedMaxConf: number;
+      }> = [];
+      const lockedTrackletNums = new Set<string>();
+
+      // Pre-assign each partial observation with a bounding box to its single highest-IoU
+      // tracklet detection on that photo (preventing cross-player cue bleed in crowded scrums).
+      const bestDetForObs = new Map<string, string>();
+      for (const p of group) {
+        const obsList = p.layer3?.partialObservations ?? [];
+        if (obsList.length === 0) continue;
+        const frameDets: Array<{
+          trackletId: string;
+          isPrimary: boolean;
+          box: NonNullable<PartialIdentityObservation["box"]>;
+        }> = [];
+        for (const tr of tracklets) {
+          for (const d of tr.detections) {
+            if (d.photoId === p.id) {
+              frameDets.push({ trackletId: tr.trackletId, isPrimary: d.isPrimary, box: d.box });
+            }
+          }
+        }
+        for (let oi = 0; oi < obsList.length; oi += 1) {
+          const obs = obsList[oi]!;
+          if (!obs.box) continue;
+          let bestTid: string | null = null;
+          let bestScore = 0.5;
+          for (const fd of frameDets) {
+            if (obs.isPrimary !== undefined && obs.isPrimary !== fd.isPrimary) continue;
+            const iou = boxIoU(obs.box, fd.box);
+            if (iou >= bestScore) {
+              bestScore = iou;
+              bestTid = fd.trackletId;
+            }
+          }
+          if (bestTid) {
+            bestDetForObs.set(`${p.id}:${oi}`, bestTid);
+          }
+        }
+      }
+
+      for (const tracklet of tracklets) {
+        const confirmedNums = new Set<string>();
+        let confirmedMaxConf = 0;
+        const partialEvidence: PartialIdentityObservation[] = [];
+
+        for (const det of tracklet.detections) {
+          const p = photoById.get(det.photoId);
+          if (!p) continue;
+
+          // Collect confirmed read on photos for this tracklet (primary or aligned secondary box)
+          if (det.isPrimary) {
+            const manual = p.manualJerseyNumber ? normalizeJerseyNumber(p.manualJerseyNumber) : "";
+            if (manual && !targetGoalieNumbers.has(manual)) {
+              confirmedNums.add(manual);
+              confirmedMaxConf = Math.max(confirmedMaxConf, 1);
+            } else if (p.layer3?.vlmAnalyzed && !isGoalieVisualCue(p.layer3)) {
+              const primary = getPrimaryDetected(p, targetTeam);
+              if (
+                primary?.jerseyNumber &&
+                primary.confidence >= 0.65 &&
+                (!primary.team || !targetTeam || teamsFuzzyMatch(primary.team, targetTeam))
+              ) {
+                const normNum = normalizeJerseyNumber(primary.jerseyNumber);
+                if (normNum && !targetGoalieNumbers.has(normNum)) {
+                  confirmedNums.add(normNum);
+                  confirmedMaxConf = Math.max(confirmedMaxConf, primary.confidence);
+                }
+              }
+            }
+          } else if (p.layer3?.vlmAnalyzed && det.otherBoxIndex !== undefined) {
+            const players = playersByJersey(p, targetTeam);
+            const alignedIdx = 1 + det.otherBoxIndex;
+            const sec = players[alignedIdx];
+            if (
+              sec &&
+              !sec.isPrimary &&
+              sec.jerseyNumber &&
+              sec.confidence >= 0.65 &&
+              (!sec.team || !targetTeam || teamsFuzzyMatch(sec.team, targetTeam))
+            ) {
+              const normNum = normalizeJerseyNumber(sec.jerseyNumber);
+              if (normNum && !targetGoalieNumbers.has(normNum)) {
+                confirmedNums.add(normNum);
+                confirmedMaxConf = Math.max(confirmedMaxConf, sec.confidence);
+              }
+            }
+          }
+
+          // Collect partial observations uniquely matched to this tracklet
+          const obsList = p.layer3?.partialObservations ?? [];
+          for (let oi = 0; oi < obsList.length; oi += 1) {
+            const obs = obsList[oi]!;
+            if (obs.team && targetTeam && !teamsFuzzyMatch(obs.team, targetTeam)) continue;
+            const matchesBox = obs.box
+              ? bestDetForObs.get(`${p.id}:${oi}`) === tracklet.trackletId
+              : false;
+            const matchesPrimary = det.isPrimary && obs.isPrimary && !obs.box;
+            if (matchesBox || matchesPrimary) {
+              partialEvidence.push({
+                ...obs,
+                isGoalie: obs.isGoalie ?? false,
+              });
+            }
+          }
+        }
+
+        // Skip tracklets with contradictory confirmed reads on the same trajectory
+        if (confirmedNums.size > 1) continue;
+        const singleConfirmed = confirmedNums.size === 1 ? [...confirmedNums][0]! : null;
+        if (!singleConfirmed && partialEvidence.length === 0) continue;
+
+        if (singleConfirmed) lockedTrackletNums.add(singleConfirmed);
+        trackletSlots.push(
+          buildSlotFromObservations(
+            tracklet.trackletId,
+            partialEvidence,
+            targetRoster,
+            singleConfirmed,
+          ),
+        );
+        trackletMeta.push({
+          tracklet,
+          hasDirectConfirmed: Boolean(singleConfirmed),
+          confirmedMaxConf,
+        });
+      }
+
+      // Add secondary confirmed target teammates seen in burst frames as extra exclusion locks
+      const extraExcludedNums = new Set<string>();
+      for (const p of group) {
+        for (const read of extractSkaterReadsFromPhoto(p, targetTeam, targetGoalieNumbers)) {
+          if (!lockedTrackletNums.has(read.jerseyNumber)) {
+            extraExcludedNums.add(read.jerseyNumber);
+          }
+        }
+      }
+      for (const exNum of extraExcludedNums) {
+        trackletSlots.push(
+          buildSlotFromObservations(`burst_excl_${exNum}`, [], targetRoster, exNum),
+        );
+      }
+
+      if (trackletSlots.length === 0) continue;
+      const solved = solveAllDifferentAssignment(trackletSlots, targetRoster, {
+        shiftCooccurrence,
+      });
+
+      for (let i = 0; i < trackletMeta.length; i += 1) {
+        const res = solved[i]!;
+        const meta = trackletMeta[i]!;
+        if (!res.resolved || !res.bestJerseyNumber) continue;
+
+        const propSource: "burst_propagation" | "partial_deduction" = meta.hasDirectConfirmed
+          ? "burst_propagation"
+          : "partial_deduction";
+        const propConf = meta.hasDirectConfirmed
+          ? Math.min(0.82, Math.max(0.68, meta.confirmedMaxConf * 0.9))
+          : Math.min(0.84, Math.max(0.68, res.bestMarginalProb * 0.88));
+
+        for (const photoId of meta.tracklet.primaryPhotoIds) {
+          const targetPhoto = photoById.get(photoId);
+          if (!targetPhoto || !isUnresolvedTargetSkater(targetPhoto, targetTeam)) continue;
+          if (
+            applyDeducedPrimaryToPhoto(
+              targetPhoto,
+              res.bestJerseyNumber,
+              propConf,
+              propSource,
+              config,
+              roster,
+              targetRoster,
+            )
+          ) {
+            updated.set(targetPhoto.id, targetPhoto);
+          }
+        }
+
+        // Also propagate resolved secondary tracklets back onto their aligned unresolved secondary slots
+        for (const det of meta.tracklet.detections) {
+          if (det.isPrimary || det.otherBoxIndex === undefined) continue;
+          const targetPhoto = photoById.get(det.photoId);
+          if (!targetPhoto?.layer3?.vlmAnalyzed) continue;
+          const detected = playersByJersey(targetPhoto, config.targetTeamName).map((p) => ({
+            ...p,
+          }));
+          const alignedIdx = 1 + det.otherBoxIndex;
+          const slotPlayer = detected[alignedIdx];
+          if (!slotPlayer || slotPlayer.isPrimary || slotPlayer.jerseyNumber) continue;
+          if (slotPlayer.team && targetTeam && !teamsFuzzyMatch(slotPlayer.team, targetTeam)) {
+            continue;
+          }
+          const alreadyOnPhoto = detected.some(
+            (p) =>
+              p.jerseyNumber &&
+              normalizeJerseyNumber(p.jerseyNumber) === res.bestJerseyNumber &&
+              (!p.team || !targetTeam || teamsFuzzyMatch(p.team, targetTeam)),
+          );
+          if (alreadyOnPhoto) continue;
+
+          detected[alignedIdx] = {
+            ...slotPlayer,
+            team: slotPlayer.team ?? (targetTeam || null),
+            jerseyNumber: res.bestJerseyNumber,
+            confidence: Math.max(slotPlayer.confidence, propConf),
+            source: propSource,
+          };
+          targetPhoto.layer3 = {
+            ...targetPhoto.layer3,
+            detectedPlayers: detected,
+          };
+          targetPhoto.matchedPlayers = matchPhotoPlayers(
+            targetPhoto,
+            roster,
+            config.targetTeamName,
+          );
+          updated.set(targetPhoto.id, targetPhoto);
+        }
+      }
+    }
+  }
+
+  // Index primary skater reads by burst and chronologically for Pass 2 fallback lookup
   const readsByBurst = new Map<
     string,
     Array<{ photoId: string; photo: PhotoRecord; read: BurstSiblingJerseyRead }>
@@ -372,7 +769,7 @@ export function propagateCrossFrameHockeyIdentities(
   }> = [];
 
   for (const photo of photos) {
-    const reads = extractSkaterReadsFromPhoto(photo, targetTeam, targetGoalieNumbers);
+    const reads = extractSkaterReadsFromPhoto(photo, targetTeam, targetGoalieNumbers, true);
     if (reads.length === 0) {
       continue;
     }
@@ -389,20 +786,23 @@ export function propagateCrossFrameHockeyIdentities(
     }
   }
 
-  // Pass 1: Propagate unanimous burst/temporal skater reads to forward-facing frames
-  // (with non-face pose consistency veto for opposite handedness or sudden scale+pan jumps)
+  // Pass 2: Fallback propagate unanimous burst/temporal primary skater reads to forward-facing frames
+  // (handles frames without layer2 boxes and cross-burst ±2.5s temporal siblings)
   for (const photo of photos) {
     if (!isUnresolvedTargetSkater(photo, targetTeam) || !photo.layer3) {
       continue;
     }
     const burstKey = photo.burstId || photo.id;
-    const sameBurstReads = (readsByBurst.get(burstKey) ?? [])
-      .filter(
-        (entry) =>
-          entry.photoId !== photo.id &&
-          poseConsistencyCompatible(entry.photo, photo),
-      )
-      .map((entry) => entry.read);
+    const burstAlreadyTracked = trackletEvaluatedBurstPrimaryIds.has(photo.id);
+    const sameBurstReads = burstAlreadyTracked
+      ? []
+      : (readsByBurst.get(burstKey) ?? [])
+          .filter(
+            (entry) =>
+              entry.photoId !== photo.id &&
+              poseConsistencyCompatible(entry.photo, photo),
+          )
+          .map((entry) => entry.read);
 
     let siblingReads = sameBurstReads;
     if (siblingReads.length === 0) {
@@ -411,11 +811,39 @@ export function propagateCrossFrameHockeyIdentities(
         .filter(
           (entry) =>
             entry.photoId !== photo.id &&
+            !(burstAlreadyTracked && (entry.photo.burstId || entry.photo.id) === burstKey) &&
             Math.abs(entry.timestampMs - ts) <= TEMPORAL_SIBLING_WINDOW_MS &&
             poseConsistencyCompatible(entry.photo, photo),
         )
         .map((entry) => entry.read);
     }
+
+    // AllDifferent + partial-cue contradiction guard: never assign a sibling number that already
+    // belongs to a confirmed teammate in this frame or contradicts this primary's partial cues.
+    const samePhotoExcluded = new Set<string>();
+    for (const p of playersByJersey(photo, targetTeam)) {
+      if (
+        !p.isPrimary &&
+        p.jerseyNumber &&
+        p.confidence >= 0.65 &&
+        (!p.team || !targetTeam || teamsFuzzyMatch(p.team, targetTeam))
+      ) {
+        const n = normalizeJerseyNumber(p.jerseyNumber);
+        if (n) samePhotoExcluded.add(n);
+      }
+    }
+    const primaryPartialObs = (photo.layer3.partialObservations ?? []).filter((o) => o.isPrimary);
+    const primarySlot =
+      primaryPartialObs.length > 0 && targetRoster.length > 0
+        ? buildSlotFromObservations("pass2_primary", primaryPartialObs, targetRoster)
+        : null;
+    siblingReads = siblingReads.filter((r) => {
+      if (samePhotoExcluded.has(r.jerseyNumber)) return false;
+      if (primarySlot?.hardDomain && primarySlot.hardDomain.size > 0) {
+        return primarySlot.hardDomain.has(r.jerseyNumber);
+      }
+      return true;
+    });
 
     if (siblingReads.length === 0) {
       continue;

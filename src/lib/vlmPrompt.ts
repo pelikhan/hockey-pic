@@ -3,11 +3,20 @@ import {
   type DetectedJerseyPlayer,
   type HockeyAction,
   type JerseyColor,
+  type JerseyReadLocation,
   type Layer3SemanticAnalysis,
+  type OcclusionSide,
+  type PartialIdentityObservation,
   type PipelineConfig,
   type RosterPlayer,
 } from "../types";
 import { parseJerseyColor } from "./teamJersey";
+import {
+  buildSlotFromObservations,
+  parsePartialDigitPattern,
+  solveAllDifferentAssignment,
+  type PlayerAssignmentSlot,
+} from "./partialIdentity";
 
 export type VlmSemanticPayload = Omit<
   Layer3SemanticAnalysis,
@@ -307,11 +316,72 @@ function parseOptionalBoolean(raw: unknown): boolean | null {
   return null;
 }
 
+function parseOcclusionSide(raw: unknown): OcclusionSide {
+  if (typeof raw !== "string") return "unknown";
+  const lower = raw.trim().toLowerCase();
+  if (lower === "left" || lower === "right" || lower === "both" || lower === "none") {
+    return lower;
+  }
+  return "unknown";
+}
+
+function parseReadLocation(raw: unknown): JerseyReadLocation {
+  if (typeof raw !== "string") return "unknown";
+  const lower = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (
+    lower === "back" ||
+    lower === "left_sleeve" ||
+    lower === "right_sleeve" ||
+    lower === "helmet" ||
+    lower === "pants" ||
+    lower === "chest"
+  ) {
+    return lower;
+  }
+  if (lower === "sleeve") return "left_sleeve";
+  return "unknown";
+}
+
+function parseCaptainLetter(raw: unknown): "C" | "A" | null {
+  if (typeof raw !== "string") return null;
+  const upper = raw.trim().toUpperCase();
+  return upper === "C" || upper === "A" ? upper : null;
+}
+
+function parseCleanNameplateCue(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === "null" ||
+    lower === "none" ||
+    lower === "n/a" ||
+    lower === "unknown" ||
+    lower === "unreadable" ||
+    lower === "obscured"
+  ) {
+    return null;
+  }
+  // Keep uppercase letters plus explicit gap markers ('_', '?', '.', '*')
+  const cleaned = trimmed.toUpperCase().replace(/[^A-Z0-9?_.*\-/\s]/g, "").trim();
+  if (!/[A-Z]/.test(cleaned)) return null;
+  return cleaned.slice(0, 32);
+}
+
+function parseDigitCountHint(raw: unknown): 1 | 2 | null {
+  const num = Number(raw);
+  if (num === 1) return 1;
+  if (num === 2) return 2;
+  return null;
+}
+
 function parseDetectedPlayers(
   data: Record<string, unknown>,
   targetTeamName?: string,
 ): {
   players: DetectedJerseyPlayer[];
+  partialObservations: PartialIdentityObservation[];
   uncertain: boolean;
   primaryIsGoalie: boolean;
 } {
@@ -323,6 +393,7 @@ function parseDetectedPlayers(
 
   let uncertain = false;
   const players: DetectedJerseyPlayer[] = [];
+  const partialObservations: PartialIdentityObservation[] = [];
   const playerIsGoalieFlags: boolean[] = [];
   const checkSnoKingColors = isSnoKingTargetTeam(targetTeamName);
 
@@ -339,11 +410,12 @@ function parseDetectedPlayers(
     }
 
     const rawConf = Number(rec.confidence);
-    let confidence = Number.isFinite(rawConf)
+    const rawConfidenceClamped = Number.isFinite(rawConf)
       ? Math.round(clamp(rawConf, 0, 1) * 1000) / 1000
       : jersey.value
         ? 0.5
         : 0;
+    let confidence = rawConfidenceClamped;
 
     const numberComplete = parseOptionalBoolean(
       rec.numberComplete ?? rec.number_complete,
@@ -393,18 +465,97 @@ function parseDetectedPlayers(
       (typeof rec.role === "string" && isGoaliePosition(rec.role)) ||
       (typeof rec.position === "string" && isGoaliePosition(rec.position));
 
-    if (!team && !finalJersey && !isPrimary && !entryGoalie && confidence === 0) {
+    // Extract optional partial identity cues (partial digits, back nameplate, captaincy letter)
+    const explicitPartialRaw =
+      typeof rec.partialDigits === "string"
+        ? rec.partialDigits
+        : typeof rec.partial_digits === "string"
+          ? rec.partial_digits
+          : null;
+    const occludedSide = parseOcclusionSide(rec.occludedSide ?? rec.occluded_side);
+    const digitCountHint = parseDigitCountHint(rec.digitCountHint ?? rec.digit_count_hint);
+    const location = parseReadLocation(rec.numberLocation ?? rec.number_location ?? rec.location);
+    const nameplateText = parseCleanNameplateCue(
+      rec.nameplate ??
+        rec.nameplateText ??
+        rec.nameplate_text ??
+        rec.backName ??
+        rec.back_name ??
+        rec.namebar ??
+        rec.name_bar,
+    );
+    const rawNameplateLen = Number(
+      rec.nameplateEstimatedLength ?? rec.nameplate_estimated_length ?? rec.nameplateLength,
+    );
+    const nameplateEstimatedLength =
+      Number.isFinite(rawNameplateLen) && rawNameplateLen >= 2 && rawNameplateLen <= 18
+        ? Math.round(rawNameplateLen)
+        : null;
+    const captainLetter = parseCaptainLetter(rec.captainLetter ?? rec.captain_letter);
+
+    let partialDigits: string | null = null;
+    if (explicitPartialRaw && parsePartialDigitPattern(explicitPartialRaw, occludedSide, digitCountHint).kind !== "none") {
+      partialDigits = explicitPartialRaw.trim();
+    } else if (finalJersey === null && typeof rawJersey === "string") {
+      // Preserve partial patterns like "1?", "8_", "_7", "14 or 19" or incomplete reads like "8" (numberComplete: false)
+      const trimmedRaw = rawJersey.trim();
+      const parsedFallback = parsePartialDigitPattern(
+        trimmedRaw,
+        occludedSide === "unknown" && numberComplete === false ? "both" : occludedSide,
+        digitCountHint,
+      );
+      if (
+        parsedFallback.kind === "prefix" ||
+        parsedFallback.kind === "suffix" ||
+        parsedFallback.kind === "contains" ||
+        parsedFallback.kind === "alternatives"
+      ) {
+        partialDigits = trimmedRaw;
+      }
+    }
+
+    const hasPartialCue = Boolean(
+      partialDigits || nameplateText || nameplateEstimatedLength !== null || captainLetter,
+    );
+
+    if (!team && !finalJersey && !isPrimary && !entryGoalie && !hasPartialCue && confidence === 0) {
       continue;
     }
 
+    const playerIndex = players.length;
+    const parsedColor = parseJerseyColor(jerseyColors);
     players.push({
       team,
       jerseyNumber: finalJersey,
       confidence,
       isPrimary,
-      jerseyColor: parseJerseyColor(jerseyColors),
+      jerseyColor: parsedColor,
     });
     playerIsGoalieFlags.push(entryGoalie);
+
+    if (hasPartialCue) {
+      const obsConf =
+        rawConfidenceClamped > 0.05
+          ? rawConfidenceClamped
+          : partialDigits || nameplateText
+            ? 0.65
+            : 0.6;
+      partialObservations.push({
+        playerIndex,
+        isPrimary,
+        ...(entryGoalie ? { isGoalie: true } : {}),
+        team,
+        jerseyColor: parsedColor,
+        ...(partialDigits ? { partialDigits } : {}),
+        ...(occludedSide !== "unknown" ? { occludedSide } : {}),
+        ...(digitCountHint !== null ? { digitCountHint } : {}),
+        ...(location !== "unknown" ? { location } : {}),
+        ...(nameplateText ? { nameplateText } : {}),
+        ...(nameplateEstimatedLength !== null ? { nameplateEstimatedLength } : {}),
+        ...(captainLetter ? { captainLetter } : {}),
+        confidence: obsConf,
+      });
+    }
   }
 
   // Enforce at most one primary player (keep highest confidence if multiple marked)
@@ -430,6 +581,17 @@ function parseDetectedPlayers(
     primaryIdx = 0;
   }
 
+  // Keep partialObservations' isPrimary synchronized with final primaryIdx
+  for (let i = 0; i < partialObservations.length; i += 1) {
+    const obs = partialObservations[i]!;
+    if (obs.playerIndex >= 0 && obs.playerIndex < players.length) {
+      partialObservations[i] = {
+        ...obs,
+        isPrimary: players[obs.playerIndex]!.isPrimary,
+      };
+    }
+  }
+
   const topLevelGoalie =
     parseOptionalBoolean(
       data.primaryIsGoalie ?? data.primary_is_goalie ?? data.isGoalie ?? data.is_goalie,
@@ -439,7 +601,7 @@ function parseDetectedPlayers(
     topLevelGoalie ||
     (primaryIdx >= 0 && Boolean(playerIsGoalieFlags[primaryIdx]));
 
-  return { players, uncertain, primaryIsGoalie };
+  return { players, partialObservations, uncertain, primaryIsGoalie };
 }
 
 function parseHockeyActions(rawActions: unknown): HockeyAction[] {
@@ -581,6 +743,7 @@ export function parseVlmJsonWithMeta(
   const data = extractFirstJsonObject(rawText);
   const {
     players: detectedPlayers,
+    partialObservations,
     uncertain,
     primaryIsGoalie,
   } = parseDetectedPlayers(data, targetTeamName);
@@ -623,6 +786,7 @@ export function parseVlmJsonWithMeta(
     payload: {
       vlmAnalyzed: true,
       detectedPlayers,
+      ...(partialObservations.length > 0 ? { partialObservations } : {}),
       actions,
       caption,
       vlmCoolnessScore,
@@ -760,6 +924,66 @@ export function applyHockeyIdentityHeuristics(
         isPrimary: true,
       });
       primaryIdx = 0;
+    }
+  }
+
+  // 1B. Partial-information & same-frame AllDifferent mutual-exclusion deduction
+  // (combines occluded digits, back nameplates, captain letters, and confirmed teammates)
+  const partialObs = payload.partialObservations ?? [];
+  if (partialObs.length > 0 && targetRoster.length > 0) {
+    const slotPlayerIndices: number[] = [];
+    const slots: PlayerAssignmentSlot[] = [];
+
+    for (let i = 0; i < players.length; i += 1) {
+      const p = players[i]!;
+      const isOpp = Boolean(p.team && targetTeam && !teamsLikelyMatch(p.team, targetTeam));
+      if (isOpp) continue;
+
+      const matchingObs = partialObs.filter((obs) => {
+        if (obs.playerIndex === i) return true;
+        if (obs.playerIndex < 0 && obs.isPrimary === p.isPrimary) return true;
+        return false;
+      });
+      const confirmedNum = p.jerseyNumber ? cleanJerseyNumber(p.jerseyNumber).value : null;
+
+      if (confirmedNum) {
+        // Locked confirmed teammate -> excludes this number from all other unresolved slots in frame
+        slots.push(buildSlotFromObservations(`p${i}`, matchingObs, targetRoster, confirmedNum));
+        slotPlayerIndices.push(i);
+      } else if (matchingObs.length > 0) {
+        const obsWithRole = matchingObs.map((obs) => ({
+          ...obs,
+          isGoalie: obs.isGoalie ?? (p.isPrimary ? primaryIsGoalie : undefined),
+        }));
+        slots.push(buildSlotFromObservations(`p${i}`, obsWithRole, targetRoster, null));
+        slotPlayerIndices.push(i);
+      }
+    }
+
+    if (slots.length > 0) {
+      const solved = solveAllDifferentAssignment(slots, targetRoster);
+      for (let s = 0; s < solved.length; s += 1) {
+        const res = solved[s]!;
+        const pIdx = slotPlayerIndices[s]!;
+        if (!res.resolved || !res.bestJerseyNumber || players[pIdx]!.jerseyNumber !== null) {
+          continue;
+        }
+        const rosterHit = targetRoster.find(
+          (r) => r.jerseyNumber.trim() === res.bestJerseyNumber,
+        );
+        const deducedConf =
+          Math.round(Math.min(0.84, Math.max(0.68, res.bestMarginalProb * 0.88)) * 1000) / 1000;
+        players[pIdx] = {
+          ...players[pIdx]!,
+          team: rosterHit?.team ?? players[pIdx]!.team ?? (targetTeam || null),
+          jerseyNumber: res.bestJerseyNumber,
+          source: "partial_deduction",
+          confidence: Math.max(players[pIdx]!.confidence, deducedConf),
+        };
+        if (players[pIdx]!.isPrimary) {
+          resolvedByHeuristic = true;
+        }
+      }
     }
   }
 
@@ -939,6 +1163,10 @@ Required JSON schema:
       "jerseyColors": "actual observed jersey primary and stripe colors, e.g. 'navy and kelly green', 'white and red', 'black and orange'",
       "team": "target | opponent | null",
       "jerseyNumber": "exact 1-2 digit string ONLY if clearly readable on upper sleeves, front helmet decal, pant leg, or back, otherwise null",
+      "partialDigits": "if one digit of a 2-digit number is obscured, report visible digits with '_' for missing side (e.g. '8_', '_6'), otherwise null",
+      "occludedSide": "left | right | both | none",
+      "nameplate": "visible uppercase letters on the upper back shoulder yoke nameplate (use '_' for hair/ponytail gaps, e.g. 'CA_HAN'), otherwise null",
+      "captainLetter": "'C' or 'A' if clearly visible on front chest, otherwise null",
       "numberComplete": true,
       "confidence": 0.0,
       "isPrimary": true,
@@ -954,10 +1182,10 @@ Required JSON schema:
 
 Rules:
 1. First observe jerseyColors honestly. Set "team" to "target" ONLY if the player clearly wears the target team uniform (${targetUniform} with kelly green stripes or Thunderbirds crest). Set "team" to "opponent" for any contrasting jersey colors (red, orange, yellow/gold, purple, maroon, ice-blue/teal, etc.) or different crest. Set "team" to null if unclear. NEVER label opponents as "target".
-2. HOCKEY JERSEYS DO NOT HAVE FRONT CHEST NUMBERS — the front chest only displays the team logo/crest. NEVER invent digits from a front jersey logo. For forward-facing skaters, check BOTH upper sleeves/shoulders, the front helmet forehead number decal, and hockey pant leg numbers (plus back numbers when turned sideways or away).
+2. HOCKEY JERSEYS DO NOT HAVE FRONT CHEST NUMBERS — the front chest only displays the team logo/crest (and optional 'C'/'A' captainLetter). NEVER invent digits from a front jersey logo. For forward-facing skaters, check BOTH upper sleeves/shoulders, the front helmet forehead number decal, and hockey pant leg numbers (plus back numbers and upper-shoulder nameplate letters when turned sideways or away).
 3. If the primary skater faces forward with no visible sleeve/helmet/back number, still return their matched "team" (by jersey colors/crest), "jerseyNumber": null, "isPrimary": true, and "needsJerseyReview": true — do NOT penalize vlmCoolnessScore for a missing front number.
 4. GOALIES ARE ALMOST NEVER SEEN FROM THE BACK: detect goalies visually by thick leg pads, blocker, catching glove (trapper), wide goalie stick, goalie mask, or painted blue crease/net. Set "isGoalie": true, include "goalie_save" in actions when defending or saving in the crease, and read any visible sleeve/mask/cuff number (or set "jerseyNumber": null and describe pad/mask colors in caption if unreadable).
-5. Set numberComplete to true ONLY when clear fabric margin is visible on BOTH sides of the full number. NEVER guess partially obscured, folded, or cut-off digits — especially do NOT turn a partial digit, stick, or stripe into "1". Set jerseyNumber to null and needsJerseyReview to true whenever uncertain.
+5. Set numberComplete to true ONLY when clear fabric margin is visible on BOTH sides of the full number. NEVER guess partially obscured, folded, or cut-off digits — especially do NOT turn a partial digit, stick, or stripe into "1". When only part of a number or back nameplate is legible, keep jerseyNumber null and report partialDigits (e.g. "8_", "_7") and/or nameplate letters (e.g. "DES_INS") instead.
 6. Ignore referees and linespeople in vertical black-and-white stripes, even if centered. Mark at most one skater or goalie with isPrimary: true (${hasJerseyCrop ? "the player featured in the crop" : "the main focal subject"}). Judge eye visibility for that player only. If only officials are visible, return an empty detectedPlayers list and vlmFaceEyesVisible: false.
 7. Youth players wear mandatory black wire helmet cages (or goalie mask cages): treat eyes/face visible through the wire cage bars as POSITIVE visible eyes (vlmFaceEyesVisible: true), while pure back-of-helmet / back-of-jersey shots facing away have vlmFaceEyesVisible: false and lower coolness.
 8. vlmCoolnessScore (0-100) is strictly a photographic quality and impact score (peak hockey intensity, skating drive, goalie saves, puck interaction, visible eyes through the helmet cage, and framing). Jersey number visibility is ONLY for roster coverage and must NEVER raise or lower vlmCoolnessScore — a sharp, exciting unnumbered front-facing shot deserves 85-100, while static back-of-jersey shots score lower even when the back number is large and legible.`;
