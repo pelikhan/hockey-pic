@@ -431,10 +431,10 @@ export async function loadDirectoryHandle(
 
 export function restoreScoringWeights(saved?: Partial<ScoringWeights>): ScoringWeights {
   const weights = { ...DEFAULT_SCORING_WEIGHTS, ...saved };
-  // Older sliders controlled one combined weight, split 80:20 in the ranker.
+  // The older single slider ranked measured players on player focus alone.
   if (saved?.sharpness !== undefined && saved.playerSharpness === undefined) {
-    weights.playerSharpness = Math.round(saved.sharpness * 0.8);
-    weights.sharpness = saved.sharpness - weights.playerSharpness;
+    weights.playerSharpness = saved.sharpness;
+    weights.sharpness = 0;
   }
   return weights;
 }

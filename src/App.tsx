@@ -25,6 +25,7 @@ import {
 } from "./types";
 import {
   DEFAULT_GALLERY_VIEW,
+  filterAndSortPhotos,
   FunnelTelemetry,
   LiveAnnouncer,
   LoupeModal,
@@ -38,6 +39,7 @@ import {
   SaveStatus,
   describeSave,
   isTextEntry,
+  resolvePhotoPlayer,
   useKeyboardGuard,
   usePlatformGate,
   WeightControls,
@@ -45,6 +47,8 @@ import {
   type GalleryView,
   type PlayerFilter,
 } from "./components";
+import { linkedPhoto } from "./components/galleryLink";
+import { useGalleryLink } from "./components/useGalleryLink";
 import {
   OneDriveUploadError,
   uploadPhotosToOneDrive,
@@ -80,6 +84,7 @@ import {
   POSE_IDENTITY_VERSION,
 } from "./lib/poseIdentity";
 import { withTeamJersey } from "./lib/portfolioRanker";
+import { coverageNotice } from "./lib/roster";
 import { matchPhotoPlayers, sharedTeamJersey } from "./lib/teamJersey";
 import {
   findTeamRoster,
@@ -108,12 +113,13 @@ import {
   timedStageOf,
   type StageSpeeds,
 } from "./lib/timeForecast";
-import type { DetectedGameSession } from "./pipeline/gameSessions";
+import { detectGameSessions, type DetectedGameSession } from "./pipeline/gameSessions";
 import {
   createCancelledProgress,
   createInitialProgress,
   createPauseController,
   discoverAssetsFromDirectory,
+  resolveLoupeOriginal,
   resolvePhotoDisplayBlob,
   runLayeredPipeline,
 } from "./pipeline/pipelineController";
@@ -170,7 +176,7 @@ export function App() {
     () => new Map(),
   );
   const [detectedGames, setDetectedGames] = useState<DetectedGameSession[]>([]);
-  const [selectedGameId, setSelectedGameId] = useState<string>(ALL_GAMES_ID);
+  const [gameStart, setGameStart] = useState<number | null>(null);
 
   const [allPhotos, setAllPhotosState] = useState<PhotoRecord[]>([]);
   // The ref is always current, so quick key presses never act on an older render.
@@ -224,6 +230,7 @@ export function App() {
   }, [stageSpeeds]);
 
   const [galleryView, setGalleryView] = useState<GalleryView>(DEFAULT_GALLERY_VIEW);
+  const [linkedFingerprint, setLinkedFingerprint] = useState<string | null>(null);
   const [loupeState, setLoupeState] = useState<{
     photoId: string;
     orderedIds: string[];
@@ -325,25 +332,85 @@ export function App() {
     };
   }, [loadPhotos]);
 
-  // Filter photos to the selected Canon game session when an SD card spans multiple games
-  const getActiveGamePhotos = useCallback((): PhotoRecord[] => {
-    const current = allPhotosRef.current;
-    if (selectedGameId === ALL_GAMES_ID || detectedGames.length <= 1) {
-      return current;
-    }
-    const game = detectedGames.find((g) => g.id === selectedGameId);
-    if (!game) return current;
-    return current.filter((p) => game.photoIds.has(p.id));
-  }, [detectedGames, selectedGameId]);
+  const [rankedOutput, setRankedOutput] = useState<RankedGameOutput>(EMPTY_RANKED_OUTPUT);
+  const photoByIdMap = useMemo(() => {
+    const map = new Map<string, PhotoRecord>();
+    for (const p of rankedOutput.photos) map.set(p.id, p);
+    return map;
+  }, [rankedOutput.photos]);
+  const selectedGame = detectedGames.find((game) => game.startTimeMs === gameStart);
+  const missingGame = gameStart !== null && !selectedGame;
+  const loupePhoto = loupeState && (
+    loupeState.recent?.find((p) => p.id === loupeState.photoId) ?? photoByIdMap.get(loupeState.photoId)
+  );
+  const keepLinkedView = useRef(false);
+  const busy =
+    !["idle", "complete", "error"].includes(progress.phase) ||
+    !!saveProgress || rosterModalOpen || resetModalOpen || oneDriveModalOpen;
+  useGalleryLink(
+    {
+      team: team.id,
+      game: gameStart,
+      filter: galleryView.filter,
+      sort: galleryView.sort,
+      photo: linkedFingerprint ?? loupePhoto?.fingerprint ?? null,
+    },
+    settingsReady,
+    busy,
+    (link) => {
+      // Restoring a view must not save preferences or start pose learning.
+      suppressAutoPoseRefilterRef.current = true;
+      keepLinkedView.current = allPhotos.length === 0;
+      if (link.team !== team.id) {
+        const targetTeamName = TEAM_ROSTERS.find((t) => t.id === link.team)!.teamName;
+        setPipelineConfig((prev) => ({ ...prev, targetTeamName }));
+        setPoseCorpusMeta({});
+      }
+      if (link.game && !detectedGames.length && allPhotos.length) {
+        setDetectedGames(
+          detectGameSessions(
+            allPhotos.map((p) => ({
+              id: p.id,
+              fileName: p.fileName,
+              relativePath: p.relativePath,
+              lastModified: p.cameraLastModified ?? p.lastModified,
+              sizeBytes: p.fileSize,
+            })),
+          ),
+        );
+      }
+      if (link.game !== gameStart || link.team !== team.id) setRankedOutput(EMPTY_RANKED_OUTPUT);
+      setGameStart(link.game);
+      setGalleryView({ ...DEFAULT_GALLERY_VIEW, filter: link.filter, sort: link.sort });
+      setLoupeState(null);
+      setLinkedFingerprint(link.photo);
+    },
+  );
 
-  const activeGamePhotos = useMemo(() => {
-    if (selectedGameId === ALL_GAMES_ID || detectedGames.length <= 1) {
-      return allPhotos;
-    }
-    const game = detectedGames.find((g) => g.id === selectedGameId);
-    if (!game) return allPhotos;
-    return allPhotos.filter((p) => game.photoIds.has(p.id));
-  }, [allPhotos, detectedGames, selectedGameId]);
+  useEffect(() => {
+    if (!linkedFingerprint || missingGame || !rankedOutput.photos.length) return;
+    const photo = linkedPhoto(rankedOutput.photos, linkedFingerprint);
+    if (!photo) return;
+    const orderedIds = filterAndSortPhotos(rankedOutput.photos, galleryView).map((p) => p.id);
+    // A photo may no longer be selected or a favorite in this browser.
+    setLoupeState({
+      photoId: photo.id,
+      orderedIds: orderedIds.includes(photo.id) ? orderedIds : [photo.id],
+    });
+    setLinkedFingerprint(null);
+  }, [galleryView, linkedFingerprint, missingGame, rankedOutput.photos]);
+
+  // Never substitute the entire card for a linked game that is not present.
+  const getActiveGamePhotos = useCallback((current = allPhotosRef.current): PhotoRecord[] => {
+    if (missingGame) return [];
+    if (!selectedGame || detectedGames.length === 1) return current;
+    return current.filter((p) => selectedGame.photoIds.has(p.id));
+  }, [detectedGames.length, missingGame, selectedGame]);
+
+  const activeGamePhotos = useMemo(
+    () => getActiveGamePhotos(allPhotos),
+    [allPhotos, getActiveGamePhotos],
+  );
 
   // Automatic off-main-thread pose learning & re-filtering when a session ran
   // without learned player poses (e.g. restored from cache, reopened folder, or
@@ -467,7 +534,6 @@ export function App() {
   ]);
 
   // Off-main-thread Layer 4 re-ranking via ComputeWorker with latest-wins coalescing
-  const [rankedOutput, setRankedOutput] = useState<RankedGameOutput>(EMPTY_RANKED_OUTPUT);
   const rankRequestSeqRef = useRef(0);
 
   useEffect(() => {
@@ -498,6 +564,7 @@ export function App() {
     };
   }, [
     activeGamePhotos,
+    gameStart,
     weights,
     roster,
     portfolioConfig,
@@ -521,22 +588,9 @@ export function App() {
   }, [detectedGames, allPhotos.length]);
 
   const unassignedSelectedCount = useMemo(
-    () =>
-      rankedOutput.selectedPhotos.filter(
-        (p) =>
-          !p.manualJerseyNumber &&
-          !p.matchedPlayers.some((m) => m.isTargetTeam),
-      ).length,
+    () => rankedOutput.selectedPhotos.filter((p) => !resolvePhotoPlayer(p)).length,
     [rankedOutput.selectedPhotos],
   );
-
-  const photoByIdMap = useMemo(() => {
-    const map = new Map<string, PhotoRecord>();
-    for (const p of rankedOutput.photos) {
-      map.set(p.id, p);
-    }
-    return map;
-  }, [rankedOutput.photos]);
 
   const loupePhotos = useMemo(() => {
     if (!loupeState) return [];
@@ -565,7 +619,8 @@ export function App() {
       await saveDirectoryHandle("source_dir", dirHandle).catch(() => {});
 
       const known = allPhotosRef.current;
-      suppressAutoPoseRefilterRef.current = false;
+      const restoring = keepLinkedView.current || missingGame || !!linkedFingerprint;
+      suppressAutoPoseRefilterRef.current = restoring;
       setSourceDirHandle(dirHandle);
       setSourceName(dirHandle.name);
       setProgress({
@@ -609,11 +664,14 @@ export function App() {
 
       setAssetMap(discovered.assetMap);
       setDetectedGames(discovered.games);
-      setSelectedGameId(
-        discovered.games.length === 1 ? discovered.games[0].id : ALL_GAMES_ID,
-      );
+      setRankedOutput(EMPTY_RANKED_OUTPUT);
+      setLoupeState(null);
+      if (!restoring) {
+        setGameStart(discovered.games.length === 1 ? discovered.games[0].startTimeMs : null);
+        setGalleryView(DEFAULT_GALLERY_VIEW);
+      }
+      keepLinkedView.current = false;
       loadPhotos(discovered.initialPhotos);
-      setGalleryView(DEFAULT_GALLERY_VIEW);
       setProgress({
         ...progressFromResults(discovered.initialPhotos),
         phase: isFinished ? "complete" : "idle",
@@ -640,7 +698,9 @@ export function App() {
       setAssertiveAnnouncement(`Failed to open folder: ${message}`);
     }
   }, [
+    linkedFingerprint,
     loadPhotos,
+    missingGame,
     pipelineConfig.targetTeamName,
     platformReport,
     poseCorpusMeta,
@@ -825,7 +885,7 @@ export function App() {
         poseInferredCount: updatedMeta?.poseInferredCount,
       });
       setPoliteAnnouncement(
-        `Ranking complete. Selected ${ranked.selectedPhotos.length} of ${ranked.photos.length} photos.`,
+        `Ranking complete. Selected ${ranked.selectedPhotos.length} of ${ranked.photos.length} photos. ${coverageNotice(ranked.rosterCoverage)}`,
       );
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
@@ -1126,6 +1186,10 @@ export function App() {
       resolvePhotoDisplayBlob(photo, kind, assetMap, memoryBlobsRef.current),
     [assetMap],
   );
+  const handleLoadOriginal = useCallback(
+    (photo: PhotoRecord) => resolveLoupeOriginal(photo, assetMap),
+    [assetMap],
+  );
 
   const handleSave = useCallback(async () => {
     const photos = photosToSave(rankedOutput.photos);
@@ -1325,9 +1389,10 @@ export function App() {
         onSelectTeam={handleSelectTeam}
         rosterCount={roster.length}
         detectedGames={headerDetectedGames}
-        selectedGameId={selectedGameId}
+        selectedGameId={missingGame ? undefined : selectedGame?.id ?? ALL_GAMES_ID}
         onSelectGame={(id) => {
-          setSelectedGameId(id);
+          setLinkedFingerprint(null);
+          setGameStart(detectedGames.find((game) => game.id === id)?.startTimeMs ?? null);
           setGalleryView((prev) => ({ ...prev, time: null }));
         }}
         teamJersey={sharedTeamJersey(activeGamePhotos)}
@@ -1351,6 +1416,27 @@ export function App() {
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
       />
 
+      {missingGame || linkedFingerprint ? (
+        <div className="link-notice" role="status">
+          <span>
+            {missingGame
+              ? "Linked game not found. Open the same SD card or folder to show it."
+              : "Looking for the linked photo. Open the same SD card or folder. If it hasn't been processed here, press Run to match it."}
+          </span>
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              keepLinkedView.current = false;
+              setLinkedFingerprint(null);
+              if (missingGame) setGameStart(null);
+            }}
+          >
+            Dismiss link
+          </button>
+        </div>
+      ) : null}
+
       <SaveStatus
         progress={saveProgress}
         summary={saveSummary}
@@ -1371,9 +1457,10 @@ export function App() {
         photos={rankedOutput.photos}
         recentPhotos={recentPhotos}
         loadImage={handleLoadImage}
-        onOpenRecent={(photoId, recent) =>
-          setLoupeState({ photoId, orderedIds: recent.map((p) => p.id), recent })
-        }
+        onOpenRecent={(photoId, recent) => {
+          setLinkedFingerprint(null);
+          setLoupeState({ photoId, orderedIds: recent.map((p) => p.id), recent });
+        }}
         filter={galleryView.filter}
         onFilterChange={(filter) => {
           setGalleryView({ ...DEFAULT_GALLERY_VIEW, sort: galleryView.sort, filter });
@@ -1414,9 +1501,10 @@ export function App() {
           onViewChange={setGalleryView}
           targetCount={portfolioConfig.targetCount}
           loadImage={handleLoadImage}
-          onOpenPhoto={(photoId, orderedIds) =>
-            setLoupeState({ photoId, orderedIds })
-          }
+          onOpenPhoto={(photoId, orderedIds) => {
+            setLinkedFingerprint(null);
+            setLoupeState({ photoId, orderedIds });
+          }}
           onEdit={handleEdit}
           history={historyControls}
           reveal={reveal}
@@ -1433,7 +1521,10 @@ export function App() {
           roster={roster}
           coverage={rankedOutput.rosterCoverage}
           history={historyControls}
-          loadImage={handleLoadImage}
+          loadImage={(photo, kind) =>
+            resolvePhotoDisplayBlob(photo, kind, null, memoryBlobsRef.current)
+          }
+          loadOriginal={handleLoadOriginal}
           onNavigate={(nextId) =>
             setLoupeState((prev) => (prev ? { ...prev, photoId: nextId } : null))
           }
@@ -1480,10 +1571,7 @@ export function App() {
               (p) => p.stageStatus !== "rejected_blur",
             ).length
           }
-          defaultFolderHint={
-            detectedGames.find((g) => g.id === selectedGameId)?.label ??
-            sourceName
-          }
+          defaultFolderHint={selectedGame?.label ?? sourceName}
           progress={oneDriveProgress}
           summary={oneDriveSummary}
           error={oneDriveError}

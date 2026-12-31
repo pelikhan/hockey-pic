@@ -14,11 +14,13 @@ import {
 } from "../types";
 import {
   effectiveBackgroundBlurRatio,
+  effectiveExposureScore,
   effectivePlayerSharpness,
   isPhotoBlurry,
 } from "./photoAnalysis";
 import {
   getTargetTeamRoster,
+  isConfirmedMatch,
   normalizeJerseyNumber,
   resolvePhotoPlayers,
   teamsFuzzyMatch,
@@ -119,14 +121,9 @@ export function computePhotoScores(
 
   let rawSharpness: number;
   if (hasPlayerSharpness) {
-    rawSharpness = layer1
-      ? 0.8 * playerSharpness + 0.2 * l1Sharpness
-      : playerSharpness;
-
-    // Prevent sharp background boards/glass (high Layer 1) from rescuing a soft/blurry framed player
-    if (playerSharpness < portfolioConfig.minSharpnessGate + 8) {
-      rawSharpness = Math.min(rawSharpness, playerSharpness + 6);
-    }
+    // The framed score already includes the head. Background separation
+    // can reveal a focus miss, but cannot prove sharp player detail.
+    rawSharpness = playerSharpness;
 
     if (playerFocusQuality === "back_focused") {
       rawSharpness = Math.max(0, rawSharpness - 14);
@@ -134,25 +131,6 @@ export function computePhotoScores(
         rawSharpness = Math.min(
           rawSharpness,
           Math.max(0, portfolioConfig.minSharpnessGate - 2),
-        );
-      }
-    } else if (
-      !layer1?.isBlurry &&
-      playerSharpness >= portfolioConfig.minSharpnessGate
-    ) {
-      // Reward nailed telephoto focus isolation on the framed player + crisp head/eye plane
-      const focusRatio = layer2!.subjectFocusRatio ?? 1.0;
-      if (focusRatio > 1.15) {
-        rawSharpness = clamp100(
-          rawSharpness + Math.min(8, (focusRatio - 1.15) * 3.2),
-        );
-      }
-      if (
-        layer2!.headSharpnessScore !== undefined &&
-        layer2!.headSharpnessScore >= 78
-      ) {
-        rawSharpness = clamp100(
-          rawSharpness + Math.min(4, (layer2!.headSharpnessScore - 78) * 0.2),
         );
       }
     }
@@ -288,17 +266,18 @@ export function computePhotoScores(
 
   // 5. Editorial / Coolness / Exposure sub-score (0..100)
   let editBase = 0;
-  const hasL1Exp = layer1 !== null;
+  const exposure = effectiveExposureScore(photo);
   const hasVlmCool = layer3 !== null && layer3.vlmCoolnessScore !== null;
 
-  if (hasL1Exp && hasVlmCool) {
+  if (exposure !== null && hasVlmCool) {
+    // Preserve the action score in good light, taper its influence as detail is lost.
     editBase =
-      0.35 * clamp100(layer1.exposureScore) +
-      0.65 * clamp100(layer3.vlmCoolnessScore!);
+      0.35 * clamp100(exposure) +
+      0.65 * clamp100(layer3.vlmCoolnessScore!) * Math.min(1, exposure / 75);
   } else if (hasVlmCool) {
     editBase = clamp100(layer3.vlmCoolnessScore!);
-  } else if (hasL1Exp) {
-    editBase = clamp100(layer1.exposureScore) * 0.85;
+  } else if (exposure !== null) {
+    editBase = clamp100(exposure) * 0.85;
   }
   const editorialSubScore = round2(clamp100(editBase));
 
@@ -345,15 +324,12 @@ export function computePhotoScores(
     playerFocusQuality === "blurry" ||
     sharpnessSubScore < portfolioConfig.minSharpnessGate;
 
-  // Crisp boards and background isolation must not hide softness on a measured player.
-  const focusForSoftness = hasPlayerSharpness
-    ? Math.min(sharpnessSubScore, playerSharpness)
-    : sharpnessSubScore;
+  // Borderline-soft frames lose perceived quality nonlinearly vs tack-sharp framed players
   const softnessGap =
-    !isBlurry && focusForSoftness < 64
+    !isBlurry && sharpnessSubScore < 64
       ? Math.min(
           1,
-          (64 - focusForSoftness) /
+          (64 - sharpnessSubScore) /
             Math.max(1, 64 - portfolioConfig.minSharpnessGate),
         )
       : 0;
@@ -518,7 +494,7 @@ function matchPhotoToRosterKeys(
 ): string[] {
   const keys = new Set<string>();
   for (const mp of photo.matchedPlayers) {
-    if (!mp.isTargetTeam) {
+    if (!isConfirmedMatch(photo, mp)) {
       continue;
     }
     const normNum = mp.jerseyNumber
@@ -564,7 +540,7 @@ function showsPlayerAs(
     photo.layer2?.framingType === framing &&
     photo.matchedPlayers.some(
       (mp) =>
-        mp.isTargetTeam &&
+        isConfirmedMatch(photo, mp) &&
         mp.isPrimary &&
         normalizeJerseyNumber(mp.jerseyNumber) === jerseyNumber,
     )
@@ -903,20 +879,8 @@ export function selectGamePortfolio(
     return ka.localeCompare(kb, undefined, { numeric: true });
   });
 
-  const isConfirmedPlayerMatch = (
-    photo: PhotoRecord,
-    playerKey: string,
-  ): boolean =>
-    photo.matchedPlayers.some(
-      (mp) =>
-        mp.isTargetTeam &&
-        mp.source !== "pose_inference" &&
-        normalizeJerseyNumber(mp.jerseyNumber) === playerKey,
-    );
-
   // Pass 1: portrait and whole-body minimums. It works in rounds, so that every player
-  // gets a photo before anyone gets a second one. Confirmed jersey reads strictly
-  // outrank pose-inferred estimates when filling player quotas.
+  // gets a photo before anyone gets a second one.
   const missingOf = (playerKey: string, framing: RequiredFraming): number =>
     missingFramedPhotos(
       playerSelectedPhotos.get(playerKey) ?? [],
@@ -934,14 +898,21 @@ export function selectGamePortfolio(
     );
     const hasEnough = (playerSelectedPhotos.get(playerKey)?.length ?? 0) >= hardMin;
     // Without the right kind of photo, another photo of the player is better than none.
-    const rawPool = matching.length > 0 || hasEnough ? matching : available;
-    const confirmedPool = rawPool.filter((c) =>
-      isConfirmedPlayerMatch(c, playerKey),
-    );
-    const pool = confirmedPool.length > 0 ? confirmedPool : rawPool;
+    const pool = matching.length > 0 || hasEnough ? matching : available;
     const usedBursts = playerSelectedBursts.get(playerKey)!;
     return pool.find((c) => !usedBursts.has(c.burstId || c.id)) ?? pool[0];
   };
+  // Favorites and shared frames can already cover players before their turn.
+  if (preferredMin > 0) {
+    for (const playerKey of orderedRosterKeys) {
+      if (selectedIds.size >= targetCount) break;
+      if (playerSelectedPhotos.get(playerKey)?.length) continue;
+      const photo = hardMin > 0
+        ? nextForMinimum(playerKey)
+        : playerEligibleCandidates.get(playerKey)?.[0];
+      if (photo) markSelected(photo, hardMin > 0 ? "player_quota_1" : "player_quota_2");
+    }
+  }
   for (let added = true; added; ) {
     added = false;
     for (const playerKey of orderedRosterKeys) {
@@ -961,15 +932,10 @@ export function selectGamePortfolio(
         (playerSelectedPhotos.get(playerKey)?.length ?? 0) < preferredMin &&
         selectedIds.size < targetCount
       ) {
-        const remainingAll = candidates.filter((c) => !selectedIds.has(c.id));
-        if (remainingAll.length === 0) {
+        const remaining = candidates.filter((c) => !selectedIds.has(c.id));
+        if (remaining.length === 0) {
           break;
         }
-        const confirmedRemaining = remainingAll.filter((c) =>
-          isConfirmedPlayerMatch(c, playerKey),
-        );
-        const remaining =
-          confirmedRemaining.length > 0 ? confirmedRemaining : remainingAll;
 
         const usedBursts = playerSelectedBursts.get(playerKey)!;
         const existingFramings = playerSelectedFramings.get(playerKey)!;
@@ -1154,11 +1120,11 @@ export function selectGamePortfolio(
     const missingBody = missingOf(normJersey, "whole_body");
 
     const status: RosterCoverageSummary["status"] =
-      selectedCount >= preferredMin && missingPortraits + missingBody === 0
-        ? "met"
-        : selectedCount > 0
-          ? "partial"
-          : "missing";
+      selectedCount === 0
+        ? "missing"
+        : selectedCount >= preferredMin && missingPortraits + missingBody === 0
+          ? "met"
+          : "partial";
 
     rosterCoverage.push({
       player,

@@ -26,6 +26,7 @@ import {
   formatPlayer,
   formatTimeRange,
   FRAMING_LABELS,
+  formatPlayerFocus,
   resolvePhotoPlayer,
   type GalleryFilter,
   type LoadPhotoImage,
@@ -59,7 +60,7 @@ const PHASE_LABELS: Record<PipelineProgress["phase"], string> = {
   layer2_player_sharp: "Checking player sharpness",
   layer3_siglip: "Scoring action",
   layer3_vlm: "Reading jerseys",
-  roster_recovery: "Looking for missing players",
+  roster_recovery: "Checking roster gaps",
   layer4_ranking: "Ranking",
   complete: "Complete",
   paused: "Paused",
@@ -392,13 +393,20 @@ function describeResult(photo: PhotoRecord): { text: string; tone: "pass" | "fai
   }
   if (photo.layer3) {
     const player = resolvePhotoPlayer(photo);
+    if (player?.isUnconfirmed || (photo.layer3.needsJerseyReview && !player?.isManual)) {
+      return { text: "Check jersey", tone: "plain" };
+    }
     return player
       ? { text: formatPlayer(player), tone: "pass" }
       : { text: "No jersey", tone: "plain" };
   }
   if (photo.layer2) {
-    if (photo.layer2.playerSharpnessChecked && photo.layer2.playerFocusQuality === "tack_sharp") {
-      return { text: "Tack sharp", tone: "pass" };
+    const focus = photo.layer2.playerFocusQuality;
+    if (photo.layer2.playerSharpnessChecked && focus) {
+      return {
+        text: formatPlayerFocus(photo.layer2),
+        tone: focus === "sharp" || focus === "tack_sharp" ? "pass" : "plain",
+      };
     }
     return photo.layer2.eyesVisible
       ? { text: "Eyes visible", tone: "pass" }

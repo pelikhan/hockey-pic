@@ -736,6 +736,7 @@ export function applyHockeyIdentityHeuristics(
     if (resolvedGoalie) {
       const resolvedEntry: DetectedJerseyPlayer = {
         team: resolvedGoalie.team,
+        source: "goalie_backfill",
         jerseyNumber: resolvedGoalie.jerseyNumber.trim(),
         confidence:
           Math.round(
@@ -830,6 +831,7 @@ export function applyHockeyIdentityHeuristics(
       const resolvedEntry: DetectedJerseyPlayer = {
         team: rosterHit?.team ?? currentPrimary?.team ?? (targetTeam || null),
         jerseyNumber: agreedNumber,
+        source: "burst_propagation",
         confidence: Math.max(currentPrimary?.confidence ?? 0, propagatedConf),
         isPrimary: true,
       };

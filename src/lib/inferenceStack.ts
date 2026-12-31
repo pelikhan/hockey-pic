@@ -65,6 +65,14 @@ export interface SiglipZeroShotScores {
   siglipActionScore: number;
   siglipPortraitScore: number;
   siglipFramingScore: number;
+  /** Set when the scores are a pixel estimate because the model could not run. */
+  siglipFallbackReason: string | null;
+}
+
+function describeFallback(stage: string, err: unknown): string {
+  const reason = err instanceof Error ? err.message : String(err);
+  console.warn(`[hockey-pic] ${stage} fell back to a pixel estimate: ${reason}`);
+  return reason || "unknown error";
 }
 
 const SIGLIP_CANDIDATE_LABELS = {
@@ -713,7 +721,7 @@ function computeDeterministicPoseFallback(
 
 function computeDeterministicSiglipFallback(
   rawImage: RawImage | null,
-): SiglipZeroShotScores {
+): Omit<SiglipZeroShotScores, "siglipFallbackReason"> {
   if (!rawImage || rawImage.width < 8 || rawImage.height < 8) {
     return {
       siglipActionScore: 50,
@@ -848,6 +856,31 @@ async function ensurePoseSession(
   }
 }
 
+const SIGLIP_DEFAULT_TEXT_LENGTH = 64;
+
+/**
+ * The zero-shot pipeline pads SigLIP text with `padding: "max_length"` but cannot pass a
+ * length, so the tokenizer pads to `model_max_length`. SigLIP ONNX exports ship the HF
+ * sentinel (1e30) there, which throws "Invalid array length". Cap it to the trained length.
+ */
+export function capSiglipTokenizerLength(
+  classifier: Pick<ZeroShotImageClassificationPipeline, "tokenizer">,
+): void {
+  const config = (
+    classifier.tokenizer as unknown as {
+      _tokenizerConfig?: { model_max_length?: unknown; max_length?: unknown };
+    }
+  )._tokenizerConfig;
+  if (!config) return;
+  const current = Number(config.model_max_length);
+  if (Number.isFinite(current) && current > 0 && current <= 4096) return;
+  const trained = Number(config.max_length);
+  config.model_max_length =
+    Number.isInteger(trained) && trained > 0 && trained <= 4096
+      ? trained
+      : SIGLIP_DEFAULT_TEXT_LENGTH;
+}
+
 async function loadSiglipSessionOnce(
   modelId: string,
   onProgress?: ModelProgressCallback,
@@ -866,6 +899,7 @@ async function loadSiglipSessionOnce(
           progress_callback,
         },
       );
+      capSiglipTokenizerLength(classifier);
       return { modelId, device: "webgpu", classifier };
     } catch {
       // Fall through to WASM
@@ -887,6 +921,7 @@ async function loadSiglipSessionOnce(
       progress_callback,
     }),
   );
+  capSiglipTokenizerLength(classifier);
 
   return { modelId, device: "wasm", classifier };
 }
@@ -1009,7 +1044,10 @@ export async function runPoseInference(
   return serializeInference(async () => {
     const rawImage = await decodeImageSafely(imageBlob);
     if (!rawImage) {
-      return evaluatePoseAndFraming([], 1000, 1000);
+      return {
+        ...evaluatePoseAndFraming([], 1000, 1000),
+        fallbackReason: describeFallback("Pose", "the preview image could not be decoded"),
+      };
     }
 
     const rgbaData = new Uint8ClampedArray(rawImage.clone().rgba().data);
@@ -1110,8 +1148,11 @@ export async function runPoseInference(
         disposeTensors(inputs);
         disposeTensors(outputs);
       }
-    } catch {
-      return computeDeterministicPoseFallback(rawImage);
+    } catch (err) {
+      return {
+        ...computeDeterministicPoseFallback(rawImage),
+        fallbackReason: describeFallback("Pose", err),
+      };
     }
   });
 }
@@ -1149,7 +1190,13 @@ export async function runSiglipZeroShot(
   return serializeInference(async () => {
     const rawImage = await decodeImageSafely(imageBlob);
     if (!rawImage) {
-      return computeDeterministicSiglipFallback(null);
+      return {
+        ...computeDeterministicSiglipFallback(null),
+        siglipFallbackReason: describeFallback(
+          "SigLIP",
+          "the preview image could not be decoded",
+        ),
+      };
     }
 
     try {
@@ -1192,9 +1239,13 @@ export async function runSiglipZeroShot(
           ],
           SIGLIP_CANDIDATE_LABELS.framingNeg,
         ),
+        siglipFallbackReason: null,
       };
-    } catch {
-      return computeDeterministicSiglipFallback(rawImage);
+    } catch (err) {
+      return {
+        ...computeDeterministicSiglipFallback(rawImage),
+        siglipFallbackReason: describeFallback("SigLIP", err),
+      };
     }
   });
 }

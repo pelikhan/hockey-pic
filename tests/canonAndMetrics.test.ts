@@ -16,6 +16,12 @@ import {
   hammingDistanceHex,
 } from "../src/lib/imageMetrics.ts";
 import { handleMetricsWorkerRequest } from "../src/workers/metricsWorker.ts";
+import { saveDirectoryHandle } from "../src/lib/storage";
+import {
+  discoverAssetsFromFiles,
+  resolveLoupeOriginal,
+  resolvePhotoDisplayBlob,
+} from "../src/pipeline/pipelineController";
 import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
@@ -867,6 +873,54 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
     expect(assets[0]!.rawFileName).toBe("IMG_0010.CR3");
   });
 
+  it("uses the original JPEG for Loupe review without replacing the cached preview or thumbnail", async () => {
+    const jpeg = new File([buildMinimalJpeg({ width: 6000, height: 4000 }).slice()], "A.JPG");
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(
+      [new File(["raw"], "A.CR3"), jpeg],
+      "review",
+    );
+    const photo = initialPhotos[0]!;
+    const preview = new Blob(["analysis"]);
+    const thumbnail = new Blob(["thumbnail"]);
+    const cache = {
+      previews: new Map([[photo.id, preview]]),
+      thumbnails: new Map([[photo.id, thumbnail]]),
+    };
+    expect(await resolveLoupeOriginal(photo, assetMap)).toBe(jpeg);
+    expect(await resolvePhotoDisplayBlob(photo, "preview", null, cache)).toBe(preview);
+    expect(await resolvePhotoDisplayBlob(photo, "thumbnail", null, cache)).toBe(thumbnail);
+    expect(await resolvePhotoDisplayBlob(photo, "preview", null)).toBeNull();
+  });
+
+  it("uses the camera-rendered JPEG, not the RAW container, for a standalone CR2", async () => {
+    const jpeg = buildMinimalJpeg({ width: 2048, height: 1365 });
+    const tiff = buildIfd0Cmt1Tiff({ model: "Canon", orientation: 1 });
+    const raw = new File([tiff.slice(), jpeg.slice()], "A.CR2");
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles([raw], "review");
+    const original = await resolveLoupeOriginal(initialPhotos[0]!, assetMap);
+    expect(original?.type).toBe("image/jpeg");
+    expect(await original?.arrayBuffer()).toEqual(jpeg.slice().buffer);
+  });
+
+  it("only reads a restored Loupe file with existing permission and matching file metadata", async () => {
+    const file = new File(["photo"], "A.JPG", { lastModified: 1000 });
+    const { initialPhotos } = await discoverAssetsFromFiles([file], "review");
+    const photo = { ...initialPhotos[0]!, relativePath: "DCIM/A.JPG" };
+    const root = mockDirHandle("card", []);
+    const dcim = mockDirHandle("DCIM", []);
+    root.getDirectoryHandle = vi.fn(async () => dcim);
+    dcim.getFileHandle = vi.fn(async () => mockFileHandle("A.JPG", file.size, file.lastModified));
+    root.queryPermission = async () => "prompt";
+    await saveDirectoryHandle("source_dir", root);
+    expect(await resolveLoupeOriginal(photo, new Map())).toBeNull();
+    expect(root.getDirectoryHandle).not.toHaveBeenCalled();
+    root.queryPermission = async () => "granted";
+    expect(await resolveLoupeOriginal(photo, new Map())).toMatchObject({ name: "A.JPG" });
+    expect(root.getDirectoryHandle).toHaveBeenCalledWith("DCIM");
+    expect(dcim.getFileHandle).toHaveBeenCalledWith("A.JPG");
+    expect(await resolveLoupeOriginal({ ...photo, fileSize: 22 }, new Map())).toBeNull();
+  });
+
   it("groups bursts within 450ms, splits sub-bursts when dHash distance > 14, and keeps top-2 sharpest non-blurry survivors", () => {
     const makeRecord = (
       id: string,
@@ -993,6 +1047,35 @@ describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
     expect(mBlur.isBlurry).toBe(true);
     expect(mBlur.technicalQuality).toBeLessThan(26);
     expect(mSharp.sharpnessScore).toBeGreaterThan(mBlur.sharpnessScore * 2.5);
+  });
+
+  it("ranks detailed white-on-ice above dim or clipped versions without changing the blur gate", () => {
+    const { rgba, width, height } = createHockeyRgbaFrame({});
+    // White gear on cool ice with only a narrow navy stripe and dark helmet.
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        if (y < 40) rgba.set([220, 229, 255], i);
+        if (y >= 58 && x > 90 && x < 150 && rgba[i] === 22 && x % 8 > 1) {
+          rgba.set([198, 202, 205], i);
+        }
+      }
+    }
+    const measure = (gain: number) => computeLayer1MetricsFromRgba(
+      rgba.map((value, i) => i % 4 === 3 ? value : value * gain),
+      width, height, defaultExifMetadata(),
+    );
+    const normal = measure(1);
+    const dim = measure(0.65);
+    const dark = measure(0.45);
+    const clipped = measure(1.25);
+    expect(normal.exposureScore).toBeGreaterThanOrEqual(90);
+    expect(dim.exposureScore).toBeLessThan(normal.exposureScore - 12);
+    expect(dark.exposureScore).toBeLessThan(dim.exposureScore);
+    expect(clipped.exposureScore).toBeLessThan(30);
+    expect(normal.technicalQuality).toBeGreaterThan(dim.technicalQuality);
+    expect(normal.technicalQuality).toBeGreaterThan(clipped.technicalQuality);
+    expect(clipped.isBlurry).toBe(false);
   });
 
   it("tolerates unclipped white ice AND -0.7 EV EOS 7D dark-jersey rink exposure while penalizing blown/crushed frames", () => {

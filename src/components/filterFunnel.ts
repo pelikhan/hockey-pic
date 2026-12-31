@@ -19,7 +19,7 @@ export const FUNNEL_LABELS: Record<FunnelStepId, string> = {
   distinct: "Distinct",
   pose: "Pose & Eyes",
   player_sharp: "Player Sharp",
-  jersey: "Jersey & Action",
+  jersey: "Action & Jersey",
   selected: "Selected",
 };
 
@@ -87,6 +87,7 @@ export function currentStepIndex(p: PipelineProgress): number {
       return 5;
     default:
       if (p.layer3Total > 0) return 5;
+      if (p.layer2Completed < p.layer2Total) return 3;
       if (p.playerSharpTotal > 0) return 4;
       if (p.layer2Total > 0) return 3;
       return p.layer1Completed > 0 ? 1 : 0;

@@ -70,6 +70,7 @@ export async function handleInferenceWorkerRequest(
           siglipActionScore: scores.siglipActionScore,
           siglipPortraitScore: scores.siglipPortraitScore,
           siglipFramingScore: scores.siglipFramingScore,
+          siglipFallbackReason: scores.siglipFallbackReason,
         });
         return;
       }

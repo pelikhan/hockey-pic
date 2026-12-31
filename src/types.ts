@@ -199,15 +199,21 @@ export interface Layer2PoseAnalysis {
   framingScore: number;      // 0..100 favors whole_body and cinematic portrait_closeup
   /** Jersey of the main player, measured on the torso. Null when unclear, missing in older results. */
   jerseyColor?: JerseyColor | null;
+  /** 0..100 lighting on the head and torso; absent on older analyses. */
+  playerExposureScore?: number | null;
   poseArchetype?: HockeyPoseArchetype;
   poseScores?: PoseArchetypeScores;
   poseAestheticScore?: number; // 0..100 hockey-photojournalism pose aesthetic & drama score
   playerSharpnessScore?: number; // 0..100 noise-resistant framed-player edge sharpness (head + torso/jersey)
   headSharpnessScore?: number;   // 0..100 local head/helmet/eye-plane focus sharpness
-  subjectFocusRatio?: number;    // framed-player HF edge steepness / outside-player background (>1.1 = nailed focus, <0.85 = back-focused)
+  eyeDetailScore?: number;       // Close-up eye neighborhoods, when resolved on the preview
+  torsoSharpnessScore?: number;  // Shoulder-to-hip detail, excluding the cage
+  subjectFocusRatio?: number;    // Relative edge steepness vs background, not absolute player detail
   playerFocusQuality?: PlayerFocusQuality;
   /** True once the secondary Player Sharp phase has evaluated sharpness on the detected pose. */
   playerSharpnessChecked?: boolean;
+  /** Set when the pose model could not run and this is a pixel silhouette estimate instead. */
+  fallbackReason?: string;
 }
 
 export interface DetectedJerseyPlayer {
@@ -217,6 +223,8 @@ export interface DetectedJerseyPlayer {
   isPrimary: boolean;
   /** Jersey as described by the vision model. */
   jerseyColor?: JerseyColor | null;
+  /** A number deduced from another frame or the roster, not read on this player. */
+  source?: "burst_propagation" | "goalie_backfill";
 }
 
 export type PlayerMatchSource =
@@ -299,7 +307,7 @@ export interface PosePlayerInference {
   team: string;
   confidence: number; // 0..1 calibrated similarity score (always below confirmed VLM/manual)
   distance: number; // Normalized diagonal Mahalanobis distance
-  runnerUpGap: number; // Margin over 2nd-best prototype (0 when only 1 prototype)
+  runnerUpGap: number; // Margin over the next-best comparable player
   handednessMatch: boolean | null;
   sampleCount: number; // Number of confirmed frames that built the matched player's pose model
 }
@@ -308,6 +316,8 @@ export interface Layer3SemanticAnalysis {
   siglipActionScore: number | null;    // 0..100 zero-shot hockey action/movement
   siglipPortraitScore: number | null;  // 0..100 zero-shot close-up eye/portrait aesthetic
   siglipFramingScore: number | null;   // 0..100 zero-shot whole-body/clean framing
+  /** Set when the SigLIP model could not run and the three scores are a pixel estimate. */
+  siglipFallbackReason?: string | null;
   vlmAnalyzed: boolean;
   detectedPlayers: DetectedJerseyPlayer[];
   actions: HockeyAction[];
@@ -384,8 +394,8 @@ export interface ScoringWeights {
 }
 
 export const DEFAULT_SCORING_WEIGHTS: ScoringWeights = {
-  sharpness: 7,
-  playerSharpness: 29,
+  sharpness: 0,
+  playerSharpness: 36,
   faceEyes: 20,
   movement: 24,
   framing: 13,
@@ -418,7 +428,7 @@ export interface PipelineConfig {
   burstGapMs: number;            // Default 450
   burstHashSplitDistance: number; // Default 14
   maxSurvivorsPerSubBurst: number; // Default 2
-  maxVlmCandidates: number;      // Default 450
+  maxVlmCandidates: number;      // Shared jersey read limit, including recovery (default 450)
   enableRosterRecoveryPass: boolean; // Default true
   poseModelId: string;
   siglipModelId: string;
@@ -477,6 +487,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
 
 export interface RosterCoverageSummary {
   player: RosterPlayer;
+  /** Confirmed selections only; unverified matches remain available for review. */
   selectedCount: number;
   /** Selected photos that still need to be portraits or whole-body photos of the player. */
   missingPortraits: number;
@@ -520,9 +531,6 @@ export interface PipelineProgress {
   playerSharpSurvivors: number;
   layer3Completed: number;
   layer3Total: number;
-  /** Photos left in the roster recovery pass, per model. */
-  recoveryActionLeft?: number;
-  recoveryJerseyLeft?: number;
   selectedCount: number;
   modelDownloadPercent: number | null;
   activeModelLabel: string | null;
@@ -669,6 +677,8 @@ export interface MetricsWorkerPlayerSharpSuccess {
   subjectBackgroundBlurRatio: number | null;
   playerSharpnessScore?: number;
   headSharpnessScore?: number;
+  eyeDetailScore?: number;
+  torsoSharpnessScore?: number;
   subjectFocusRatio?: number;
   playerFocusQuality?: PlayerFocusQuality;
 }
@@ -750,6 +760,7 @@ export type InferenceWorkerResponse =
       siglipActionScore: number;
       siglipPortraitScore: number;
       siglipFramingScore: number;
+      siglipFallbackReason: string | null;
     }
   | {
       type: "layer3_vlm_result";

@@ -2,6 +2,16 @@ import type { DiscoveredAsset, PhotoRecord, SavedFile } from "../types";
 
 export const isProcessed = (photo: PhotoRecord): boolean => photo.stageStatus !== "discovered";
 
+/** Keep the frame score when pose pixels are unavailable, including on resumed sessions. */
+export function effectiveExposureScore(photo: PhotoRecord): number | null {
+  const frame = photo.layer1?.exposureScore;
+  if (frame === undefined) return null;
+  const player = photo.layer2?.playerExposureScore;
+  if (player == null || !Number.isFinite(player)) return frame;
+  // Good lighting in one region shouldn't cancel lost detail in the other.
+  return 0.7 * Math.min(frame, player) + 0.3 * Math.max(frame, player);
+}
+
 /** Layer 2 focus, preferring the framed player over the pose mask. */
 export function measuredPlayerSharpness(photo: PhotoRecord): number | null {
   const framedSharp = photo.layer2?.playerSharpnessScore;

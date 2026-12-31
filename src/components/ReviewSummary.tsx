@@ -85,7 +85,7 @@ export function ReviewSummary({
         {undecided > 0 && (
           <li>Undecided photos are saved too, if they are in the selection.</li>
         )}
-        {missing.length > 0 && <li>No photo yet: {names(missing)}.</li>}
+        {missing.length > 0 && <li>No confirmed selected photo: {names(missing)}.</li>}
         {partial.length > 0 && <li>Below the per-player target: {names(partial)}.</li>}
         <li>Excluding a photo or flagging it as blurry never deletes the file.</li>
       </ul>

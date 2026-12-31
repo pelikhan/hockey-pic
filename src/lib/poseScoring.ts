@@ -9,6 +9,7 @@ import type {
   PoseDetection,
 } from "../types";
 import { mapRawSharpnessToScore } from "./imageMetrics";
+import { measurePlayerExposure } from "./playerExposure";
 import { measureJerseyColor } from "./teamJersey";
 
 const NUM_COCO_KEYPOINTS = 17;
@@ -313,7 +314,7 @@ interface RegionSharpnessMetrics {
 /**
  * Measures noise-resistant optical edge sharpness inside an image rectangle.
  * Compares 1px fine gradients/Laplacian against 2px coarse gradients on the
- * strongest 20% of structural edges while subtracting flat-area ISO noise.
+ * strongest 15% of structural edges while subtracting flat-area ISO noise.
  * This stays invariant to jersey brightness/color and rejects high-ISO grain on soft frames.
  */
 function measureRegionSharpness(
@@ -367,6 +368,12 @@ function measureRegionSharpness(
   const g2s: number[] = [];
   const laps: number[] = [];
   const peakMetric: number[] = [];
+  let fineX = 0;
+  let coarseX = 0;
+  let fineY = 0;
+  let coarseY = 0;
+  let edgesX = 0;
+  let edgesY = 0;
 
   for (let ly = 2; ly < rh + 2; ly += stepY) {
     const rm2 = (ly - 2) * patchW;
@@ -404,6 +411,18 @@ function measureRegionSharpness(
       const gx2 = (luma[r0 + lx + 2]! - luma[r0 + lx - 2]!) * 0.5;
       const gy2 = (luma[rp2 + lx]! - luma[rm2 + lx]!) * 0.5;
       const g2 = Math.hypot(gx2, gy2);
+
+      // Motion can leave one family of edges (e.g. cage wires) perfectly crisp.
+      // Include the shoulders of each edge, not just its sharpest central pixel.
+      if (Math.abs(gx2) > Math.max(8, 2 * Math.abs(gy2))) {
+        fineX += gx * gx;
+        coarseX += gx2 * gx2;
+        edgesX++;
+      } else if (Math.abs(gy2) > Math.max(8, 2 * Math.abs(gx2))) {
+        fineY += gy * gy;
+        coarseY += gy2 * gy2;
+        edgesY++;
+      }
 
       g1s.push(g1);
       g2s.push(g2);
@@ -481,7 +500,13 @@ function measureRegionSharpness(
   const hfScore = clamp(((snrHf - 0.14) / 0.86) * 100, 0, 100);
   const acScore = clamp(((acuity - 0.98) / 0.28) * 100, 0, 100);
   const strengthGate = clamp((edgeStrength - 4) / 26, 0.12, 1.0);
-  const score = clamp((0.72 * hfScore + 0.28 * acScore) * strengthGate, 0, 100);
+  // A clean step gives roughly 1.41 on both axes. A 3-5 px smear can
+  // separate them by 0.3. Don't infer motion from a lone stripe or grain.
+  const axisGap = edgesX >= 12 && edgesY >= 12
+    ? Math.abs(Math.sqrt(fineX / coarseX) - Math.sqrt(fineY / coarseY))
+    : 0;
+  const motionPenalty = clamp((axisGap - 0.15) * 4, 0, 0.55);
+  const score = (0.72 * hfScore + 0.28 * acScore) * strengthGate * (1 - motionPenalty);
 
   return {
     score: roundScore(score, 0, 100),
@@ -496,6 +521,8 @@ function measureRegionSharpness(
 export interface FramedPlayerSharpnessResult {
   playerSharpnessScore: number;
   headSharpnessScore: number;
+  eyeDetailScore?: number;
+  torsoSharpnessScore?: number;
   subjectFocusRatio: number;
   playerFocusQuality: PlayerFocusQuality;
 }
@@ -534,22 +561,21 @@ export function evaluateFramedPlayerSharpness(
   }
 
   // 1. Keypoint-guided upper-body / jersey core avoids background rink boards in bbox corners
-  const torsoPts = [
-    KP_NOSE,
-    KP_LEFT_SHOULDER,
-    KP_RIGHT_SHOULDER,
-    KP_LEFT_HIP,
-    KP_RIGHT_HIP,
-  ]
+  const shoulders = [KP_LEFT_SHOULDER, KP_RIGHT_SHOULDER]
     .map((idx) => getKeypoint(keypoints, idx))
     .filter((kp) => kp.score >= 0.25);
+  const torsoPts = shoulders.concat(
+    [KP_LEFT_HIP, KP_RIGHT_HIP]
+      .map((idx) => getKeypoint(keypoints, idx))
+      .filter((kp) => kp.score >= 0.25),
+  );
 
   let ux0 = bx0 + 0.12 * bw;
   let ux1 = bx1 - 0.12 * bw;
-  let uy0 = by0 + 0.04 * bh;
+  let uy0 = by0 + 0.25 * bh;
   let uy1 = by0 + 0.65 * bh;
 
-  if (torsoPts.length >= 3) {
+  if (shoulders.length === 2 || torsoPts.length >= 3) {
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
@@ -564,14 +590,20 @@ export function evaluateFramedPlayerSharpness(
     const padX = Math.max(4, spanX * 0.25);
     const candX0 = clamp(minX - padX, bx0, bx1);
     const candX1 = clamp(maxX + padX, bx0, bx1);
-    const candY0 = clamp(Math.min(by0 + 0.04 * bh, minY - 0.06 * bh), by0, by1);
-    const candY1 = clamp(Math.max(maxY + 0.06 * bh, by0 + 0.45 * bh), by0, by1);
+    // Start at the shoulders, so a sharp cage cannot also count as sharp jersey detail.
+    const candY0 = clamp(minY, by0, by1);
+    const candY1 = torsoPts.length === shoulders.length
+      ? by1 - 0.08 * bh
+      : clamp(Math.max(maxY + 0.06 * bh, by0 + 0.45 * bh), by0, by1);
     if (candX1 - candX0 >= 10 && candY1 - candY0 >= 10) {
       ux0 = candX0;
       ux1 = candX1;
       uy0 = candY0;
       uy1 = candY1;
     }
+  }
+  if (eyeFocusBox) {
+    uy0 = Math.max(uy0, eyeFocusBox.y2 * imageHeight);
   }
 
   const upperMetrics = measureRegionSharpness(
@@ -595,11 +627,36 @@ export function evaluateFramedPlayerSharpness(
 
   // 2. Head / helmet / eye focus plane
   let headMetrics: RegionSharpnessMetrics | null = null;
+  let eyeDetailScore: number | undefined;
+  let resolvedHead = false;
   if (eyeFocusBox) {
     let hx0 = eyeFocusBox.x1 * imageWidth;
     let hy0 = eyeFocusBox.y1 * imageHeight;
     let hx1 = eyeFocusBox.x2 * imageWidth;
     let hy1 = eyeFocusBox.y2 * imageHeight;
+    const shortSide = Math.min(hx1 - hx0, hy1 - hy0);
+    resolvedHead = shortSide >= 16;
+    // On close-ups inspect the eye neighborhoods separately: the helmet rim
+    // and outer cage can be crisp even when detail behind the wires is lost.
+    if (eyesVisible && shortSide >= 24) {
+      const radius = Math.max(8, shortSide * 0.2);
+      const eyeScores: number[] = [];
+      for (const index of [KP_LEFT_EYE, KP_RIGHT_EYE]) {
+        const eye = getKeypoint(keypoints, index);
+        if (eye.score < 0.55) continue;
+        const x = eye.x * imageWidth;
+        const y = eye.y * imageHeight;
+        const patch = measureRegionSharpness(
+          rgba, imageWidth, imageHeight,
+          Math.max(hx0, x - radius), Math.max(hy0, y - radius),
+          Math.min(hx1, x + radius), Math.min(hy1, y + radius),
+        );
+        if (patch) eyeScores.push(patch.score);
+      }
+      if (eyeScores.length) {
+        eyeDetailScore = roundScore(eyeScores.reduce((a, b) => a + b, 0) / eyeScores.length);
+      }
+    }
     // Pad very small head crops slightly so 2px stencils have enough structural pixels
     if (hx1 - hx0 < 16) {
       const cx = 0.5 * (hx0 + hx1);
@@ -632,7 +689,10 @@ export function evaluateFramedPlayerSharpness(
 
   const torsoScore = upperMetrics ? upperMetrics.score : primaryRegion.score;
   const coreScore = coreMetrics ? coreMetrics.score : torsoScore;
-  const headScore = headMetrics ? headMetrics.score : torsoScore;
+  const cageScore = headMetrics ? headMetrics.score : torsoScore;
+  const headScore = eyeDetailScore === undefined
+    ? cageScore
+    : Math.min(cageScore, (cageScore + 2 * eyeDetailScore) / 3);
 
   // Weight head focus strongly when the head box is well-resolved; taper when tiny/distant
   const headAreaNorm = headMetrics ? clamp01((Math.sqrt(headMetrics.areaPx) - 10) / 30) : 0;
@@ -652,6 +712,16 @@ export function evaluateFramedPlayerSharpness(
   ) {
     const headLagPenalty = Math.min(14, (torsoScore - headScore - 16) * 0.45);
     playerSharpness = Math.max(0, playerSharpness - headLagPenalty);
+  }
+
+  // A high grade needs independent head and jersey detail. Allow more
+  // latitude for plain jerseys. This ceiling alone never forces rejection.
+  if (resolvedHead && upperMetrics && headMetrics) {
+    const supported = Math.min(headScore + 4, torsoScore + 8);
+    playerSharpness = Math.min(playerSharpness, Math.max(50, supported));
+  } else {
+    // A padded or guessed head is not evidence of ultra-sharp detail.
+    playerSharpness = Math.min(playerSharpness, 75);
   }
 
   const playerSnrHf =
@@ -710,10 +780,7 @@ export function evaluateFramedPlayerSharpness(
     playerFocusQuality = "back_focused";
   } else if (roundedPlayer < 56) {
     playerFocusQuality = "soft";
-  } else if (
-    roundedPlayer >= 76 &&
-    (roundedRatio >= 1.1 || roundedHead >= 78)
-  ) {
+  } else if (roundedPlayer >= 80) {
     playerFocusQuality = "tack_sharp";
   } else {
     playerFocusQuality = "sharp";
@@ -722,6 +789,8 @@ export function evaluateFramedPlayerSharpness(
   return {
     playerSharpnessScore: roundedPlayer,
     headSharpnessScore: roundedHead,
+    eyeDetailScore,
+    torsoSharpnessScore: upperMetrics?.score,
     subjectFocusRatio: roundedRatio,
     playerFocusQuality,
   };
@@ -2306,13 +2375,9 @@ export function evaluateHockeyPoseArchetypes(
   };
 }
 
-export interface PlayerSharpnessEvaluation {
+export interface PlayerSharpnessEvaluation extends Partial<FramedPlayerSharpnessResult> {
   subjectSharpnessScore: number | null;
   subjectBackgroundBlurRatio: number | null;
-  playerSharpnessScore?: number;
-  headSharpnessScore?: number;
-  subjectFocusRatio?: number;
-  playerFocusQuality?: PlayerFocusQuality;
 }
 
 /**
@@ -2425,6 +2490,15 @@ export function evaluatePoseAndFraming(
   const jerseyColor = rgbaOptional
     ? measureJerseyColor(rgbaOptional, imageWidth, imageHeight, normalizedKeypoints)
     : null;
+  const playerExposureScore = rgbaOptional
+    ? measurePlayerExposure(
+        rgbaOptional,
+        imageWidth,
+        imageHeight,
+        normalizedKeypoints,
+        faceOrientation === "away" ? null : eyeFocusBox,
+      )
+    : null;
 
   const rawKinematics = evaluateMovementKinematics(
     primaryBox,
@@ -2484,6 +2558,7 @@ export function evaluatePoseAndFraming(
     framingType,
     framingScore,
     jerseyColor,
+    playerExposureScore,
     poseArchetype,
     poseScores,
     poseAestheticScore,

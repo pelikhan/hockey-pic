@@ -15,6 +15,7 @@ import {
 } from "../src/types";
 import {
   computeBoxIoU,
+  evaluateFramedPlayerSharpness,
   evaluatePoseAndFraming,
   postProcessYoloPoseOutput,
   transposeYoloOutput,
@@ -26,6 +27,7 @@ import {
   parseVlmJsonResponse,
 } from "../src/lib/vlmPrompt";
 import {
+  capSiglipTokenizerLength,
   configureTransformersEnv,
   probeWebGpuCapabilities,
   runPoseInference,
@@ -207,6 +209,37 @@ describe("YOLOv8-pose tensor post-processing & IoU NMS", () => {
 
 describe("Pose face/eye scoring & local eye-plane focus sharpness", () => {
   const baseBox = { x1: 0.34, y1: 0.12, x2: 0.66, y2: 0.88 };
+
+  it("measures lost detail on the player before the separate sharpness pass, not on surrounding ice", () => {
+    const width = 300;
+    const height = 200;
+    const detection = { box: baseBox, score: 0.92, keypoints: createFullBodySkaterKeypoints() };
+    function measure(headGain: number, shirt: number[], flat = false) {
+      const rgba = new Uint8ClampedArray(width * height * 4).fill(255);
+      for (let y = 20; y < 110; y++) {
+        for (let x = 105; x < 186; x++) {
+          const stripe = ((x >> 2) ^ (y >> 2)) & 1;
+          const head = flat ? 205 : headGain * (stripe ? 160 : 55);
+          rgba.set(y < 54 ? [head, head, head] : shirt, (y * width + x) * 4);
+        }
+      }
+      return evaluatePoseAndFraming([detection], width, height, rgba, { includePlayerSharpness: false });
+    }
+    const navy = [22, 45, 89];
+    const white = [236, 242, 255];
+    const normal = measure(1, navy);
+    const dim = measure(0.4, navy);
+    const black = measure(0, navy);
+    expect(normal.playerSharpnessScore).toBeUndefined();
+    expect(normal.playerExposureScore).toBeGreaterThanOrEqual(90);
+    expect(measure(1, white).playerExposureScore).toBeCloseTo(normal.playerExposureScore!);
+    expect(dim.playerExposureScore).toBeLessThan(normal.playerExposureScore! - 10);
+    expect(black.playerExposureScore).toBeLessThan(dim.playerExposureScore!);
+    expect(measure(1, navy, true).playerExposureScore).toBeLessThan(85);
+    expect(measure(1, [255, 255, 255]).playerExposureScore).toBeLessThan(60);
+    expect(measure(1, [5, 7, 9]).playerExposureScore).toBeLessThan(60);
+    expect(evaluatePoseAndFraming([detection], width, height).playerExposureScore).toBeNull();
+  });
 
   it("ranks frontal > three_quarter > profile > away (back of helmet) accurately", () => {
     const frontal = evaluatePoseAndFraming(
@@ -752,6 +785,60 @@ describe("Athletic skating kinematics & framing classification", () => {
     expect(depthPerspectiveCheck.poseScores!.flying).toBe(0);
   });
 
+  it("requires resolved eyes and jersey detail even on a sharply isolated helmet cage", () => {
+    const size = 240;
+    const box = { x1: 0.225, y1: 0.05, x2: 0.775, y2: 0.95 };
+    const eyes = { x1: 0.35, y1: 0.1, x2: 0.65, y2: 0.3 };
+    const points = makeKeypoints({
+      1: { x: 0.55, y: 0.19, score: 0.95 },
+      2: { x: 0.45, y: 0.19, score: 0.95 },
+      5: { x: 0.65, y: 0.36, score: 0.95 },
+      6: { x: 0.35, y: 0.36, score: 0.95 },
+      11: { x: 0.62, y: 0.7, score: 0.95 },
+      12: { x: 0.38, y: 0.7, score: 0.95 },
+    });
+    const check = (blur: "none" | "eyes" | "jersey" | "motion", head = eyes) => {
+      const pixels = new Uint8ClampedArray(size * size * 4).fill(180);
+      const grid = (x: number, y: number) =>
+        (Math.floor(x / 6) + Math.floor(y / 6)) % 2 ? 236 : 16;
+      for (let y = 12; y < 228; y++) {
+        for (let x = 54; x < 186; x++) {
+          let value = grid(x, y);
+          if (blur === "motion") {
+            value = 0;
+            for (let dx = -2; dx <= 2; dx++) value += grid(x + dx, y) / 5;
+          } else if (
+            (blur === "jersey" && y >= 80) ||
+            (blur === "eyes" && Math.abs(x - 120) < 25 && Math.abs(y - 46) < 13)
+          ) {
+            value = 126;
+          }
+          const offset = (y * size + x) * 4;
+          pixels.fill(value, offset, offset + 3);
+        }
+      }
+      return evaluateFramedPlayerSharpness(
+        pixels, size, size, box, head, points, true, "portrait_closeup",
+      )!;
+    };
+
+    expect(check("none").playerFocusQuality).toBe("tack_sharp");
+    const lostEyes = check("eyes");
+    expect(lostEyes.eyeDetailScore).toBeLessThan(20);
+    expect(lostEyes.torsoSharpnessScore).toBeGreaterThan(80);
+    expect(lostEyes.playerFocusQuality).toBe("soft");
+    const lostJersey = check("jersey");
+    expect(lostJersey.headSharpnessScore).toBeGreaterThan(80);
+    expect(lostJersey.torsoSharpnessScore).toBeLessThan(20);
+    expect(lostJersey.playerFocusQuality).toBe("soft");
+    const motion = check("motion");
+    expect(motion.subjectFocusRatio).toBeGreaterThan(4);
+    expect(motion.playerFocusQuality).toBe("soft");
+    const tiny = check("none", { x1: 0.48, y1: 0.17, x2: 0.52, y2: 0.21 });
+    expect(tiny.eyeDetailScore).toBeUndefined();
+    expect(tiny.playerFocusQuality).toBe("sharp");
+  });
+
   it("measures framed-player optical sharpness, detects AF back-focus on rink boards, and rejects high-ISO noisy blur", () => {
     const W = 200;
     const H = 200;
@@ -1206,6 +1293,24 @@ Hope this helps!`;
 });
 
 describe("Inference stack environment & worker protocol", () => {
+  it("caps the SigLIP tokenizer sentinel model_max_length so max_length padding does not throw", () => {
+    const makeClassifier = (cfg: Record<string, unknown>) =>
+      ({ tokenizer: { _tokenizerConfig: cfg } }) as unknown as Parameters<
+        typeof capSiglipTokenizerLength
+      >[0];
+    const sentinel = { model_max_length: 1e30, max_length: 64 };
+    capSiglipTokenizerLength(makeClassifier(sentinel));
+    expect(sentinel.model_max_length).toBe(64);
+
+    const missing: Record<string, unknown> = {};
+    capSiglipTokenizerLength(makeClassifier(missing));
+    expect(missing.model_max_length).toBe(64);
+
+    const sane = { model_max_length: 77, max_length: 64 };
+    capSiglipTokenizerLength(makeClassifier(sane));
+    expect(sane.model_max_length).toBe(77);
+  });
+
   it("configures GitHub Pages non-COOP/COEP single-threaded WASM and handles worker protocol requests", async () => {
     configureTransformersEnv();
     expect(env.allowLocalModels).toBe(false);
@@ -1334,11 +1439,13 @@ describe("Inference stack environment & worker protocol", () => {
     const invalidBlob = new Blob([new Uint8Array([0, 1, 2, 3])]);
     const fallbackPose = await runPoseInference(invalidBlob, "Xenova/yolov8n-pose");
     expect(fallbackPose.framingType).toBe("no_subject");
+    expect(fallbackPose.fallbackReason).toMatch(/could not be decoded/);
     const fallbackSiglip = await runSiglipZeroShot(
       invalidBlob,
       "onnx-community/siglip2-base-patch16-256-ONNX",
     );
     expect(fallbackSiglip.siglipActionScore).toBe(50);
+    expect(fallbackSiglip.siglipFallbackReason).toMatch(/could not be decoded/);
   });
 
   it("does not mark weak/ear-dominated profile poses or blurry eye planes as Eyes visible", () => {
@@ -1512,6 +1619,7 @@ describe("Inference stack environment & worker protocol", () => {
         const res = await runPoseInference(blob, "Xenova/yolov8n-pose-broken");
         // Silhouette fallback must never fabricate visible eyes
         expect(res.eyesVisible).toBe(false);
+        expect(res.fallbackReason).toContain("404 Not Found");
       }
       expect(procSpy).toHaveBeenCalledTimes(1);
 

@@ -69,6 +69,7 @@ export class MetricsWorkerPool {
   >();
   private nextId = 1;
   private disposed = false;
+  private paused = false;
 
   constructor(
     private readonly createWorker: () => WorkerLike,
@@ -85,6 +86,15 @@ export class MetricsWorkerPool {
       this.workers.push(worker);
       this.idleWorkers.push(worker);
     }
+  }
+
+  get size(): number {
+    return this.workers.length;
+  }
+
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (!paused) this.pump();
   }
 
   private replaceWorker(worker: WorkerLike): void {
@@ -236,7 +246,7 @@ export class MetricsWorkerPool {
   }
 
   private pump(): void {
-    while (!this.disposed && this.idleWorkers.length > 0 && this.queue.length > 0) {
+    while (!this.disposed && !this.paused && this.idleWorkers.length > 0 && this.queue.length > 0) {
       const job = this.queue.shift()!;
       if (job.signal?.aborted) {
         job.cleanup?.();
@@ -251,10 +261,8 @@ export class MetricsWorkerPool {
       const timer = setTimeout(() => {
         this.inflight.delete(job.request.requestId);
         job.cleanup?.();
-        if (!this.disposed) {
-          this.idleWorkers.push(worker);
-          this.pump();
-        }
+        // A timed-out decode may still be holding a full-resolution bitmap.
+        this.replaceWorker(worker);
         job.reject(new Error(`Metrics worker timed out on ${label}`));
       }, this.timeoutMs);
 
@@ -449,6 +457,7 @@ export class InferenceWorkerClient {
     siglipActionScore: number;
     siglipPortraitScore: number;
     siglipFramingScore: number;
+    siglipFallbackReason: string | null;
   }> {
     const res = await this.send<
       Extract<InferenceWorkerResponse, { type: "layer3_siglip_result" }>
@@ -466,6 +475,7 @@ export class InferenceWorkerClient {
       siglipActionScore: res.siglipActionScore,
       siglipPortraitScore: res.siglipPortraitScore,
       siglipFramingScore: res.siglipFramingScore,
+      siglipFallbackReason: res.siglipFallbackReason ?? null,
     };
   }
 

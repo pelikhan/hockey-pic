@@ -27,6 +27,7 @@ import {
 } from "../src/lib/roster";
 import { photosToSave, saveMetadataToOriginals } from "../src/lib/metadataSave";
 import { computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
+import { selectLayer3VlmCandidates } from "../src/pipeline/recoveryPlanner";
 import {
   extractLargestEmbeddedJpeg,
   formatFinderFileName,
@@ -705,6 +706,30 @@ describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
 });
 
 describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
+  it("uses player lighting for model priority and ranking, without vetoing an operator pick", () => {
+    const shadow = makePhotoRecord({ id: "shadow", burstId: "same" });
+    const lit = makePhotoRecord({ id: "lit", burstId: "same" });
+    shadow.layer2!.playerExposureScore = 25;
+    lit.layer2!.playerExposureScore = 95;
+    const photos = [shadow, lit];
+    const rank = () => scoreAndRankAllPhotos(
+      photos, DEFAULT_SCORING_WEIGHTS, [], { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 }, "",
+    );
+    expect(selectLayer3VlmCandidates(photos, 1)).toEqual([lit]);
+    const result = rank();
+    expect(result.selectedPhotos.map(p => p.id)).toEqual(["lit"]);
+    const [first, second] = result.photos;
+    expect(first.id).toBe("lit");
+    expect(first.finalScore).toBeGreaterThan(second.finalScore + 1);
+    expect(first.sharpnessSubScore).toBe(second.sharpnessSubScore);
+    shadow.layer3 = null;
+    lit.layer3 = null;
+    expect(rank().selectedPhotos.map(p => p.id)).toEqual(["lit"]);
+    shadow.operatorDecision = "pick";
+    expect(selectLayer3VlmCandidates(photos, 1)).toEqual([shadow]);
+    expect(rank().selectedPhotos.map(p => p.id)).toEqual(["shadow"]);
+  });
+
   it("replaces a photo that the operator flagged as blurry", () => {
     const photos = [
       makePhotoRecord({ id: "p1", operatorDecision: "reject", operatorBlurry: true }),
@@ -1535,6 +1560,18 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(sSoft.isBlurry).toBe(false);
     expect(sTack.sharpnessSubScore).toBeGreaterThan(sSoft.sharpnessSubScore + 30);
     expect(sTack.finalScore).toBeGreaterThan(sSoft.finalScore + 15);
+
+    // Under the old bonuses the first shot's isolation, cage, and crisp boards
+    // could beat the second shot even though its player detail was weaker.
+    const isolated = mkFocusPhoto("isolated", 96, 74, 96, 4.94, "sharp");
+    const detailed = mkFocusPhoto("detailed", 52, 83, 81, 1.05, "tack_sharp");
+    const select = (photos: PhotoRecord[]) => scoreAndRankAllPhotos(
+      photos, DEFAULT_SCORING_WEIGHTS, [], { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 }, "",
+    ).selectedPhotos;
+    expect(select([isolated, detailed]).map((p) => p.id)).toEqual(["detailed"]);
+    expect(select([{ ...softPlayer, operatorDecision: "pick" }, detailed])).toMatchObject([
+      { id: "soft-player", selectionReason: "manual_pick" },
+    ]);
   });
 
   it("identifies underrepresentedPlayers when a rostered player has < preferredMinPerPlayer candidates", () => {
@@ -1939,6 +1976,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(frontalSkater.matchedPlayers[0].jerseyNumber).toBe("14");
     expect(earlyGoalie.layer3?.detectedPlayers[0].jerseyNumber).toBe("31");
     expect(earlyGoalie.matchedPlayers[0].jerseyNumber).toBe("31");
+    const inferredOnly = scoreAndRankAllPhotos(
+      [frontalSkater, earlyGoalie], DEFAULT_SCORING_WEIGHTS, roster, DEFAULT_PORTFOLIO_CONFIG, team,
+    );
+    expect(inferredOnly.selectedPhotos).toHaveLength(2);
+    expect(inferredOnly.rosterCoverage.every((c) => c.status === "missing")).toBe(true);
   });
 
   it("rewards shallow-DOF telephoto isolation, avoids framing ceiling saturation, and reflects calibrated optical motion", () => {
@@ -2760,9 +2802,9 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     expect(cr3Handle.fullFileArrayBufferReads).toBe(0);
   });
 
-  it("splits legacy sharpness once, preserving custom totals and explicit zeros", () => {
+  it("moves legacy sharpness to player focus once, preserving custom totals and explicit zeros", () => {
     const restored = restoreScoringWeights({ sharpness: 78, faceEyes: 10 });
-    expect(restored).toMatchObject({ sharpness: 16, playerSharpness: 62, faceEyes: 10 });
+    expect(restored).toMatchObject({ sharpness: 0, playerSharpness: 78, faceEyes: 10 });
     expect(restoreScoringWeights(restored)).toEqual(restored);
     expect(restoreScoringWeights({ sharpness: 0 })).toMatchObject({ sharpness: 0, playerSharpness: 0 });
     expect(restoreScoringWeights({ sharpness: 36 })).toEqual(DEFAULT_SCORING_WEIGHTS);

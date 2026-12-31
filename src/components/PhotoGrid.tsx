@@ -33,7 +33,7 @@ import {
   formatPlayer,
   FRAMING_LABELS,
   isRejected,
-  PLAYER_FOCUS_LABELS,
+  formatPlayerFocus,
   POSE_ARCHETYPE_LABELS,
   primaryAction,
   resolvePhotoPlayer,
@@ -610,14 +610,14 @@ const PhotoCard = memo(function PhotoCard({
             {photo.layer2?.playerFocusQuality === "blurry" ||
             photo.layer2?.playerFocusQuality === "back_focused" ? (
               <span className="chip chip--fail">
-                {PLAYER_FOCUS_LABELS[photo.layer2.playerFocusQuality]}
+                {formatPlayerFocus(photo.layer2)}
               </span>
             ) : isPhotoBlurry(photo) || verdict === "blurry" ? (
               <span className="chip chip--fail">Blurry</span>
             ) : photo.layer2?.playerFocusQuality === "soft" ? (
-              <span className="chip">{PLAYER_FOCUS_LABELS.soft}</span>
+              <span className="chip">{formatPlayerFocus(photo.layer2)}</span>
             ) : photo.layer2?.playerFocusQuality === "tack_sharp" ? (
-              <span className="chip chip--eyes">{PLAYER_FOCUS_LABELS.tack_sharp}</span>
+              <span className="chip chip--eyes">{formatPlayerFocus(photo.layer2)}</span>
             ) : null}
             {player?.isPoseInferred && (
               <span className="chip" title="Player inferred from learned pose">
