@@ -1,7 +1,14 @@
 import type { PhotoRecord } from "../types";
 import type { CullingDecision, HistoricalObservation, PhotoFeatures, TrainingSample } from "./contracts";
 import { applyLabels } from "./decisions";
-import { ENCODER_ID, FEATURE_VERSION, numericalFeatures, PREPROCESSING_VERSION } from "./features";
+import {
+  ENCODER_ID,
+  FEATURE_VERSION,
+  LEGACY_FEATURE_VERSION,
+  migratePhotoFeatures,
+  numericalFeatures,
+  PREPROCESSING_VERSION,
+} from "./features";
 import type { LibraryEntry } from "./library";
 import type { PersonalModel } from "./registry";
 import type { ReviewItem } from "./ranking";
@@ -37,7 +44,8 @@ export const gameKey = (p: PhotoRecord) => p.learningGameId ?? p.sessionId;
 export const pendingKey = (p: PhotoRecord) => `pending:${p.learningKey ?? `${p.sessionId}:${p.id}`}`;
 export const burstKey = (p: PhotoRecord) => p.burstSize > 1 ? `${gameKey(p)}:${p.burstId}` : undefined;
 const compatible = (f?: PhotoFeatures): f is PhotoFeatures =>
-  f?.featureVersion === FEATURE_VERSION && f.encoderId === ENCODER_ID &&
+  (f?.featureVersion === FEATURE_VERSION || f?.featureVersion === LEGACY_FEATURE_VERSION) &&
+  f.encoderId === ENCODER_ID &&
   f.preprocessingVersion === PREPROCESSING_VERSION;
 
 export function frameEntries(
@@ -86,7 +94,7 @@ export class Corpus {
     for (const { kind, id, data, gameId } of entries) {
       if (kind === "games") this.frames.set(id, data as Frame);
       if (kind === "historical") this.keepers.set(id, data as Keeper);
-      if (kind === "features") this.features.set(id, data as PhotoFeatures);
+      if (kind === "features") this.features.set(id, migratePhotoFeatures(data as PhotoFeatures));
       if (kind === "decisions") this.events.push(data as CullingDecision);
       if (kind === "models") this.models.push(data as PersonalModel);
       if (kind !== "snapshots") continue;

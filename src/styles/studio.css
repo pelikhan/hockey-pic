@@ -1492,6 +1492,11 @@ button.timeline__slot:focus-visible {
   color: var(--accent);
 }
 
+.chip--group {
+  color: #2dd4bf;
+  border-color: rgb(45 212 191 / 0.35);
+}
+
 .chip--panoramic {
   color: #f59e0b;
   border-color: rgb(245 158 11 / 0.45);
@@ -2146,6 +2151,63 @@ button.timeline__slot:focus-visible {
 
 .overlay__box--subject {
   color: var(--accent);
+}
+
+.overlay__box--secondary {
+  color: #2dd4bf;
+}
+
+.overlay__box--tertiary {
+  color: #a78bfa;
+}
+
+.overlay__box--referee {
+  color: var(--text-2);
+}
+
+.overlay__box--referee rect {
+  stroke-dasharray: 4 4;
+  opacity: 0.7;
+}
+
+.group-subjects {
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.group-subject-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+  padding: 0.25rem 0.4rem;
+  border-radius: 6px;
+  background: rgb(255 255 255 / 0.04);
+}
+
+.group-subject-row[data-excluded] {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
+.group-subject-row__info {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.group-subject-row__actions,
+.group-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
 }
 
 .overlay__box--jersey {

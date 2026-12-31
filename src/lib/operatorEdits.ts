@@ -1,5 +1,10 @@
 import type { CullingDecision } from "../learning/contracts";
-import type { OperatorDecision, PanoramicOperatorOverride, PhotoRecord } from "../types";
+import type {
+  GroupInteractionCategory,
+  OperatorDecision,
+  PanoramicOperatorOverride,
+  PhotoRecord,
+} from "../types";
 import { savedFileFields } from "./photoAnalysis";
 
 /** The fields the operator controls. Everything else comes from the pipeline. */
@@ -8,10 +13,15 @@ export type OperatorFields = Pick<
   | "operatorDecision"
   | "operatorBlurry"
   | "disableAutoCrop"
+  | "disableGroupAutoCrop"
   | "panoramicOverride"
   | "starRating"
   | "manualJerseyNumber"
   | "manualPlayerName"
+  | "manualGroupCategory"
+  | "manualExcludedSubjectIds"
+  | "manualPrimarySubjectId"
+  | "exceptionalGroup"
 >;
 
 /** A decision as the operator sees it. "blurry" is stored as a "reject" with a reason. */
@@ -36,6 +46,7 @@ interface OperatorIntent {
   preferredOver?: string[];
   rating?: number;
   tie?: boolean;
+  groupCategory?: string;
 }
 
 export interface OperatorEdit {
@@ -74,16 +85,95 @@ export const operatorFields = (photo: OperatorFields): OperatorFields => ({
   operatorDecision: photo.operatorDecision,
   operatorBlurry: photo.operatorBlurry,
   disableAutoCrop: photo.disableAutoCrop,
+  disableGroupAutoCrop: photo.disableGroupAutoCrop,
   panoramicOverride: photo.panoramicOverride,
   starRating: photo.starRating,
   manualJerseyNumber: photo.manualJerseyNumber,
   manualPlayerName: photo.manualPlayerName,
+  manualGroupCategory: photo.manualGroupCategory,
+  manualExcludedSubjectIds: photo.manualExcludedSubjectIds
+    ? [...photo.manualExcludedSubjectIds]
+    : undefined,
+  manualPrimarySubjectId: photo.manualPrimarySubjectId,
+  exceptionalGroup: photo.exceptionalGroup,
 });
 
 export function autoCropEdit(photo: PhotoRecord, disabled: boolean): OperatorEdit {
   return {
     photoId: photo.id,
     patch: { disableAutoCrop: disabled || undefined },
+  };
+}
+
+export function groupAutoCropEdit(
+  photo: PhotoRecord,
+  disabled: boolean,
+  surface: Surface = "loupe",
+): OperatorEdit {
+  return {
+    photoId: photo.id,
+    patch: { disableGroupAutoCrop: disabled || undefined },
+    intents: [{ surface, action: "group_crop_disable" }],
+  };
+}
+
+export function groupCategoryEdit(
+  photo: PhotoRecord,
+  category: GroupInteractionCategory | null,
+  action: "group_confirm" | "group_relabel" | "group_reject" = "group_relabel",
+  surface: Surface = "loupe",
+): OperatorEdit {
+  return {
+    photoId: photo.id,
+    patch: { manualGroupCategory: category ?? undefined },
+    intents: [{ surface, action, groupCategory: category ?? undefined }],
+  };
+}
+
+export function groupExcludeSubjectEdit(
+  photo: PhotoRecord,
+  subjectId: string,
+  exclude: boolean,
+  surface: Surface = "loupe",
+): OperatorEdit {
+  const existing = new Set(photo.manualExcludedSubjectIds ?? []);
+  if (exclude) existing.add(subjectId);
+  else existing.delete(subjectId);
+  const next = [...existing];
+  return {
+    photoId: photo.id,
+    patch: {
+      manualExcludedSubjectIds: next.length > 0 ? next : undefined,
+      manualPrimarySubjectId:
+        exclude && photo.manualPrimarySubjectId === subjectId
+          ? undefined
+          : photo.manualPrimarySubjectId,
+    },
+    intents: [{ surface, action: "group_remove_subject" }],
+  };
+}
+
+export function groupSetPrimaryEdit(
+  photo: PhotoRecord,
+  subjectId: string | null,
+  surface: Surface = "loupe",
+): OperatorEdit {
+  return {
+    photoId: photo.id,
+    patch: { manualPrimarySubjectId: subjectId ?? undefined },
+    intents: [{ surface, action: "group_set_primary" }],
+  };
+}
+
+export function groupExceptionalEdit(
+  photo: PhotoRecord,
+  exceptional: boolean,
+  surface: Surface = "loupe",
+): OperatorEdit {
+  return {
+    photoId: photo.id,
+    patch: { exceptionalGroup: exceptional || undefined },
+    intents: [{ surface, action: "group_exceptional" }],
   };
 }
 
@@ -184,6 +274,12 @@ export function burstEdits(
   return [{ photoId: first.id, patch: {}, intents: [{ surface, action: "prefer", preferredOver }] }];
 }
 
+const sameIdList = (a?: readonly string[], b?: readonly string[]) => {
+  const aa = a ?? [];
+  const bb = b ?? [];
+  return aa.length === bb.length && aa.every((v, i) => v === bb[i]);
+};
+
 const samePanoramicOverride = (
   a?: PanoramicOperatorOverride,
   b?: PanoramicOperatorOverride,
@@ -196,7 +292,12 @@ const isSame = (a: OperatorFields, b: OperatorFields) =>
   a.manualJerseyNumber === b.manualJerseyNumber &&
   a.manualPlayerName === b.manualPlayerName &&
   Boolean(a.disableAutoCrop) === Boolean(b.disableAutoCrop) &&
-  samePanoramicOverride(a.panoramicOverride, b.panoramicOverride);
+  Boolean(a.disableGroupAutoCrop) === Boolean(b.disableGroupAutoCrop) &&
+  samePanoramicOverride(a.panoramicOverride, b.panoramicOverride) &&
+  a.manualGroupCategory === b.manualGroupCategory &&
+  sameIdList(a.manualExcludedSubjectIds, b.manualExcludedSubjectIds) &&
+  a.manualPrimarySubjectId === b.manualPrimarySubjectId &&
+  Boolean(a.exceptionalGroup) === Boolean(b.exceptionalGroup);
 
 /** Records one undoable action. Returns null when it would change nothing. */
 export function recordEdits(
@@ -210,10 +311,10 @@ export function recordEdits(
     if (!photo) return [];
     const before = operatorFields(photo);
     const after = { ...before, ...patch };
-    // Comparisons need not change the displayed verdict. An explicit rating can
-    // also equal a value set automatically by a favorite or loaded from XMP.
+    // Comparisons need not change the displayed verdict. An explicit rating or group confirmation can
+    // also equal a value set automatically by a favorite, pipeline, or loaded from XMP.
     const explicit = intents?.some((i) =>
-      i.surface === "burst" || i.action === "rate" || i.action === "confirm",
+      i.surface === "burst" || i.action === "rate" || i.action === "confirm" || i.action === "group_confirm",
     );
     return !explicit && isSame(before, after) ? [] : [{ photoId, before, after, intents }];
   });

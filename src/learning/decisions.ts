@@ -98,6 +98,15 @@ type LabelStrengths = Partial<Omit<typeof DEFAULT_LABEL_STRENGTHS, "rating">> & 
 
 const key = (gameId: string, photoId: string) => JSON.stringify([gameId, photoId]);
 
+const GROUP_METADATA_ACTIONS = new Set<CullingDecision["action"]>([
+  "group_confirm",
+  "group_relabel",
+  "group_reject",
+  "group_remove_subject",
+  "group_set_primary",
+  "group_crop_disable",
+]);
+
 /** Unknown rows stay in the candidate set. Only explicit decisions can add labels. */
 export function applyLabels(
   samples: readonly TrainingSample[],
@@ -123,14 +132,19 @@ export function applyLabels(
     const row = byId.get(id);
     if (!row) continue;
     if (
+      GROUP_METADATA_ACTIONS.has(action) ||
       action === "confirm_panoramic" ||
       action === "reject_panoramic" ||
       action === "disable_panoramic_crop" ||
       action === "adjust_panoramic_crop"
     ) {
       continue;
-    }
-    if (action === "restore") {
+    } else if (action === "group_exceptional") {
+      if (!verdicts.has(id)) {
+        verdicts.set(id, "confirm");
+      }
+      continue;
+    } else if (action === "restore") {
       verdicts.delete(id);
       ratings.delete(id);
       cleared.set(id, order);

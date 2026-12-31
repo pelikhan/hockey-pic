@@ -103,6 +103,10 @@ export async function handleMetricsWorkerRequest(
         request.imageBlob,
         request.maxDim ?? 1024,
       );
+      const allGroupBoxes =
+        request.groupSubjects && request.groupSubjects.length >= 2
+          ? request.groupSubjects.map((s) => s.box)
+          : undefined;
       const evaluation = evaluatePlayerSharpnessOnRgba(
         rgba,
         width,
@@ -112,13 +116,48 @@ export async function handleMetricsWorkerRequest(
         request.primaryKeypoints,
         request.eyesVisible,
         request.framingType,
+        allGroupBoxes,
       );
+      const groupSubjectSharpness =
+        request.groupSubjects && request.groupSubjects.length >= 2
+          ? request.groupSubjects.map((subject, idx) => {
+              const ev =
+                idx === 0
+                  ? evaluation
+                  : evaluatePlayerSharpnessOnRgba(
+                      rgba,
+                      width,
+                      height,
+                      subject.box,
+                      subject.eyeFocusBox,
+                      subject.keypoints,
+                      subject.eyesVisible,
+                      subject.framingType,
+                      allGroupBoxes,
+                    );
+              return {
+                subjectId: subject.subjectId,
+                sharpness: {
+                  playerSharpnessScore: ev.playerSharpnessScore ?? null,
+                  headSharpnessScore: ev.headSharpnessScore ?? null,
+                  eyeDetailScore: ev.eyeDetailScore ?? null,
+                  torsoSharpnessScore: ev.torsoSharpnessScore ?? null,
+                  subjectSharpnessScore: ev.subjectSharpnessScore ?? null,
+                  subjectFocusRatio: ev.subjectFocusRatio ?? null,
+                  subjectBackgroundBlurRatio: ev.subjectBackgroundBlurRatio ?? null,
+                  playerFocusQuality: ev.playerFocusQuality ?? null,
+                  sharpnessChecked: true,
+                },
+              };
+            })
+          : undefined;
       return {
         type: "player_sharpness_result",
         requestId: request.requestId,
         photoId: request.photoId,
         ok: true,
         ...evaluation,
+        ...(groupSubjectSharpness ? { groupSubjectSharpness } : {}),
       };
     } catch (err) {
       return {

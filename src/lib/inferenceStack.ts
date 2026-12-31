@@ -25,9 +25,11 @@ import type {
   RosterPlayer,
   SiglipEmbeddingRequest,
   SiglipEmbeddingResult,
+  SiglipGroupScores,
   SiglipMomentScores,
   WebGpuCapabilityReport,
 } from "../types";
+import { selectVitPoseMaxDetections } from "./groupInteraction";
 import {
   applyHockeyIdentityHeuristics,
   buildHockeyVlmPrompt,
@@ -88,6 +90,8 @@ export interface SiglipZeroShotScores {
   siglipFramingScore: number;
   /** Hockey-specific moment contrast evidence captured in the same full-frame pass. */
   siglipMoments?: SiglipMomentScores;
+  /** Group interaction SigLIP-2 v3 semantic contrast axes captured in the same full-frame pass. */
+  siglipGroup?: SiglipGroupScores;
   /** Prompt-set version marker (omitted when falling back to pixel estimates). */
   siglipPromptVersion?: number;
   /** Set when the scores are a pixel estimate because the model could not run. */
@@ -164,6 +168,33 @@ const SIGLIP_MOMENT_LABELS = {
     "cluttered ice hockey scrum or distant spectators with no clear shot on goal",
 } as const;
 
+const SIGLIP_GROUP_LABELS = {
+  celebrationPos1:
+    "two or three ice hockey teammates hugging, embracing, raising sticks, and celebrating a goal together",
+  celebrationPos2:
+    "hockey teammates in a joyous huddle or fist-bumping with big smiles after scoring",
+  celebrationNeg1:
+    "hockey players skating separately during normal play or waiting calmly for a faceoff",
+  portraitPos1:
+    "two or three youth hockey teammates standing close together smiling and looking directly at the camera for a shared portrait",
+  portraitPos2:
+    "sharp candid shared portrait of hockey teammates side by side facing the camera with visible faces",
+  portraitNeg1:
+    "crowded mid-action hockey scramble with players looking away or faces obscured",
+  connectionPos1:
+    "two hockey teammates sharing a warm moment, arm around shoulder, helmet tap, or fist bump on the ice or bench",
+  connectionPos2:
+    "hockey teammates encouraging each other with close eye contact and supportive body language",
+  connectionNeg1:
+    "unrelated hockey players standing near each other without interacting",
+  duelPos1:
+    "intense one-on-one ice hockey puck battle, board check, or crease duel between opposing players",
+  duelPos2:
+    "two opposing hockey players contesting the puck aggressively stick-to-stick",
+  duelNeg1:
+    "isolated hockey players skating far apart with no physical battle",
+} as const;
+
 const ALL_SIGLIP_LABELS: string[] = [
   SIGLIP_CANDIDATE_LABELS.actionPos1,
   SIGLIP_CANDIDATE_LABELS.actionPos2,
@@ -187,6 +218,18 @@ const ALL_SIGLIP_LABELS: string[] = [
   SIGLIP_MOMENT_LABELS.reactionPos1,
   SIGLIP_MOMENT_LABELS.reactionPos2,
   SIGLIP_MOMENT_LABELS.reactionNeg1,
+  SIGLIP_GROUP_LABELS.celebrationPos1,
+  SIGLIP_GROUP_LABELS.celebrationPos2,
+  SIGLIP_GROUP_LABELS.celebrationNeg1,
+  SIGLIP_GROUP_LABELS.portraitPos1,
+  SIGLIP_GROUP_LABELS.portraitPos2,
+  SIGLIP_GROUP_LABELS.portraitNeg1,
+  SIGLIP_GROUP_LABELS.connectionPos1,
+  SIGLIP_GROUP_LABELS.connectionPos2,
+  SIGLIP_GROUP_LABELS.connectionNeg1,
+  SIGLIP_GROUP_LABELS.duelPos1,
+  SIGLIP_GROUP_LABELS.duelPos2,
+  SIGLIP_GROUP_LABELS.duelNeg1,
   SIGLIP_MOMENT_LABELS.panoShotPos1,
   SIGLIP_MOMENT_LABELS.panoShotPos2,
   SIGLIP_MOMENT_LABELS.panoShotNeg1,
@@ -1320,13 +1363,19 @@ export async function runPoseInference(
           origHeight,
         );
 
-        // Stage-2 WebGPU top-down ViTPose refinement for top-2 prominent skaters (or
-        // prioritized panoramic shooter + goalie anchors when a Stage-A pair exists).
+        // Stage-2 WebGPU top-down ViTPose refinement: top 2 by default (conditional 3rd
+        // player when a group candidate qualifies), prioritizing panoramic shooter + goalie
+        // anchors when a Stage-A pair exists.
         if (
           refinementModelId &&
           session.device === "webgpu" &&
           detections.length > 0
         ) {
+          const maxDetections = selectVitPoseMaxDetections(
+            detections,
+            rawImage.width,
+            rawImage.height,
+          );
           const priorityIndices = selectPanoramicVitPosePriorityIndices(
             detections,
             rawImage.width,
@@ -1334,7 +1383,7 @@ export async function runPoseInference(
           );
           const refined = await refineDetectionsWithVitPose(rawImage, detections, {
             modelId: refinementModelId,
-            maxDetections: 2,
+            maxDetections,
             gpuOnly: true,
             priorityIndices,
             onProgress,
@@ -1537,6 +1586,29 @@ export async function runSiglipZeroShot(
         ),
       };
 
+      const siglipGroup: SiglipGroupScores = {
+        celebrationGroupScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_GROUP_LABELS.celebrationPos1, SIGLIP_GROUP_LABELS.celebrationPos2],
+          SIGLIP_GROUP_LABELS.celebrationNeg1,
+        ),
+        sharedPortraitScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_GROUP_LABELS.portraitPos1, SIGLIP_GROUP_LABELS.portraitPos2],
+          SIGLIP_GROUP_LABELS.portraitNeg1,
+        ),
+        connectionGroupScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_GROUP_LABELS.connectionPos1, SIGLIP_GROUP_LABELS.connectionPos2],
+          SIGLIP_GROUP_LABELS.connectionNeg1,
+        ),
+        duelGroupScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_GROUP_LABELS.duelPos1, SIGLIP_GROUP_LABELS.duelPos2],
+          SIGLIP_GROUP_LABELS.duelNeg1,
+        ),
+      };
+
       return {
         siglipActionScore: scoreSiglipContrastAxis(
           scoreMap,
@@ -1560,6 +1632,7 @@ export async function runSiglipZeroShot(
           SIGLIP_CANDIDATE_LABELS.framingNeg,
         ),
         siglipMoments,
+        siglipGroup,
         siglipPromptVersion: SIGLIP_PROMPT_VERSION,
         siglipFallbackReason: null,
       };

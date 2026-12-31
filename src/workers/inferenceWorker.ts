@@ -86,6 +86,7 @@ export async function handleInferenceWorkerRequest(
           siglipPortraitScore: scores.siglipPortraitScore,
           siglipFramingScore: scores.siglipFramingScore,
           ...(scores.siglipMoments ? { siglipMoments: scores.siglipMoments } : {}),
+          ...(scores.siglipGroup ? { siglipGroup: scores.siglipGroup } : {}),
           ...(scores.siglipPromptVersion !== undefined
             ? { siglipPromptVersion: scores.siglipPromptVersion }
             : {}),

@@ -1147,7 +1147,15 @@ export function App() {
         setAssertiveAnnouncement("Could not save the last decision in this browser.");
       });
     },
-    [enhanceCropMode, learning, photoByIdMap, pipelineConfig.targetTeamName, roster, updateHistory, updatePhotos],
+    [
+      enhanceCropMode,
+      learning,
+      photoByIdMap,
+      pipelineConfig.targetTeamName,
+      roster,
+      updateHistory,
+      updatePhotos,
+    ],
   );
 
   const handleEdit = useCallback(
