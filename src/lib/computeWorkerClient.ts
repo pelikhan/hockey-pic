@@ -309,6 +309,7 @@ export class ComputeWorkerClient {
   async saveMetadata(params: {
     photos: PhotoRecord[];
     assets: DiscoveredAsset[];
+    sourceDir?: FileSystemDirectoryHandle;
     signal: AbortSignal;
     onProgress: (progress: SaveProgress, savedFile: SavedFile | null) => void;
   }): Promise<SaveSummary> {
@@ -327,6 +328,7 @@ export class ComputeWorkerClient {
         return {
           type: "save_metadata",
           requestId,
+          sourceDir: params.sourceDir,
           photos: params.photos,
           assets: params.assets,
         };

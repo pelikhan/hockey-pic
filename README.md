@@ -76,6 +76,18 @@ You can save as soon as photos are selected, even while analysis is running or p
 - **Edits from other apps are kept**: a photo whose metadata has edits from another app, such as Lightroom, is skipped and counted in the result.
 - **How**: only the metadata block at the start of the file is replaced, in a worker, through `FileSystemFileHandle.createWritable({ keepExistingData: true })`. The browser replaces a file only when it is complete, so stopping cannot damage a photo.
 
+### Sort by Red tags in macOS Finder
+
+The browser cannot set Finder tags. Its green XMP label is separate from Finder’s **Tags** column. To add native Red tags and preserve existing tags across browser file replacements:
+
+1. Before saving, click **Finder Tags** next to **Save to Folder** and download the [Mac helper](public/finder-tags.swift). With Apple’s Command Line Tools installed, run `swift ~/Downloads/finder-tags.swift` in Terminal. From a checkout you can instead run `swift public/finder-tags.swift "/path/to/game"`.
+2. Choose the **same folder** as in Hockey Pic and wait for **Ready**. Leave the helper running and use **Save to Folder**, including during analysis or pause. Use one tab at a time. Wait for the save report before closing the tab, stopping the helper with **Control-C**, or ejecting the drive.
+3. In Finder’s List view, right-click a column header, enable **Tags**, then click **Tags** to sort.
+
+The helper adds Red to selected JPEGs that were saved or already up to date, without duplicating or removing tags. Deselecting a photo later does not remove Red. Failed, skipped, and unprocessed files are not tagged. Without the helper, Save still writes ratings as before.
+
+The helper needs a writable volume with macOS extended attributes. It exchanges relative paths, file details and results through a temporary `.hockey-pic-finder.json` in the chosen folder, not a network service. If the helper crashes, quit all helpers and remove that leftover file before restarting. Finder tags are filesystem metadata, so copying to a volume that does not support them can lose the tags.
+
 ## Quick Start
 
 ### Use on GitHub Pages (Zero Install)

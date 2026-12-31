@@ -99,6 +99,7 @@ export async function handleComputeWorkerRequest(
         try {
           const summary = await saveMetadataToOriginals({
             photos: request.photos,
+            sourceDir: request.sourceDir,
             assetMap: new Map(request.assets.map((asset) => [asset.id, asset])),
             signal: controller.signal,
             onProgress: (progress, savedFile) =>
