@@ -324,15 +324,12 @@ export function computePhotoScores(
     playerFocusQuality === "blurry" ||
     sharpnessSubScore < portfolioConfig.minSharpnessGate;
 
-  // Crisp boards and background isolation must not hide softness on a measured player.
-  const focusForSoftness = hasPlayerSharpness
-    ? Math.min(sharpnessSubScore, playerSharpness)
-    : sharpnessSubScore;
+  // Borderline-soft frames lose perceived quality nonlinearly vs tack-sharp framed players
   const softnessGap =
-    !isBlurry && focusForSoftness < 64
+    !isBlurry && sharpnessSubScore < 64
       ? Math.min(
           1,
-          (64 - focusForSoftness) /
+          (64 - sharpnessSubScore) /
             Math.max(1, 64 - portfolioConfig.minSharpnessGate),
         )
       : 0;
