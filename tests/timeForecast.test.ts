@@ -49,11 +49,24 @@ describe("time forecast", () => {
       action: 90,
       jersey: 1040,
     });
-    expect(result.totalSeconds).toBe(2265);
+    expect(result.totalSeconds).toBe(2130);
     expect(result.isRough).toBe(false);
   });
 
-  it("counts only the longer remaining pose or focus workload while both are running", () => {
+  it("counts only the longer remaining pre-Distinct stage while Capture, Pose, and Focus run in parallel", () => {
+    const parallelScan = forecast({
+      phase: "scanning",
+      layer1Completed: 13_612, // 500 previews left -> 50s
+      layer2Total: 1350,
+      layer2Completed: 350, // 1000 poses left -> 100s (bottleneck!)
+      playerSharpTotal: 1350,
+      playerSharpCompleted: 350, // 1000 focus left -> 40s
+    })!;
+    expect(parallelScan.seconds.previews).toBe(50);
+    expect(parallelScan.seconds.pose).toBe(100);
+    expect(parallelScan.seconds.playerSharp).toBe(40);
+    expect(parallelScan.totalSeconds).toBe(100 + parallelScan.seconds.action + parallelScan.seconds.jersey);
+
     const result = forecast({
       phase: "layer2_pose",
       layer2Total: 100,

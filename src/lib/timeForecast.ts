@@ -87,11 +87,11 @@ export function forecastRun({
     if (photo.layer3?.vlmAnalyzed) read += 1;
   }
   const poseTotal =
-    at > 1 || (at === 1 && p.layer2Total > 0)
+    at > 1 || (!isBeforeRun && p.layer2Total > 0)
       ? p.layer2Total
       : layer2Limit(photos.length, config, portfolio);
   const playerSharpTotal =
-    at > 2 || (at >= 1 && p.playerSharpTotal > 0) ? p.playerSharpTotal : poseTotal;
+    at > 2 || (!isBeforeRun && p.playerSharpTotal > 0) ? p.playerSharpTotal : poseTotal;
   const finalists = Math.min(playerSharpTotal, config.maxVlmCandidates);
   const jerseyLimit = rosterSize === 0 ? 0 : Math.min(
     config.maxVlmCandidates,
@@ -101,27 +101,28 @@ export function forecastRun({
 
   const left = (stage: number, total: number, done: number, alreadyDone: number) =>
     at > stage ? 0 : Math.max(0, total - (at === stage && !isBeforeRun ? done : alreadyDone));
+  const poseDone = !isBeforeRun && at <= 1 ? Math.max(posed, p.layer2Completed) : posed;
+  const focusDone =
+    !isBeforeRun && at <= 2 ? Math.max(playerSharpChecked, p.playerSharpCompleted) : playerSharpChecked;
   const work: Record<TimedStage, number> = {
     previews: left(0, photos.length, p.layer1Completed, measured),
-    pose: left(1, poseTotal, p.layer2Completed, posed),
-    playerSharp: left(
-      2, playerSharpTotal, p.playerSharpCompleted, at === 1 ? p.playerSharpCompleted : playerSharpChecked,
-    ),
+    pose: left(1, poseTotal, p.layer2Completed, poseDone),
+    playerSharp: left(2, playerSharpTotal, p.playerSharpCompleted, focusDone),
     action: left(4, at === 4 ? p.layer3Total : finalists, p.layer3Completed, scored),
     // Recovery is conditional. Once verification starts, use only the active queue.
     jersey: at < 5 ? jerseyLimit : at <= 6 ? Math.max(0, p.layer3Total - p.layer3Completed) : 0,
   };
 
   const seconds = {} as Record<TimedStage, number>;
-  let totalSeconds = 0;
   let isRough = false;
   for (const stage of Object.keys(work) as TimedStage[]) {
     seconds[stage] = work[stage] / (speeds[stage] ?? TYPICAL_SPEEDS[stage]);
-    totalSeconds += seconds[stage];
     if (work[stage] > 0 && speeds[stage] === undefined) isRough = true;
   }
-  // Pose and focus run together; only the slower stage adds to the total.
-  totalSeconds -= Math.min(seconds.pose, seconds.playerSharp);
+  // Capture, Pose, and Player Sharp run concurrently via chunks before the Distinct barrier;
+  // only the slowest pre-Distinct stage adds to the total before sequential Layer 3 passes.
+  const preDistinctSeconds = Math.max(seconds.previews, seconds.pose, seconds.playerSharp);
+  const totalSeconds = preDistinctSeconds + seconds.action + seconds.jersey;
   return { totalSeconds, seconds, isRough };
 }
 

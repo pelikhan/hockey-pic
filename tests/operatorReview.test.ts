@@ -346,6 +346,28 @@ describe("filter funnel", () => {
     });
     expect(steps[1]).toMatchObject({ id: "pose", status: "upcoming", kept: null });
 
+    const parallelScanning = summarizeFunnel([], {
+      ...createInitialProgress(100),
+      phase: "scanning",
+      layer1Completed: 40,
+      layer2Total: 50,
+      layer2Completed: 12,
+      playerSharpTotal: 50,
+      playerSharpCompleted: 8,
+      playerSharpSurvivors: 6,
+    });
+    expect(parallelScanning[0]).toMatchObject({ id: "captured", status: "current", done: 40, total: 100 });
+    expect(parallelScanning[1]).toMatchObject({ id: "pose", status: "current", done: 12, total: 50 });
+    expect(parallelScanning[2]).toMatchObject({
+      id: "player_sharp",
+      status: "current",
+      done: 8,
+      total: 50,
+      kept: 6,
+      dropped: 2,
+    });
+    expect(parallelScanning[3]).toMatchObject({ id: "distinct", status: "upcoming", kept: null });
+
     const paused = summarizeFunnel([], {
       ...createInitialProgress(100),
       phase: "paused",
@@ -355,6 +377,20 @@ describe("filter funnel", () => {
       playerSharpCompleted: 18,
     });
     expect(paused[1]).toMatchObject({ id: "pose", status: "current", done: 20 });
+
+    // Interrupted/errored/paused mid-scan before Pose finishes any photo must keep Captured current
+    // and Pose upcoming even though layer2Total is precomputed at scan start.
+    for (const phase of ["idle", "error", "paused"] as const) {
+      const midScan = summarizeFunnel([], {
+        ...createInitialProgress(100),
+        phase,
+        layer1Completed: 0,
+        layer2Total: 50,
+        layer2Completed: 0,
+      });
+      expect(midScan[0], phase).toMatchObject({ id: "captured", status: "current" });
+      expect(midScan[1], phase).toMatchObject({ id: "pose", status: "upcoming" });
+    }
 
     const playerSharpSteps = summarizeFunnel([], {
       ...createInitialProgress(100),

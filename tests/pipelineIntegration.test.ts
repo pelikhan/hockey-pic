@@ -567,11 +567,104 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(focusProgress.at(-1)).toBeGreaterThan(0);
     expect(focusProgress).toEqual([...focusProgress].sort((a, b) => a - b));
     expect(focusAtSiglip).toBe(poses);
-    expect(previewReadsAtSiglip).toBe(poses);
+    expect(previewReadsAtSiglip).toBe(0);
     expect(ranked).toEqual(reference);
     expect(ranked.selectedPhotos.map((p) => p.fileName)).toEqual(
-      [16, 52, 71, 49, 14, 47, 83, 76].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
+      [89, 52, 71, 87, 68, 47, 12, 28].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
     );
+  });
+
+  it("streams Capture chunks into Pose and Player Sharp before Capture finishes while Distinct waits for all pictures", async () => {
+    const params = await syntheticRun(36);
+    const latePick = params.photos[34]!;
+    latePick.operatorDecision = "pick";
+
+    let captureCompleted = 0;
+    let poseCompleted = 0;
+    let focusCompleted = 0;
+    let captureAtFirstPose = -1;
+    let captureAtFirstFocus = -1;
+    let captureAtDistinct = -1;
+    let poseAtDistinct = -1;
+    let focusAtDistinct = -1;
+    let activeGpu = 0;
+    let peakGpu = 0;
+    const modelOrder: string[] = [];
+
+    const ranked = await runLayeredPipeline({
+      ...params,
+      hooks: {
+        ...params.hooks,
+        createMetricsWorker: () =>
+          intercept(createFakeMetricsWorker(), (req, send) => {
+            // Delay later Capture windows so earlier chunks clearly overlap with Pose & Player Sharp.
+            if (req.type === "analyze_file") {
+              const num = Number(req.fileName.slice(4, 8));
+              if (num > 12) {
+                setTimeout(send, 8);
+                return;
+              }
+            }
+            send();
+          }),
+        createInferenceWorker: () =>
+          intercept(params.hooks.createInferenceWorker(), (req, send) => {
+            if (
+              req.type === "run_layer2_pose" ||
+              req.type === "run_layer3_siglip" ||
+              req.type === "run_layer3_vlm"
+            ) {
+              if (modelOrder.at(-1) !== req.type) modelOrder.push(req.type);
+              peakGpu = Math.max(peakGpu, ++activeGpu);
+              if (req.type === "run_layer2_pose" && captureAtFirstPose < 0) {
+                captureAtFirstPose = captureCompleted;
+              }
+            }
+            send();
+          }),
+      },
+      onPhotoProcessed: (photo) => {
+        if (photo.stageStatus === "layer1_passed") {
+          captureCompleted += 1;
+        } else if (photo.layer2 && !photo.layer3) {
+          if (photo.layer2.playerSharpnessChecked) {
+            focusCompleted += 1;
+            if (captureAtFirstFocus < 0) captureAtFirstFocus = captureCompleted;
+          } else {
+            poseCompleted += 1;
+            activeGpu -= 1;
+          }
+        } else if (photo.layer3) {
+          activeGpu -= 1;
+        }
+      },
+      onProgress: (p) => {
+        if (p.phase === "grouping_bursts" && captureAtDistinct < 0) {
+          captureAtDistinct = captureCompleted;
+          poseAtDistinct = poseCompleted;
+          focusAtDistinct = focusCompleted;
+        }
+      },
+    });
+
+    // Pose and Player Sharp both started while Capture still had photos remaining.
+    expect(captureAtFirstPose).toBeGreaterThanOrEqual(12);
+    expect(captureAtFirstPose).toBeLessThan(36);
+    expect(captureAtFirstFocus).toBeGreaterThanOrEqual(12);
+    expect(captureAtFirstFocus).toBeLessThan(36);
+
+    // Distinct waited until 100% of Capture, Pose, and Player Sharp finished.
+    expect(captureAtDistinct).toBe(36);
+    expect(poseAtDistinct).toBeGreaterThan(0);
+    expect(focusAtDistinct).toBe(poseAtDistinct);
+
+    // GPU stays strictly serialized and model phases never interleave.
+    expect(peakGpu).toBe(1);
+    expect(modelOrder.slice(0, 2)).toEqual(["run_layer2_pose", "run_layer3_siglip"]);
+
+    // Operator pick in a later Capture window still advanced through Pose & Player Sharp.
+    const latePickFinal = ranked.photos.find((p) => p.id === latePick.id)!;
+    expect(latePickFinal.layer2?.playerSharpnessChecked).toBe(true);
   });
 
   it("checks every player in a burst before advancing only the sharpest to action scoring", async () => {
@@ -1478,5 +1571,141 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     const sharpSurvivors = ranked.photos.filter((p) => p.id !== backFocusedPhotoId);
     expect(sharpSurvivors.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
     expect(sharpSurvivors.every((p) => p.layer3?.vlmAnalyzed)).toBe(true);
+  });
+
+  it("aborts and awaits sibling pre-Distinct stages cleanly on a non-abort Capture error", async () => {
+    const params = await syntheticRun(24);
+    let settledRejection = false;
+    let progressAfterReject = 0;
+    let focusStartedOnPhoto: string | null = null;
+    let triggerFailure = false;
+    const processedById = new Map<string, PhotoRecord>();
+
+    const runPromise = runLayeredPipeline({
+      ...params,
+      onPhotoProcessed: (photo) => {
+        processedById.set(photo.id, photo);
+      },
+      onProgress: (p) => {
+        if (settledRejection) progressAfterReject += 1;
+        // Once Pose & Focus have started on Window 0 while Capture is in Window 1, throw a non-abort error.
+        if (!triggerFailure && focusStartedOnPhoto && p.layer1Completed >= 14) {
+          triggerFailure = true;
+          throw new Error("storage quota exceeded");
+        }
+      },
+      hooks: {
+        ...params.hooks,
+        createMetricsWorker: () =>
+          intercept(createFakeMetricsWorker(), (req, send) => {
+            if (req.type !== "measure_player_sharpness") return send();
+            if (!focusStartedOnPhoto) {
+              focusStartedOnPhoto = req.photoId;
+              // Hold the first Focus measurement open so it is in-flight when Capture fails.
+              return;
+            }
+            send();
+          }),
+      },
+    });
+
+    await expect(runPromise).rejects.toThrow("storage quota exceeded");
+    settledRejection = true;
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(focusStartedOnPhoto).not.toBeNull();
+    expect(progressAfterReject).toBe(0);
+    // The in-flight Focus frame must NOT have been silently marked checked after termination.
+    const focusPhoto = processedById.get(focusStartedOnPhoto!);
+    expect(focusPhoto?.layer2).not.toBeNull();
+    expect(focusPhoto?.layer2?.playerSharpnessChecked).not.toBe(true);
+  });
+
+  it("resumes cached-pose focus directly in layer2_player_sharp without stalling in layer2_pose", async () => {
+    const params = await syntheticRun(4);
+    const first = await runLayeredPipeline(params);
+    // Simulate a run where Capture and Pose completed for all 4 photos, but Player Sharp has not run yet.
+    const unCheckedFocus = first.photos.map((p) => ({
+      ...p,
+      layer2: p.layer2 ? { ...p.layer2, playerSharpnessChecked: false } : null,
+      layer3: null,
+      stageStatus: "layer2_scored" as const,
+      isBurstLeader: false,
+      selectedForGame: false,
+    }));
+
+    const phases: string[] = [];
+    const resumed = await runLayeredPipeline({
+      ...params,
+      photos: unCheckedFocus,
+      onProgress: (p) => {
+        if (phases.at(-1) !== p.phase) phases.push(p.phase);
+      },
+    });
+
+    expect(phases).toContain("layer2_player_sharp");
+    expect(phases).not.toContain("layer2_pose");
+    expect(resumed.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
+  });
+
+  it("counts all remaining unread photos when the 3rd consecutive VLM failure lands on the last item of a chunk", async () => {
+    // JERSEY_CHUNK_SIZE is 4: 8 finalists -> chunk 0 (items 0..3) and chunk 1 (items 4..7).
+    // Item 0 succeeds; items 1..3 fail so the 3rd failure lands on the LAST item of chunk 0.
+    // With IndexedDB preview loads, prefetchTask sees vlmHasStopped() before pushing chunk 1
+    // and closes prefetchChannel, exercising the post-loop unread accounting (3 failed + 4 skipped = 7).
+    const files = Array.from(
+      { length: 8 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "vlm-chunk-boundary");
+    let vlmCalls = 0;
+    let lastMessage = "";
+
+    await runLayeredPipeline({
+      sessionId: "vlm-chunk-boundary",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: coverageRoster,
+      pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: 8 },
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 8 },
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      onProgress: (p) => {
+        lastMessage = p.message;
+      },
+      onRankedSnapshot: () => {},
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14"]);
+          return {
+            ...worker,
+            postMessage(raw) {
+              worker.onmessage = this.onmessage;
+              const request = raw as InferenceWorkerRequest;
+              if (request.type !== "run_layer3_vlm") return worker.postMessage(raw);
+              vlmCalls += 1;
+              if (vlmCalls === 1) return worker.postMessage(raw);
+              const { requestId, photoId } = request;
+              queueMicrotask(() =>
+                this.onmessage?.({
+                  data: { type: "worker_error", requestId, photoId, error: "WebGPU OOM" },
+                } as MessageEvent),
+              );
+            },
+          };
+        },
+        persistToIndexedDb: true,
+      },
+    });
+
+    expect(vlmCalls).toBe(4);
+    expect(lastMessage).toContain("Jersey numbers were not read on 7 photos: WebGPU OOM");
   });
 });

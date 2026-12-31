@@ -193,13 +193,27 @@ export class MetricsWorkerPool {
       if (signal) {
         signal.addEventListener("abort", onAbort, { once: true });
       }
-      this.queue.push({
+      const entry = {
         request,
         resolve: resolve as (res: MetricsWorkerSuccess) => void,
         reject,
         cleanup,
         signal,
-      });
+      };
+      if (request.type === "measure_player_sharpness") {
+        // Prioritize Player Sharp ahead of queued Capture reads so Pose -> Player Sharp
+        // chunks drain promptly and release in-memory previews without starving.
+        const insertAt = this.queue.findIndex(
+          (q) => q.request.type !== "measure_player_sharpness",
+        );
+        if (insertAt >= 0) {
+          this.queue.splice(insertAt, 0, entry);
+        } else {
+          this.queue.push(entry);
+        }
+      } else {
+        this.queue.push(entry);
+      }
       this.pump();
     });
   }
