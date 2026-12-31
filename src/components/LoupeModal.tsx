@@ -12,15 +12,18 @@ import {
   Ban,
   ChevronLeft,
   ChevronRight,
+  Crop,
   Droplet,
   Eraser,
   Heart,
+  Maximize2,
   ScanEye,
   SkipForward,
   SquareDashed,
   Star,
 } from "lucide-react";
 import {
+  autoCropEdit,
   burstEdits,
   decisionEdit,
   operatorVerdict,
@@ -30,6 +33,13 @@ import {
   type OperatorVerdict,
 } from "../lib/operatorEdits";
 import { measuredPlayerSharpness } from "../lib/photoAnalysis";
+import {
+  cropProfileLabel,
+  effectivePhotoAutoCrop,
+  formatCropAspectLabel,
+  normalizedRectToPixelRect,
+  resolveOrientedFullDimensions,
+} from "../lib/smartCrop";
 import { readScopedLocalStorage, writeScopedLocalStorage } from "../lib/storage";
 import type {
   BoundingBoxNormalized,
@@ -42,7 +52,7 @@ import { ActionButton } from "./ActionButton";
 import { blocksButtonKey, decisionGuard } from "./decisionGuard";
 import { HistoryControls, type OperatorHistoryControls } from "./HistoryControls";
 import { ModalDialog } from "./ModalDialog";
-import { PhotoImage, type ImageSize } from "./PhotoImage";
+import { croppedImageStyles, PhotoImage, type ImageSize } from "./PhotoImage";
 import {
   burstAlternatives,
   formatAction,
@@ -183,6 +193,7 @@ export function LoupeModal({
 }: LoupeModalProps) {
   const id = useId();
   const [showOverlay, setShowOverlay] = useState(true);
+  const [cropPreview, setCropPreview] = useState(true);
   const [zoomed, setZoomed] = useState(false);
   const [status, setStatus] = useState("");
   const [warning, setWarning] = useState("");
@@ -243,7 +254,16 @@ export function LoupeModal({
 
   if (!queued || !photo) return null;
 
-  const { layer1, layer2, layer3 } = photo;
+  const { layer1, layer2, layer3, autoCrop } = photo;
+  const activeCrop = effectivePhotoAutoCrop(photo);
+  const canToggleAutoCrop = Boolean(autoCrop?.applied || photo.disableAutoCrop);
+  const showCropped = cropPreview && !(zoomed && layer2?.eyeFocusBox) && activeCrop !== null;
+  const cropOutputDims = (() => {
+    if (!autoCrop?.applied) return null;
+    const full = resolveOrientedFullDimensions(photo.exif, layer1);
+    if (full.width <= 0 || full.height <= 0) return null;
+    return normalizedRectToPixelRect(autoCrop.rect, full.width, full.height);
+  })();
   const playerSharpness = measuredPlayerSharpness(photo);
   const player = resolvePhotoPlayer(photo);
   const previous = photos[index - 1];
@@ -315,6 +335,16 @@ export function LoupeModal({
     setAutoAdvance(!autoAdvance);
     setStatus(autoAdvance ? "Auto-advance off" : "Auto-advance on");
   };
+  const setAutoCropDisabled = (disabled: boolean) => {
+    if (Boolean(photo.disableAutoCrop) === disabled) return;
+    onEdit(
+      disabled
+        ? `Disabled auto-crop on ${photo.fileName}`
+        : `Enabled auto-crop on ${photo.fileName}`,
+      [autoCropEdit(photo, disabled)],
+    );
+    setStatus(disabled ? "Auto-crop disabled on this photo" : "Auto-crop enabled on this photo");
+  };
 
   /** Runs a decision key only when it was meant. */
   const guarded = (event: KeyboardEvent, decision: OperatorVerdict, run: () => void) => {
@@ -371,6 +401,10 @@ export function LoupeModal({
       toggleAdvance();
     } else if (key === "o") {
       setShowOverlay((v) => !v);
+    } else if (key === "c" && canToggleAutoCrop) {
+      setAutoCropDisabled(!photo.disableAutoCrop);
+    } else if (key === "v" && activeCrop) {
+      setCropPreview((v) => !v);
     } else if (key === "z" && eyeBox) {
       setZoomed((v) => !v);
     } else {
@@ -462,6 +496,7 @@ export function LoupeModal({
               <PhotoImage
                 photo={p}
                 variant="preview"
+                crop={p.id === photo.id && showCropped ? activeCrop : null}
                 loadImage={loadImage}
                 alt={photoAlt(p)}
                 onReady={(readyId, size) =>
@@ -472,7 +507,26 @@ export function LoupeModal({
           ))}
           {original && (
             <div className="loupe__photo" data-current>
-              <img className="photo-image" src={original.url} alt={photoAlt(photo)} draggable={false} />
+              {showCropped && activeCrop ? (
+                (() => {
+                  const { frameStyle, imageStyle } = croppedImageStyles(activeCrop);
+                  return (
+                    <span className="photo-crop-stage">
+                      <span className="photo-crop" style={frameStyle}>
+                        <img
+                          className="photo-image photo-image--cropped"
+                          style={imageStyle}
+                          src={original.url}
+                          alt={photoAlt(photo)}
+                          draggable={false}
+                        />
+                      </span>
+                    </span>
+                  );
+                })()
+              ) : (
+                <img className="photo-image" src={original.url} alt={photoAlt(photo)} draggable={false} />
+              )}
             </div>
           )}
           {showOverlay && natural && layer2 && (
@@ -483,11 +537,23 @@ export function LoupeModal({
               eyes={layer2.eyeFocusBox}
               jersey={layer2.jerseyCropBox}
               keypoints={layer2.primaryKeypoints}
+              cropBox={autoCrop?.applied ? autoCrop.rect : null}
+              cropDisabled={Boolean(photo.disableAutoCrop)}
+              viewportBox={showCropped && activeCrop ? activeCrop.rect : null}
+              hideScrim={zoomed && eyeBox !== null}
             />
           )}
         </div>
         <div className="loupe__badges">
           {original === null && natural && <p>Preview only</p>}
+          {showCropped && activeCrop && (
+            <p>
+              Auto-crop · {cropProfileLabel(activeCrop.profile)} ·{" "}
+              {formatCropAspectLabel(activeCrop.aspectRatio)} ·{" "}
+              {activeCrop.zoomFactor.toFixed(2)}×
+            </p>
+          )}
+          {autoCrop?.applied && photo.disableAutoCrop && <p>Auto-crop disabled</p>}
           {verdict !== "auto" && (
             <p className="loupe__decision" data-value={photo.operatorDecision}>
               <VerdictIcon verdict={verdict} size={14} />
@@ -624,6 +690,30 @@ export function LoupeModal({
             onClick={() => setShowOverlay((v) => !v)}
           >
             Overlay
+          </ActionButton>
+          <ActionButton
+            icon={<Maximize2 size={16} />}
+            shortcut="V"
+            aria-keyshortcuts="V"
+            aria-pressed={cropPreview}
+            disabledReason={activeCrop ? null : "No active auto-crop on this photo."}
+            title="Compare cropped preview with full frame"
+            onClick={() => setCropPreview((v) => !v)}
+          >
+            Crop preview
+          </ActionButton>
+          <ActionButton
+            icon={<Crop size={16} />}
+            shortcut="C"
+            aria-keyshortcuts="C"
+            aria-pressed={Boolean(photo.disableAutoCrop)}
+            disabledReason={
+              canToggleAutoCrop ? null : "Auto-crop is already keeping the full frame on this photo."
+            }
+            title="Disable or re-enable auto-crop on this photo"
+            onClick={() => setAutoCropDisabled(!photo.disableAutoCrop)}
+          >
+            {photo.disableAutoCrop ? "Auto-crop: Off" : "Disable auto-crop"}
           </ActionButton>
           <div className="stars" role="group" aria-label="Star rating" data-decision="">
             {[1, 2, 3, 4, 5].map((n) => (
@@ -810,6 +900,69 @@ export function LoupeModal({
             )
           )}
         </section>
+
+        {(autoCrop || photo.disableAutoCrop) && (
+          <section aria-labelledby={`${id}-crop`}>
+            <h3 id={`${id}-crop`}>Auto-crop</h3>
+            <label className="review-advance">
+              <input
+                type="checkbox"
+                checked={Boolean(photo.disableAutoCrop)}
+                onChange={(event) => setAutoCropDisabled(event.target.checked)}
+              />
+              Disable auto-crop on this photo
+            </label>
+            {autoCrop && (
+              <dl className="facts">
+                <dt>Status</dt>
+                <dd>
+                  {autoCrop.applied
+                    ? photo.disableAutoCrop
+                      ? "Disabled by operator (full frame)"
+                      : "Applied"
+                    : `Full frame (${formatCropSkipReason(autoCrop.reason)})`}
+                </dd>
+                <dt>Profile</dt>
+                <dd>{cropProfileLabel(autoCrop.profile)}</dd>
+                {autoCrop.applied && (
+                  <>
+                    <dt>Aspect</dt>
+                    <dd>
+                      {Math.abs(autoCrop.aspectRatio - 0.8) < 0.03
+                        ? "4:5 portrait (Instagram)"
+                        : formatCropAspectLabel(autoCrop.aspectRatio)}
+                    </dd>
+                    <dt>Zoom</dt>
+                    <dd className="num">{autoCrop.zoomFactor.toFixed(2)}×</dd>
+                    {cropOutputDims && (
+                      <>
+                        <dt>Output</dt>
+                        <dd className="num">
+                          {cropOutputDims.sw.toLocaleString("en-US")} ×{" "}
+                          {cropOutputDims.sh.toLocaleString("en-US")} px
+                        </dd>
+                        <dt>EXIF</dt>
+                        <dd>
+                          {cropOutputDims.sw < cropOutputDims.sh
+                            ? "Portrait (upright, Orientation 1)"
+                            : "Landscape (upright, Orientation 1)"}
+                        </dd>
+                      </>
+                    )}
+                    <dt>Lead room</dt>
+                    <dd>
+                      {autoCrop.leadDirection > 0.15
+                        ? "Right"
+                        : autoCrop.leadDirection < -0.15
+                          ? "Left"
+                          : "Centered"}
+                    </dd>
+                  </>
+                )}
+              </dl>
+            )}
+          </section>
+        )}
 
         <section aria-labelledby={`${id}-final`}>
           <h3 id={`${id}-final`}>Final score</h3>
@@ -1003,6 +1156,25 @@ function eyeZoomStyle(box: BoundingBoxNormalized, ratio: number) {
   };
 }
 
+function formatCropSkipReason(reason?: string): string {
+  switch (reason) {
+    case "already_well_framed":
+      return "already well framed";
+    case "minimal_change":
+      return "minimal trim";
+    case "below_resolution_floor":
+      return "resolution floor";
+    case "missing_subject":
+      return "no player box";
+    case "disabled":
+      return "off";
+    case "safety_hull_full_frame":
+      return "player fills frame";
+    default:
+      return "kept full frame";
+  }
+}
+
 function PoseOverlay({
   width,
   height,
@@ -1010,6 +1182,10 @@ function PoseOverlay({
   eyes,
   jersey,
   keypoints,
+  cropBox,
+  cropDisabled = false,
+  viewportBox = null,
+  hideScrim = false,
 }: {
   width: number;
   height: number;
@@ -1017,8 +1193,16 @@ function PoseOverlay({
   eyes: BoundingBoxNormalized | null;
   jersey: BoundingBoxNormalized | null;
   keypoints: Keypoint2D[] | null;
+  cropBox?: BoundingBoxNormalized | null;
+  cropDisabled?: boolean;
+  viewportBox?: BoundingBoxNormalized | null;
+  hideScrim?: boolean;
 }) {
-  const unit = Math.max(width, height);
+  const vx = viewportBox ? viewportBox.x1 * width : 0;
+  const vy = viewportBox ? viewportBox.y1 * height : 0;
+  const vw = viewportBox ? (viewportBox.x2 - viewportBox.x1) * width : width;
+  const vh = viewportBox ? (viewportBox.y2 - viewportBox.y1) * height : height;
+  const unit = Math.max(vw, vh);
   const isVisible = (k: Keypoint2D | undefined): k is Keypoint2D =>
     k !== undefined && k.score >= MIN_KEYPOINT_SCORE;
 
@@ -1033,7 +1217,7 @@ function PoseOverlay({
         />
         <text
           x={value.x1 * width}
-          y={Math.max(unit * 0.018, value.y1 * height - unit * 0.006)}
+          y={Math.max(vy + unit * 0.018, value.y1 * height - unit * 0.006)}
           fontSize={unit * 0.016}
         >
           {label}
@@ -1041,13 +1225,31 @@ function PoseOverlay({
       </g>
     );
 
+  const showCropGuide = Boolean(cropBox && !viewportBox);
+  const cx1 = cropBox ? cropBox.x1 * width : 0;
+  const cy1 = cropBox ? cropBox.y1 * height : 0;
+  const cw = cropBox ? (cropBox.x2 - cropBox.x1) * width : 0;
+  const ch = cropBox ? (cropBox.y2 - cropBox.y1) * height : 0;
+
   return (
     <svg
       className="overlay"
-      viewBox={`0 0 ${width} ${height}`}
+      viewBox={`${vx} ${vy} ${vw} ${vh}`}
       preserveAspectRatio="xMidYMid meet"
       aria-hidden="true"
     >
+      {showCropGuide && !hideScrim && !cropDisabled && (
+        <path
+          className="overlay__crop-scrim"
+          d={`M0 0 H${width} V${height} H0 Z M${cx1} ${cy1} H${cx1 + cw} V${cy1 + ch} H${cx1} Z`}
+        />
+      )}
+      {showCropGuide &&
+        box(
+          cropBox ?? null,
+          cropDisabled ? "crop-disabled" : "crop",
+          cropDisabled ? "Auto-crop (off)" : "Auto-crop",
+        )}
       {box(subject, "subject", "Player")}
       {box(jersey, "jersey", "Jersey")}
       {box(eyes, "eyes", "Eyes")}

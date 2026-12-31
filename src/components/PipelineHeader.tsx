@@ -11,7 +11,7 @@ import {
   Tag,
   Users,
 } from "lucide-react";
-import type { JerseyColor, PipelineProgress } from "../types";
+import type { EnhanceCropMode, JerseyColor, PipelineProgress } from "../types";
 import type { PlatformGateReport } from "../lib/platformGate";
 import { ActionButton } from "./ActionButton";
 import { PlatformStatusBar } from "./PlatformGateModal";
@@ -55,8 +55,10 @@ export interface PipelineHeaderProps {
   onSave: () => void;
   enhancedFolder: string | null;
   enhanceAfterRun: boolean;
+  enhanceCropMode?: EnhanceCropMode;
   onChooseEnhancedFolder: () => void;
   onEnhanceAfterRun: (enabled: boolean) => void;
+  onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
   onEnhanceNow: () => void;
   onDownloadPhotosImport: () => void;
   onOpenDiagnostics: () => void;
@@ -70,6 +72,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const finderId = useId();
   const photosId = useId();
   const enhanceId = useId();
+  const enhanceCropId = useId();
 
   const isPaused = phase === "paused";
   const isStopped = phase === "idle" || phase === "complete" || phase === "error";
@@ -264,8 +267,8 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         <section id={enhanceId} popover="auto" className="finder-help" aria-label="Enhance picks">
           <h2>Export enhanced JPEGs</h2>
           <p>
-            Balance rink colors and contrast on selected photos only. Full-size processing
-            can take several minutes. Originals stay unchanged.
+            Auto-crop around the player, then balance rink colors and contrast on selected photos
+            only. Full-size processing can take several minutes. Originals stay unchanged.
           </p>
           <p>Choose a folder outside the source. RAW-only picks use the camera’s embedded JPEG.</p>
           <p>
@@ -274,6 +277,23 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             </ActionButton>{" "}
             <strong>{props.enhancedFolder}</strong>
           </p>
+          {props.onEnhanceCropMode && (
+            <p className="field">
+              <label htmlFor={enhanceCropId}>Auto-crop</label>
+              <select
+                id={enhanceCropId}
+                value={props.enhanceCropMode ?? "original"}
+                disabled={isSaving}
+                onChange={(event) =>
+                  props.onEnhanceCropMode?.(event.target.value as EnhanceCropMode)
+                }
+              >
+                <option value="original">Player crop (keep original ratio)</option>
+                <option value="adaptive">Allow portrait (best landscape or Instagram 4:5)</option>
+                <option value="none">Off (full frame only)</option>
+              </select>
+            </p>
+          )}
           <p>
             <label>
               <input type="checkbox" checked={props.enhanceAfterRun} disabled={!!enhanceReason}

@@ -7,6 +7,7 @@ import type {
   PlayerFocusQuality,
   PoseArchetypeScores,
   PoseDetection,
+  SecondaryPlayerBox,
 } from "../types";
 import { measurePlayerExposure } from "./playerExposure";
 import { hasRefereeStripes, measureJerseyColor } from "./teamJersey";
@@ -2839,14 +2840,22 @@ export function evaluatePoseAndFraming(
   options?: { includePlayerSharpness?: boolean },
 ): Layer2PoseAnalysis {
   const includePlayerSharpness = options?.includePlayerSharpness ?? true;
-  const players = detections.filter(
+  const validDetections = detections.filter(
     (d) =>
       d &&
       d.box &&
       d.box.x2 - d.box.x1 > 1e-4 &&
-      d.box.y2 - d.box.y1 > 1e-4 &&
-      !(rgbaOptional && hasRefereeStripes(rgbaOptional, imageWidth, imageHeight, d.keypoints)),
+      d.box.y2 - d.box.y1 > 1e-4,
   );
+  const referees = new Set<PoseDetection>();
+  const players: PoseDetection[] = [];
+  for (const d of validDetections) {
+    if (rgbaOptional && hasRefereeStripes(rgbaOptional, imageWidth, imageHeight, d.keypoints)) {
+      referees.add(d);
+    } else {
+      players.push(d);
+    }
+  }
 
   if (players.length === 0) {
     return {
@@ -2870,6 +2879,26 @@ export function evaluatePoseAndFraming(
   }
 
   const primary = selectPrimarySubject(players, rgbaOptional, imageWidth, imageHeight);
+  const otherPlayerBoxes: SecondaryPlayerBox[] = players
+    .filter((d) => d !== primary)
+    .map((d) => {
+      const box: BoundingBoxNormalized = {
+        x1: clamp01(d.box.x1),
+        y1: clamp01(d.box.y1),
+        x2: clamp01(d.box.x2),
+        y2: clamp01(d.box.y2),
+      };
+      return {
+        box,
+        score: d.score,
+      };
+    })
+    .sort((a, b) => {
+      const areaA = (a.box.x2 - a.box.x1) * (a.box.y2 - a.box.y1);
+      const areaB = (b.box.x2 - b.box.x1) * (b.box.y2 - b.box.y1);
+      return b.score * areaB - a.score * areaA;
+    })
+    .slice(0, 6);
   const normalizedKeypoints: Keypoint2D[] = Array.from(
     { length: NUM_COCO_KEYPOINTS },
     (_, i) => getKeypoint(primary.keypoints, i),
@@ -2955,6 +2984,7 @@ export function evaluatePoseAndFraming(
     jerseyCropBox,
     eyeFocusBox,
     primaryKeypoints: normalizedKeypoints,
+    ...(otherPlayerBoxes.length > 0 ? { otherPlayerBoxes } : {}),
     ...sharpnessEval,
     faceEyeScore,
     eyesVisible,

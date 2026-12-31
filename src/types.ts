@@ -103,11 +103,39 @@ export interface DiscoveredAsset {
   lastModified: number;
 }
 
+export type EnhanceCropMode = "original" | "adaptive" | "none";
+
+export interface SecondaryPlayerBox {
+  box: BoundingBoxNormalized;
+  score: number;
+  isReferee?: boolean;
+}
+
+export interface SmartCropInput {
+  mode: EnhanceCropMode;
+  layer2: Layer2PoseAnalysis | null;
+  actions?: HockeyAction[];
+  iso?: number | null;
+  foregroundObstructionRatio?: number;
+}
+
+export interface AutoCropResult {
+  applied: boolean;
+  reason: string;
+  profile: string | null;
+  rect: BoundingBoxNormalized;
+  leadDirection: number;
+  zoomFactor: number;
+  aspectRatio: number;
+  mode: EnhanceCropMode;
+}
+
 export interface EnhancementSource {
   original: FileSystemFileHandle | File;
   fileSize: number;
   lastModified: number;
   rank: number;
+  crop?: SmartCropInput;
 }
 
 export interface Layer1Metrics {
@@ -192,6 +220,8 @@ export interface Layer2PoseAnalysis {
   jerseyCropBox: BoundingBoxNormalized | null;
   eyeFocusBox: BoundingBoxNormalized | null;
   primaryKeypoints: Keypoint2D[] | null;
+  /** Up to 6 non-primary person detections (including officials) for battle union cropping & edge cleanliness. */
+  otherPlayerBoxes?: SecondaryPlayerBox[];
   /** 0..100 sharpness measured directly on the detected player pose region (null when pixel data is unavailable or no player is found). */
   subjectSharpnessScore?: number | null;
   /** >1 when the player pose is sharper than the surrounding background; <1 when back-focused on boards/crowd. */
@@ -385,6 +415,8 @@ export interface PhotoRecord {
   layer1: Layer1Metrics | null;
   layer2: Layer2PoseAnalysis | null;
   layer3: Layer3SemanticAnalysis | null;
+  /** Pipeline-computed player-aware auto-crop recommendation (visible in previews & Enhance). */
+  autoCrop?: AutoCropResult | null;
 
   /** What the operator's team wears in this game. Missing when the operator has not set it. */
   teamJersey?: JerseyColor;
@@ -396,6 +428,8 @@ export interface PhotoRecord {
   operatorDecision: OperatorDecision;
   /** The operator excluded this photo because it is blurry. Used only with "reject". */
   operatorBlurry?: boolean;
+  /** Operator opt-out: keep full frame in previews and Enhance export for this photo. */
+  disableAutoCrop?: boolean;
   starRating: number; // 0..5
 
   // Computed by Layer 4 Ranker
@@ -649,6 +683,8 @@ export interface SaveProgress {
 export interface SaveSummary {
   saved: number;
   enhancedFolder?: string;
+  /** Number of enhanced picks auto-cropped around the player. */
+  cropped?: number;
   /** Confirmed by the optional macOS Finder helper, including existing Red tags. */
   finderTagged?: number;
   finderError?: string;
@@ -956,6 +992,7 @@ export type ComputeWorkerResponse =
       type: "enhance_pick_result";
       requestId: string;
       ok: true;
+      cropped?: boolean;
     }
   | {
       type: "save_metadata_result";

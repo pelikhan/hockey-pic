@@ -36,6 +36,10 @@ export function describeSave(summary: SaveSummary): { title: string; notes: stri
       ? `Saved ${count(saved, "enhanced JPEG", "enhanced JPEGs")} to "${summary.enhancedFolder}".`
       : `Saved ${count(saved, "photo", "photos")}.`),
     notes: [
+      summary.enhancedFolder &&
+        summary.cropped !== undefined &&
+        summary.cropped > 0 &&
+        `Auto-cropped ${count(summary.cropped, "photo", "photos")} around the player.`,
       summary.finderTagged !== undefined &&
         `Finder: ${count(summary.finderTagged, "selected photo has", "selected photos have")} the Red tag.`,
       summary.finderError,

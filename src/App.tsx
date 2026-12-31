@@ -12,6 +12,7 @@ import {
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
   type DiscoveredAsset,
+  type EnhanceCropMode,
   type JerseyColor,
   type PhotoRecord,
   type PipelineConfig,
@@ -53,6 +54,7 @@ import { useLatestCallback } from "./components/useLatestCallback";
 import { LearningWorkspace, LearningDetails } from "./components/LearningWorkspace";
 import { LearningSession } from "./learning/session";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
+import { computePhotoAutoCrop } from "./lib/smartCrop";
 import { photosToSave } from "./lib/metadataSave";
 import { downloadPhotosImport } from "./lib/applePhotos";
 import {
@@ -256,6 +258,7 @@ export function App() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [enhancedFolder, setEnhancedFolder] = useState<FileSystemDirectoryHandle | null>(null);
   const [enhanceAfterRun, setEnhanceAfterRun] = useState(false);
+  const [enhanceCropMode, setEnhanceCropMode] = useState<EnhanceCropMode>("original");
   const [pendingEnhancement, setPendingEnhancement] = useState<FileSystemDirectoryHandle | null>(null);
   const saveAbortRef = useRef<AbortController | null>(null);
   const [politeAnnouncement, setPoliteAnnouncement] = useState("");
@@ -292,9 +295,12 @@ export function App() {
   useEffect(() => {
     let active = true;
     void (async () => {
+      let restoredCropMode: EnhanceCropMode = "original";
       try {
         const settings = await loadUserSettings();
         if (!active) return;
+        restoredCropMode = settings.enhanceCropMode ?? "original";
+        setEnhanceCropMode(restoredCropMode);
         setWeights(settings.scoringWeights);
         setPortfolioConfig(settings.portfolioConfig);
         setPipelineConfig({
@@ -311,6 +317,11 @@ export function App() {
         if (!active || !latestMeta) return;
         const cachedPhotos = await loadSessionPhotos(latestMeta.id);
         if (!active || cachedPhotos.length === 0) return;
+        const hydratedPhotos = cachedPhotos.map((photo) =>
+          photo.layer2 && (!photo.autoCrop || photo.autoCrop.mode !== restoredCropMode)
+            ? { ...photo, autoCrop: computePhotoAutoCrop(photo, restoredCropMode) }
+            : photo,
+        );
         setSessionId(latestMeta.id);
         setSourceName(latestMeta.sourceFolderName || latestMeta.name);
         setPoseCorpusMeta({
@@ -318,7 +329,7 @@ export function App() {
           learnedPosePlayers: latestMeta.learnedPosePlayers,
           poseInferredCount: latestMeta.poseInferredCount,
         });
-        loadPhotos(cachedPhotos);
+        loadPhotos(hydratedPhotos);
         setProgress({
           ...progressFromResults(cachedPhotos),
           phase: latestMeta.phase === "complete" ? "complete" : "idle",
@@ -812,6 +823,7 @@ export function App() {
         pipelineConfig,
         scoringWeights: weights,
         portfolioConfig,
+        enhanceCropMode,
         signal: abortController.signal,
         pauseController: pauseCtrl.controller,
         onProgress: (nextProgress, pps) => {
@@ -905,6 +917,7 @@ export function App() {
     assetMap,
     connectSource,
     enhanceAfterRun,
+    enhanceCropMode,
     enhancedFolder,
     getActiveGamePhotos,
     learning,
@@ -1186,6 +1199,26 @@ export function App() {
     [assetMap],
   );
 
+  const handleEnhanceCropModeChange = useCallback(
+    (nextMode: EnhanceCropMode) => {
+      setEnhanceCropMode(nextMode);
+      void saveUserSettings({ enhanceCropMode: nextMode }).catch(() => {});
+      const changed: PhotoRecord[] = [];
+      const nextPhotos = allPhotosRef.current.map((photo) => {
+        if (!photo.layer2) return photo;
+        const autoCrop = computePhotoAutoCrop(photo, nextMode);
+        const updated = { ...photo, autoCrop };
+        changed.push(updated);
+        return updated;
+      });
+      if (changed.length > 0) {
+        updatePhotos(nextPhotos);
+        void savePhotosBatch(changed).catch(() => {});
+      }
+    },
+    [updatePhotos],
+  );
+
   const chooseEnhancedFolder = async () => {
     try {
       if (!window.showDirectoryPicker) throw new Error("This browser cannot open folders.");
@@ -1265,7 +1298,12 @@ export function App() {
         },
       };
       const summary = enhance
-        ? await client.enhancePicks({ ...options, assetMap: files, destination: enhance.destination })
+        ? await client.enhancePicks({
+            ...options,
+            assetMap: files,
+            destination: enhance.destination,
+            cropMode: enhanceCropMode,
+          })
         : await client.saveMetadata({
             ...options, assets: photos.flatMap((p) => files.get(p.id) ?? []), sourceDir: dirHandle ?? undefined,
           });
@@ -1418,8 +1456,10 @@ export function App() {
         }}
         enhancedFolder={enhancedFolder?.name ?? null}
         enhanceAfterRun={enhanceAfterRun}
+        enhanceCropMode={enhanceCropMode}
         onChooseEnhancedFolder={() => void chooseEnhancedFolder()}
         onEnhanceAfterRun={setEnhanceAfterRun}
+        onEnhanceCropMode={handleEnhanceCropModeChange}
         onEnhanceNow={() => {
           if (enhancedFolder) void handleSave({ photos: rankedOutput.selectedPhotos, destination: enhancedFolder });
         }}
@@ -1535,6 +1575,8 @@ export function App() {
           history={historyControls}
           reveal={reveal}
           hasRanking={rankedOutput.photos.some((photo) => photo.layer1)}
+          enhanceCropMode={enhanceCropMode}
+          onEnhanceCropMode={handleEnhanceCropModeChange}
         />
       </div>
 

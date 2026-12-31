@@ -105,10 +105,16 @@ export async function handleComputeWorkerRequest(
         return;
       }
 
-      case "enhance_pick":
-        await enhancePick(request.source, request.destination);
-        emit({ type: "enhance_pick_result", requestId: request.requestId, ok: true });
+      case "enhance_pick": {
+        const result = await enhancePick(request.source, request.destination);
+        emit({
+          type: "enhance_pick_result",
+          requestId: request.requestId,
+          ok: true,
+          cropped: result.cropped,
+        });
         return;
+      }
 
       case "save_metadata": {
         const { requestId } = request;
