@@ -6,7 +6,7 @@ export interface CullingDecision {
   photoId: string;
   burstId?: string;
   operationId: string;
-  action: "pick" | "reject" | "reject_blurry" | "reject_duplicate" | "rate" |
+  action: "pick" | "reject" | "reject_blurry" | "reject_wrong_team" | "reject_duplicate" | "rate" |
     "restore" | "replace" | "prefer" | "confirm" | "undo" | "redo" |
     "group_confirm" | "group_relabel" | "group_reject" | "group_remove_subject" |
     "group_set_primary" | "group_exceptional" | "group_crop_disable" |

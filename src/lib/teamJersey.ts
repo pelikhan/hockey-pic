@@ -181,21 +181,31 @@ export function measureJerseyColor(
   const reference = measureWhiteReference(rgba, width, height);
   if (reference < 60) return null;
 
-  let samples = 0;
-  let bright = 0;
+  const rowShares: number[] = [];
   for (let row = 0; row < SAMPLES_PER_AXIS; row += 1) {
-    // Only the upper part, because the hem has stripes and the pants are dark for both teams.
-    const along = (0.6 * row) / (SAMPLES_PER_AXIS - 1);
+    // Sample the core body (25%..75%) so white/dark shoulder yokes near the collar
+    // and hem stripes or dark pants near the hips don't flip the jersey color.
+    const along = 0.25 + (0.5 * row) / (SAMPLES_PER_AXIS - 1);
+    let rowSamples = 0;
+    let rowBright = 0;
     for (let column = 0; column < SAMPLES_PER_AXIS; column += 1) {
       const offset = ((2 * column) / (SAMPLES_PER_AXIS - 1) - 1) * torso.halfWidth;
       const index = torso.pixelIndex(along, offset);
       if (index < 0) continue;
-      samples += 1;
-      if (lumaAt(rgba, index) >= reference * BRIGHT_LEVEL) bright += 1;
+      rowSamples += 1;
+      if (lumaAt(rgba, index) >= reference * BRIGHT_LEVEL) rowBright += 1;
+    }
+    if (rowSamples >= SAMPLES_PER_AXIS / 2) {
+      rowShares.push(rowBright / rowSamples);
     }
   }
-  if (samples < (SAMPLES_PER_AXIS * SAMPLES_PER_AXIS) / 2) return null;
-  const share = bright / samples;
+  if (rowShares.length < SAMPLES_PER_AXIS / 2) return null;
+  // Interquartile trimmed mean across torso rows drops opposite-color shoulder yokes,
+  // chest stripes, or hem bands while preserving continuous precision on textured jerseys.
+  rowShares.sort((a, b) => a - b);
+  const trim = Math.floor(rowShares.length / 4);
+  const core = rowShares.slice(trim, rowShares.length - trim);
+  const share = core.reduce((sum, value) => sum + value, 0) / core.length;
   if (share >= WHITE_SHARE_MIN) return "white";
   return share < COLOR_SHARE_MAX ? "color" : null;
 }

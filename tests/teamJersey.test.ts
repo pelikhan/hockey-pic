@@ -66,6 +66,28 @@ describe("Our jerseys setting", () => {
     expect(measure([170, 30, 40])).toBe("color");
   });
 
+  it("ignores opposite-color shoulder yokes and hem stripes when measuring the torso", () => {
+    const patternedFrame = (
+      yoke: [number, number, number],
+      body: [number, number, number],
+      hem: [number, number, number],
+    ) => {
+      const { rgba, size, keypoints } = rinkFrame(body);
+      // Shoulders at y=60, hips at y=130 (span=70px): top 30% yoke (y=60..81), hem at y=114..130
+      for (let y = 50; y < 150; y += 1) {
+        const pixel = y < 82 ? yoke : y >= 114 ? hem : body;
+        for (let x = 70; x < 130; x += 1) {
+          rgba.set([...pixel, 255], (y * size + x) * 4);
+        }
+      }
+      return measureJerseyColor(rgba, size, size, keypoints);
+    };
+    // Dark navy opponent jersey with broad white shoulder yoke and white hem stripe
+    expect(patternedFrame([230, 232, 238], [22, 30, 62], [230, 232, 238])).toBe("color");
+    // White target jersey with dark shoulder yoke and dark hockey pants below
+    expect(patternedFrame([20, 50, 40], [220, 224, 230], [20, 24, 30])).toBe("white");
+  });
+
   it("does not guess when the shoulders or hips are not found", () => {
     const { rgba, size, keypoints } = rinkFrame([25, 30, 80]);
     keypoints[11].score = 0.1;

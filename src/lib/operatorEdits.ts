@@ -12,6 +12,7 @@ export type OperatorFields = Pick<
   PhotoRecord,
   | "operatorDecision"
   | "operatorBlurry"
+  | "operatorWrongTeam"
   | "disableAutoCrop"
   | "disableGroupAutoCrop"
   | "panoramicOverride"
@@ -24,18 +25,23 @@ export type OperatorFields = Pick<
   | "exceptionalGroup"
 >;
 
-/** A decision as the operator sees it. "blurry" is stored as a "reject" with a reason. */
-export type OperatorVerdict = OperatorDecision | "blurry";
+/** A decision as the operator sees it. "blurry" and "wrong_team" are stored as a "reject" with a reason. */
+export type OperatorVerdict = OperatorDecision | "blurry" | "wrong_team";
 
 export const VERDICT_LABELS: Record<OperatorVerdict, string> = {
   auto: "Cleared",
   pick: "Favorited",
   reject: "Excluded",
   blurry: "Flagged as blurry",
+  wrong_team: "Flagged as wrong team",
 };
 
-export const operatorVerdict = (photo: OperatorFields): OperatorVerdict =>
-  photo.operatorDecision === "reject" && photo.operatorBlurry ? "blurry" : photo.operatorDecision;
+export const operatorVerdict = (photo: OperatorFields): OperatorVerdict => {
+  if (photo.operatorDecision !== "reject") return photo.operatorDecision;
+  if (photo.operatorBlurry) return "blurry";
+  if (photo.operatorWrongTeam) return "wrong_team";
+  return "reject";
+};
 
 type Surface = CullingDecision["context"]["surface"];
 
@@ -84,6 +90,7 @@ const MAX_ENTRIES = 1000;
 export const operatorFields = (photo: OperatorFields): OperatorFields => ({
   operatorDecision: photo.operatorDecision,
   operatorBlurry: photo.operatorBlurry,
+  operatorWrongTeam: photo.operatorWrongTeam,
   disableAutoCrop: photo.disableAutoCrop,
   disableGroupAutoCrop: photo.disableGroupAutoCrop,
   panoramicOverride: photo.panoramicOverride,
@@ -211,17 +218,25 @@ export function decisionEdit(
   surface: Surface = "gallery",
 ): OperatorEdit {
   const operatorBlurry = verdict === "blurry";
-  const decision = operatorBlurry ? "reject" : verdict;
+  const operatorWrongTeam = verdict === "wrong_team";
+  const decision = operatorBlurry || operatorWrongTeam ? "reject" : verdict;
   const starRating =
     decision === "pick"
       ? Math.max(photo.starRating, 4)
       : decision === "reject"
         ? 0
         : photo.starRating;
-  const action = verdict === "blurry" ? "reject_blurry" : verdict === "auto" ? "restore" : verdict;
+  const action =
+    verdict === "blurry"
+      ? "reject_blurry"
+      : verdict === "wrong_team"
+        ? "reject_wrong_team"
+        : verdict === "auto"
+          ? "restore"
+          : verdict;
   return {
     photoId: photo.id,
-    patch: { operatorDecision: decision, operatorBlurry, starRating },
+    patch: { operatorDecision: decision, operatorBlurry, operatorWrongTeam, starRating },
     intents: [{ surface, action }],
   };
 }
@@ -265,9 +280,12 @@ export function burstEdits(
   if (action === "replace") {
     return [
       { ...decisionEdit(first, "pick", surface), intents: [{ surface, action, preferredOver }] },
-      ...others.map((p) =>
-        operatorVerdict(p) === "blurry" ? decisionEdit(p, "blurry", surface) : duplicate(p),
-      ),
+      ...others.map((p) => {
+        const current = operatorVerdict(p);
+        return current === "blurry" || current === "wrong_team"
+          ? decisionEdit(p, current, surface)
+          : duplicate(p);
+      }),
     ];
   }
   // A preference within a burst isn't necessarily an album pick.
@@ -288,6 +306,7 @@ const samePanoramicOverride = (
 const isSame = (a: OperatorFields, b: OperatorFields) =>
   a.operatorDecision === b.operatorDecision &&
   Boolean(a.operatorBlurry) === Boolean(b.operatorBlurry) &&
+  Boolean(a.operatorWrongTeam) === Boolean(b.operatorWrongTeam) &&
   a.starRating === b.starRating &&
   a.manualJerseyNumber === b.manualJerseyNumber &&
   a.manualPlayerName === b.manualPlayerName &&

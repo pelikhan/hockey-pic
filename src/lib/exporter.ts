@@ -134,7 +134,11 @@ function deriveXmpColorLabel(photo: PhotoRecord): "Green" | "Blue" | "Yellow" {
   if (photo.selectedForGame) {
     return "Green";
   }
-  if (photo.finalScore >= 65 && photo.selectionReason !== "excluded_blurry") {
+  if (
+    photo.finalScore >= 65 &&
+    photo.selectionReason !== "excluded_blurry" &&
+    photo.selectionReason !== "excluded_wrong_team"
+  ) {
     return "Blue";
   }
   return "Yellow";

@@ -29,7 +29,7 @@ export function ReviewSummary({
   isSaving,
   onSave,
 }: ReviewSummaryProps) {
-  const verdicts = { auto: 0, pick: 0, reject: 0, blurry: 0 };
+  const verdicts = { auto: 0, pick: 0, reject: 0, blurry: 0, wrong_team: 0 };
   for (const photo of queue) verdicts[operatorVerdict(photo)] += 1;
   const undecided = verdicts.auto;
   const selectedCount = allPhotos.filter((p) => p.selectedForGame).length;
@@ -66,6 +66,10 @@ export function ReviewSummary({
           <dd>{verdicts.blurry}</dd>
         </div>
         <div>
+          <dt>Wrong team</dt>
+          <dd>{verdicts.wrong_team}</dd>
+        </div>
+        <div>
           <dt>Undecided</dt>
           <dd>{undecided}</dd>
         </div>
@@ -87,7 +91,7 @@ export function ReviewSummary({
         )}
         {missing.length > 0 && <li>No confirmed selected photo: {names(missing)}.</li>}
         {partial.length > 0 && <li>Below the per-player target: {names(partial)}.</li>}
-        <li>Excluding a photo or flagging it as blurry never deletes the file.</li>
+        <li>Excluding a photo or flagging it as blurry or wrong team never deletes the file.</li>
       </ul>
 
       <div className="button-row">

@@ -397,6 +397,7 @@ export function filterAndSortPhotos(
         : "",
       ...(photo.layer3?.actions ?? []),
       photo.layer3?.caption ?? "",
+      photo.operatorWrongTeam ? "wrong team opponent" : "",
       isActivePanoramicPhoto(photo) && photo.panoramicAction
         ? `panoramic pano ${photo.panoramicAction.type} ${PANORAMIC_TYPE_LABELS[photo.panoramicAction.type]} ${photo.panoramicAction.phase} ${PANORAMIC_PHASE_LABELS[photo.panoramicAction.phase]} ${photo.panoramicAction.perspective}`
         : "",

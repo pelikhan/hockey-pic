@@ -11,7 +11,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
 } from "react";
-import { Ban, Crop, Droplet, Eye, Heart, Layers, ListChecks, X } from "lucide-react";
+import { Ban, Crop, Droplet, Eye, Heart, Layers, ListChecks, Shirt, X } from "lucide-react";
 import {
   autoCropEdit,
   decisionEdit,
@@ -449,6 +449,7 @@ export function PhotoGrid({
       p: "pick",
       x: "reject",
       b: "blurry",
+      t: "wrong_team",
       u: "auto",
     };
     const key = event.key.toLowerCase();
@@ -649,6 +650,9 @@ export function PhotoGrid({
             <kbd>B</kbd> blurry
           </span>
           <span>
+            <kbd>T</kbd> wrong team
+          </span>
+          <span>
             <kbd>U</kbd> clear
           </span>
           <span>
@@ -844,6 +848,9 @@ const PhotoCard = memo(function PhotoCard({
             ) : photo.layer2?.playerFocusQuality === "tack_sharp" ? (
               <span className="chip chip--eyes">{formatPlayerFocus(photo.layer2)}</span>
             ) : null}
+            {verdict === "wrong_team" && (
+              <span className="chip chip--fail">Wrong team</span>
+            )}
             {player?.isPoseInferred && (
               <span className="chip" title="Player inferred from learned pose">
                 Pose ID
@@ -949,6 +956,17 @@ const PhotoCard = memo(function PhotoCard({
           onClick={() => onToggle(photo, "blurry")}
         >
           <Droplet size={15} />
+        </button>
+        <button
+          type="button"
+          tabIndex={tabIndex}
+          aria-pressed={verdict === "wrong_team"}
+          aria-keyshortcuts="T"
+          aria-label={`Flag ${photo.fileName} as wrong team`}
+          title="Wrong team (T)"
+          onClick={() => onToggle(photo, "wrong_team")}
+        >
+          <Shirt size={15} />
         </button>
         {canToggleAutoCrop && (
           <button
