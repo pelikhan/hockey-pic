@@ -178,6 +178,7 @@ export interface DisplayPlayer {
   isManual: boolean;
   isPoseInferred?: boolean;
   isUnconfirmed?: boolean;
+  source?: PhotoRecord["matchedPlayers"][number]["source"];
 }
 
 /** The player shown for a photo. A manual assignment wins over detection. */
@@ -191,6 +192,7 @@ export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
       playerName: photo.manualPlayerName ?? matchedPrimary?.playerName ?? null,
       isManual: true,
       isPoseInferred: false,
+      source: "manual",
     };
   }
   const targets = photo.matchedPlayers.filter((p) => p.isTargetTeam && p.jerseyNumber);
@@ -204,6 +206,7 @@ export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
         isManual: false,
         isPoseInferred: match.source === "pose_inference",
         isUnconfirmed: !isConfirmedMatch(photo, match),
+        ...(match.source ? { source: match.source } : {}),
       }
     : null;
 }

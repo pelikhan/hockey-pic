@@ -1330,6 +1330,10 @@ export type InferenceWorkerRequest =
       photoId: string;
       imageBlob: Blob;
       jerseyCropBox: BoundingBoxNormalized | null;
+      /** Optional COCO-17 keypoints for upright-rectifying tilted jersey/nameplate ROIs. */
+      primaryKeypoints?: Keypoint2D[] | null;
+      /** Optional primary subject bounding box paired with `primaryKeypoints`. */
+      primarySubjectBox?: BoundingBoxNormalized | null;
       /** Null when the operator has not set what the team wears. */
       gameJersey: GameJersey | null;
       config: PipelineConfig;

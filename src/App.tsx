@@ -56,6 +56,7 @@ import { LearningSession } from "./learning/session";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
 import { computePhotoAutoCrop } from "./lib/smartCrop";
 import { evaluatePanoramicAction } from "./lib/panoramicDetection";
+import { propagateCrossFrameHockeyIdentities } from "./pipeline/identityPropagation";
 import { photosToSave } from "./lib/metadataSave";
 import { downloadPhotosImport } from "./lib/applePhotos";
 import {
@@ -1137,15 +1138,50 @@ export function App() {
     ],
   );
 
+  const repropagateActiveGameIdentities = useCallback(
+    (
+      sourcePhotos: PhotoRecord[],
+      activeIds: ReadonlySet<string>,
+      configForPass: PipelineConfig,
+      rosterForPass: RosterPlayer[],
+    ): { photos: PhotoRecord[]; propagatedIds: Set<string> } => {
+      const subset = sourcePhotos
+        .filter((p) => activeIds.has(p.id))
+        .map((p) => ({
+          ...p,
+          matchedPlayers: matchPhotoPlayers(p, rosterForPass, configForPass.targetTeamName),
+        }));
+      const changed = propagateCrossFrameHockeyIdentities(subset, configForPass, rosterForPass);
+      const propagatedIds = new Set(changed.map((p) => p.id));
+      const byId = new Map(subset.map((p) => [p.id, p]));
+      return {
+        photos: sourcePhotos.map((p) => byId.get(p.id) ?? p),
+        propagatedIds,
+      };
+    },
+    [],
+  );
+
   const handleSaveRoster = useCallback(
     (nextRoster: RosterPlayer[]) => {
       const nextEdits = withRosterEdit(rosterEdits, team, nextRoster);
+      suppressAutoPoseRefilterRef.current = false;
       setRosterEdits(nextEdits);
+      setPoseCorpusMeta({});
+      const activeIds = new Set(activeGamePhotos.map((p) => p.id));
+      const { photos: rematched } = repropagateActiveGameIdentities(
+        allPhotosRef.current,
+        activeIds,
+        pipelineConfig,
+        nextRoster,
+      );
+      updatePhotos(rematched);
+      void savePhotosBatch(rematched.filter((p) => activeIds.has(p.id))).catch(() => {});
       setRosterModalOpen(false);
       void saveUserSettings({ rosterEdits: nextEdits }).catch(() => {});
       setPoliteAnnouncement(`Saved the ${team.label} roster with ${nextRoster.length} players.`);
     },
-    [rosterEdits, team],
+    [activeGamePhotos, pipelineConfig, repropagateActiveGameIdentities, rosterEdits, team, updatePhotos],
   );
 
   const handleSelectTeam = useCallback(
@@ -1153,27 +1189,45 @@ export function App() {
       const next = TEAM_ROSTERS.find((t) => t.id === teamId);
       if (!next) return;
       const nextConfig = { ...pipelineConfig, targetTeamName: next.teamName };
+      const nextRoster = playersForTeam(next, rosterEdits);
       suppressAutoPoseRefilterRef.current = false;
       setPipelineConfig(nextConfig);
       setPoseCorpusMeta({});
+      const activeIds = new Set(activeGamePhotos.map((p) => p.id));
+      if (activeIds.size > 0) {
+        const { photos: rematched } = repropagateActiveGameIdentities(
+          allPhotosRef.current,
+          activeIds,
+          nextConfig,
+          nextRoster,
+        );
+        updatePhotos(rematched);
+      }
       // The player filter names a player of the previous team.
       setGalleryView((prev) => ({ ...prev, player: DEFAULT_GALLERY_VIEW.player }));
       void saveUserSettings({ pipelineConfig: nextConfig }).catch(() => {});
       setPoliteAnnouncement(
-        `Switched to ${next.label}, ${playersForTeam(next, rosterEdits).length} players.`,
+        `Switched to ${next.label}, ${nextRoster.length} players.`,
       );
     },
-    [pipelineConfig, rosterEdits],
+    [activeGamePhotos, pipelineConfig, repropagateActiveGameIdentities, rosterEdits, updatePhotos],
   );
 
   const handleSelectTeamJersey = useCallback(
     (jersey: JerseyColor | null) => {
       suppressAutoPoseRefilterRef.current = false;
+      setPoseCorpusMeta({});
       const ids = new Set(activeGamePhotos.map((p) => p.id));
-      const photos = allPhotosRef.current.map((p) =>
+      const jerseyUpdated = allPhotosRef.current.map((p) =>
         ids.has(p.id)
           ? withTeamJersey(p, jersey, roster, pipelineConfig.targetTeamName)
           : p,
+      );
+      const { photos } = repropagateActiveGameIdentities(
+        jerseyUpdated,
+        ids,
+        pipelineConfig,
+        roster,
       );
       updatePhotos(photos);
       const changed = photos.filter((p) => ids.has(p.id));
@@ -1207,7 +1261,15 @@ export function App() {
       setProgress((prev) => ({ ...prev, message }));
       setPoliteAnnouncement(message);
     },
-    [activeGamePhotos, pipelineConfig.targetTeamName, roster, sessionId, sourceName, updatePhotos],
+    [
+      activeGamePhotos,
+      pipelineConfig,
+      repropagateActiveGameIdentities,
+      roster,
+      sessionId,
+      sourceName,
+      updatePhotos,
+    ],
   );
 
   const applyHistoryStep = useCallback(

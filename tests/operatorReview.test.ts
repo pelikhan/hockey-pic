@@ -406,13 +406,25 @@ describe("filter funnel", () => {
       layer1Completed: 930,
       layer2Total: 125,
       layer2Completed: 123,
-      distinctCompleted: 420,
+      playerSharpTotal: 125,
+      playerSharpCompleted: 110,
+      playerSharpSurvivors: 85,
+      distinctTotal: 85,
+      distinctCompleted: 64,
+      distinctSurvivors: 40,
+      distinctDuplicates: 24,
     };
     for (const phase of ["layer2_pose", "paused"] as const) {
       const steps = summarizeFunnel([], { ...progress, phase });
       expect(steps[0]).toMatchObject({ kept: 930, status: "done", done: null });
       expect(steps[1]).toMatchObject({ status: "current", done: 123, total: 125 });
-      expect(steps[3]).toMatchObject({ status: "current", done: 420, total: 930 });
+      expect(steps[3]).toMatchObject({
+        status: "current",
+        done: 64,
+        total: 85,
+        kept: 40,
+        dropped: 24,
+      });
     }
   });
 
@@ -474,15 +486,33 @@ describe("filter funnel", () => {
       playerSharpTotal: 50,
       playerSharpCompleted: 26,
       playerSharpSurvivors: 20,
-      distinctCompleted: 24,
-      distinctSurvivors: 14,
-      distinctDuplicates: 10,
-      layer3Total: 40,
+      distinctTotal: 20,
+      distinctCompleted: 18,
+      distinctSurvivors: 12,
+      distinctDuplicates: 6,
+      layer3Total: 12,
+      layer3PlannedTotal: 12,
       layer3Completed: 6,
+      layer3Survivors: 6,
+      layer3Dropped: 0,
     });
     expect(streamedAction[0]).toMatchObject({ id: "captured", status: "current", done: 45, total: 100 });
-    expect(streamedAction[3]).toMatchObject({ id: "distinct", status: "current", done: 24, total: 100 });
-    expect(streamedAction[4]).toMatchObject({ id: "jersey", status: "current", done: 6, total: 40 });
+    expect(streamedAction[3]).toMatchObject({
+      id: "distinct",
+      status: "current",
+      done: 18,
+      total: 20,
+      kept: 12,
+      dropped: 6,
+    });
+    expect(streamedAction[4]).toMatchObject({
+      id: "jersey",
+      status: "current",
+      done: 6,
+      total: 12,
+      kept: 6,
+      dropped: 0,
+    });
 
     const pausedWithStreamedAction = summarizeFunnel([], {
       ...createInitialProgress(100),
@@ -492,13 +522,16 @@ describe("filter funnel", () => {
       layer2Completed: 30,
       playerSharpTotal: 50,
       playerSharpCompleted: 26,
-      distinctCompleted: 24,
-      layer3Total: 40,
+      playerSharpSurvivors: 20,
+      distinctTotal: 20,
+      distinctCompleted: 18,
+      layer3Total: 12,
       layer3Completed: 6,
+      layer3Survivors: 6,
     });
     expect(pausedWithStreamedAction[0]).toMatchObject({ id: "captured", status: "current" });
-    expect(pausedWithStreamedAction[3]).toMatchObject({ id: "distinct", status: "current" });
-    expect(pausedWithStreamedAction[4]).toMatchObject({ id: "jersey", status: "current", done: 6, total: 40 });
+    expect(pausedWithStreamedAction[3]).toMatchObject({ id: "distinct", status: "current", done: 18, total: 20 });
+    expect(pausedWithStreamedAction[4]).toMatchObject({ id: "jersey", status: "current", done: 6, total: 12, kept: 6 });
 
     // Interrupted/errored/paused mid-scan before Pose finishes any photo must keep Captured current
     // and Pose upcoming even though layer2Total is precomputed at scan start.
@@ -523,7 +556,8 @@ describe("filter funnel", () => {
       playerSharpTotal: 50,
       playerSharpCompleted: 30,
       playerSharpSurvivors: 22,
-      distinctCompleted: 40,
+      distinctTotal: 22,
+      distinctCompleted: 17,
       distinctSurvivors: 12,
       distinctDuplicates: 5,
     });
@@ -537,7 +571,12 @@ describe("filter funnel", () => {
       total: 50,
     });
     expect(playerSharpSteps[3]).toMatchObject({
-      id: "distinct", status: "current", kept: 12, dropped: 5, done: 40, total: 100,
+      id: "distinct",
+      status: "current",
+      kept: 12,
+      dropped: 5,
+      done: 17,
+      total: 22,
     });
     const grouping = summarizeFunnel([], {
       ...createInitialProgress(100),

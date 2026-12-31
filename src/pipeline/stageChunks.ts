@@ -1007,11 +1007,17 @@ export function groupRecoveryOutputsForJersey(
     needsJerseyRead(photo, portfolioConfig.minSharpnessGate);
 
   const reserves = workingPhotos.filter((photo) => !photo.selectedForGame && needsRead(photo));
+  const missingConfirmedJerseys = new Set(
+    missingCoverage
+      .map((entry) => entry.player.jerseyNumber.trim().replace(/^#\s*/, "").replace(/^0+(?=\d)/, ""))
+      .filter(Boolean),
+  );
   const anchors = selectBurstIdentityAnchorCandidates(
     [...selectedPhotos, ...reserves],
     pipelineConfig.targetTeamName,
     roster,
     Math.min(40, recoveryLimit),
+    missingConfirmedJerseys,
   ).filter((photo) => !photo.selectedForGame && needsRead(photo));
 
   const anchorIds = new Set(anchors.map((photo) => photo.id));
@@ -1033,6 +1039,7 @@ export {
   createChunkPuller,
   createPreviewStageNode,
   extractDisplaySafeBlob,
+  type FailSafeChannel,
   MAX_MEMORY_PREVIEWS,
   MAX_MEMORY_THUMBNAILS,
   type MemoryBlobCache,

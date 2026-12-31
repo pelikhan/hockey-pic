@@ -478,7 +478,6 @@ export async function runLayeredPipeline(
   let poseCorpusVersion: number | undefined;
   let learnedPosePlayers: number | undefined;
   let poseInferredCount: number | undefined;
-  let coordinator!: PhaseCoordinator;
 
   const persistCheckpoint = async (batch: PhotoRecord[], phase = progress.phase) => {
     coordinator.clearDirty(batch);
@@ -577,7 +576,7 @@ export async function runLayeredPipeline(
     }
   };
 
-  coordinator = new PhaseCoordinator({
+  const coordinator = new PhaseCoordinator({
     signal,
     pauseController,
     waitToDispatch,
@@ -942,11 +941,25 @@ export async function runLayeredPipeline(
           layer3 = { ...layer3, ...scores };
         } else {
           const vlmAnchor = selectPanoramicVlmAnchor(photo);
+          const anchorPose =
+            vlmAnchor?.detectionIndex !== undefined
+              ? photo.layer2?.candidatePoses?.find(
+                  (c) => c.detectionIndex === vlmAnchor.detectionIndex,
+                )
+              : undefined;
+          const primaryKeypoints =
+            anchorPose?.keypoints ??
+            (vlmAnchor ? null : photo.layer2?.primaryKeypoints ?? null);
+          const primarySubjectBox =
+            vlmAnchor?.box ?? photo.layer2?.primarySubjectBox ?? null;
+
           const semantic = await inferenceClient.runLayer3Vlm(
             {
               photoId: photo.id,
               imageBlob: previewBlob,
               jerseyCropBox: vlmAnchor?.box ?? photo.layer2?.jerseyCropBox ?? null,
+              primaryKeypoints,
+              primarySubjectBox,
               gameJersey: photo.teamJersey
                 ? {
                     team: photo.teamJersey,
@@ -959,7 +972,40 @@ export async function runLayeredPipeline(
             activeSignal,
           );
           throwIfAborted(activeSignal);
-          layer3 = { ...layer3, ...semantic };
+
+          // Anchor partial-observation boxes to Layer 2 detections so multi-player
+          // pan-compensated burst tracklets associate occluded digits/nameplates cleanly.
+          const anchoredPartialObs =
+            semantic.partialObservations && semantic.partialObservations.length > 0 && photo.layer2
+              ? (() => {
+                  const otherBoxes = (photo.layer2.otherPlayerBoxes ?? []).filter(
+                    (entry) => !entry.isReferee,
+                  );
+                  const nonPrimaryCount = semantic.detectedPlayers.filter(
+                    (p) => !p.isPrimary,
+                  ).length;
+                  return semantic.partialObservations.map((obs) => {
+                    if (obs.box) return obs;
+                    if (obs.isPrimary && primarySubjectBox) {
+                      return { ...obs, box: primarySubjectBox };
+                    }
+                    if (
+                      !obs.isPrimary &&
+                      otherBoxes.length === 1 &&
+                      nonPrimaryCount <= 1
+                    ) {
+                      return { ...obs, box: otherBoxes[0]!.box };
+                    }
+                    return obs;
+                  });
+                })()
+              : semantic.partialObservations;
+
+          layer3 = {
+            ...layer3,
+            ...semantic,
+            ...(anchoredPartialObs ? { partialObservations: anchoredPartialObs } : {}),
+          };
           vlmFailuresInARow = 0;
         }
       } catch (error) {
@@ -1622,6 +1668,7 @@ export async function runLayeredPipeline(
           report();
         },
         processChunk: async (chunk, ctx) => {
+          let chunkAnalyzedCount = 0;
           for (const item of chunk.items) {
             throwIfAborted(ctx.signal);
             if (modelStopped()) {
@@ -1652,6 +1699,7 @@ export async function runLayeredPipeline(
               continue;
             }
             done += 1;
+            chunkAnalyzedCount += 1;
             if (!hadLayer3 && item.photo.layer3 !== null) {
               layer3SurvivorsCount += 1;
             }
@@ -1662,6 +1710,30 @@ export async function runLayeredPipeline(
                 stoppedEarly = true;
                 break;
               }
+            }
+          }
+          if (model === "vlm" && chunkAnalyzedCount > 0) {
+            syncOperatorEdits(workingPhotos);
+            const propagated = propagateCrossFrameHockeyIdentities(
+            workingPhotos,
+            pipelineConfig,
+            roster,
+            );
+            for (const propPhoto of propagated) {
+            if (propPhoto.layer2?.groupInteraction) {
+              propPhoto.layer2 = {
+                ...propPhoto.layer2,
+                groupInteraction: fuseGroupSemanticsAndTeam(propPhoto, {
+                  targetTeamName: pipelineConfig.targetTeamName,
+                  minSharpnessGate: portfolioConfig.minSharpnessGate,
+                }),
+              };
+            }
+            if (propPhoto.layer2) {
+              propPhoto.autoCrop = computePhotoAutoCrop(propPhoto, enhanceCropMode);
+            }
+            coordinator.markDirty(propPhoto);
+            reportPhotoProcessed(propPhoto);
             }
           }
           await coordinator.flushCheckpoints();

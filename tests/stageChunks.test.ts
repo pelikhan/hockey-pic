@@ -16,6 +16,14 @@ import {
   PoseOutputChunker,
 } from "../src/pipeline/stageChunks";
 import {
+  createPreviewStageNode,
+  PhaseCoordinator,
+  PhaseCounter,
+  PreviewPipelineStore,
+  runPhaseGraph,
+} from "../src/pipeline/phasePipeline";
+import { createPauseController } from "../src/pipeline/pipelineController";
+import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   type PhotoRecord,
@@ -636,3 +644,94 @@ describe("Downstream stage chunk groupers (Distinct -> Action -> Jersey)", () =>
     ).toBe(true);
   });
 });
+
+describe("phasePipeline shared construct", () => {
+  it("enforces PhaseCounter conservation (completed = kept + workerDropped <= queued <= plannedTotal)", () => {
+    const counter = new PhaseCounter({ plannedTotal: 10, queued: 9 });
+    counter.recordKept(4);
+    counter.recordWorkerDropped(3);
+    counter.retractQueuedToGated(2);
+    expect(counter.snapshot()).toEqual({
+      queued: 7,
+      completed: 7,
+      kept: 4,
+      dropped: 5,
+      workerDropped: 3,
+      gatedDropped: 2,
+      plannedTotal: 10,
+    });
+  });
+
+  it("evicts PreviewPipelineStore hot blobs past capacity and resolves chunks via createPreviewStageNode + runPhaseGraph", async () => {
+    const photos = ["p1", "p2", "p3"].map((id) => makePhoto(id));
+    const assetMap = new Map(
+      photos.map((p) => [
+        p.id,
+        {
+          id: p.id,
+          stemKey: p.stemKey,
+          fileName: p.fileName,
+          relativePath: p.relativePath,
+          primaryFile: new File([`asset_${p.id}`], p.fileName, { type: "image/jpeg" }),
+          fileSize: 16,
+          lastModified: p.lastModified,
+        },
+      ]),
+    );
+    const memoryBlobs = {
+      thumbnails: new Map<string, Blob>(),
+      previews: new Map<string, Blob>(),
+    };
+    const store = new PreviewPipelineStore({
+      assetMap,
+      memoryBlobs,
+      persistToIdb: false,
+      maxPreviews: 2,
+    });
+    await store.savePreview("p1", new Blob(["hot_p1"], { type: "image/jpeg" }));
+    await store.savePreview("p2", new Blob(["hot_p2"], { type: "image/jpeg" }));
+    await store.savePreview("p3", new Blob(["hot_p3"], { type: "image/jpeg" })); // evicts p1 from bounded memory map
+    expect(memoryBlobs.previews.has("p1")).toBe(false);
+
+    const channel = new ChunkChannel<PhotoRecord[]>(4);
+    const seen: Array<{ id: string; text: string }> = [];
+    const coordinator = new PhaseCoordinator({
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      waitToDispatch: async () => {},
+    });
+
+    await runPhaseGraph(
+      [
+        {
+          id: "distinct",
+          output: channel,
+          run: async () => {
+            await channel.push(photos);
+            channel.close();
+          },
+        },
+        createPreviewStageNode({
+          id: "action",
+          source: channel,
+          previewStore: store,
+          prefetchBufferSize: 1,
+          processChunk: async (chunk) => {
+            for (const item of chunk.items) {
+              const blob = await store.acquireItemPreview(item);
+              seen.push({ id: item.photo.id, text: blob ? await blob.text() : "" });
+            }
+          },
+        }),
+      ],
+      coordinator,
+    );
+
+    expect(seen).toEqual([
+      { id: "p1", text: "asset_p1" },
+      { id: "p2", text: "hot_p2" },
+      { id: "p3", text: "hot_p3" },
+    ]);
+  });
+});
+

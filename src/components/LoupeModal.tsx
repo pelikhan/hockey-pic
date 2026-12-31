@@ -1112,6 +1112,18 @@ export function LoupeModal({
               Inferred from learned pose ({Math.round(photo.poseInference.confidence * 100)}% match,
               from {photo.poseInference.sampleCount} confirmed photos). Check or assign above.
             </p>
+          ) : player?.source === "partial_deduction" && !player.isManual ? (
+            <p className="hint hint--warn">
+              Deduced from partial jersey/nameplate cues or teammate exclusion. Check or assign above.
+            </p>
+          ) : player?.source === "burst_propagation" && !player.isManual ? (
+            <p className="hint hint--warn">
+              Propagated from another frame in the same burst. Check or assign above.
+            </p>
+          ) : player?.source === "goalie_backfill" && !player.isManual ? (
+            <p className="hint hint--warn">
+              Attributed to active roster goalie. Check or assign above.
+            </p>
           ) : (
             layer3?.needsJerseyReview &&
             !player?.isManual && (

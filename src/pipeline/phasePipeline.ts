@@ -591,10 +591,15 @@ export async function runPhaseStage<TIn, TOut = never>(
   }
 }
 
+export interface FailSafeChannel {
+  fail: (err: unknown) => void;
+}
+
 export interface PhaseGraphRunner {
   readonly id: PhaseId;
-  readonly source?: ChunkSource<unknown>;
-  readonly output?: ChunkChannel<unknown>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  readonly source?: ChunkSource<any>;
+  readonly output?: FailSafeChannel;
   run: (coordinator: PhaseCoordinator, signal: AbortSignal) => Promise<void>;
 }
 
@@ -607,7 +612,7 @@ function isPhaseGraphRunner(node: PhaseGraphNode): node is PhaseGraphRunner {
 
 export interface PhaseGraphOptions {
   /** Additional inter-stage channels to fail immediately if any stage throws. */
-  channels?: readonly ChunkChannel<unknown>[];
+  channels?: readonly FailSafeChannel[];
 }
 
 /**
@@ -626,13 +631,13 @@ export async function runPhaseGraph(
   const forwardAbort = () => graphAbort.abort();
   coordinator.signal.addEventListener("abort", forwardAbort, { once: true });
 
-  const allChannels = new Set<ChunkChannel<unknown>>(options?.channels ?? []);
+  const allChannels = new Set<FailSafeChannel>(options?.channels ?? []);
   for (const stage of stages) {
     if (stage.source instanceof ChunkChannel) {
-      allChannels.add(stage.source as ChunkChannel<unknown>);
+      allChannels.add(stage.source);
     }
     if (stage.output) {
-      allChannels.add(stage.output as ChunkChannel<unknown>);
+      allChannels.add(stage.output);
     }
   }
 

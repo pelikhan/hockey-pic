@@ -634,6 +634,8 @@ export class InferenceWorkerClient {
       photoId: string;
       imageBlob: Blob;
       jerseyCropBox: BoundingBoxNormalized | null;
+      primaryKeypoints?: Keypoint2D[] | null;
+      primarySubjectBox?: BoundingBoxNormalized | null;
       gameJersey: GameJersey | null;
       config: PipelineConfig;
       rosterHint: RosterPlayer[];
