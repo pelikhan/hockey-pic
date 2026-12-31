@@ -148,6 +148,10 @@ export interface Layer2PoseAnalysis {
   jerseyCropBox: BoundingBoxNormalized | null;
   eyeFocusBox: BoundingBoxNormalized | null;
   primaryKeypoints: Keypoint2D[] | null;
+  /** 0..100 sharpness measured directly on the detected player pose region (null when pixel data is unavailable or no player is found). */
+  subjectSharpnessScore?: number | null;
+  /** >1 when the player pose is sharper than the surrounding background; <1 when back-focused on boards/crowd. */
+  subjectBackgroundBlurRatio?: number | null;
   faceEyeScore: number;      // 0..100 frontal face & visible eyes + local eye focus
   eyesVisible: boolean;
   faceOrientation: "frontal" | "three_quarter" | "profile" | "away" | "unknown";

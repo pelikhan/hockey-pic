@@ -1,3 +1,4 @@
+import { isPhotoBlurry } from "../lib/photoAnalysis";
 import { captureTime, droppedAt, type DroppableStepId, type TimeRange } from "./filterFunnel";
 import type { ExifMetadata, FramingType, PhotoRecord, RosterCoverageSummary, RosterPlayer } from "../types";
 
@@ -101,7 +102,7 @@ export function burstAlternatives(
 ): PhotoRecord[] {
   if (photo.burstSize <= 1) return [photo];
   return photos
-    .filter((p) => p.burstId === photo.burstId && p.id !== photo.id && p.layer1?.isBlurry === false)
+    .filter((p) => p.burstId === photo.burstId && p.id !== photo.id && p.layer1 !== null && !isPhotoBlurry(p))
     .sort((a, b) => b.finalScore - a.finalScore)
     .slice(0, limit - 1)
     .concat(photo)
@@ -127,9 +128,8 @@ export function isRejected(photo: PhotoRecord): boolean {
   if (photo.operatorDecision === "pick") return false;
   return (
     photo.operatorDecision === "reject" ||
-    photo.stageStatus === "rejected_blur" ||
     photo.stageStatus === "error" ||
-    photo.layer1?.isBlurry === true
+    isPhotoBlurry(photo)
   );
 }
 

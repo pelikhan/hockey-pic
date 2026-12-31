@@ -67,6 +67,7 @@ import {
 import {
   assetAfterSave,
   clearAnalysis,
+  isPhotoBlurry,
   isProcessed,
   matchPhotoFiles,
   withLatestAnalysis,
@@ -130,7 +131,7 @@ function progressFromResults(photos: readonly PhotoRecord[]): PipelineProgress {
   return {
     ...createInitialProgress(photos.length),
     layer1Completed,
-    layer1Survivors: count((p) => p.layer1 !== null && !p.layer1.isBlurry),
+    layer1Survivors: count((p) => p.layer1 !== null && !isPhotoBlurry(p)),
     burstDistinctCount: count((p) => p.isBurstLeader),
     layer2Completed,
     layer2Total: layer2Completed,

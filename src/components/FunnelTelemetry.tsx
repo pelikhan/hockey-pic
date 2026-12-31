@@ -19,6 +19,7 @@ import {
   type TimeRange,
 } from "./filterFunnel";
 import { PhotoImage } from "./PhotoImage";
+import { isPhotoBlurry } from "../lib/photoAnalysis";
 import { formatForecast, type TimeForecast } from "../lib/timeForecast";
 import {
   formatPlayer,
@@ -342,6 +343,12 @@ function Step({
 /** What the latest layer found, in words, so the color is never the only signal. */
 function describeResult(photo: PhotoRecord): { text: string; tone: "pass" | "fail" | "plain" } {
   if (photo.stageStatus === "error") return { text: "Unreadable", tone: "fail" };
+  if (isPhotoBlurry(photo)) {
+    return {
+      text: photo.layer2?.subjectSharpnessScore != null ? "Player blurry" : "Blurry",
+      tone: "fail",
+    };
+  }
   // The action model scores every finalist before the jersey model starts.
   if (photo.layer3 && !photo.layer3.vlmAnalyzed && photo.layer3.siglipActionScore !== null) {
     return { text: `Action ${Math.round(photo.layer3.siglipActionScore)}`, tone: "plain" };
@@ -357,9 +364,7 @@ function describeResult(photo: PhotoRecord): { text: string; tone: "pass" | "fai
       ? { text: "Eyes visible", tone: "pass" }
       : { text: FRAMING_LABELS[photo.layer2.framingType], tone: "plain" };
   }
-  return photo.layer1?.isBlurry
-    ? { text: "Blurry", tone: "fail" }
-    : { text: "Sharp", tone: "pass" };
+  return { text: "Sharp", tone: "pass" };
 }
 
 function RecentPhotos({

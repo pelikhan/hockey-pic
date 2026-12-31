@@ -17,7 +17,7 @@ import {
   type ComputeWorkerClient,
 } from "../lib/computeWorkerClient";
 import { operatorFields, type OperatorFields } from "../lib/operatorEdits";
-import { isSameFile } from "../lib/photoAnalysis";
+import { isPhotoBlurry, isSameFile } from "../lib/photoAnalysis";
 import { scanFileList } from "../lib/sdScanner";
 import { resolvePhotoPlayers } from "../lib/roster";
 import {
@@ -481,7 +481,7 @@ export async function runLayeredPipeline(
 
       await persistCheckpoint(completedBatch);
       const survivors = workingPhotos.filter(
-        (p) => p.layer1 !== null && !p.layer1.isBlurry,
+        (p) => p.layer1 !== null && !isPhotoBlurry(p),
       ).length;
       emitProgress(
         {
@@ -506,10 +506,10 @@ export async function runLayeredPipeline(
     }
 
     const burstDistinctCount = workingPhotos.filter(
-      (p) => p.isBurstLeader && p.layer1 !== null && !p.layer1.isBlurry,
+      (p) => p.isBurstLeader && p.layer1 !== null && !isPhotoBlurry(p),
     ).length;
     const layer1Survivors = workingPhotos.filter(
-      (p) => p.layer1 !== null && !p.layer1.isBlurry,
+      (p) => p.layer1 !== null && !isPhotoBlurry(p),
     ).length;
 
     const afterL1 = await rankWorkingPhotos();
@@ -546,6 +546,21 @@ export async function runLayeredPipeline(
       message: `Layer 2: running WebGPU pose, eyes & framing on ${layer2Candidates.length.toLocaleString()} sharp candidates...`,
     });
 
+    const applyLayer2PoseResult = (
+      photo: PhotoRecord,
+      analysis: Layer2PoseAnalysis,
+    ) => {
+      photo.layer2 = analysis;
+      const poseBlurry =
+        analysis.subjectSharpnessScore != null &&
+        analysis.subjectSharpnessScore < portfolioConfig.minSharpnessGate;
+      if (poseBlurry) {
+        photo.stageStatus = "rejected_blur";
+      } else if (photo.stageStatus !== "layer3_scored") {
+        photo.stageStatus = "layer2_scored";
+      }
+    };
+
     speedMeter.reset();
     const l2Batch: PhotoRecord[] = [];
     for (const candidate of pendingLayer2) {
@@ -566,10 +581,7 @@ export async function runLayeredPipeline(
             previewBlob,
             pipelineConfig.poseModelId,
           );
-          photo.layer2 = analysis;
-          if (photo.stageStatus !== "layer3_scored") {
-            photo.stageStatus = "layer2_scored";
-          }
+          applyLayer2PoseResult(photo, analysis);
           l2Batch.push(photo);
           onPhotoProcessed?.(photo);
         } catch {
@@ -592,12 +604,20 @@ export async function runLayeredPipeline(
     }
     await persistCheckpoint(l2Batch);
 
+    const sharpAfterPose = workingPhotos.filter(
+      (p) => p.layer1 !== null && !isPhotoBlurry(p, portfolioConfig.minSharpnessGate),
+    ).length;
+
     const afterL2 = await rankWorkingPhotos();
     for (let i = 0; i < afterL2.photos.length; i += 1) {
       workingPhotos[i] = afterL2.photos[i];
       photoById.set(afterL2.photos[i].id, afterL2.photos[i]);
     }
     onRankedSnapshot(afterL2);
+    emitProgress({
+      layer1Survivors: sharpAfterPose,
+      selectedCount: afterL2.selectedPhotos.length,
+    });
 
     // -------------------------------------------------------------------------
     // LAYER 3: WebGPU SigLIP-2 Zero-Shot + VLM Jersey OCR & Editorial Coolness
@@ -625,21 +645,33 @@ export async function runLayeredPipeline(
       modelUsed: null,
     };
 
-    const needsModel = (photo: PhotoRecord, model: SemanticModel) =>
-      model === "pose"
+    const needsModel = (photo: PhotoRecord, model: SemanticModel) => {
+      if (
+        model !== "pose" &&
+        isPhotoBlurry(photo, portfolioConfig.minSharpnessGate) &&
+        photo.operatorDecision !== "pick"
+      ) {
+        return false;
+      }
+      return model === "pose"
         ? !photo.layer2
         : model === "siglip"
           ? (photo.layer3?.siglipActionScore ?? null) === null
           : !photo.layer3?.vlmAnalyzed;
+    };
 
     const analyzeWithModel = async (photo: PhotoRecord, model: SemanticModel) => {
       const previewBlob = await loadPreview(photo.id);
       if (!previewBlob) return;
 
       if (model === "pose") {
-        photo.layer2 = await inferenceClient
+        const analysis = await inferenceClient
           .runLayer2Pose(photo.id, previewBlob, pipelineConfig.poseModelId)
           .catch(() => null);
+        if (analysis) {
+          applyLayer2PoseResult(photo, analysis);
+          onPhotoProcessed?.(photo);
+        }
         return;
       }
 

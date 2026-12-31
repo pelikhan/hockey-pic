@@ -12,6 +12,11 @@ import {
   type ScoringWeights,
 } from "../types";
 import {
+  effectiveBackgroundBlurRatio,
+  effectivePlayerSharpness,
+  isPhotoBlurry,
+} from "./photoAnalysis";
+import {
   getTargetTeamRoster,
   normalizeJerseyNumber,
   resolvePhotoPlayers,
@@ -70,16 +75,22 @@ export function computePhotoScores(
 ): PhotoSubScores {
   const { layer1, layer2, layer3 } = photo;
 
-  // 1. Sharpness sub-score (0..100)
-  let rawSharpness = layer1 ? clamp100(layer1.sharpnessScore) : 0;
+  // 1. Sharpness sub-score (0..100): prefer Layer 2's pose-region player sharpness
+  //    once available so back-focused shots with sharp rink boards don't score high.
+  const baseSharpness = effectivePlayerSharpness(photo);
+  const bgBlurRatio = effectiveBackgroundBlurRatio(photo);
+  let rawSharpness = baseSharpness !== null ? clamp100(baseSharpness) : 0;
+  const failsSharpnessGate =
+    layer1 === null ||
+    layer1.isBlurry ||
+    rawSharpness < portfolioConfig.minSharpnessGate;
   if (
-    layer1 &&
-    !layer1.isBlurry &&
-    rawSharpness >= portfolioConfig.minSharpnessGate &&
-    layer1.backgroundBlurRatio > 1.25
+    !failsSharpnessGate &&
+    bgBlurRatio !== null &&
+    bgBlurRatio > 1.25
   ) {
     // Telephoto shallow-DOF isolation (median ~3.5 on operator picks vs ~3.0 raw)
-    const isolationBonus = Math.min(7, (layer1.backgroundBlurRatio - 1.25) * 2.5);
+    const isolationBonus = Math.min(7, (bgBlurRatio - 1.25) * 2.5);
     rawSharpness = clamp100(rawSharpness + isolationBonus);
   }
   const sharpnessSubScore = round2(rawSharpness);
@@ -240,10 +251,8 @@ export function computePhotoScores(
   );
 
   const isBlurry =
-    photo.stageStatus === "rejected_blur" ||
     layer1 === null ||
-    layer1.isBlurry ||
-    sharpnessSubScore < portfolioConfig.minSharpnessGate;
+    isPhotoBlurry(photo, portfolioConfig.minSharpnessGate);
 
   // Empty rink / dasher-board ad / QR-code shots detected with zero players by Layer 2
   // should never outrank real player photos (unless manually picked or player-tagged).
@@ -540,9 +549,8 @@ export function selectGamePortfolio(
       return blurryIds.has(p.id);
     }
     return (
-      p.stageStatus === "rejected_blur" ||
       p.layer1 === null ||
-      p.layer1.isBlurry ||
+      isPhotoBlurry(p, portfolioConfig.minSharpnessGate) ||
       p.sharpnessSubScore < portfolioConfig.minSharpnessGate
     );
   };

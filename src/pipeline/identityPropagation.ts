@@ -10,6 +10,7 @@ import {
   resolvePhotoPlayers,
   teamsFuzzyMatch,
 } from "../lib/roster";
+import { isPhotoBlurry } from "../lib/photoAnalysis";
 import type { PhotoRecord, PipelineConfig, RosterPlayer } from "../types";
 import { computePreSemanticPriority } from "./recoveryPlanner";
 
@@ -37,7 +38,7 @@ function isUnresolvedTargetSkater(
   photo: PhotoRecord,
   targetTeamName: string,
 ): boolean {
-  if (photo.operatorDecision === "reject" || photo.layer1?.isBlurry) {
+  if (photo.operatorDecision === "reject" || isPhotoBlurry(photo)) {
     return false;
   }
   if (photo.manualJerseyNumber?.trim() || photo.manualPlayerName?.trim()) {
@@ -61,7 +62,7 @@ function isUnresolvedTargetGoalie(
   photo: PhotoRecord,
   targetTeamName: string,
 ): boolean {
-  if (photo.operatorDecision === "reject" || photo.layer1?.isBlurry) {
+  if (photo.operatorDecision === "reject" || isPhotoBlurry(photo)) {
     return false;
   }
   if (photo.manualJerseyNumber?.trim() || photo.manualPlayerName?.trim()) {
@@ -210,7 +211,7 @@ export function selectBurstIdentityAnchorCandidates(
         !selectedIds.has(sib.id) &&
         sib.operatorDecision !== "reject" &&
         sib.layer1 != null &&
-        !sib.layer1.isBlurry &&
+        !isPhotoBlurry(sib) &&
         !sib.layer3?.vlmAnalyzed &&
         (sib.layer2 == null || sib.layer2.playerCount > 0),
     );
@@ -225,7 +226,7 @@ export function selectBurstIdentityAnchorCandidates(
               !selectedIds.has(sib.id) &&
               sib.operatorDecision !== "reject" &&
               sib.layer1 != null &&
-              !sib.layer1.isBlurry &&
+              !isPhotoBlurry(sib) &&
               !sib.layer3?.vlmAnalyzed &&
               (sib.layer2 == null || sib.layer2.playerCount > 0) &&
               Math.abs(photoTimestampMs(sib) - frontalTs) <= TEMPORAL_SIBLING_WINDOW_MS,

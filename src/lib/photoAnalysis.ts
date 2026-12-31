@@ -2,6 +2,52 @@ import type { DiscoveredAsset, PhotoRecord, SavedFile } from "../types";
 
 export const isProcessed = (photo: PhotoRecord): boolean => photo.stageStatus !== "discovered";
 
+/**
+ * Best available 0..100 player sharpness score: prefers Layer 2's pose-masked
+ * subject sharpness once pose detection has run, falling back to Layer 1's
+ * initial sharpness when pose data or pixel measurements aren't available.
+ */
+export function effectivePlayerSharpness(photo: PhotoRecord): number | null {
+  const poseSharp = photo.layer2?.subjectSharpnessScore;
+  if (typeof poseSharp === "number" && Number.isFinite(poseSharp)) {
+    return poseSharp;
+  }
+  return photo.layer1 ? photo.layer1.sharpnessScore : null;
+}
+
+/**
+ * Player-to-background sharpness ratio (>1 = shallow-DOF player isolation,
+ * <1 = back-focused background sharper than player), preferring Layer 2's
+ * pose-localized measurement when present.
+ */
+export function effectiveBackgroundBlurRatio(photo: PhotoRecord): number | null {
+  const poseRatio = photo.layer2?.subjectBackgroundBlurRatio;
+  if (typeof poseRatio === "number" && Number.isFinite(poseRatio)) {
+    return poseRatio;
+  }
+  return photo.layer1 ? photo.layer1.backgroundBlurRatio : null;
+}
+
+/**
+ * True when a photo failed sharpness gating at Layer 1 OR after Layer 2
+ * re-measured sharpness directly on the detected player pose.
+ */
+export function isPhotoBlurry(
+  photo: PhotoRecord,
+  minSharpnessGate?: number,
+): boolean {
+  if (photo.stageStatus === "rejected_blur" || photo.layer1?.isBlurry === true) {
+    return true;
+  }
+  if (minSharpnessGate !== undefined) {
+    const sharp = effectivePlayerSharpness(photo);
+    if (sharp !== null && sharp < minSharpnessGate) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Removes everything the filters found. The operator's decisions and assignments stay. */
 export function clearAnalysis(photo: PhotoRecord): PhotoRecord {
   return {

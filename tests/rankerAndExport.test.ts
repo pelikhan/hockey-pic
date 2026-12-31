@@ -719,6 +719,101 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(ranked.find((p) => p.id === "p1")?.selectionReason).toBe("excluded_blurry");
   });
 
+  it("rejects back-focused frames whose Layer 2 player sharpness fails the gate even when Layer 1 passed", () => {
+    const backFocused = makePhotoRecord({
+      id: "back-focused",
+      stageStatus: "layer2_scored",
+      layer1: {
+        width: 5472,
+        height: 3648,
+        sharpnessScore: 88,
+        globalSharpnessScore: 90,
+        backgroundBlurRatio: 1.0,
+        opticalMotionScore: 60,
+        exposureScore: 84,
+        technicalQuality: 85,
+        dHashHex: "aaaa111122223333",
+        dominantSwatchHex: "#1b2d59",
+        isBlurry: false,
+      },
+      layer2: {
+        playerCount: 1,
+        primarySubjectBox: { x1: 0.3, y1: 0.12, x2: 0.65, y2: 0.88 },
+        jerseyCropBox: { x1: 0.32, y1: 0.12, x2: 0.63, y2: 0.56 },
+        eyeFocusBox: { x1: 0.4, y1: 0.14, x2: 0.52, y2: 0.24 },
+        primaryKeypoints: null,
+        faceEyeScore: 82,
+        eyesVisible: true,
+        faceOrientation: "frontal",
+        poseMovementScore: 78,
+        framingType: "whole_body",
+        framingScore: 86,
+        subjectSharpnessScore: 24,
+        subjectBackgroundBlurRatio: 0.48,
+      },
+    });
+    const sharpPlayer = makePhotoRecord({
+      id: "sharp-player",
+      stageStatus: "layer2_scored",
+      layer1: {
+        width: 5472,
+        height: 3648,
+        sharpnessScore: 70,
+        globalSharpnessScore: 62,
+        backgroundBlurRatio: 1.1,
+        opticalMotionScore: 60,
+        exposureScore: 84,
+        technicalQuality: 74,
+        dHashHex: "bbbb111122223333",
+        dominantSwatchHex: "#1b2d59",
+        isBlurry: false,
+      },
+      layer2: {
+        playerCount: 1,
+        primarySubjectBox: { x1: 0.3, y1: 0.12, x2: 0.65, y2: 0.88 },
+        jerseyCropBox: { x1: 0.32, y1: 0.12, x2: 0.63, y2: 0.56 },
+        eyeFocusBox: { x1: 0.4, y1: 0.14, x2: 0.52, y2: 0.24 },
+        primaryKeypoints: null,
+        faceEyeScore: 82,
+        eyesVisible: true,
+        faceOrientation: "frontal",
+        poseMovementScore: 78,
+        framingType: "whole_body",
+        framingScore: 86,
+        subjectSharpnessScore: 86,
+        subjectBackgroundBlurRatio: 1.65,
+      },
+    });
+
+    const { photos: ranked, selectedPhotos } = scoreAndRankAllPhotos(
+      [backFocused, sharpPlayer],
+      DEFAULT_SCORING_WEIGHTS,
+      [],
+      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 2, minSharpnessGate: 44 },
+      "Sno-King Jr. Thunderbirds 14UAA",
+    );
+
+    const rankedBack = ranked.find((p) => p.id === "back-focused")!;
+    const rankedSharp = ranked.find((p) => p.id === "sharp-player")!;
+    expect(rankedBack.selectionReason).toBe("excluded_blurry");
+    expect(rankedBack.finalScore).toBeLessThanOrEqual(24.9);
+    expect(rankedBack.sharpnessSubScore).toBeCloseTo(24, 1);
+    expect(selectedPhotos.map((p) => p.id)).toEqual(["sharp-player"]);
+    // Shallow-DOF player isolation bonus boosts sharpnessSubScore above raw 86
+    expect(rankedSharp.sharpnessSubScore).toBeGreaterThan(86);
+
+    // Raising minSharpnessGate dynamically re-gates against Layer 2 subjectSharpnessScore
+    const stricter = scoreAndRankAllPhotos(
+      [sharpPlayer],
+      DEFAULT_SCORING_WEIGHTS,
+      [],
+      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1, minSharpnessGate: 90 },
+      "Sno-King Jr. Thunderbirds 14UAA",
+    );
+    expect(stricter.selectedPhotos).toHaveLength(0);
+    expect(stricter.photos[0].selectionReason).toBe("excluded_blurry");
+  });
+
   it("ranks all 5,000 photos deterministically, excludes blur, satisfies >=2 player quotas, and enforces burst diversity", () => {
     const roster = parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV);
     const photos: PhotoRecord[] = [];

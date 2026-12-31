@@ -307,6 +307,83 @@ describe("Pose face/eye scoring & local eye-plane focus sharpness", () => {
     expect(blurryEval.faceEyeScore).toBeLessThan(baseline.faceEyeScore - 15);
     expect(sharpEval.faceEyeScore - blurryEval.faceEyeScore).toBeGreaterThan(25);
   });
+
+  it("rejects back-focused frames with sharp rink boards and a blurry skater, while rewarding sharp players on bokeh", () => {
+    const width = 240;
+    const height = 160;
+    const det: PoseDetection = {
+      box: baseBox,
+      score: 0.94,
+      keypoints: createFullBodySkaterKeypoints({ orientation: "frontal", crouch: false }),
+    };
+
+    // Helper: inside upright skater's body silhouette (narrower than baseBox [0.34..0.66],
+    // so the outer corners of primarySubjectBox contain sharp background boards).
+    const isInsideSkater = (nx: number, ny: number): boolean =>
+      nx >= 0.4 && nx <= 0.6 && ny >= 0.14 && ny <= 0.89;
+
+    // 1. Back-focused frame: razor-sharp rink boards everywhere outside the skater
+    // (including inside the top/side corners of primarySubjectBox!), while the skater
+    // has only a soft out-of-focus dark/light jersey gradient.
+    const backFocusedRgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = (y * width + x) * 4;
+        const nx = x / width;
+        const ny = y / height;
+        let val: number;
+        if (isInsideSkater(nx, ny)) {
+          // Smooth low-frequency gradient across jersey/pants (high Sobel, near-zero Laplacian)
+          val = Math.round(95 + 55 * Math.sin((ny - 0.16) * Math.PI * 3));
+        } else {
+          // Tack-sharp board ads & lettering in background
+          val = (x % 2 === 0 ? 35 : 225) ^ ((y % 4 === 0 ? 15 : 0));
+        }
+        backFocusedRgba[idx] = val;
+        backFocusedRgba[idx + 1] = val;
+        backFocusedRgba[idx + 2] = val;
+        backFocusedRgba[idx + 3] = 255;
+      }
+    }
+
+    // 2. Sharp player on creamy telephoto bokeh background
+    const sharpPlayerRgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = (y * width + x) * 4;
+        const nx = x / width;
+        const ny = y / height;
+        let val: number;
+        if (isInsideSkater(nx, ny)) {
+          // Crisp jersey weave, crest, and helmet cage detail
+          val = (x + y) % 2 === 0 ? 30 : 210;
+        } else {
+          // Smooth out-of-focus arena background
+          val = Math.round(135 + 10 * Math.sin(nx * Math.PI));
+        }
+        sharpPlayerRgba[idx] = val;
+        sharpPlayerRgba[idx + 1] = val;
+        sharpPlayerRgba[idx + 2] = val;
+        sharpPlayerRgba[idx + 3] = 255;
+      }
+    }
+
+    const noPixels = evaluatePoseAndFraming([det], width, height);
+    expect(noPixels.subjectSharpnessScore).toBeNull();
+    expect(noPixels.subjectBackgroundBlurRatio).toBeNull();
+
+    const backFocused = evaluatePoseAndFraming([det], width, height, backFocusedRgba);
+    expect(backFocused.subjectSharpnessScore).not.toBeNull();
+    expect(backFocused.subjectSharpnessScore!).toBeLessThan(44);
+    expect(backFocused.subjectBackgroundBlurRatio).not.toBeNull();
+    expect(backFocused.subjectBackgroundBlurRatio!).toBeLessThan(0.8);
+
+    const sharpPlayer = evaluatePoseAndFraming([det], width, height, sharpPlayerRgba);
+    expect(sharpPlayer.subjectSharpnessScore).not.toBeNull();
+    expect(sharpPlayer.subjectSharpnessScore!).toBeGreaterThanOrEqual(70);
+    expect(sharpPlayer.subjectBackgroundBlurRatio).not.toBeNull();
+    expect(sharpPlayer.subjectBackgroundBlurRatio!).toBeGreaterThan(1.25);
+  });
 });
 
 describe("Athletic skating kinematics & framing classification", () => {

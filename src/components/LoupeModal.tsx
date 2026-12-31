@@ -672,7 +672,7 @@ export function LoupeModal({
           <h3 id={`${id}-l1`}>Layer 1: sharpness and exposure</h3>
           {layer1 ? (
             <>
-              <Meter label="Player sharpness" value={layer1.sharpnessScore} />
+              <Meter label="Initial sharpness" value={layer1.sharpnessScore} />
               <Meter label="Whole-frame sharpness" value={layer1.globalSharpnessScore} />
               <Meter label="Panning and ice spray" value={layer1.opticalMotionScore} />
               <Meter label="Exposure" value={layer1.exposureScore} />
@@ -686,10 +686,19 @@ export function LoupeModal({
           <h3 id={`${id}-l2`}>Layer 2: pose and framing</h3>
           {layer2 ? (
             <>
+              {layer2.subjectSharpnessScore != null && (
+                <Meter label="Player sharpness" value={layer2.subjectSharpnessScore} />
+              )}
               <Meter label="Face and eyes" value={layer2.faceEyeScore} />
               <Meter label="Pose movement" value={layer2.poseMovementScore} />
               <Meter label="Framing" value={layer2.framingScore} />
               <dl className="facts">
+                {layer2.subjectBackgroundBlurRatio != null && (
+                  <>
+                    <dt>Player / background</dt>
+                    <dd className="num">{layer2.subjectBackgroundBlurRatio.toFixed(2)}×</dd>
+                  </>
+                )}
                 <dt>Eyes</dt>
                 <dd>{layer2.eyesVisible ? "Visible" : "Not visible"}</dd>
                 <dt>Face</dt>

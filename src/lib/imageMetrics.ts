@@ -90,7 +90,7 @@ export function computeDHashHexFromLuma(
   return hex;
 }
 
-function mapRawSharpnessToScore(rawSharp: number): number {
+export function mapRawSharpnessToScore(rawSharp: number): number {
   if (rawSharp <= 0) return 0;
   const num = Math.pow(rawSharp, 1.65);
   const den = num + Math.pow(17.5, 1.65);

@@ -1,3 +1,4 @@
+import { isPhotoBlurry } from "../lib/photoAnalysis";
 import type { PhotoRecord, PipelineProgress } from "../types";
 
 export const FUNNEL_STEPS = [
@@ -28,7 +29,7 @@ export interface FunnelStep {
  */
 export function funnelDepth(photo: PhotoRecord): number {
   if (photo.selectedForGame) return 5;
-  if (photo.stageStatus === "error" || !photo.layer1 || photo.layer1.isBlurry) return 0;
+  if (photo.stageStatus === "error" || !photo.layer1 || isPhotoBlurry(photo)) return 0;
   if (photo.layer3) return 4;
   if (photo.layer2) return 3;
   return photo.stageStatus === "burst_duplicate" ? 1 : 2;
@@ -151,7 +152,7 @@ export function bucketByCaptureTime(
     const slot = Math.floor(((captureTime(photo) - start) * count) / span);
     const bucket = buckets[Math.min(count - 1, slot)]!;
     bucket.captured += 1;
-    if (photo.layer1 && !photo.layer1.isBlurry) bucket.sharp += 1;
+    if (photo.layer1 && !isPhotoBlurry(photo)) bucket.sharp += 1;
     if (photo.selectedForGame) bucket.selected += 1;
   }
   return buckets;

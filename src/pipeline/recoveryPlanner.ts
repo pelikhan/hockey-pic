@@ -1,4 +1,5 @@
 import type { PhotoRecord, RosterPlayer } from "../types";
+import { effectivePlayerSharpness, isPhotoBlurry } from "../lib/photoAnalysis";
 import { missingFramedPhotos, type PlayerMinimums } from "../lib/portfolioRanker";
 import { normalizeJerseyNumber } from "../lib/roster";
 
@@ -76,11 +77,17 @@ export function computePreSemanticPriority(photo: PhotoRecord): number {
       ? 6
       : 0;
 
+  const playerSharpness = effectivePlayerSharpness(photo) ?? l1.sharpnessScore;
+  const effectiveTechQuality =
+    0.65 * playerSharpness +
+    0.25 * l1.exposureScore +
+    0.1 * l1.opticalMotionScore;
+
   return (
     l2.faceEyeScore * 0.38 +
     l2.poseMovementScore * 0.22 +
     l2.framingScore * 0.2 +
-    l1.technicalQuality * 0.2 +
+    effectiveTechQuality * 0.2 +
     eyeBonus +
     framingBonus
   );
@@ -95,7 +102,7 @@ export function selectLayer3VlmCandidates(
     (p) =>
       p.operatorDecision !== "reject" &&
       p.layer1 != null &&
-      (!p.layer1.isBlurry || p.operatorDecision === "pick") &&
+      (!isPhotoBlurry(p) || p.operatorDecision === "pick") &&
       (p.layer2 == null || p.layer2.playerCount > 0 || p.operatorDecision === "pick"),
   );
 
@@ -173,7 +180,7 @@ export function selectUnderQuotaRecoveryCandidates(params: {
   }
 
   for (const p of photos) {
-    if (p.operatorDecision === "reject" || p.layer1?.isBlurry) continue;
+    if (p.operatorDecision === "reject" || isPhotoBlurry(p)) continue;
     for (const num of getEffectiveJerseyNumbers(p)) {
       if (assignedCounts.has(num)) {
         assignedCounts.set(num, (assignedCounts.get(num) ?? 0) + 1);
@@ -184,7 +191,7 @@ export function selectUnderQuotaRecoveryCandidates(params: {
   const missingPlayers = roster.filter(
     (r) => (assignedCounts.get(r.jerseyNumber.trim()) ?? 0) === 0,
   );
-  const usable = photos.filter((p) => p.operatorDecision !== "reject" && !p.layer1?.isBlurry);
+  const usable = photos.filter((p) => p.operatorDecision !== "reject" && !isPhotoBlurry(p));
   const lacksFraming = (player: RosterPlayer, framing: "portrait_closeup" | "whole_body") =>
     missingFramedPhotos(
       usable,
@@ -212,7 +219,7 @@ export function selectUnderQuotaRecoveryCandidates(params: {
     (p) =>
       p.operatorDecision !== "reject" &&
       p.layer1 != null &&
-      !p.layer1.isBlurry &&
+      !isPhotoBlurry(p) &&
       !p.layer3?.vlmAnalyzed &&
       (p.layer2 == null || p.layer2.playerCount >= 1),
   );

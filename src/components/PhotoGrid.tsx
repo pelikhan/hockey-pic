@@ -18,6 +18,7 @@ import {
   type OperatorEdit,
   type OperatorVerdict,
 } from "../lib/operatorEdits";
+import { isPhotoBlurry } from "../lib/photoAnalysis";
 import type { PhotoRecord } from "../types";
 import { ActionButton } from "./ActionButton";
 import { blocksButtonKey, decisionGuard } from "./decisionGuard";
@@ -596,7 +597,7 @@ const PhotoCard = memo(function PhotoCard({
         </span>
         <span className="card__details">
           <span className="card__chips">
-            {(photo.layer1?.isBlurry || verdict === "blurry") && <span className="chip chip--fail">Blurry</span>}
+            {(isPhotoBlurry(photo) || verdict === "blurry") && <span className="chip chip--fail">Blurry</span>}
             {photo.layer2 && (
               <span className="chip">{FRAMING_LABELS[photo.layer2.framingType]}</span>
             )}

@@ -1,3 +1,4 @@
+import { isPhotoBlurry } from "./photoAnalysis";
 import type { PhotoRecord, PipelineConfig, PipelineProgress, PortfolioConfig } from "../types";
 
 /** The parts of a run that take noticeable time, in order. */
@@ -76,7 +77,7 @@ export function forecastRun({
   let read = 0;
   for (const photo of photos) {
     if (photo.layer1) measured += 1;
-    if (photo.layer1 && !photo.layer1.isBlurry) sharp += 1;
+    if (photo.layer1 && !isPhotoBlurry(photo)) sharp += 1;
     if (photo.layer2) posed += 1;
     if (photo.layer3 && photo.layer3.siglipActionScore !== null) scored += 1;
     if (photo.layer3?.vlmAnalyzed) read += 1;

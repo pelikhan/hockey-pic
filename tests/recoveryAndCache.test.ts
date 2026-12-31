@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { funnelDepth } from "../src/components/filterFunnel";
+import { isRejected } from "../src/components/photoPresentation";
 import {
   selectLayer2Candidates,
   selectLayer3VlmCandidates,
@@ -179,6 +181,22 @@ describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
     ];
     const l3 = selectLayer3VlmCandidates(eyeVsBack, 1, 1);
     expect(l3[0].id).toBe("frontPortrait");
+
+    // A frame that passed Layer 1 sharpness (sharp background) but failed Layer 2 player
+    // sharpness (stageStatus = "rejected_blur") must be skipped by Layer 3 & funnel views.
+    const backFocusedL2: PhotoRecord = {
+      ...makePhoto("backFocused", { sharpness: 92, isBlurry: false }),
+      stageStatus: "rejected_blur",
+      layer2: {
+        ...makePhoto("backFocused").layer2!,
+        subjectSharpnessScore: 22,
+        subjectBackgroundBlurRatio: 0.45,
+      },
+    };
+    const l3Filtered = selectLayer3VlmCandidates([backFocusedL2, ...eyeVsBack], 3, 2);
+    expect(l3Filtered.map((p) => p.id)).not.toContain("backFocused");
+    expect(funnelDepth(backFocusedL2)).toBe(0);
+    expect(isRejected(backFocusedL2)).toBe(true);
   });
 
   it("triggers temporally-spread VLM recovery when any 14UAA player has < 2 photos", () => {

@@ -5,6 +5,7 @@ import type {
   Layer2PoseAnalysis,
   PoseDetection,
 } from "../types";
+import { mapRawSharpnessToScore } from "./imageMetrics";
 
 const NUM_COCO_KEYPOINTS = 17;
 
@@ -996,6 +997,457 @@ function evaluateFraming(
   };
 }
 
+const POSE_SKELETON_EDGES: ReadonlyArray<readonly [number, number]> = [
+  [KP_NOSE, KP_LEFT_EYE],
+  [KP_NOSE, KP_RIGHT_EYE],
+  [KP_LEFT_EYE, KP_LEFT_EAR],
+  [KP_RIGHT_EYE, KP_RIGHT_EAR],
+  [KP_LEFT_SHOULDER, KP_RIGHT_SHOULDER],
+  [KP_LEFT_HIP, KP_RIGHT_HIP],
+  [KP_LEFT_SHOULDER, KP_LEFT_HIP],
+  [KP_RIGHT_SHOULDER, KP_RIGHT_HIP],
+  [KP_LEFT_SHOULDER, KP_LEFT_ELBOW],
+  [KP_LEFT_ELBOW, KP_LEFT_WRIST],
+  [KP_RIGHT_SHOULDER, KP_RIGHT_ELBOW],
+  [KP_RIGHT_ELBOW, KP_RIGHT_WRIST],
+  [KP_LEFT_HIP, KP_LEFT_KNEE],
+  [KP_LEFT_KNEE, KP_LEFT_ANKLE],
+  [KP_RIGHT_HIP, KP_RIGHT_KNEE],
+  [KP_RIGHT_KNEE, KP_RIGHT_ANKLE],
+];
+
+function pointToSegmentDistPx(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq <= 1e-6) {
+    return Math.hypot(px - ax, py - ay);
+  }
+  const t = clamp(((px - ax) * vx + (py - ay) * vy) / lenSq, 0, 1);
+  return Math.hypot(px - (ax + t * vx), py - (ay + t * vy));
+}
+
+function percentileSorted(sorted: readonly number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  const idx = clamp((sorted.length - 1) * p, 0, sorted.length - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo]!;
+  const frac = idx - lo;
+  return sorted[lo]! * (1 - frac) + sorted[hi]! * frac;
+}
+
+interface RegionSharpnessMeasurement {
+  lapRms: number;
+  tenRms: number;
+  rawSharp: number;
+  isIceLike: boolean;
+  gradCount: number;
+}
+
+function measureRectSharpness(
+  rgba: Uint8ClampedArray,
+  luma: Float32Array,
+  width: number,
+  height: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): RegionSharpnessMeasurement {
+  let sumL = 0;
+  let sumL2 = 0;
+  let sumChroma = 0;
+  let sumSat = 0;
+  let darkCount = 0;
+  let pixCount = 0;
+
+  for (let y = y0; y < y1; y++) {
+    const rowOff = y * width;
+    for (let x = x0; x < x1; x++) {
+      const i = rowOff + x;
+      const p = i * 4;
+      const r = rgba[p]!;
+      const g = rgba[p + 1]!;
+      const b = rgba[p + 2]!;
+      const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+      const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+      const chroma = maxC - minC;
+      const sat = maxC > 0 ? chroma / maxC : 0;
+      const l = luma[i]!;
+      sumL += l;
+      sumL2 += l * l;
+      sumChroma += chroma;
+      sumSat += sat;
+      if (l < 140) darkCount++;
+      pixCount++;
+    }
+  }
+
+  const safePix = Math.max(1, pixCount);
+  const meanL = sumL / safePix;
+  const stdL = Math.sqrt(Math.max(0, sumL2 / safePix - meanL * meanL));
+  const meanChroma = sumChroma / safePix;
+  const meanSat = sumSat / safePix;
+  const darkRatio = darkCount / safePix;
+
+  const isIceLike =
+    meanL > 168 &&
+    meanSat < 0.3 &&
+    meanChroma < 64 &&
+    stdL < 24 &&
+    darkRatio < 0.07;
+
+  const iy0 = Math.max(1, y0);
+  const iy1 = Math.min(height - 1, y1);
+  const ix0 = Math.max(1, x0);
+  const ix1 = Math.min(width - 1, x1);
+
+  let sumGx2 = 0;
+  let sumGy2 = 0;
+  let sumLap = 0;
+  let sumLap2 = 0;
+  let gradCount = 0;
+
+  for (let y = iy0; y < iy1; y++) {
+    const prevRow = (y - 1) * width;
+    const currRow = y * width;
+    const nextRow = (y + 1) * width;
+    for (let x = ix0; x < ix1; x++) {
+      const tl = luma[prevRow + x - 1]!;
+      const tc = luma[prevRow + x]!;
+      const tr = luma[prevRow + x + 1]!;
+      const ml = luma[currRow + x - 1]!;
+      const mc = luma[currRow + x]!;
+      const mr = luma[currRow + x + 1]!;
+      const bl = luma[nextRow + x - 1]!;
+      const bc = luma[nextRow + x]!;
+      const br = luma[nextRow + x + 1]!;
+
+      const gx = (-tl + tr - 2 * ml + 2 * mr - bl + br) * 0.25;
+      const gy = (-tl - 2 * tc - tr + bl + 2 * bc + br) * 0.25;
+      const lap = 4 * mc - tc - bc - ml - mr;
+
+      sumGx2 += gx * gx;
+      sumGy2 += gy * gy;
+      sumLap += lap;
+      sumLap2 += lap * lap;
+      gradCount++;
+    }
+  }
+
+  if (gradCount <= 0) {
+    return { lapRms: 0, tenRms: 0, rawSharp: 0, isIceLike, gradCount: 0 };
+  }
+
+  const tenRms = Math.sqrt((sumGx2 + sumGy2) / gradCount);
+  const meanLap = sumLap / gradCount;
+  const lapRms = Math.sqrt(Math.max(0, sumLap2 / gradCount - meanLap * meanLap));
+  const rawSharp = 0.55 * lapRms + 0.45 * tenRms;
+
+  return { lapRms, tenRms, rawSharp, isIceLike, gradCount };
+}
+
+/**
+ * Measures sharpness directly on the detected player pose region (using the same
+ * Sobel + Laplacian scale as Layer 1 so `minSharpnessGate` applies apples-to-apples)
+ * while masking out empty bounding-box corners where sharp rink boards or spectators
+ * can leak in. Also computes the player-to-background sharpness ratio.
+ */
+export function computePoseSubjectSharpness(
+  rgba: Uint8ClampedArray,
+  imageWidth: number,
+  imageHeight: number,
+  primaryBox: BoundingBoxNormalized,
+  keypoints: Keypoint2D[],
+  eyeFocusBox: BoundingBoxNormalized | null,
+): {
+  subjectSharpnessScore: number | null;
+  subjectBackgroundBlurRatio: number | null;
+} {
+  const w = Math.floor(imageWidth);
+  const h = Math.floor(imageHeight);
+  if (w < 8 || h < 8 || rgba.length < w * h * 4) {
+    return { subjectSharpnessScore: null, subjectBackgroundBlurRatio: null };
+  }
+
+  const bx0 = clamp(Math.floor(primaryBox.x1 * w), 0, w - 1);
+  const by0 = clamp(Math.floor(primaryBox.y1 * h), 0, h - 1);
+  const bx1 = clamp(Math.ceil(primaryBox.x2 * w), 0, w);
+  const by1 = clamp(Math.ceil(primaryBox.y2 * h), 0, h);
+  const boxW = bx1 - bx0;
+  const boxH = by1 - by0;
+  if (boxW < 8 || boxH < 8) {
+    return { subjectSharpnessScore: null, subjectBackgroundBlurRatio: null };
+  }
+
+  const totalPixels = w * h;
+  const luma = new Float32Array(totalPixels);
+  for (let i = 0; i < totalPixels; i++) {
+    const p = i * 4;
+    luma[i] = 0.299 * rgba[p]! + 0.587 * rgba[p + 1]! + 0.114 * rgba[p + 2]!;
+  }
+
+  // Visible keypoints and skeleton bones in pixel coordinates
+  const visiblePts: Array<{ index: number; x: number; y: number; score: number }> = [];
+  const ptByIndex = new Map<number, { x: number; y: number; score: number }>();
+  for (let i = 0; i < NUM_COCO_KEYPOINTS; i++) {
+    const kp = getKeypoint(keypoints, i);
+    if (kp.score >= 0.25) {
+      const pt = { index: i, x: kp.x * w, y: kp.y * h, score: kp.score };
+      visiblePts.push(pt);
+      ptByIndex.set(i, pt);
+    }
+  }
+
+  const bones: Array<{ ax: number; ay: number; bx: number; by: number }> = [];
+  for (const [aIdx, bIdx] of POSE_SKELETON_EDGES) {
+    const a = ptByIndex.get(aIdx);
+    const b = ptByIndex.get(bIdx);
+    if (a && b) {
+      bones.push({ ax: a.x, ay: a.y, bx: b.x, by: b.y });
+    }
+  }
+
+  const torsoAnchors = [
+    KP_LEFT_SHOULDER,
+    KP_RIGHT_SHOULDER,
+    KP_LEFT_HIP,
+    KP_RIGHT_HIP,
+  ]
+    .map((idx) => ptByIndex.get(idx))
+    .filter((pt): pt is { x: number; y: number; score: number } => pt !== undefined);
+
+  let torsoBoxPx: { x1: number; y1: number; x2: number; y2: number } | null = null;
+  if (torsoAnchors.length >= 2) {
+    let tx1 = Infinity;
+    let ty1 = Infinity;
+    let tx2 = -Infinity;
+    let ty2 = -Infinity;
+    for (const pt of torsoAnchors) {
+      tx1 = Math.min(tx1, pt.x);
+      ty1 = Math.min(ty1, pt.y);
+      tx2 = Math.max(tx2, pt.x);
+      ty2 = Math.max(ty2, pt.y);
+    }
+    const padX = boxW * 0.1;
+    const padY = boxH * 0.06;
+    torsoBoxPx = {
+      x1: tx1 - padX,
+      y1: ty1 - padY,
+      x2: tx2 + padX,
+      y2: ty2 + padY,
+    };
+  }
+
+  const eyeBoxPx = eyeFocusBox
+    ? {
+        x1: eyeFocusBox.x1 * w,
+        y1: eyeFocusBox.y1 * h,
+        x2: eyeFocusBox.x2 * w,
+        y2: eyeFocusBox.y2 * h,
+      }
+    : null;
+
+  const lSh = ptByIndex.get(KP_LEFT_SHOULDER);
+  const rSh = ptByIndex.get(KP_RIGHT_SHOULDER);
+  const shoulderSpanPx =
+    lSh && rSh ? Math.hypot(lSh.x - rSh.x, lSh.y - rSh.y) : 0;
+  const bodyRadiusPx = Math.max(
+    shoulderSpanPx * 0.42,
+    boxW * 0.18,
+    Math.min(boxW, boxH) * 0.16,
+  );
+
+  const cols = clamp(Math.floor(boxW / 14), 2, 6);
+  const rows = clamp(Math.floor(boxH / 14), 2, 6);
+
+  interface PoseSubTile {
+    lapRms: number;
+    tenRms: number;
+    rawSharp: number;
+    isIceLike: boolean;
+    poseWeight: number;
+    inHeadOrTorso: boolean;
+  }
+
+  const subTiles: PoseSubTile[] = [];
+  for (let ry = 0; ry < rows; ry++) {
+    const ty0 = by0 + Math.floor((ry * boxH) / rows);
+    const ty1 = by0 + Math.floor(((ry + 1) * boxH) / rows);
+    const tcy = 0.5 * (ty0 + ty1);
+
+    for (let cx = 0; cx < cols; cx++) {
+      const tx0 = bx0 + Math.floor((cx * boxW) / cols);
+      const tx1 = bx0 + Math.floor(((cx + 1) * boxW) / cols);
+      const tcx = 0.5 * (tx0 + tx1);
+
+      const m = measureRectSharpness(rgba, luma, w, h, tx0, ty0, tx1, ty1);
+      if (m.gradCount <= 0) continue;
+
+      const inTorso =
+        torsoBoxPx !== null &&
+        tcx >= torsoBoxPx.x1 &&
+        tcx <= torsoBoxPx.x2 &&
+        tcy >= torsoBoxPx.y1 &&
+        tcy <= torsoBoxPx.y2;
+      const inHead =
+        eyeBoxPx !== null &&
+        tcx >= eyeBoxPx.x1 &&
+        tcx <= eyeBoxPx.x2 &&
+        tcy >= eyeBoxPx.y1 &&
+        tcy <= eyeBoxPx.y2;
+      const inHeadOrTorso = inTorso || inHead;
+
+      let poseWeight: number;
+      if (visiblePts.length >= 3) {
+        let minDist = Infinity;
+        for (const bone of bones) {
+          const d = pointToSegmentDistPx(tcx, tcy, bone.ax, bone.ay, bone.bx, bone.by);
+          if (d < minDist) minDist = d;
+        }
+        for (const pt of visiblePts) {
+          const d = Math.hypot(tcx - pt.x, tcy - pt.y);
+          if (d < minDist) minDist = d;
+        }
+
+        if (inHeadOrTorso) {
+          poseWeight = 1.35;
+        } else if (minDist <= bodyRadiusPx) {
+          poseWeight = 1.0;
+        } else if (minDist <= bodyRadiusPx * 1.35) {
+          poseWeight = 0.35 * (1 - (minDist - bodyRadiusPx) / (bodyRadiusPx * 0.35));
+        } else {
+          poseWeight = 0;
+        }
+      } else {
+        const nx = (tcx - bx0) / Math.max(1, boxW);
+        const ny = (tcy - by0) / Math.max(1, boxH);
+        const radial = Math.hypot((nx - 0.5) / 0.42, (ny - 0.48) / 0.46);
+        poseWeight =
+          radial <= 1.0 ? 1.0 : Math.max(0, 1.0 - (radial - 1.0) / 0.35);
+      }
+
+      subTiles.push({
+        lapRms: m.lapRms,
+        tenRms: m.tenRms,
+        rawSharp: m.rawSharp,
+        isIceLike: m.isIceLike,
+        poseWeight,
+        inHeadOrTorso,
+      });
+    }
+  }
+
+  if (subTiles.length === 0) {
+    return { subjectSharpnessScore: null, subjectBackgroundBlurRatio: null };
+  }
+
+  const onPose = subTiles.filter((t) => t.poseWeight > 0.25);
+  const nonIceOnPose = onPose.filter((t) => !t.isIceLike);
+  const pool =
+    nonIceOnPose.length >= 2
+      ? nonIceOnPose
+      : onPose.length >= 2
+        ? onPose
+        : subTiles.filter((t) => !t.isIceLike).length > 0
+          ? subTiles.filter((t) => !t.isIceLike)
+          : subTiles;
+
+  const sortedLap = pool.map((t) => t.lapRms).sort((a, b) => a - b);
+  const sortedTen = pool.map((t) => t.tenRms).sort((a, b) => a - b);
+  const lapP50 = percentileSorted(sortedLap, 0.5);
+  const lapP75 = percentileSorted(sortedLap, 0.75);
+  const tenP50 = percentileSorted(sortedTen, 0.5);
+  const tenP75 = percentileSorted(sortedTen, 0.75);
+
+  // Pure order-statistic blend (median + p75) so 1-3 tiles overlapping sharp rink boards
+  // behind a skater's helmet or shoulders cannot skew the score upward.
+  const poseLapRaw = 0.5 * lapP50 + 0.5 * lapP75;
+  const poseTenRaw = 0.5 * tenP50 + 0.5 * tenP75;
+  const poseRawBalanced = 0.55 * poseLapRaw + 0.45 * poseTenRaw;
+
+  // Measure background sharpness outside the player's bounding box on an 8x8 frame grid
+  const BG_GRID = 8;
+  const padX = Math.max(0.02, (primaryBox.x2 - primaryBox.x1) * 0.05);
+  const padY = Math.max(0.02, (primaryBox.y2 - primaryBox.y1) * 0.05);
+  const exclX1 = primaryBox.x1 - padX;
+  const exclY1 = primaryBox.y1 - padY;
+  const exclX2 = primaryBox.x2 + padX;
+  const exclY2 = primaryBox.y2 + padY;
+
+  const outsideAll: RegionSharpnessMeasurement[] = [];
+  const outsideNonIce: RegionSharpnessMeasurement[] = [];
+  for (let gy = 0; gy < BG_GRID; gy++) {
+    const y0 = Math.floor((gy * h) / BG_GRID);
+    const y1 = Math.floor(((gy + 1) * h) / BG_GRID);
+    const ny = (gy + 0.5) / BG_GRID;
+    for (let gx = 0; gx < BG_GRID; gx++) {
+      const nx = (gx + 0.5) / BG_GRID;
+      if (nx >= exclX1 && nx <= exclX2 && ny >= exclY1 && ny <= exclY2) {
+        continue;
+      }
+      const x0 = Math.floor((gx * w) / BG_GRID);
+      const x1 = Math.floor(((gx + 1) * w) / BG_GRID);
+      const m = measureRectSharpness(rgba, luma, w, h, x0, y0, x1, y1);
+      if (m.gradCount <= 0) continue;
+      outsideAll.push(m);
+      if (!m.isIceLike) {
+        outsideNonIce.push(m);
+      }
+    }
+  }
+
+  const bgPool = outsideNonIce.length >= 3 ? outsideNonIce : outsideAll;
+  const bgRawMean =
+    bgPool.length > 0
+      ? bgPool.reduce((acc, m) => acc + m.rawSharp, 0) / bgPool.length
+      : null;
+  const bgLapMean =
+    bgPool.length > 0
+      ? bgPool.reduce((acc, m) => acc + m.lapRms, 0) / bgPool.length
+      : null;
+
+  // High-frequency edge acutance: defocused jersey edges retain low-frequency Sobel gradient
+  // while second-derivative Laplacian collapses, lowering lap/ten below ~0.85.
+  const hfRatio = poseLapRaw / Math.max(2.0, poseTenRaw);
+  const acutanceFactor = hfRatio >= 0.85 ? 1.0 : clamp(hfRatio / 0.85, 0.45, 1.0);
+
+  // Back-focus damping: when the camera locked onto sharp boards/crowd behind a soft player
+  // (background Laplacian notably higher than the player while player is not crisp deep-DOF).
+  const bgLapRatio =
+    bgLapMean !== null ? poseLapRaw / Math.max(1.5, bgLapMean) : null;
+  const backFocusFactor =
+    bgLapRatio !== null && bgLapRatio < 0.8 && poseLapRaw < 22
+      ? clamp(0.55 + 0.45 * (bgLapRatio / 0.8), 0.55, 1.0)
+      : 1.0;
+
+  const baseRaw = 0.7 * poseLapRaw + 0.3 * poseTenRaw;
+  const effectivePoseRaw = baseRaw * acutanceFactor * backFocusFactor;
+
+  const subjectSharpnessScore = roundScore(
+    mapRawSharpnessToScore(effectivePoseRaw),
+    0,
+    100,
+  );
+  const subjectBackgroundBlurRatio =
+    bgRawMean !== null
+      ? Math.round(clamp(poseRawBalanced / Math.max(1.5, bgRawMean), 0.1, 12.0) * 100) / 100
+      : null;
+
+  return {
+    subjectSharpnessScore,
+    subjectBackgroundBlurRatio,
+  };
+}
+
 /**
  * Pure geometric, kinematic, and local focus evaluator for Layer 2 pose detections.
  */
@@ -1020,6 +1472,8 @@ export function evaluatePoseAndFraming(
       jerseyCropBox: null,
       eyeFocusBox: null,
       primaryKeypoints: null,
+      subjectSharpnessScore: null,
+      subjectBackgroundBlurRatio: null,
       faceEyeScore: 0,
       eyesVisible: false,
       faceOrientation: "unknown",
@@ -1043,6 +1497,17 @@ export function evaluatePoseAndFraming(
 
   const eyeFocusBox = computeEyeFocusBox(primaryBox, normalizedKeypoints);
   const jerseyCropBox = computeJerseyCropBox(primaryBox, normalizedKeypoints);
+
+  const { subjectSharpnessScore, subjectBackgroundBlurRatio } = rgbaOptional
+    ? computePoseSubjectSharpness(
+        rgbaOptional,
+        imageWidth,
+        imageHeight,
+        primaryBox,
+        normalizedKeypoints,
+        eyeFocusBox,
+      )
+    : { subjectSharpnessScore: null, subjectBackgroundBlurRatio: null };
 
   const { faceEyeScore, eyesVisible, faceOrientation } = evaluateFaceAndEyes(
     normalizedKeypoints,
@@ -1071,6 +1536,8 @@ export function evaluatePoseAndFraming(
     jerseyCropBox,
     eyeFocusBox,
     primaryKeypoints: normalizedKeypoints,
+    subjectSharpnessScore,
+    subjectBackgroundBlurRatio,
     faceEyeScore,
     eyesVisible,
     faceOrientation,
