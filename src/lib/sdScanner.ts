@@ -325,8 +325,12 @@ export async function scanFileList(files: File[]): Promise<DiscoveredAsset[]> {
   return finalizePairedEntries(pairMap);
 }
 
-function getEffectiveTimestampMs(photo: PhotoRecord): number {
+export function getEffectiveTimestampMs(photo: PhotoRecord): number {
   return photo.exif.captureTimeMs ?? photo.lastModified;
+}
+
+export function burstIdForIndex(index: number): string {
+  return `burst_${String(index + 1).padStart(4, "0")}`;
 }
 
 /**
@@ -445,36 +449,27 @@ export function applyBurstSelectionToGroup(
   rescueBestPanoPhase("save");
 }
 
-/**
- * Chronologically sorts photos, clusters consecutive shots within `burstGapMs`,
- * splits sub-bursts when `dHashHex` Hamming distance exceeds `maxHashDistance`,
- * and selects burst leaders and distinct hockey-aesthetic survivors vs `"burst_duplicate"`.
- */
-export function assignBursts(
+/** Sort in place and split consecutive shots on time gaps or perceptual hash changes. */
+export function groupBursts(
   photos: PhotoRecord[],
-  burstGapMs: number = DEFAULT_PIPELINE_CONFIG.burstGapMs,
-  maxHashDistance: number = DEFAULT_PIPELINE_CONFIG.burstHashSplitDistance,
-  maxSurvivorsPerSubBurst: number = DEFAULT_PIPELINE_CONFIG.maxSurvivorsPerSubBurst,
-  policy: BurstSelectionPolicy = DEFAULT_PIPELINE_CONFIG.burstSelectionPolicy ?? "distinct-v1",
-  options?: BurstSelectionOptions,
-): PhotoRecord[] {
+  burstGapMs: number,
+  maxHashDistance: number,
+): PhotoRecord[][] {
   if (photos.length === 0) return [];
 
-  const sorted = photos
-    .map((p) => ({ ...p }))
-    .sort((a, b) => {
-      const dt = getEffectiveTimestampMs(a) - getEffectiveTimestampMs(b);
-      if (dt !== 0) return dt;
-      const relCmp = a.relativePath.localeCompare(b.relativePath, undefined, {
-        numeric: true,
-        sensitivity: "base",
-      });
-      if (relCmp !== 0) return relCmp;
-      return a.fileName.localeCompare(b.fileName, undefined, {
-        numeric: true,
-        sensitivity: "base",
-      });
+  const sorted = photos.sort((a, b) => {
+    const dt = getEffectiveTimestampMs(a) - getEffectiveTimestampMs(b);
+    if (dt !== 0) return dt;
+    const relCmp = a.relativePath.localeCompare(b.relativePath, undefined, {
+      numeric: true,
+      sensitivity: "base",
     });
+    if (relCmp !== 0) return relCmp;
+    return a.fileName.localeCompare(b.fileName, undefined, {
+      numeric: true,
+      sensitivity: "base",
+    });
+  });
 
   const subBursts: PhotoRecord[][] = [];
   let currentGroup: PhotoRecord[] = [sorted[0]!];
@@ -505,12 +500,24 @@ export function assignBursts(
     }
   }
 
+  return subBursts;
+}
+
+export function assignBursts(
+  photos: PhotoRecord[],
+  burstGapMs: number = DEFAULT_PIPELINE_CONFIG.burstGapMs,
+  maxHashDistance: number = DEFAULT_PIPELINE_CONFIG.burstHashSplitDistance,
+  maxSurvivorsPerSubBurst: number = DEFAULT_PIPELINE_CONFIG.maxSurvivorsPerSubBurst,
+  policy: BurstSelectionPolicy = DEFAULT_PIPELINE_CONFIG.burstSelectionPolicy ?? "distinct-v1",
+  options?: BurstSelectionOptions,
+): PhotoRecord[] {
+  const sorted = photos.map((p) => ({ ...p }));
+  const subBursts = groupBursts(sorted, burstGapMs, maxHashDistance);
   for (let bIdx = 0; bIdx < subBursts.length; bIdx++) {
     const group = subBursts[bIdx]!;
-    const burstId = `burst_${String(bIdx + 1).padStart(4, "0")}`;
     applyBurstSelectionToGroup(
       group,
-      burstId,
+      burstIdForIndex(bIdx),
       maxSurvivorsPerSubBurst,
       policy,
       options,

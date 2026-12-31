@@ -331,7 +331,7 @@ describe("filter funnel", () => {
     expect(playerBlurryList.map((p) => p.id)).toEqual(["playerBlurry"]);
   });
 
-  it("reports preview reads under Captured and groups bursts only after player focus", () => {
+  it("reports overlapping capture, pose, player focus and Distinct progress", () => {
     const steps = summarizeFunnel([], {
       ...createInitialProgress(100),
       phase: "scanning",
@@ -401,6 +401,9 @@ describe("filter funnel", () => {
       playerSharpTotal: 50,
       playerSharpCompleted: 30,
       playerSharpSurvivors: 22,
+      distinctCompleted: 40,
+      distinctSurvivors: 12,
+      distinctDuplicates: 5,
     });
     expect(playerSharpSteps[1]).toMatchObject({ id: "pose", status: "done", kept: 50, dropped: 50 });
     expect(playerSharpSteps[2]).toMatchObject({
@@ -411,7 +414,9 @@ describe("filter funnel", () => {
       done: 30,
       total: 50,
     });
-    expect(playerSharpSteps[3]).toMatchObject({ id: "distinct", status: "upcoming", kept: null });
+    expect(playerSharpSteps[3]).toMatchObject({
+      id: "distinct", status: "current", kept: 12, dropped: 5, done: 40, total: 100,
+    });
     const grouping = summarizeFunnel([], {
       ...createInitialProgress(100),
       phase: "grouping_bursts",

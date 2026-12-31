@@ -39,7 +39,7 @@ flowchart LR
 
 Key architectural invariants:
 1. **No Layer 1 frame-sharpness rejection:** Layer 1 prepares previews, exposure, motion, occlusion, and `dHash`, and does **not** reject frames for blur or deduplicate bursts before pose detection. Every frame up to the Layer 2 cap gets real player-focused measurement before blur gating and burst survivor selection.
-2. **Overlapped pose + player sharpness:** `pipelineController.ts` prefetches previews and immediately hands each posed preview to `MetricsWorkerPool` for `measure_player_sharpness` while WebGPU runs pose on the next frame. `grouping_bursts` waits for all focus results before choosing burst leaders.
+2. **Overlapped pose, player sharpness and Distinct:** `pipelineController.ts` hands each posed preview to `MetricsWorkerPool` for `measure_player_sharpness` while WebGPU runs pose on the next frame. Distinct processes ready capture-time windows of about 10 seconds, cutting only at gaps larger than `burstGapMs`. `grouping_bursts` finishes the last window and reconciles late edits or overlapping EXIF times before ranking and action scoring.
 3. **Manual decisions always win:** Operator picks (`pick`), rejections (`reject`), manual jersey/player assignments, and verified roster coverage rules are never overwritten by automatic gates, burst deduplication, or personalized learning adjustments.
 4. **Explicit fallbacks, never silent fabrication:** If a vision model fails to load or decode, `fallbackReason` / `siglipFallbackReason` is recorded and missing evidence is never treated as observed pose keypoints or semantic moments.
 

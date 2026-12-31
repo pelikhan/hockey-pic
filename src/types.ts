@@ -761,6 +761,9 @@ export interface PipelineProgress {
   playerSharpCompleted: number;
   playerSharpTotal: number;
   playerSharpSurvivors: number;
+  distinctCompleted: number;
+  distinctSurvivors: number;
+  distinctDuplicates: number;
   layer3Completed: number;
   layer3Total: number;
   selectedCount: number;

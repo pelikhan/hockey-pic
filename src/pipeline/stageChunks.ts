@@ -1,4 +1,5 @@
 import { hasPreview, isPhotoBlurry } from "../lib/photoAnalysis";
+import { getEffectiveTimestampMs } from "../lib/sdScanner";
 import type {
   PhotoRecord,
   PipelineConfig,
@@ -16,6 +17,7 @@ import {
 } from "./recoveryPlanner";
 
 export const CAPTURE_CHUNK_SIZE = 12;
+const DISTINCT_WINDOW_MS = 10_000;
 export const ACTION_CHUNK_SIZE = 12;
 export const JERSEY_CHUNK_SIZE = 4;
 
@@ -247,6 +249,7 @@ export interface CaptureWindowPlan {
 export interface CaptureWindowGroupingResult {
   readonly windowIndex: number;
   readonly selected: PhotoChunkItem[];
+  readonly skipped: PhotoRecord[];
   readonly expectedPoseTotal: number;
 }
 
@@ -432,6 +435,7 @@ export class CaptureOutputChunker {
       photo,
       previewBlob: slotMap.get(photo.id)?.previewBlob ?? null,
     }));
+    const chosen = new Set(chosenPhotos);
 
     // Release previewBlob references for photos that are not advancing to Pose.
     slotMap.clear();
@@ -440,6 +444,7 @@ export class CaptureOutputChunker {
     return {
       windowIndex,
       selected,
+      skipped: orderedUnposed.filter((photo) => !chosen.has(photo)),
       expectedPoseTotal: this.expectedPoseTotal,
     };
   }
@@ -505,6 +510,50 @@ export class PoseOutputChunker {
       index: this.nextChunkIndex++,
       items,
     };
+  }
+}
+
+/** Reorder parallel completions before advancing the capture-time window. */
+export class FocusOutputChunker {
+  private readonly ready = new Set<PhotoRecord>();
+  private readonly ordered: PhotoRecord[];
+  private start = 0;
+  private cursor = 0;
+  private lastGap = 0;
+
+  constructor(photos: readonly PhotoRecord[], private readonly burstGapMs: number) {
+    this.ordered = [...photos].sort((a, b) => getEffectiveTimestampMs(a) - getEffectiveTimestampMs(b));
+  }
+
+  add(photos: readonly PhotoRecord[]): PhotoRecord[][] {
+    for (const photo of photos) this.ready.add(photo);
+    const chunks: PhotoRecord[][] = [];
+    while (this.cursor < this.ordered.length && this.ready.delete(this.ordered[this.cursor]!)) {
+      const time = getEffectiveTimestampMs(this.ordered[this.cursor]!);
+      if (
+        this.cursor > this.start &&
+        time - getEffectiveTimestampMs(this.ordered[this.cursor - 1]!) > this.burstGapMs
+      ) {
+        this.lastGap = this.cursor;
+      }
+      // Carry the entire trailing burst forward, even if it spans the window edge.
+      if (
+        this.lastGap > this.start &&
+        time - getEffectiveTimestampMs(this.ordered[this.start]!) >= DISTINCT_WINDOW_MS
+      ) {
+        chunks.push(this.ordered.slice(this.start, this.lastGap));
+        this.start = this.lastGap;
+      }
+      this.cursor++;
+    }
+    return chunks;
+  }
+
+  flush(): PhotoRecord[] {
+    if (this.cursor !== this.ordered.length) throw new Error("Incomplete Player Sharp output");
+    const tail = this.ordered.slice(this.start);
+    this.start = this.cursor;
+    return tail;
   }
 }
 
