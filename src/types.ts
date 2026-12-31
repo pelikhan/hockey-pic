@@ -108,6 +108,7 @@ export interface Layer1Metrics {
   sharpnessScore: number;       // 0..100 subject-weighted sharpness
   globalSharpnessScore: number; // 0..100 whole-frame sharpness
   backgroundBlurRatio: number;  // >1 indicates shallow-DOF bokeh or panning motion
+  foregroundObstructionRatio?: number; // Estimated frame fraction; absent on older runs
   opticalMotionScore: number;   // 0..100 panning blur + ice spray + shutter cue
   exposureScore: number;        // 0..100 ice-rink-tuned exposure & dynamic range
   technicalQuality: number;     // 0..100 combined Layer 1 gate score

@@ -335,7 +335,11 @@ export function computePhotoScores(
       : 0;
   const softnessPenalty =
     softnessGap > 0 ? Math.pow(softnessGap, 1.6) * 14 : 0;
-  const adjustedComposite = clamp100(rawComposite - softnessPenalty);
+  // A passing spectator spoils framing, not player focus. Ramp from
+  // zero at 15% coverage to 18 points at 40% without changing the gate.
+  const obstruction = layer1?.foregroundObstructionRatio ?? 0;
+  const obstructionPenalty = 18 * Math.min(1, Math.max(0, (obstruction - 0.15) / 0.25));
+  const adjustedComposite = clamp100(rawComposite - softnessPenalty - obstructionPenalty);
 
   // Empty rink / dasher-board ad / QR-code shots detected with zero players by Layer 2
   // should never outrank real player photos (unless manually picked or player-tagged).
