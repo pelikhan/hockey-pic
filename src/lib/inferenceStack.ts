@@ -1,0 +1,1413 @@
+import {
+  AutoModel,
+  AutoProcessor,
+  AutoModelForImageTextToText,
+  RawImage,
+  env,
+  pipeline,
+  type PreTrainedModel,
+  type Processor,
+  type ProgressCallback,
+  type ProgressInfo,
+  type ZeroShotImageClassificationOutput,
+  type ZeroShotImageClassificationPipeline,
+} from "@huggingface/transformers";
+
+import type {
+  BoundingBoxNormalized,
+  GameJersey,
+  Layer2PoseAnalysis,
+  Layer3SemanticAnalysis,
+  PipelineConfig,
+  PoseDetection,
+  RosterPlayer,
+  WebGpuCapabilityReport,
+} from "../types";
+import {
+  applyHockeyIdentityHeuristics,
+  buildHockeyVlmPrompt,
+  detectOpponentTorsoFromRgb,
+  isGoaliePosition,
+  isSnoKingTargetTeam,
+  parseVlmJsonWithMeta,
+  type VlmSemanticPayload,
+} from "./vlmPrompt";
+import {
+  evaluatePoseAndFraming,
+  postProcessYoloPoseOutput,
+  transposeYoloOutput,
+} from "./poseScoring";
+import { applyTeamJersey } from "./teamJersey";
+
+/**
+ * Configure ONNX Runtime / Transformers.js for static hosting (e.g. GitHub Pages)
+ * where COOP/COEP `SharedArrayBuffer` headers are absent.
+ */
+export function configureTransformersEnv(): void {
+  env.allowLocalModels = false;
+  if (typeof caches !== "undefined") {
+    env.useBrowserCache = true;
+  }
+  if (!globalThis.crossOriginIsolated && env.backends?.onnx?.wasm) {
+    env.backends.onnx.wasm.numThreads = 1;
+  }
+}
+
+configureTransformersEnv();
+
+export type ModelProgressCallback = (
+  modelId: string,
+  percent: number,
+  statusText: string,
+) => void;
+
+export interface SiglipZeroShotScores {
+  siglipActionScore: number;
+  siglipPortraitScore: number;
+  siglipFramingScore: number;
+}
+
+const SIGLIP_CANDIDATE_LABELS = {
+  actionPos1:
+    "intense girls ice hockey action photo of a player skating hard in a low stride, shooting, stickhandling, or battling for the puck",
+  actionPos2:
+    "dynamic ice hockey game play with fast movement, flying ice spray, or goalie save",
+  actionNeg:
+    "static hockey players standing upright during a stoppage whistle or sitting still on the bench",
+  portraitPos1:
+    "sharp close-up sports portrait of a youth hockey player or goalie facing the camera with eyes clearly visible through a black wire helmet cage or goalie mask",
+  portraitPos2:
+    "frontal hockey player face and helmet cage with visible eyes in crisp focus",
+  portraitNeg:
+    "back of a hockey player's helmet and back jersey numbers turned completely away from the camera",
+  framingPos1:
+    "well-framed full-body ice hockey photograph showing a skater cleanly from helmet crown down to skate blades or a goalie in a dynamic crease stance",
+  framingPos2:
+    "cinematic tightly framed sports portrait or clean action shot of a prominent main hockey player",
+  framingNeg:
+    "awkwardly cropped, obstructed, or tiny distant hockey players behind cluttered rink boards and glass",
+} as const;
+
+const ALL_SIGLIP_LABELS: string[] = [
+  SIGLIP_CANDIDATE_LABELS.actionPos1,
+  SIGLIP_CANDIDATE_LABELS.actionPos2,
+  SIGLIP_CANDIDATE_LABELS.actionNeg,
+  SIGLIP_CANDIDATE_LABELS.portraitPos1,
+  SIGLIP_CANDIDATE_LABELS.portraitPos2,
+  SIGLIP_CANDIDATE_LABELS.portraitNeg,
+  SIGLIP_CANDIDATE_LABELS.framingPos1,
+  SIGLIP_CANDIDATE_LABELS.framingPos2,
+  SIGLIP_CANDIDATE_LABELS.framingNeg,
+];
+
+interface PoseModelSession {
+  modelId: string;
+  device: "webgpu" | "wasm";
+  model: PreTrainedModel;
+  processor: Processor;
+}
+
+interface SiglipModelSession {
+  modelId: string;
+  device: "webgpu" | "wasm";
+  classifier: ZeroShotImageClassificationPipeline;
+}
+
+interface VlmModelSession {
+  modelId: string;
+  device: "webgpu" | "wasm";
+  model: PreTrainedModel;
+  processor: Processor;
+}
+
+type ModelStage = "pose" | "siglip" | "vlm";
+
+let cachedCapabilities: WebGpuCapabilityReport | null = null;
+let poseSession: PoseModelSession | null = null;
+let siglipSession: SiglipModelSession | null = null;
+let vlmSession: VlmModelSession | null = null;
+const failedModelLoads = new Map<string, string>();
+// Tracks a confirmed active target-team goalie number seen during the current game session
+// so subsequent front-facing goalie frames (where back numbers are never visible) inherit it.
+const inferredActiveGoalieByTeam = new Map<string, string>();
+
+function normalizeGoalieTeamKey(teamName: string): string {
+  return teamName
+    .toLowerCase()
+    .split(":")[0]
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function getKnownActiveGoalie(config: PipelineConfig): string | null {
+  const key = normalizeGoalieTeamKey(config.targetTeamName);
+  if (!key) {
+    return null;
+  }
+  return inferredActiveGoalieByTeam.get(key) ?? null;
+}
+
+function recordConfirmedActiveGoalie(
+  payload: VlmSemanticPayload,
+  config: PipelineConfig,
+  rosterHint: RosterPlayer[],
+): void {
+  const targetKey = normalizeGoalieTeamKey(config.targetTeamName);
+  if (!targetKey || rosterHint.length === 0) {
+    return;
+  }
+  const targetGoalieNumbers = new Set(
+    rosterHint
+      .filter((r) => {
+        if (!isGoaliePosition(r.position)) {
+          return false;
+        }
+        const rKey = normalizeGoalieTeamKey(r.team);
+        return (
+          !rKey ||
+          rKey === targetKey ||
+          rKey.includes(targetKey) ||
+          targetKey.includes(rKey)
+        );
+      })
+      .map((r) => r.jerseyNumber.trim()),
+  );
+  if (targetGoalieNumbers.size === 0) {
+    return;
+  }
+  for (const player of payload.detectedPlayers) {
+    if (!player.jerseyNumber || player.confidence < 0.7) {
+      continue;
+    }
+    const num = player.jerseyNumber.trim();
+    if (!targetGoalieNumbers.has(num)) {
+      continue;
+    }
+    if (player.team) {
+      const pKey = normalizeGoalieTeamKey(player.team);
+      if (
+        pKey &&
+        pKey !== targetKey &&
+        !pKey.includes(targetKey) &&
+        !targetKey.includes(pKey)
+      ) {
+        continue;
+      }
+    }
+    inferredActiveGoalieByTeam.set(targetKey, num);
+    return;
+  }
+}
+
+function modelFailureKey(stage: ModelStage, modelId: string): string {
+  return `${stage}:${modelId}`;
+}
+
+function hasOtherResidentSessions(stage: ModelStage): boolean {
+  if (stage === "pose") return siglipSession !== null || vlmSession !== null;
+  if (stage === "siglip") return poseSession !== null || vlmSession !== null;
+  return poseSession !== null || siglipSession !== null;
+}
+
+function isLikelyNetworkOrNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? `${err.name} ${err.message}` : String(err);
+  return /(404|not found|failed to fetch|networkerror|enotfound|econnrefused|unauthorized|forbidden|modelfilenotfounderror)/i.test(
+    msg,
+  );
+}
+
+async function unloadOtherSessions(stage: ModelStage): Promise<void> {
+  if (stage !== "pose") await unloadPoseSession();
+  if (stage !== "siglip") await unloadSiglipSession();
+  if (stage !== "vlm") await unloadVlmSession();
+}
+
+// Serializes model residency transitions and GPU session execution
+let executionChain: Promise<unknown> = Promise.resolve();
+
+function serializeInference<T>(fn: () => Promise<T>): Promise<T> {
+  const next = executionChain.then(fn, fn);
+  executionChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return min;
+  }
+  return Math.max(min, Math.min(max, value));
+}
+
+function roundScore(value: number): number {
+  return Math.round(clamp(value, 0, 100) * 10) / 10;
+}
+
+function createProgressBridge(
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): ProgressCallback | undefined {
+  if (!onProgress) {
+    return undefined;
+  }
+  let lastPercent = -1;
+  let lastEmitMs = 0;
+
+  return (info: ProgressInfo) => {
+    const now = Date.now();
+    if (info.status === "initiate" || info.status === "download") {
+      if (now - lastEmitMs >= 100) {
+        lastEmitMs = now;
+        onProgress(
+          modelId,
+          Math.max(0, lastPercent),
+          `Loading ${info.file ?? modelId}...`,
+        );
+      }
+      return;
+    }
+
+    if (info.status === "progress_total" || info.status === "progress") {
+      const pct = Math.round(clamp(info.progress ?? 0, 0, 100));
+      if (pct !== lastPercent && (pct >= 100 || pct - lastPercent >= 1 || now - lastEmitMs >= 120)) {
+        lastPercent = pct;
+        lastEmitMs = now;
+        const label =
+          info.status === "progress" && info.file
+            ? `Loading ${info.file} (${pct}%)`
+            : `Loading ${modelId} (${pct}%)`;
+        onProgress(modelId, pct, label);
+      }
+      return;
+    }
+
+    if (info.status === "ready") {
+      lastPercent = 100;
+      onProgress(modelId, 100, `${modelId} ready`);
+    }
+  };
+}
+
+/**
+ * Recursively disposes ONNX Runtime / WebGPU Tensor instances inside nested objects/arrays.
+ */
+function disposeTensors(target: unknown, visited = new Set<unknown>()): void {
+  if (!target || typeof target !== "object" || visited.has(target)) {
+    return;
+  }
+  visited.add(target);
+
+  const candidate = target as { dispose?: unknown };
+  if (
+    typeof candidate.dispose === "function" &&
+    ("ort_tensor" in (target as Record<string, unknown>) ||
+      "dims" in (target as Record<string, unknown>))
+  ) {
+    try {
+      (candidate.dispose as () => void)();
+    } catch {
+      // Ignore already-disposed tensor errors
+    }
+    return;
+  }
+
+  if (Array.isArray(target)) {
+    for (const item of target) {
+      disposeTensors(item, visited);
+    }
+    return;
+  }
+
+  for (const val of Object.values(target as Record<string, unknown>)) {
+    disposeTensors(val, visited);
+  }
+}
+
+async function unloadPoseSession(): Promise<void> {
+  if (!poseSession) {
+    return;
+  }
+  const current = poseSession;
+  poseSession = null;
+  try {
+    await current.model.dispose();
+  } catch {
+    // Ignore session disposal errors
+  }
+}
+
+async function unloadSiglipSession(): Promise<void> {
+  if (!siglipSession) {
+    return;
+  }
+  const current = siglipSession;
+  siglipSession = null;
+  try {
+    await current.classifier.dispose();
+  } catch {
+    // Ignore session disposal errors
+  }
+}
+
+async function unloadVlmSession(): Promise<void> {
+  if (!vlmSession) {
+    return;
+  }
+  const current = vlmSession;
+  vlmSession = null;
+  try {
+    await current.model.dispose();
+  } catch {
+    // Ignore session disposal errors
+  }
+}
+
+/**
+ * Releases all resident WebGPU / WASM ONNX inference sessions to free unified memory.
+ */
+export async function unloadAllModels(): Promise<void> {
+  await serializeInference(async () => {
+    failedModelLoads.clear();
+    inferredActiveGoalieByTeam.clear();
+    await Promise.all([
+      unloadPoseSession(),
+      unloadSiglipSession(),
+      unloadVlmSession(),
+    ]);
+  });
+}
+
+/**
+ * Probes browser / worker WebGPU adapter availability, shader-f16 support, and buffer limits.
+ */
+export async function probeWebGpuCapabilities(): Promise<WebGpuCapabilityReport> {
+  configureTransformersEnv();
+
+  const nav = (globalThis as { navigator?: Navigator | WorkerNavigator }).navigator;
+  const gpu = nav?.gpu;
+  if (!gpu || typeof gpu.requestAdapter !== "function") {
+    const report: WebGpuCapabilityReport = {
+      webgpuAvailable: false,
+      fp16Supported: false,
+      adapterDescription: "WebGPU unavailable (WASM fallback)",
+      maxBufferSizeMb: null,
+    };
+    cachedCapabilities = report;
+    return report;
+  }
+
+  try {
+    const adapter = await gpu.requestAdapter({
+      powerPreference: "high-performance",
+    });
+
+    if (!adapter) {
+      const report: WebGpuCapabilityReport = {
+        webgpuAvailable: false,
+        fp16Supported: false,
+        adapterDescription: "No compatible WebGPU adapter found (WASM fallback)",
+        maxBufferSizeMb: null,
+      };
+      cachedCapabilities = report;
+      return report;
+    }
+
+    const fp16Supported = Boolean(adapter.features?.has?.("shader-f16"));
+    let info = adapter.info;
+    if (!info && typeof adapter.requestAdapterInfo === "function") {
+      try {
+        info = await adapter.requestAdapterInfo();
+      } catch {
+        info = undefined;
+      }
+    }
+
+    const descParts = [
+      info?.description,
+      info?.device,
+      info?.vendor,
+      info?.architecture,
+    ]
+      .map((s) => (typeof s === "string" ? s.trim() : ""))
+      .filter((s, idx, arr) => Boolean(s) && arr.indexOf(s) === idx);
+
+    const maxBufferBytes = adapter.limits?.maxBufferSize;
+    const maxBufferSizeMb =
+      typeof maxBufferBytes === "number" && maxBufferBytes > 0
+        ? Math.round(maxBufferBytes / (1024 * 1024))
+        : null;
+
+    const report: WebGpuCapabilityReport = {
+      webgpuAvailable: true,
+      fp16Supported,
+      adapterDescription:
+        descParts.length > 0 ? descParts.join(" · ") : "WebGPU High-Performance Adapter",
+      maxBufferSizeMb,
+    };
+    cachedCapabilities = report;
+    return report;
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    const report: WebGpuCapabilityReport = {
+      webgpuAvailable: false,
+      fp16Supported: false,
+      adapterDescription: `WebGPU probe failed (${detail}); using WASM fallback`,
+      maxBufferSizeMb: null,
+    };
+    cachedCapabilities = report;
+    return report;
+  }
+}
+
+async function getCapabilities(): Promise<WebGpuCapabilityReport> {
+  if (cachedCapabilities) {
+    return cachedCapabilities;
+  }
+  return probeWebGpuCapabilities();
+}
+
+/**
+ * Pure TypedArray sub-rectangle crop on a `RawImage` (works identically in Worker, Browser, and Node).
+ */
+function cropRawImageNormalized(
+  image: RawImage,
+  box: BoundingBoxNormalized,
+): RawImage | null {
+  const w = image.width;
+  const h = image.height;
+  const c = image.channels;
+  if (w < 4 || h < 4) {
+    return null;
+  }
+
+  const x0 = clamp(Math.floor(box.x1 * w), 0, w - 1);
+  const y0 = clamp(Math.floor(box.y1 * h), 0, h - 1);
+  const x1 = clamp(Math.ceil(box.x2 * w), x0 + 1, w);
+  const y1 = clamp(Math.ceil(box.y2 * h), y0 + 1, h);
+
+  const cropW = x1 - x0;
+  const cropH = y1 - y0;
+  if (cropW < 8 || cropH < 8) {
+    return null;
+  }
+
+  const out = new Uint8ClampedArray(cropW * cropH * c);
+  const src = image.data;
+  const rowStride = cropW * c;
+  for (let row = 0; row < cropH; row++) {
+    const srcStart = ((y0 + row) * w + x0) * c;
+    const dstStart = row * rowStride;
+    out.set(src.subarray(srcStart, srcStart + rowStride), dstStart);
+  }
+
+  return new RawImage(out, cropW, cropH, c);
+}
+
+/**
+ * Pure bilinear resizer on `RawImage` so resizing works identically in Web Workers and headless Node.
+ */
+function resizeRawImageBilinear(
+  image: RawImage,
+  targetWidth: number,
+  targetHeight: number,
+): RawImage {
+  const srcW = image.width;
+  const srcH = image.height;
+  const channels = image.channels;
+  const dstW = Math.max(1, Math.round(targetWidth));
+  const dstH = Math.max(1, Math.round(targetHeight));
+
+  if (dstW === srcW && dstH === srcH) {
+    return image;
+  }
+
+  const src = image.data;
+  const dst = new Uint8ClampedArray(dstW * dstH * channels);
+  const scaleX = srcW / dstW;
+  const scaleY = srcH / dstH;
+
+  for (let y = 0; y < dstH; y++) {
+    const fy = (y + 0.5) * scaleY - 0.5;
+    const y0 = clamp(Math.floor(fy), 0, srcH - 1);
+    const y1 = Math.min(y0 + 1, srcH - 1);
+    const wy = clamp(fy - y0, 0, 1);
+
+    for (let x = 0; x < dstW; x++) {
+      const fx = (x + 0.5) * scaleX - 0.5;
+      const x0 = clamp(Math.floor(fx), 0, srcW - 1);
+      const x1 = Math.min(x0 + 1, srcW - 1);
+      const wx = clamp(fx - x0, 0, 1);
+
+      const idx00 = (y0 * srcW + x0) * channels;
+      const idx10 = (y0 * srcW + x1) * channels;
+      const idx01 = (y1 * srcW + x0) * channels;
+      const idx11 = (y1 * srcW + x1) * channels;
+      const dstIdx = (y * dstW + x) * channels;
+
+      for (let c = 0; c < channels; c++) {
+        const top = src[idx00 + c] * (1 - wx) + src[idx10 + c] * wx;
+        const bot = src[idx01 + c] * (1 - wx) + src[idx11 + c] * wx;
+        dst[dstIdx + c] = Math.round(top * (1 - wy) + bot * wy);
+      }
+    }
+  }
+
+  return new RawImage(dst, dstW, dstH, channels);
+}
+
+function boundRawImageDimensions(
+  image: RawImage,
+  minLongSide: number,
+  maxLongSide: number,
+): RawImage {
+  const longSide = Math.max(image.width, image.height);
+  if (longSide <= 0) {
+    return image;
+  }
+  if (longSide > maxLongSide) {
+    const scale = maxLongSide / longSide;
+    return resizeRawImageBilinear(
+      image,
+      Math.max(28, Math.round(image.width * scale)),
+      Math.max(28, Math.round(image.height * scale)),
+    );
+  }
+  if (longSide < minLongSide) {
+    const scale = minLongSide / longSide;
+    return resizeRawImageBilinear(
+      image,
+      Math.max(28, Math.round(image.width * scale)),
+      Math.max(28, Math.round(image.height * scale)),
+    );
+  }
+  return image;
+}
+
+async function decodeImageSafely(imageBlob: Blob): Promise<RawImage | null> {
+  try {
+    return await RawImage.fromBlob(imageBlob);
+  } catch {
+    if (typeof createImageBitmap === "function" && typeof OffscreenCanvas !== "undefined") {
+      try {
+        const bmp = await createImageBitmap(imageBlob);
+        const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(bmp, 0, 0);
+          const data = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
+          bmp.close();
+          return new RawImage(data, canvas.width, canvas.height, 4);
+        }
+        bmp.close();
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+/**
+ * Deterministic Canvas/RGBA foreground silhouette fallback used ONLY when offline
+ * or when remote ONNX model weights cannot be fetched, ensuring the UI never deadlocks.
+ */
+function computeDeterministicPoseFallback(
+  rawImage: RawImage | null,
+): Layer2PoseAnalysis {
+  if (!rawImage || rawImage.width < 8 || rawImage.height < 8) {
+    return evaluatePoseAndFraming([], 1000, 1000);
+  }
+
+  const rgbaImg = rawImage.clone().rgba();
+  const w = rgbaImg.width;
+  const h = rgbaImg.height;
+  const data = rgbaImg.data;
+
+  // Locate non-ice foreground skater silhouette (saturated or dark uniform pixels vs bright white ice)
+  const stepX = Math.max(1, Math.floor(w / 64));
+  const stepY = Math.max(1, Math.floor(h / 64));
+
+  let sumWeight = 0;
+  let sumX = 0;
+  let sumY = 0;
+  let minFgX = w;
+  let maxFgX = 0;
+  let minFgY = h;
+  let maxFgY = 0;
+
+  for (let y = Math.floor(h * 0.06); y < Math.floor(h * 0.96); y += stepY) {
+    for (let x = Math.floor(w * 0.06); x < Math.floor(w * 0.94); x += stepX) {
+      const idx = (y * w + x) * 4;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+
+      // Non-ice jersey/equipment pixels have lower luminance or stronger color saturation than rink ice
+      const isNonIce = lum < 162 || sat > 0.22;
+      if (isNonIce) {
+        const centerBias = 1 - 0.45 * Math.hypot(x / w - 0.5, y / h - 0.5);
+        const weight = Math.max(0.2, centerBias) * (sat * 1.4 + (255 - lum) / 255);
+        sumWeight += weight;
+        sumX += x * weight;
+        sumY += y * weight;
+        minFgX = Math.min(minFgX, x);
+        maxFgX = Math.max(maxFgX, x);
+        minFgY = Math.min(minFgY, y);
+        maxFgY = Math.max(maxFgY, y);
+      }
+    }
+  }
+
+  if (sumWeight < 1.5 || maxFgX <= minFgX || maxFgY <= minFgY) {
+    return evaluatePoseAndFraming([], w, h);
+  }
+
+  const cx = clamp(sumX / sumWeight / w, 0.2, 0.8);
+  const cy = clamp(sumY / sumWeight / h, 0.25, 0.78);
+  const estW = clamp(((maxFgX - minFgX) / w) * 0.72, 0.18, 0.56);
+  const estH = clamp(((maxFgY - minFgY) / h) * 0.82, 0.28, 0.82);
+
+  const x1 = clamp(cx - estW * 0.5, 0.02, 0.9);
+  const x2 = clamp(cx + estW * 0.5, x1 + 0.08, 0.98);
+  const y1 = clamp(cy - estH * 0.5, 0.03, 0.85);
+  const y2 = clamp(cy + estH * 0.5, y1 + 0.12, 0.96);
+
+  const bw = x2 - x1;
+  const bh = y2 - y1;
+  const syntheticDetection: PoseDetection = {
+    box: { x1, y1, x2, y2 },
+    score: 0.55,
+    keypoints: [
+      // Silhouette fallback cannot observe face/eyes; keep head scores at 0 so it never fabricates "Eyes ✓"
+      { x: cx, y: y1 + bh * 0.12, score: 0 }, // 0 nose
+      { x: cx - bw * 0.06, y: y1 + bh * 0.1, score: 0 }, // 1 left_eye
+      { x: cx + bw * 0.06, y: y1 + bh * 0.1, score: 0 }, // 2 right_eye
+      { x: cx - bw * 0.12, y: y1 + bh * 0.12, score: 0 }, // 3 left_ear
+      { x: cx + bw * 0.12, y: y1 + bh * 0.12, score: 0 }, // 4 right_ear
+      { x: cx - bw * 0.24, y: y1 + bh * 0.25, score: 0.55 }, // 5 left_shoulder
+      { x: cx + bw * 0.24, y: y1 + bh * 0.26, score: 0.55 }, // 6 right_shoulder
+      { x: cx - bw * 0.32, y: y1 + bh * 0.42, score: 0.45 }, // 7 left_elbow
+      { x: cx + bw * 0.3, y: y1 + bh * 0.42, score: 0.45 }, // 8 right_elbow
+      { x: cx - bw * 0.36, y: y1 + bh * 0.52, score: 0.42 }, // 9 left_wrist
+      { x: cx + bw * 0.28, y: y1 + bh * 0.5, score: 0.42 }, // 10 right_wrist
+      { x: cx - bw * 0.16, y: y1 + bh * 0.56, score: 0.5 }, // 11 left_hip
+      { x: cx + bw * 0.16, y: y1 + bh * 0.56, score: 0.5 }, // 12 right_hip
+      { x: cx - bw * 0.22, y: y1 + bh * 0.76, score: 0.46 }, // 13 left_knee
+      { x: cx + bw * 0.22, y: y1 + bh * 0.75, score: 0.46 }, // 14 right_knee
+      { x: cx - bw * 0.26, y: y1 + bh * 0.94, score: 0.42 }, // 15 left_ankle
+      { x: cx + bw * 0.26, y: y1 + bh * 0.94, score: 0.42 }, // 16 right_ankle
+    ],
+  };
+
+  const clampedData =
+    data instanceof Uint8ClampedArray ? data : new Uint8ClampedArray(data);
+
+  return evaluatePoseAndFraming([syntheticDetection], w, h, clampedData);
+}
+
+function computeDeterministicSiglipFallback(
+  rawImage: RawImage | null,
+): SiglipZeroShotScores {
+  if (!rawImage || rawImage.width < 8 || rawImage.height < 8) {
+    return {
+      siglipActionScore: 50,
+      siglipPortraitScore: 50,
+      siglipFramingScore: 50,
+    };
+  }
+
+  const rgba = rawImage.clone().rgba();
+  const w = rgba.width;
+  const h = rgba.height;
+  const d = rgba.data;
+
+  let centerEdgeEnergy = 0;
+  let outerEdgeEnergy = 0;
+  let centerSamples = 0;
+  let outerSamples = 0;
+
+  const stepX = Math.max(1, Math.floor(w / 48));
+  const stepY = Math.max(1, Math.floor(h / 48));
+
+  for (let y = 1; y < h - 1; y += stepY) {
+    for (let x = 1; x < w - 1; x += stepX) {
+      const idx = (y * w + x) * 4;
+      const idxR = (y * w + x + 1) * 4;
+      const idxD = ((y + 1) * w + x) * 4;
+      const lum = 0.299 * d[idx] + 0.587 * d[idx + 1] + 0.114 * d[idx + 2];
+      const lumR = 0.299 * d[idxR] + 0.587 * d[idxR + 1] + 0.114 * d[idxR + 2];
+      const lumD = 0.299 * d[idxD] + 0.587 * d[idxD + 1] + 0.114 * d[idxD + 2];
+      const grad = Math.hypot(lumR - lum, lumD - lum);
+
+      const inCenter = x >= w * 0.22 && x <= w * 0.78 && y >= h * 0.15 && y <= h * 0.85;
+      if (inCenter) {
+        centerEdgeEnergy += grad;
+        centerSamples++;
+      } else {
+        outerEdgeEnergy += grad;
+        outerSamples++;
+      }
+    }
+  }
+
+  const meanCenter = centerSamples > 0 ? centerEdgeEnergy / centerSamples : 12;
+  const meanOuter = outerSamples > 0 ? outerEdgeEnergy / outerSamples : 12;
+  const subjectSeparation = meanCenter / Math.max(4, meanOuter);
+
+  return {
+    siglipActionScore: roundScore(38 + clamp(meanCenter * 1.35, 0, 48)),
+    siglipPortraitScore: roundScore(32 + clamp((subjectSeparation - 0.8) * 34, 0, 52)),
+    siglipFramingScore: roundScore(42 + clamp((subjectSeparation - 0.75) * 28, 0, 46)),
+  };
+}
+
+async function loadPoseSessionOnce(
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<PoseModelSession> {
+  const caps = await getCapabilities();
+  const progress_callback = createProgressBridge(modelId, onProgress);
+
+  const processor = await AutoProcessor.from_pretrained(modelId, {
+    progress_callback,
+  });
+
+  if (caps.webgpuAvailable) {
+    try {
+      const model = await AutoModel.from_pretrained(modelId, {
+        device: "webgpu",
+        dtype: caps.fp16Supported ? "fp16" : "fp32",
+        progress_callback,
+      });
+      return { modelId, device: "webgpu", model, processor };
+    } catch {
+      // Fall through to WASM
+    }
+  }
+
+  const model = await AutoModel.from_pretrained(modelId, {
+    device: "wasm",
+    dtype: "q8",
+    progress_callback,
+  }).catch(() =>
+    AutoModel.from_pretrained(modelId, {
+      device: "wasm",
+      dtype: "fp32",
+      progress_callback,
+    }),
+  );
+
+  return { modelId, device: "wasm", model, processor };
+}
+
+async function ensurePoseSession(
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<PoseModelSession> {
+  if (poseSession && poseSession.modelId === modelId) {
+    return poseSession;
+  }
+
+  const failKey = modelFailureKey("pose", modelId);
+  const priorError = failedModelLoads.get(failKey);
+  if (priorError !== undefined) {
+    throw new Error(priorError);
+  }
+
+  await unloadPoseSession();
+
+  try {
+    poseSession = await loadPoseSessionOnce(modelId, onProgress);
+    return poseSession;
+  } catch (err) {
+    if (
+      hasOtherResidentSessions("pose") &&
+      !isLikelyNetworkOrNotFoundError(err)
+    ) {
+      await unloadOtherSessions("pose");
+      try {
+        poseSession = await loadPoseSessionOnce(modelId, onProgress);
+        return poseSession;
+      } catch (retryErr) {
+        const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        failedModelLoads.set(failKey, msg);
+        onProgress?.(modelId, 100, "Unavailable — using fallback");
+        throw retryErr;
+      }
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    failedModelLoads.set(failKey, msg);
+    onProgress?.(modelId, 100, "Unavailable — using fallback");
+    throw err;
+  }
+}
+
+async function loadSiglipSessionOnce(
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<SiglipModelSession> {
+  const caps = await getCapabilities();
+  const progress_callback = createProgressBridge(modelId, onProgress);
+
+  if (caps.webgpuAvailable) {
+    try {
+      const classifier = await pipeline(
+        "zero-shot-image-classification",
+        modelId,
+        {
+          device: "webgpu",
+          dtype: caps.fp16Supported ? "fp16" : "fp32",
+          progress_callback,
+        },
+      );
+      return { modelId, device: "webgpu", classifier };
+    } catch {
+      // Fall through to WASM
+    }
+  }
+
+  const classifier = await pipeline(
+    "zero-shot-image-classification",
+    modelId,
+    {
+      device: "wasm",
+      dtype: "q8",
+      progress_callback,
+    },
+  ).catch(() =>
+    pipeline("zero-shot-image-classification", modelId, {
+      device: "wasm",
+      dtype: "fp32",
+      progress_callback,
+    }),
+  );
+
+  return { modelId, device: "wasm", classifier };
+}
+
+async function ensureSiglipSession(
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<SiglipModelSession> {
+  if (siglipSession && siglipSession.modelId === modelId) {
+    return siglipSession;
+  }
+
+  const failKey = modelFailureKey("siglip", modelId);
+  const priorError = failedModelLoads.get(failKey);
+  if (priorError !== undefined) {
+    throw new Error(priorError);
+  }
+
+  await unloadSiglipSession();
+
+  try {
+    siglipSession = await loadSiglipSessionOnce(modelId, onProgress);
+    return siglipSession;
+  } catch (err) {
+    if (
+      hasOtherResidentSessions("siglip") &&
+      !isLikelyNetworkOrNotFoundError(err)
+    ) {
+      await unloadOtherSessions("siglip");
+      try {
+        siglipSession = await loadSiglipSessionOnce(modelId, onProgress);
+        return siglipSession;
+      } catch (retryErr) {
+        const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        failedModelLoads.set(failKey, msg);
+        onProgress?.(modelId, 100, "Unavailable — using fallback");
+        throw retryErr;
+      }
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    failedModelLoads.set(failKey, msg);
+    onProgress?.(modelId, 100, "Unavailable — using fallback");
+    throw err;
+  }
+}
+
+async function loadVlmSessionOnce(
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<VlmModelSession> {
+  const caps = await getCapabilities();
+  const progress_callback = createProgressBridge(modelId, onProgress);
+
+  const processor = await AutoProcessor.from_pretrained(modelId, {
+    progress_callback,
+  });
+
+  // There is no CPU fallback: a 2B model would need minutes per photo there.
+  if (!caps.webgpuAvailable) throw new Error("The jersey model needs WebGPU.");
+  const model = await AutoModelForImageTextToText.from_pretrained(modelId, {
+    device: "webgpu",
+    dtype: caps.fp16Supported ? "q4f16" : "q4",
+    progress_callback,
+  });
+  return { modelId, device: "webgpu", model, processor };
+}
+
+async function ensureVlmSession(
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<VlmModelSession> {
+  if (vlmSession && vlmSession.modelId === modelId) {
+    return vlmSession;
+  }
+
+  const failKey = modelFailureKey("vlm", modelId);
+  const priorError = failedModelLoads.get(failKey);
+  if (priorError !== undefined) {
+    throw new Error(priorError);
+  }
+
+  await unloadVlmSession();
+
+  try {
+    vlmSession = await loadVlmSessionOnce(modelId, onProgress);
+    return vlmSession;
+  } catch (err) {
+    if (
+      hasOtherResidentSessions("vlm") &&
+      !isLikelyNetworkOrNotFoundError(err)
+    ) {
+      await unloadOtherSessions("vlm");
+      try {
+        vlmSession = await loadVlmSessionOnce(modelId, onProgress);
+        return vlmSession;
+      } catch (retryErr) {
+        const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        failedModelLoads.set(failKey, msg);
+        onProgress?.(modelId, 100, "Unavailable — using fallback");
+        throw retryErr;
+      }
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    failedModelLoads.set(failKey, msg);
+    onProgress?.(modelId, 100, "Unavailable — using fallback");
+    throw err;
+  }
+}
+
+/**
+ * Runs Stage 2 YOLOv8n-pose keypoint inference + geometric/kinematic + local eye-plane focus scoring.
+ */
+export async function runPoseInference(
+  imageBlob: Blob,
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<Layer2PoseAnalysis> {
+  configureTransformersEnv();
+
+  return serializeInference(async () => {
+    const rawImage = await decodeImageSafely(imageBlob);
+    if (!rawImage) {
+      return evaluatePoseAndFraming([], 1000, 1000);
+    }
+
+    const rgbaData = new Uint8ClampedArray(rawImage.clone().rgba().data);
+
+    try {
+      const session = await ensurePoseSession(modelId, onProgress);
+      let inputs: Record<string, unknown> | null = null;
+      let outputs: Record<string, unknown> | null = null;
+
+      try {
+        inputs = (await session.processor(rawImage)) as Record<string, unknown>;
+        const pixelValues = inputs.pixel_values as {
+          dims?: number[];
+        };
+
+        const reshapedSizes = inputs.reshaped_input_sizes as
+          | [number, number][]
+          | undefined;
+        const originalSizes = inputs.original_sizes as
+          | [number, number][]
+          | undefined;
+
+        const scaledHeight =
+          reshapedSizes?.[0]?.[0] ?? pixelValues?.dims?.[2] ?? rawImage.height;
+        const scaledWidth =
+          reshapedSizes?.[0]?.[1] ?? pixelValues?.dims?.[3] ?? rawImage.width;
+        const origHeight = originalSizes?.[0]?.[0] ?? rawImage.height;
+        const origWidth = originalSizes?.[0]?.[1] ?? rawImage.width;
+
+        // Ultralytics YOLOv8 ONNX expects `images` while HF vision models expect `pixel_values`
+        const modelInputs: Record<string, unknown> = {
+          ...inputs,
+          images: inputs.pixel_values,
+          pixel_values: inputs.pixel_values,
+        };
+        const sessionInputName = (
+          session.model.sessions?.model as { inputNames?: string[] } | undefined
+        )?.inputNames?.[0];
+        if (sessionInputName && !(sessionInputName in modelInputs)) {
+          modelInputs[sessionInputName] = inputs.pixel_values;
+        }
+
+        outputs = (await session.model(modelInputs)) as Record<string, unknown>;
+        const outputTensor = (outputs.output0 ??
+          outputs.logits ??
+          Object.values(outputs)[0]) as {
+          dims: number[];
+          data: Float32Array | number[];
+        };
+
+        if (!outputTensor || !Array.isArray(outputTensor.dims)) {
+          throw new Error("Unexpected YOLOv8-pose output tensor shape.");
+        }
+
+        const dims = outputTensor.dims;
+        let detections: PoseDetection[];
+        if (dims.length === 3 && dims[1] < dims[2]) {
+          // Standard [1, 56, 8400] -> transpose to [8400, 56]
+          const numChannels = dims[1];
+          const numAnchors = dims[2];
+          const transposed = transposeYoloOutput(
+            outputTensor.data,
+            numChannels,
+            numAnchors,
+          );
+          detections = postProcessYoloPoseOutput(
+            transposed,
+            numAnchors,
+            numChannels,
+            scaledWidth,
+            scaledHeight,
+            origWidth,
+            origHeight,
+          );
+        } else {
+          // Already [1, 8400, 56] or [8400, 56]
+          const numAnchors = dims.length === 3 ? dims[1] : dims[0];
+          const numChannels = dims.length === 3 ? dims[2] : dims[1];
+          detections = postProcessYoloPoseOutput(
+            outputTensor.data,
+            numAnchors,
+            numChannels,
+            scaledWidth,
+            scaledHeight,
+            origWidth,
+            origHeight,
+          );
+        }
+
+        return evaluatePoseAndFraming(
+          detections,
+          rawImage.width,
+          rawImage.height,
+          rgbaData,
+          { includePlayerSharpness: false },
+        );
+      } finally {
+        disposeTensors(inputs);
+        disposeTensors(outputs);
+      }
+    } catch {
+      return computeDeterministicPoseFallback(rawImage);
+    }
+  });
+}
+
+function scoreSiglipContrastAxis(
+  scoreByLabel: Map<string, number>,
+  posLabels: string[],
+  negLabel: string,
+): number {
+  let maxPos = 0;
+  for (const lbl of posLabels) {
+    maxPos = Math.max(maxPos, scoreByLabel.get(lbl) ?? 0);
+  }
+  const neg = scoreByLabel.get(negLabel) ?? 0;
+
+  if (maxPos <= 0 && neg <= 0) {
+    return 50;
+  }
+
+  const relativeContrast = maxPos / Math.max(1e-6, maxPos + neg);
+  const absoluteStrength = clamp(Math.sqrt(maxPos), 0, 1);
+  return roundScore((0.76 * relativeContrast + 0.24 * absoluteStrength) * 100);
+}
+
+/**
+ * Runs Stage 3A SigLIP2 zero-shot image aesthetic/action/cage-portrait scoring.
+ */
+export async function runSiglipZeroShot(
+  imageBlob: Blob,
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<SiglipZeroShotScores> {
+  configureTransformersEnv();
+
+  return serializeInference(async () => {
+    const rawImage = await decodeImageSafely(imageBlob);
+    if (!rawImage) {
+      return computeDeterministicSiglipFallback(null);
+    }
+
+    try {
+      const session = await ensureSiglipSession(modelId, onProgress);
+      const bounded = boundRawImageDimensions(rawImage.clone().rgb(), 224, 512);
+      const rawOutput = await session.classifier(bounded, ALL_SIGLIP_LABELS);
+      type SiglipOutputItem = ZeroShotImageClassificationOutput[number];
+      const items: SiglipOutputItem[] = Array.isArray(rawOutput)
+        ? Array.isArray(rawOutput[0])
+          ? (rawOutput[0] as SiglipOutputItem[])
+          : (rawOutput as SiglipOutputItem[])
+        : [];
+
+      const scoreMap = new Map<string, number>();
+      for (const item of items) {
+        if (item && typeof item.label === "string" && Number.isFinite(item.score)) {
+          scoreMap.set(item.label, clamp(item.score, 0, 1));
+        }
+      }
+
+      return {
+        siglipActionScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_CANDIDATE_LABELS.actionPos1, SIGLIP_CANDIDATE_LABELS.actionPos2],
+          SIGLIP_CANDIDATE_LABELS.actionNeg,
+        ),
+        siglipPortraitScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [
+            SIGLIP_CANDIDATE_LABELS.portraitPos1,
+            SIGLIP_CANDIDATE_LABELS.portraitPos2,
+          ],
+          SIGLIP_CANDIDATE_LABELS.portraitNeg,
+        ),
+        siglipFramingScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [
+            SIGLIP_CANDIDATE_LABELS.framingPos1,
+            SIGLIP_CANDIDATE_LABELS.framingPos2,
+          ],
+          SIGLIP_CANDIDATE_LABELS.framingNeg,
+        ),
+      };
+    } catch {
+      return computeDeterministicSiglipFallback(rawImage);
+    }
+  });
+}
+
+/**
+ * Places the jersey crop below the full frame on one canvas. One image keeps the prompt
+ * short, and some exported vision models accept only one image per prompt.
+ */
+export function stackRgbImages(top: RawImage, bottom: RawImage, gap = 12): RawImage {
+  const width = Math.max(top.width, bottom.width);
+  const height = top.height + gap + bottom.height;
+  const data = new Uint8ClampedArray(width * height * 3);
+  let row = 0;
+  for (const image of [top, bottom]) {
+    const stride = image.width * 3;
+    for (let y = 0; y < image.height; y += 1) {
+      data.set(image.data.subarray(y * stride, (y + 1) * stride), (row + y) * width * 3);
+    }
+    row += image.height + gap;
+  }
+  return new RawImage(data, width, height, 3);
+}
+
+/**
+ * Runs Stage 3B in-browser WebGPU Generative VLM (`Qwen3-VL-2B-Instruct-ONNX`)
+ * for jersey/helmet/sleeve number reading & hockey action semantics.
+ */
+export async function runVlmInference(
+  imageBlob: Blob,
+  jerseyCropBox: BoundingBoxNormalized | null,
+  gameJersey: GameJersey | null,
+  config: PipelineConfig,
+  rosterHint: RosterPlayer[],
+  onProgress?: ModelProgressCallback,
+): Promise<
+  Omit<
+    Layer3SemanticAnalysis,
+    "siglipActionScore" | "siglipPortraitScore" | "siglipFramingScore"
+  >
+> {
+  configureTransformersEnv();
+
+  // Qwen3-VL-2B-Instruct with high-res helmet/sleeve/chest crop
+  return serializeInference(async () => {
+    const rawImage = await decodeImageSafely(imageBlob);
+    if (!rawImage) {
+      return {
+        vlmAnalyzed: false,
+        detectedPlayers: [],
+        actions: ["unknown"],
+        caption: "",
+        vlmCoolnessScore: null,
+        vlmFaceEyesVisible: null,
+        needsJerseyReview: true,
+        modelUsed: null,
+      };
+    }
+
+    const rgbFull = rawImage.clone().rgb();
+    const rawCrop = jerseyCropBox
+      ? cropRawImageNormalized(rgbFull, jerseyCropBox)
+      : null;
+
+    // Bound full image for fast prefill, while keeping jersey/helmet/sleeve crop sharp
+    const fullForVlm = boundRawImageDimensions(rgbFull, 280, 616);
+    const cropForVlm = rawCrop
+      ? boundRawImageDimensions(rawCrop, 336, 560)
+      : null;
+
+    const modelId = config.vlmModelId || "onnx-community/Qwen3-VL-2B-Instruct-ONNX";
+
+    const session = await ensureVlmSession(modelId, onProgress);
+    const prompt = buildHockeyVlmPrompt(
+      config,
+      rosterHint,
+      cropForVlm !== null,
+      true,
+      gameJersey?.team,
+    );
+
+    const vlmImage = cropForVlm ? stackRgbImages(fullForVlm, cropForVlm) : fullForVlm;
+    const userContent = [{ type: "image" }, { type: "text", text: prompt }];
+
+    const chatPrompt = session.processor.apply_chat_template(
+      [
+        {
+          role: "user",
+          // Cast satisfies tokenizer Message content union while the Qwen template reads {type: 'image'|'text'}
+          content: userContent as unknown as string,
+        },
+      ],
+      {
+        tokenize: false,
+        add_generation_prompt: true,
+      },
+    ) as string;
+
+    let inputs: Record<string, unknown> | null = null;
+    let generatedIds: unknown = null;
+
+    try {
+      inputs = await (
+        session.processor as unknown as (
+          text: string,
+          image: RawImage,
+        ) => Promise<Record<string, unknown>>
+      )(chatPrompt, vlmImage);
+
+      generatedIds = await (
+        session.model as unknown as {
+          generate: (args: Record<string, unknown>) => Promise<{
+            slice: (
+              batchSlice: number[] | null,
+              seqSlice: number[],
+            ) => unknown;
+            dims: number[];
+          }>;
+        }
+      ).generate({
+        ...inputs,
+        max_new_tokens: 256,
+        do_sample: false,
+      });
+
+      const inputIdsTensor = inputs.input_ids as { dims: number[] };
+      const promptLen = inputIdsTensor?.dims?.[1] ?? 0;
+      const genTensor = generatedIds as {
+        dims: number[];
+        slice: (
+          b: number[] | null,
+          s: [number, number],
+        ) => Parameters<Processor["batch_decode"]>[0];
+      };
+      const totalSeqLen = genTensor.dims?.[1] ?? promptLen;
+      const newTokens =
+        totalSeqLen > promptLen
+          ? genTensor.slice(null, [promptLen, totalSeqLen])
+          : (generatedIds as Parameters<Processor["batch_decode"]>[0]);
+
+      const decoded = session.processor.batch_decode(newTokens, {
+        skip_special_tokens: true,
+        clean_up_tokenization_spaces: false,
+      });
+
+      const responseText = Array.isArray(decoded) ? decoded[0] ?? "" : String(decoded);
+      const parsedWithMeta = parseVlmJsonWithMeta(
+        responseText,
+        modelId,
+        config.targetTeamName,
+      );
+      let payload = parsedWithMeta.payload;
+
+      // Deterministic pixel check on the primary player's torso crop prevents the 2B VLM
+      // from mislabeling contrasting opponent jerseys (red/orange/gold/purple/teal) as Sno-King.
+      // Run BEFORE goalie/skater identity heuristics so opponent goalies are never attributed to Sno-King.
+      if (
+        rawCrop &&
+        isSnoKingTargetTeam(config.targetTeamName) &&
+        detectOpponentTorsoFromRgb(
+          new Uint8ClampedArray(rawCrop.data),
+          rawCrop.width,
+          rawCrop.height,
+        )
+      ) {
+        let reclassified = false;
+        const correctedPlayers = payload.detectedPlayers.map((player) => {
+          if (player.isPrimary && isSnoKingTargetTeam(player.team)) {
+            reclassified = true;
+            return { ...player, team: "Opponent" };
+          }
+          return player;
+        });
+        if (reclassified) {
+          payload = {
+            ...payload,
+            detectedPlayers: correctedPlayers,
+            needsJerseyReview: true,
+          };
+        }
+      }
+
+      // The operator knows what the team wears, so the measured jersey overrules the model.
+      // Other players are corrected when the result is read, so the setting can still change.
+      if (gameJersey?.mainPlayer) {
+        payload = {
+          ...payload,
+          detectedPlayers: payload.detectedPlayers.flatMap((player) =>
+            player.isPrimary
+              ? applyTeamJersey(
+                  [player],
+                  gameJersey.team,
+                  gameJersey.mainPlayer,
+                  config.targetTeamName,
+                )
+              : [player],
+          ),
+        };
+      }
+
+      const enriched = applyHockeyIdentityHeuristics(
+        payload,
+        config,
+        rosterHint,
+        {
+          primaryIsGoalie: parsedWithMeta.primaryIsGoalie,
+          knownActiveGoalieNumber: getKnownActiveGoalie(config),
+        },
+      );
+      recordConfirmedActiveGoalie(enriched, config, rosterHint);
+      return enriched;
+    } finally {
+      disposeTensors(inputs);
+      disposeTensors(generatedIds);
+    }
+  });
+}

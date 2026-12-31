@@ -1,0 +1,951 @@
+import { describe, expect, it } from "vitest";
+import {
+  DEFAULT_EXPORT_OPTIONS,
+  DEFAULT_PIPELINE_CONFIG,
+  DEFAULT_PORTFOLIO_CONFIG,
+  DEFAULT_SCORING_WEIGHTS,
+  type InferenceWorkerRequest,
+  type Keypoint2D,
+  type MetricsWorkerRequest,
+  type PhotoRecord,
+} from "../src/types";
+import { droppedAt } from "../src/components/filterFunnel";
+import { exportPhotosToFinder } from "../src/lib/exporter";
+import { DEFAULT_14UAA_ROSTER_CSV, parseRosterCsv } from "../src/lib/roster";
+import {
+  createPauseController,
+  discoverAssetsFromFiles,
+  runLayeredPipeline,
+} from "../src/pipeline/pipelineController";
+import type { WorkerLike } from "../src/pipeline/workerClient";
+
+function buildMinimalJpeg(seed: number): Uint8Array<ArrayBuffer> {
+  // Minimal valid JPEG SOI + APP0 + DQT/SOF/SOS stub + EOI (> 8 KB so real-card filter keeps it)
+  const payload = new Uint8Array(new ArrayBuffer(10_240));
+  payload[0] = 0xff;
+  payload[1] = 0xd8;
+  payload[2] = 0xff;
+  payload[3] = 0xda;
+  payload[4] = 0x00;
+  payload[5] = 0x08;
+  for (let i = 10; i < payload.length - 2; i += 1) {
+    payload[i] = (seed * 31 + i) & 0xfe; // Avoid spurious 0xFF markers inside entropy scan
+  }
+  payload[payload.length - 2] = 0xff;
+  payload[payload.length - 1] = 0xd9;
+  return payload;
+}
+
+class InMemoryWritable {
+  private readonly chunks: Uint8Array[] = [];
+  constructor(private readonly onClose: (bytes: Uint8Array<ArrayBuffer>) => void) {}
+  async write(data: BufferSource | Blob | string): Promise<void> {
+    if (typeof data === "string") {
+      this.chunks.push(new TextEncoder().encode(data));
+    } else if (data instanceof Blob) {
+      this.chunks.push(new Uint8Array(await data.arrayBuffer()));
+    } else if (ArrayBuffer.isView(data)) {
+      this.chunks.push(
+        new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+      );
+    } else {
+      this.chunks.push(new Uint8Array(data));
+    }
+  }
+  async close(): Promise<void> {
+    const total = this.chunks.reduce((sum, c) => sum + c.length, 0);
+    const merged = new Uint8Array(new ArrayBuffer(total));
+    let offset = 0;
+    for (const chunk of this.chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.length;
+    }
+    this.onClose(merged);
+  }
+}
+
+class MockDirectoryHandle {
+  readonly kind = "directory" as const;
+  readonly files = new Map<string, Uint8Array<ArrayBuffer>>();
+  readonly dirs = new Map<string, MockDirectoryHandle>();
+
+  constructor(readonly name: string) {}
+
+  async getDirectoryHandle(
+    name: string,
+    opts?: { create?: boolean },
+  ): Promise<MockDirectoryHandle> {
+    const existing = this.dirs.get(name);
+    if (existing) return existing;
+    if (!opts?.create) throw new DOMException("Not found", "NotFoundError");
+    const created = new MockDirectoryHandle(name);
+    this.dirs.set(name, created);
+    return created;
+  }
+
+  async getFileHandle(
+    name: string,
+    opts?: { create?: boolean },
+  ): Promise<{
+    kind: "file";
+    name: string;
+    createWritable: () => Promise<InMemoryWritable>;
+    getFile: () => Promise<File>;
+  }> {
+    if (!this.files.has(name) && !opts?.create) {
+      throw new DOMException("Not found", "NotFoundError");
+    }
+    return {
+      kind: "file",
+      name,
+      createWritable: async () =>
+        new InMemoryWritable((bytes) => {
+          this.files.set(name, bytes);
+        }),
+      getFile: async () =>
+        new File([this.files.get(name) ?? new Uint8Array()], name),
+    };
+  }
+}
+
+function createFakeMetricsWorker(): WorkerLike {
+  const worker: WorkerLike = {
+    onmessage: null,
+    onerror: null,
+    terminate: () => {},
+    postMessage: (raw) => {
+      const req = raw as MetricsWorkerRequest;
+      if (req.type === "measure_player_sharpness") {
+        const idx = Number(req.photoId.replace(/\D+/g, "")) || 1;
+        queueMicrotask(() => {
+          worker.onmessage?.({
+            data: {
+              type: "player_sharpness_result",
+              requestId: req.requestId,
+              photoId: req.photoId,
+              ok: true,
+              subjectSharpnessScore: 76 + (idx % 20),
+              subjectBackgroundBlurRatio: 1.5,
+              playerSharpnessScore: 78 + (idx % 18),
+              headSharpnessScore: 80,
+              subjectFocusRatio: 1.35,
+              playerFocusQuality: "tack_sharp",
+            },
+          });
+        });
+        return;
+      }
+      const idx = Number(req.fileName.replace(/\D+/g, "")) || 1;
+      const isBlurry = idx % 7 === 0;
+      const sharpnessScore = isBlurry ? 14 : 68 + (idx % 28);
+      const blob = new Blob([buildMinimalJpeg(idx)], { type: "image/jpeg" });
+      queueMicrotask(() => {
+        worker.onmessage?.({
+          data: {
+            type: "analyze_result",
+            requestId: req.requestId,
+            ok: true,
+            fingerprint: `fp_${idx}`,
+            exif: {
+              captureTimeMs: req.lastModified,
+              exposureTimeSec: 0.001,
+              shutterLabel: "1/1000",
+              fNumber: 2.8,
+              iso: 3200,
+              focalLengthMm: 200,
+              orientation: 1,
+              cameraModel: "Canon EOS 7D Mark II",
+              width: 5472,
+              height: 3648,
+            },
+            layer1: {
+              width: 768,
+              height: 512,
+              sharpnessScore,
+              globalSharpnessScore: sharpnessScore - 4,
+              backgroundBlurRatio: 1.45,
+              opticalMotionScore: 62 + (idx % 30),
+              exposureScore: 84,
+              technicalQuality: sharpnessScore,
+              dHashHex: idx.toString(16).padStart(16, "0"),
+              dominantSwatchHex: "#1c3d72",
+              isBlurry,
+            },
+            thumbnailBlob: blob,
+            analysisBlob: blob,
+          },
+        });
+      });
+    },
+  };
+  return worker;
+}
+
+function createFakeInferenceWorker(rosterJerseys: string[]): WorkerLike {
+  const worker: WorkerLike = {
+    onmessage: null,
+    onerror: null,
+    terminate: () => {},
+    postMessage: (raw) => {
+      const req = raw as InferenceWorkerRequest;
+      queueMicrotask(() => {
+        if (req.type === "unload_models") {
+          worker.onmessage?.({
+            data: { type: "unload_result", requestId: req.requestId, ok: true },
+          });
+          return;
+        }
+        if (req.type === "run_layer2_pose") {
+          const idx = Number(req.photoId.replace(/\D+/g, "")) || 1;
+          worker.onmessage?.({
+            data: {
+              type: "layer2_pose_result",
+              requestId: req.requestId,
+              ok: true,
+              photoId: req.photoId,
+              analysis: {
+                playerCount: 1,
+                primarySubjectBox: { x1: 0.2, y1: 0.12, x2: 0.72, y2: 0.9 },
+                jerseyCropBox: { x1: 0.28, y1: 0.2, x2: 0.65, y2: 0.58 },
+                eyeFocusBox: { x1: 0.4, y1: 0.16, x2: 0.54, y2: 0.26 },
+                primaryKeypoints: null,
+                faceEyeScore: 76 + (idx % 20),
+                eyesVisible: true,
+                faceOrientation: idx % 3 === 0 ? "three_quarter" : "frontal",
+                poseMovementScore: 72 + (idx % 25),
+                framingType: idx % 4 === 0 ? "portrait_closeup" : "whole_body",
+                framingScore: 86,
+              },
+            },
+          });
+          return;
+        }
+        if (req.type === "run_layer3_siglip") {
+          worker.onmessage?.({
+            data: {
+              type: "layer3_siglip_result",
+              requestId: req.requestId,
+              ok: true,
+              photoId: req.photoId,
+              siglipActionScore: 84,
+              siglipPortraitScore: 79,
+              siglipFramingScore: 88,
+            },
+          });
+          return;
+        }
+        if (req.type === "run_layer3_vlm") {
+          const idx = Number(req.photoId.replace(/\D+/g, "")) || 1;
+          const jersey = rosterJerseys[(idx - 1) % rosterJerseys.length];
+          worker.onmessage?.({
+            data: {
+              type: "layer3_vlm_result",
+              requestId: req.requestId,
+              ok: true,
+              photoId: req.photoId,
+              semantic: {
+                vlmAnalyzed: true,
+                detectedPlayers: [
+                  {
+                    team: "Sno-King Jr. Thunderbirds 14UAA",
+                    jerseyNumber: jersey,
+                    confidence: 0.92,
+                    isPrimary: true,
+                  },
+                ],
+                actions: [idx % 2 === 0 ? "shooting" : "skating"],
+                caption: `Skater #${jersey} driving to the net with eyes on puck`,
+                vlmCoolnessScore: 85 + (idx % 12),
+                vlmFaceEyesVisible: true,
+                needsJerseyReview: false,
+                modelUsed: "mock-qwen2-vl",
+              },
+            },
+          });
+        }
+      });
+    },
+  };
+  return worker;
+}
+
+describe("Full 5-layer hockey photo pipeline integration", () => {
+  it("runs discovery -> Layer 1 -> Layer 2 -> Layer 3 -> Layer 4 quotas -> lossless Finder write-back", async () => {
+    const roster = parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV);
+    const rosterJerseys = roster.map((p) => p.jerseyNumber);
+    const baseTime = Date.UTC(2026, 2, 14, 18, 0, 0);
+
+    // 48 Canon EOS 7D Mark II photos across 16 rostered players (~3 shots per player)
+    const files: File[] = [];
+    for (let i = 1; i <= 48; i += 1) {
+      const name = `0Q2A${String(i).padStart(4, "0")}.JPG`;
+      const f = new File([buildMinimalJpeg(i)], name, {
+        type: "image/jpeg",
+        lastModified: baseTime + i * 2_000,
+      });
+      Object.defineProperty(f, "webkitRelativePath", {
+        value: `DCIM/100EOS7D/${name}`,
+      });
+      files.push(f);
+    }
+
+    const discovered = await discoverAssetsFromFiles(files, "integration-session");
+    expect(discovered.initialPhotos).toHaveLength(48);
+    expect(discovered.games).toHaveLength(1);
+
+    const abortController = new AbortController();
+    const { controller: pauseController } = createPauseController();
+    const memoryBlobs = {
+      thumbnails: new Map<string, Blob>(),
+      previews: new Map<string, Blob>(),
+    };
+    const phasesSeen = new Set<string>();
+    const snapshots: PhotoRecord[][] = [];
+
+    const ranked = await runLayeredPipeline({
+      sessionId: "integration-session",
+      sourceName: "EOS_DIGITAL",
+      photos: discovered.initialPhotos,
+      assetMap: discovered.assetMap,
+      roster,
+      pipelineConfig: {
+        ...DEFAULT_PIPELINE_CONFIG,
+        maxVlmCandidates: 48,
+      },
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: {
+        ...DEFAULT_PORTFOLIO_CONFIG,
+        targetCount: 32,
+      },
+      signal: abortController.signal,
+      pauseController,
+      onProgress: (p) => phasesSeen.add(p.phase),
+      onRankedSnapshot: (snap) => snapshots.push(snap.photos),
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => createFakeInferenceWorker(rosterJerseys),
+        persistToIndexedDb: false,
+        memoryBlobs,
+      },
+    });
+
+    expect(phasesSeen.has("layer1_metrics")).toBe(true);
+    expect(phasesSeen.has("layer2_pose")).toBe(true);
+    expect(phasesSeen.has("layer3_siglip")).toBe(true);
+    expect(phasesSeen.has("complete")).toBe(true);
+    expect(snapshots.length).toBeGreaterThanOrEqual(3);
+
+    // Blurry photos (multiples of 7) must NEVER be selected
+    expect(ranked.selectedPhotos.every((p) => !p.layer1?.isBlurry)).toBe(true);
+    expect(ranked.selectedPhotos).toHaveLength(32);
+
+    // Every single one of the 16 rostered 14UAA players gets >= 1 photo (most get >= 2)
+    expect(ranked.rosterCoverage.every((c) => c.selectedCount >= 1)).toBe(true);
+    const metCount = ranked.rosterCoverage.filter((c) => c.selectedCount >= 2).length;
+    expect(metCount).toBeGreaterThanOrEqual(12);
+
+    // Layer 5: Write Finder-sortable files + embedded XMP + By-Player folders + CSV manifest
+    const outDir = new MockDirectoryHandle("Game1_Selected_200");
+    const exportSummary = await exportPhotosToFinder({
+      targetDirHandle: outDir as unknown as FileSystemDirectoryHandle,
+      photos: ranked.photos,
+      assetMap: discovered.assetMap,
+      options: {
+        ...DEFAULT_EXPORT_OPTIONS,
+        writeMode: "organized_folder",
+        exportScope: "selected_only",
+        embedXmpInJpeg: true,
+        createByPlayerFolders: true,
+        writeXmpSidecars: true,
+        writeCsvManifest: true,
+      },
+    });
+
+    expect(exportSummary.exportedPhotos).toBe(32);
+    expect(exportSummary.modifiedJpegs).toBe(32);
+    expect(exportSummary.manifestWritten).toBe(true);
+    expect(outDir.files.has("ranked-manifest.csv")).toBe(true);
+
+    const rankedDir = outDir.dirs.get("01_Top-200_Ranked");
+    expect(rankedDir).toBeDefined();
+    const jpgNames = [...(rankedDir?.files.keys() ?? [])].filter((k) =>
+      k.endsWith(".jpg"),
+    );
+    expect(jpgNames).toHaveLength(32);
+    expect(jpgNames[0]).toMatch(/^R0001_S\d+_#/);
+
+    // Verify embedded Adobe XMP header is present inside the written JPEG bytes
+    const firstBytes = rankedDir!.files.get(jpgNames[0])!;
+    const ascii = Buffer.from(firstBytes.subarray(0, 4096)).toString("latin1");
+    expect(ascii).toContain("http://ns.adobe.com/xap/1.0/");
+    expect(ascii).toContain("Rank-0001");
+    expect(ascii).toContain("Selected-Top-200");
+    expect(ascii).toContain('xmp:Rating="5"');
+  });
+
+  it("keeps decisions made during the run, and loads each model once", async () => {
+    const files = Array.from(
+      { length: 8 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "edit-session");
+    const rejectedId = initialPhotos[0]!.id;
+    const pinnedId = initialPhotos[6]!.id; // 0Q2A0007 is blurry in the fake worker
+    const live = new Map(initialPhotos.map((p) => [p.id, { ...p }]));
+    const modelOrder: string[] = [];
+
+    const ranked = await runLayeredPipeline({
+      sessionId: "edit-session",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 8 },
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      onProgress: () => {},
+      onRankedSnapshot: () => {},
+      onPhotoProcessed: () => {
+        live.get(rejectedId)!.operatorDecision = "reject";
+        live.get(pinnedId)!.operatorDecision = "pick";
+      },
+      getOperatorFields: (id) => live.get(id),
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14"]);
+          return {
+            ...worker,
+            postMessage(raw) {
+              const { type } = raw as InferenceWorkerRequest;
+              if (type.startsWith("run_") && modelOrder.at(-1) !== type) modelOrder.push(type);
+              worker.onmessage = this.onmessage;
+              worker.postMessage(raw);
+            },
+          };
+        },
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+
+    // Each model must see every photo in one pass: switching models reloads gigabytes.
+    expect(modelOrder).toEqual(["run_layer2_pose", "run_layer3_siglip", "run_layer3_vlm"]);
+
+    const result = new Map(ranked.photos.map((p) => [p.id, p]));
+    expect(result.get(rejectedId)).toMatchObject({
+      operatorDecision: "reject",
+      selectedForGame: false,
+    });
+    expect(result.get(pinnedId)).toMatchObject({ operatorDecision: "pick", selectedForGame: true });
+  });
+
+  it("stops a jersey model that keeps failing, and says so", async () => {
+    const files = Array.from(
+      { length: 6 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "failing-session");
+    let attempts = 0;
+    let lastMessage = "";
+    const ranked = await runLayeredPipeline({
+      sessionId: "failing-session",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 6 },
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      onProgress: (progress) => {
+        lastMessage = progress.message;
+      },
+      onRankedSnapshot: () => {},
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14"]);
+          return {
+            ...worker,
+            postMessage(raw) {
+              worker.onmessage = this.onmessage;
+              const request = raw as InferenceWorkerRequest;
+              if (request.type !== "run_layer3_vlm") return worker.postMessage(raw);
+              attempts += 1;
+              const { requestId, photoId } = request;
+              const data = { type: "worker_error", requestId, photoId, error: "GPU buffer mismatch" };
+              queueMicrotask(() => this.onmessage?.({ data } as MessageEvent));
+            },
+          };
+        },
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+    expect(attempts).toBe(3);
+    expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
+    expect(lastMessage).toContain("Jersey numbers were not read on 5 photos: ");
+    expect(lastMessage).toContain("GPU buffer mismatch");
+  });
+
+  it("cancels immediately while paused during Layer 3 VLM without waiting for unload_models", async () => {
+    const files = Array.from(
+      { length: 6 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "pause-cancel-session");
+    const abortController = new AbortController();
+    const pauseCtrl = createPauseController();
+
+    let vlmCompletedBeforePause = 0;
+    let inferenceTerminated = false;
+    let unloadRequested = false;
+    let cancelPhotosSynchronouslyReceived: PhotoRecord[] | null = null;
+    let progressAfterAbort = 0;
+
+    let resolvePaused!: () => void;
+    const pausedPromise = new Promise<void>((resolve) => {
+      resolvePaused = resolve;
+    });
+
+    const runPromise = runLayeredPipeline({
+      sessionId: "pause-cancel-session",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 6 },
+      signal: abortController.signal,
+      pauseController: pauseCtrl.controller,
+      onProgress: (p) => {
+        if (abortController.signal.aborted) {
+          progressAfterAbort += 1;
+          return;
+        }
+        if (p.phase === "layer3_vlm" && p.layer3Completed >= 2 && !pauseCtrl.controller.isPaused()) {
+          vlmCompletedBeforePause = p.layer3Completed;
+          pauseCtrl.pause();
+        } else if (p.phase === "paused") {
+          resolvePaused();
+        }
+      },
+      onRankedSnapshot: () => {},
+      onCancelPhotos: (photos) => {
+        cancelPhotosSynchronouslyReceived = photos;
+      },
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14"]);
+          return {
+            onmessage: null,
+            onerror: null,
+            terminate() {
+              inferenceTerminated = true;
+              worker.terminate();
+            },
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              if (req.type === "unload_models") {
+                unloadRequested = true;
+                // Deliberately hang unload_models — cancel must NOT wait on it!
+                return;
+              }
+              worker.onmessage = this.onmessage;
+              worker.postMessage(raw);
+            },
+          };
+        },
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+
+    await pausedPromise;
+    expect(vlmCompletedBeforePause).toBeGreaterThanOrEqual(2);
+
+    // Clicking cancel while paused must synchronously terminate workers and flush partial photos
+    abortController.abort();
+    expect(inferenceTerminated).toBe(true);
+    expect(cancelPhotosSynchronouslyReceived).not.toBeNull();
+    const vlmSavedCount = (cancelPhotosSynchronouslyReceived as PhotoRecord[] | null)!.filter(
+      (p) => p.layer3?.vlmAnalyzed,
+    ).length;
+    expect(vlmSavedCount).toBeGreaterThanOrEqual(2);
+
+    await expect(runPromise).rejects.toMatchObject({ name: "AbortError" });
+    expect(unloadRequested).toBe(false);
+    expect(progressAfterAbort).toBe(0);
+  });
+
+  it("cancels immediately during a slow in-flight Layer 3 VLM frame and preserves partial progress on immediate re-run", async () => {
+    const files = Array.from(
+      { length: 4 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "inflight-cancel-session");
+    const abortController = new AbortController();
+    const memoryBlobs = {
+      thumbnails: new Map<string, Blob>(),
+      previews: new Map<string, Blob>(),
+    };
+
+    let vlmCallsRun1 = 0;
+    let hangingPhotoId: string | null = null;
+    let inferenceTerminated = false;
+    let partialPhotos: PhotoRecord[] = [];
+    let progressAfterAbort = 0;
+
+    let resolveSecondVlmStarted!: () => void;
+    const secondVlmStarted = new Promise<void>((resolve) => {
+      resolveSecondVlmStarted = resolve;
+    });
+
+    const firstRun = runLayeredPipeline({
+      sessionId: "inflight-cancel-session",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4 },
+      signal: abortController.signal,
+      pauseController: createPauseController().controller,
+      onProgress: () => {
+        if (abortController.signal.aborted) progressAfterAbort += 1;
+      },
+      onRankedSnapshot: () => {},
+      onCancelPhotos: (photos) => {
+        partialPhotos = photos;
+      },
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14"]);
+          return {
+            onmessage: null,
+            onerror: null,
+            terminate() {
+              inferenceTerminated = true;
+              worker.terminate();
+            },
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              if (req.type === "run_layer3_vlm") {
+                vlmCallsRun1 += 1;
+                if (vlmCallsRun1 === 2) {
+                  hangingPhotoId = req.photoId;
+                  resolveSecondVlmStarted();
+                  // Hang indefinitely to simulate a multi-second WebGPU VLM frame
+                  return;
+                }
+              }
+              worker.onmessage = this.onmessage;
+              worker.postMessage(raw);
+            },
+          };
+        },
+        persistToIndexedDb: false,
+        memoryBlobs,
+      },
+    });
+
+    await secondVlmStarted;
+
+    // Abort mid-VLM frame: must terminate worker synchronously and not corrupt the aborted frame
+    abortController.abort();
+    expect(inferenceTerminated).toBe(true);
+    expect(partialPhotos).toHaveLength(4);
+    expect(partialPhotos.filter((p) => p.layer3?.vlmAnalyzed)).toHaveLength(1);
+    const hangingRecord = partialPhotos.find((p) => p.id === hangingPhotoId)!;
+    expect(hangingRecord.layer3?.vlmAnalyzed).toBe(false);
+    expect(hangingRecord.stageStatus).not.toBe("error");
+
+    await expect(firstRun).rejects.toMatchObject({ name: "AbortError" });
+    expect(progressAfterAbort).toBe(0);
+
+    // Immediate Re-Run with partialPhotos skips already-completed Layer 1/2/SigLIP and the 1 completed VLM photo
+    let vlmCallsRun2 = 0;
+    const secondRun = await runLayeredPipeline({
+      sessionId: "inflight-cancel-session",
+      sourceName: "EOS_DIGITAL",
+      photos: partialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4 },
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      onProgress: () => {},
+      onRankedSnapshot: () => {},
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14"]);
+          return {
+            ...worker,
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              if (req.type === "run_layer3_vlm") vlmCallsRun2 += 1;
+              worker.onmessage = this.onmessage;
+              worker.postMessage(raw);
+            },
+          };
+        },
+        persistToIndexedDb: false,
+        memoryBlobs,
+      },
+    });
+
+    expect(vlmCallsRun2).toBe(3); // Only the 3 remaining frames, not the already-completed frame
+    expect(secondRun.photos.every((p) => p.layer3?.vlmAnalyzed)).toBe(true);
+  });
+
+  it("cancels immediately during an in-flight Layer 1 batch without marking aborted frames as error", async () => {
+    const files = Array.from(
+      { length: 4 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "l1-cancel-session");
+    const abortController = new AbortController();
+    let terminatedWorkers = 0;
+    let partialPhotos: PhotoRecord[] = [];
+    let analyzedCount = 0;
+
+    let resolveHangingStarted!: () => void;
+    const hangingStarted = new Promise<void>((resolve) => {
+      resolveHangingStarted = resolve;
+    });
+
+    const runPromise = runLayeredPipeline({
+      sessionId: "l1-cancel-session",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4 },
+      signal: abortController.signal,
+      pauseController: createPauseController().controller,
+      onProgress: () => {},
+      onRankedSnapshot: () => {},
+      onCancelPhotos: (photos) => {
+        partialPhotos = photos;
+      },
+      hooks: {
+        createMetricsWorker: () => {
+          const delegate = createFakeMetricsWorker();
+          return {
+            onmessage: null,
+            onerror: null,
+            terminate() {
+              terminatedWorkers += 1;
+              delegate.terminate();
+            },
+            postMessage(raw) {
+              analyzedCount += 1;
+              if (analyzedCount === 1) {
+                delegate.onmessage = this.onmessage;
+                delegate.postMessage(raw);
+              } else {
+                // Hang remaining frames in the batch
+                resolveHangingStarted();
+              }
+            },
+          };
+        },
+        createInferenceWorker: () => createFakeInferenceWorker(["14"]),
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+
+    await hangingStarted;
+    // Wait a tick for the first frame to resolve
+    await new Promise((r) => setTimeout(r, 15));
+
+    abortController.abort();
+    expect(terminatedWorkers).toBeGreaterThanOrEqual(1);
+    await expect(runPromise).rejects.toMatchObject({ name: "AbortError" });
+
+    // The 1 completed frame has layer1 metrics, and none of the aborted frames are marked "error"
+    expect(partialPhotos.filter((p) => p.layer1 !== null)).toHaveLength(1);
+    expect(partialPhotos.some((p) => p.stageStatus === "error")).toBe(false);
+  });
+
+  it("runs a secondary Player Sharp phase after Pose to reject back-focused players before Layer 3", async () => {
+    const files = Array.from(
+      { length: 4 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "player-sharp-session");
+    const phasesSeen: string[] = [];
+    const playerSharpRequestedIds: string[] = [];
+    const layer3RequestedIds: string[] = [];
+
+    const stubKeypoints: Keypoint2D[] = Array.from({ length: 17 }, (_, i) => ({
+      x: 0.4 + (i % 3) * 0.05,
+      y: 0.2 + Math.floor(i / 3) * 0.1,
+      score: 0.9,
+    }));
+
+    // Photo #2 has a sharp rink background (passes Layer 1!) but a back-focused soft player.
+    const backFocusedPhotoId = initialPhotos[1]!.id;
+
+    const ranked = await runLayeredPipeline({
+      sessionId: "player-sharp-session",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4 },
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      onProgress: (p) => {
+        if (phasesSeen.at(-1) !== p.phase) phasesSeen.push(p.phase);
+      },
+      onRankedSnapshot: () => {},
+      hooks: {
+        createMetricsWorker: () => {
+          const base = createFakeMetricsWorker();
+          const worker: WorkerLike = {
+            onmessage: null,
+            onerror: null,
+            terminate: () => base.terminate(),
+            postMessage(raw) {
+              const req = raw as MetricsWorkerRequest;
+              if (req.type === "measure_player_sharpness") {
+                playerSharpRequestedIds.push(req.photoId);
+                const isBackFocused = req.photoId === backFocusedPhotoId;
+                queueMicrotask(() => {
+                  worker.onmessage?.({
+                    data: {
+                      type: "player_sharpness_result",
+                      requestId: req.requestId,
+                      photoId: req.photoId,
+                      ok: true,
+                      subjectSharpnessScore: isBackFocused ? 31 : 84,
+                      subjectBackgroundBlurRatio: isBackFocused ? 0.45 : 1.75,
+                      playerSharpnessScore: isBackFocused ? 34 : 86,
+                      headSharpnessScore: isBackFocused ? 29 : 88,
+                      subjectFocusRatio: isBackFocused ? 0.52 : 1.65,
+                      playerFocusQuality: isBackFocused ? "back_focused" : "tack_sharp",
+                    },
+                  });
+                });
+                return;
+              }
+              base.onmessage = worker.onmessage;
+              base.postMessage(raw);
+            },
+          };
+          return worker;
+        },
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14"]);
+          return {
+            ...worker,
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              if (req.type === "run_layer2_pose") {
+                queueMicrotask(() => {
+                  this.onmessage?.({
+                    data: {
+                      type: "layer2_pose_result",
+                      requestId: req.requestId,
+                      ok: true,
+                      photoId: req.photoId,
+                      analysis: {
+                        playerCount: 1,
+                        primarySubjectBox: { x1: 0.2, y1: 0.12, x2: 0.72, y2: 0.9 },
+                        jerseyCropBox: { x1: 0.28, y1: 0.2, x2: 0.65, y2: 0.58 },
+                        eyeFocusBox: { x1: 0.4, y1: 0.16, x2: 0.54, y2: 0.26 },
+                        primaryKeypoints: stubKeypoints,
+                        faceEyeScore: 84,
+                        eyesVisible: true,
+                        faceOrientation: "frontal",
+                        poseMovementScore: 78,
+                        framingType: "whole_body",
+                        framingScore: 88,
+                      },
+                    },
+                  });
+                });
+                return;
+              }
+              if (req.type === "run_layer3_siglip" || req.type === "run_layer3_vlm") {
+                layer3RequestedIds.push(req.photoId);
+              }
+              worker.onmessage = this.onmessage;
+              worker.postMessage(raw);
+            },
+          };
+        },
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+
+    // Secondary layer2_player_sharp phase must run strictly after layer2_pose and before layer3_siglip
+    const poseIdx = phasesSeen.indexOf("layer2_pose");
+    const playerSharpIdx = phasesSeen.indexOf("layer2_player_sharp");
+    const siglipIdx = phasesSeen.indexOf("layer3_siglip");
+    expect(poseIdx).toBeGreaterThanOrEqual(0);
+    expect(playerSharpIdx).toBeGreaterThan(poseIdx);
+    expect(siglipIdx).toBeGreaterThan(playerSharpIdx);
+
+    // Every posed photo was measured by the Player Sharp worker using pose keypoints
+    expect(playerSharpRequestedIds.sort()).toEqual(initialPhotos.map((p) => p.id).sort());
+
+    // The back-focused player was rejected at Player Sharp, never reached Layer 3, and shows in dropped:player_sharp
+    expect(layer3RequestedIds).not.toContain(backFocusedPhotoId);
+    const backFocused = ranked.photos.find((p) => p.id === backFocusedPhotoId)!;
+    expect(backFocused.layer1?.isBlurry).toBe(false);
+    expect(backFocused.layer2?.playerSharpnessChecked).toBe(true);
+    expect(backFocused.layer2?.playerFocusQuality).toBe("back_focused");
+    expect(backFocused.stageStatus).toBe("rejected_blur");
+    expect(backFocused.selectedForGame).toBe(false);
+    expect(droppedAt(backFocused, "player_sharp")).toBe(true);
+    expect(droppedAt(backFocused, "sharp")).toBe(false);
+
+    // The remaining 3 tack-sharp players survived Player Sharp and ran Layer 3
+    const sharpSurvivors = ranked.photos.filter((p) => p.id !== backFocusedPhotoId);
+    expect(sharpSurvivors.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
+    expect(sharpSurvivors.every((p) => p.layer3?.vlmAnalyzed)).toBe(true);
+  });
+});

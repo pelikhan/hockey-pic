@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hockey Pic Studio: 14UAA photo culling</title>
+    <meta
+      name="description"
+      content="Rank thousands of Canon hockey photos and pick about 200 per game. Runs locally in Google Chrome or Microsoft Edge with WebGPU and File System Access."
+    />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0b0d10" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <style>
+      /* Painted before the bundle loads, and used by the no-JavaScript message. */
+      html {
+        color-scheme: dark;
+        background: #0b0d10;
+        color: #f2f5f8;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      }
+      body {
+        margin: 0;
+      }
+      .boot {
+        box-sizing: border-box;
+        max-inline-size: 40rem;
+        margin-inline: auto;
+        padding: 15vh 1.5rem 2rem;
+        line-height: 1.55;
+      }
+      .boot h1 {
+        font-size: 1.5rem;
+        line-height: 1.25;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>
+      <main id="photo-gallery-main" class="boot" tabindex="-1">
+        <h1>Hockey Pic Studio needs JavaScript</h1>
+        <p>
+          The studio reads photos from your SD card and ranks them on your Mac. Photos are
+          not uploaded. To use it, you need:
+        </p>
+        <ul>
+          <li>Google Chrome or Microsoft Edge 124 or later, with JavaScript turned on.</li>
+          <li>WebGPU, which the browser uses to run the vision models on your graphics chip.</li>
+          <li>
+            The File System Access API, which the browser uses to open your card and save
+            ratings and player names in your photos.
+          </li>
+        </ul>
+        <p>Turn on JavaScript for this site in the browser settings, then reload the page.</p>
+      </main>
+    </noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

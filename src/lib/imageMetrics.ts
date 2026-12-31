@@ -1,0 +1,840 @@
+import {
+  DEFAULT_PORTFOLIO_CONFIG,
+  type ExifMetadata,
+  type Layer1Metrics,
+} from "../types.ts";
+
+const GRID_DIM = 8;
+const NIBBLE_POPCOUNT = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4] as const;
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+function round1(val: number): number {
+  return Math.round(val * 10) / 10;
+}
+
+function round2(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+/**
+ * Hamming distance (0..64) between two hexadecimal dHash strings.
+ */
+export function hammingDistanceHex(a: string, b: string): number {
+  const cleanA = a.trim().toLowerCase();
+  const cleanB = b.trim().toLowerCase();
+  const len = Math.max(cleanA.length, cleanB.length);
+  let dist = 0;
+
+  for (let i = 0; i < len; i++) {
+    const na = i < cleanA.length ? parseInt(cleanA[i]!, 16) : 0;
+    const nb = i < cleanB.length ? parseInt(cleanB[i]!, 16) : 0;
+    const va = Number.isNaN(na) ? 0 : na & 0xf;
+    const vb = Number.isNaN(nb) ? 0 : nb & 0xf;
+    dist += NIBBLE_POPCOUNT[va ^ vb]!;
+  }
+
+  return dist;
+}
+
+/**
+ * Compute 64-bit horizontal difference hash (9x8 box-averaged luminance grid -> 16-char lowercase hex).
+ */
+export function computeDHashHexFromLuma(
+  luma: Float32Array | Uint8Array,
+  width: number,
+  height: number,
+): string {
+  if (width <= 0 || height <= 0 || luma.length < width * height) {
+    return "0000000000000000";
+  }
+
+  const cols = 9;
+  const rows = 8;
+  const grid = new Float64Array(cols * rows);
+
+  for (let ry = 0; ry < rows; ry++) {
+    const y0 = Math.floor((ry * height) / rows);
+    const y1 = Math.max(y0 + 1, Math.floor(((ry + 1) * height) / rows));
+    for (let cx = 0; cx < cols; cx++) {
+      const x0 = Math.floor((cx * width) / cols);
+      const x1 = Math.max(x0 + 1, Math.floor(((cx + 1) * width) / cols));
+      let sum = 0;
+      let count = 0;
+      for (let y = y0; y < y1 && y < height; y++) {
+        const rowOff = y * width;
+        for (let x = x0; x < x1 && x < width; x++) {
+          sum += luma[rowOff + x]!;
+          count++;
+        }
+      }
+      grid[ry * cols + cx] = count > 0 ? sum / count : 0;
+    }
+  }
+
+  let hex = "";
+  for (let ry = 0; ry < rows; ry++) {
+    let rowByte = 0;
+    for (let cx = 0; cx < 8; cx++) {
+      const left = grid[ry * cols + cx]!;
+      const right = grid[ry * cols + cx + 1]!;
+      if (left > right) {
+        rowByte |= 1 << (7 - cx);
+      }
+    }
+    hex += rowByte.toString(16).padStart(2, "0");
+  }
+
+  return hex;
+}
+
+export function mapRawSharpnessToScore(rawSharp: number): number {
+  if (rawSharp <= 0) return 0;
+  const num = Math.pow(rawSharp, 1.65);
+  const den = num + Math.pow(17.5, 1.65);
+  return clamp(106 * (num / den), 0, 100);
+}
+
+function percentileFromSorted(sorted: readonly number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  const idx = clamp((sorted.length - 1) * p, 0, sorted.length - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo]!;
+  const frac = idx - lo;
+  return sorted[lo]! * (1 - frac) + sorted[hi]! * frac;
+}
+
+function percentileFromHistogram(
+  hist: Uint32Array,
+  total: number,
+  p: number,
+): number {
+  if (total <= 0) return 0;
+  const target = total * p;
+  let acc = 0;
+  for (let i = 0; i < 256; i++) {
+    acc += hist[i]!;
+    if (acc >= target) return i;
+  }
+  return 255;
+}
+
+function computeShutterMotionPrior(exposureTimeSec: number | null): number {
+  if (exposureTimeSec === null || exposureTimeSec <= 0) {
+    return 0.35;
+  }
+  // Deliberate horizontal panning zone: ~1/50s .. 1/320s
+  if (exposureTimeSec >= 0.003 && exposureTimeSec <= 0.02) {
+    return 0.88;
+  }
+  // Fast action-freezing hockey shutter zone: ~1/400s .. 1/2500s
+  if (exposureTimeSec >= 0.0004 && exposureTimeSec < 0.003) {
+    return 0.62;
+  }
+  // Very fast shutter > 1/2500s
+  if (exposureTimeSec < 0.0004) {
+    return 0.5;
+  }
+  // Slow shutter > 1/50s (often bench/static or camera shake)
+  return 0.22;
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const cr = clamp(Math.round(r), 0, 255).toString(16).padStart(2, "0");
+  const cg = clamp(Math.round(g), 0, 255).toString(16).padStart(2, "0");
+  const cb = clamp(Math.round(b), 0, 255).toString(16).padStart(2, "0");
+  return `#${cr}${cg}${cb}`;
+}
+
+interface TileStats {
+  tx: number;
+  ty: number;
+  isPeripheral: boolean;
+  isIceLike: boolean;
+  subjectWeight: number;
+  rawSharp: number;
+  meanGx2: number;
+  meanGy2: number;
+}
+
+/**
+ * Pure pixel-buffer Layer 1 metrics analyzer (100% deterministic & testable in Node without DOM).
+ * Tuned specifically for 14UAA indoor ice hockey photography.
+ */
+export function computeLayer1MetricsFromRgba(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  exif: ExifMetadata,
+  minSharpnessGate: number = DEFAULT_PORTFOLIO_CONFIG.minSharpnessGate,
+): Layer1Metrics {
+  const totalPixels = width * height;
+  if (width < 4 || height < 4 || rgba.length < totalPixels * 4) {
+    return {
+      width: Math.max(0, width),
+      height: Math.max(0, height),
+      sharpnessScore: 0,
+      globalSharpnessScore: 0,
+      backgroundBlurRatio: 1,
+      opticalMotionScore: 0,
+      exposureScore: 0,
+      technicalQuality: 0,
+      dHashHex: "0000000000000000",
+      dominantSwatchHex: "#808080",
+      isBlurry: true,
+    };
+  }
+
+  const luma = new Float32Array(totalPixels);
+  const satArr = new Float32Array(totalPixels);
+  const lumaHist = new Uint32Array(256);
+
+  // 8x8x8 RGB color quantization bins for dominant foreground jersey swatch
+  const NUM_COLOR_BINS = 512;
+  const binWeight = new Float64Array(NUM_COLOR_BINS);
+  const binSumR = new Float64Array(NUM_COLOR_BINS);
+  const binSumG = new Float64Array(NUM_COLOR_BINS);
+  const binSumB = new Float64Array(NUM_COLOR_BINS);
+
+  let fallbackFgR = 0;
+  let fallbackFgG = 0;
+  let fallbackFgB = 0;
+  let fallbackFgCount = 0;
+
+  let totalLumaSum = 0;
+  let clippedHighCount = 0;
+  let crushedDarkCount = 0;
+  let deepShadowCount = 0;
+
+  for (let y = 0; y < height; y++) {
+    const ny = (y + 0.5) / height;
+    const dy = (ny - 0.52) / 0.5;
+    const rowOff = y * width;
+
+    for (let x = 0; x < width; x++) {
+      const i = rowOff + x;
+      const p = i * 4;
+      const r = rgba[p]!;
+      const g = rgba[p + 1]!;
+      const b = rgba[p + 2]!;
+
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      luma[i] = l;
+      totalLumaSum += l;
+
+      const lBin = clamp(Math.round(l), 0, 255);
+      lumaHist[lBin]!++;
+
+      if (l > 252 || (r > 253 && g > 253 && b > 253)) {
+        clippedHighCount++;
+      } else if (l < 10) {
+        crushedDarkCount++;
+      }
+      if (l < 30) {
+        deepShadowCount++;
+      }
+
+      const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+      const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+      const chroma = maxC - minC;
+      const sat = maxC > 0 ? chroma / maxC : 0;
+      satArr[i] = sat;
+
+      // Foreground swatch sampling: exclude bright/cool-tinted LED rink ice,
+      // cool-lavender shadowed plexiglass/boards (#7773a8 family), & crushed black
+      const isTintedIcePixel = l > 162 && sat < 0.38;
+      const isCoolBoardShadow =
+        l > 95 && sat < 0.36 && b > r + 14 && Math.abs(r - g) < 20;
+      if (
+        !isTintedIcePixel &&
+        !isCoolBoardShadow &&
+        chroma >= 26 &&
+        sat >= 0.2 &&
+        l >= 16 &&
+        l <= 238
+      ) {
+        const nx = (x + 0.5) / width;
+        const dx = (nx - 0.5) / 0.5;
+        const centerBoost = clamp(1.25 - 0.45 * (dx * dx + dy * dy), 0.45, 1.25);
+        const w = Math.pow(sat, 1.5) * (chroma / 255) * centerBoost;
+        const bin = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
+        binWeight[bin]! += w;
+        binSumR[bin]! += r * w;
+        binSumG[bin]! += g * w;
+        binSumB[bin]! += b * w;
+      } else if (l >= 20 && l <= 150 && !isCoolBoardShadow) {
+        fallbackFgR += r;
+        fallbackFgG += g;
+        fallbackFgB += b;
+        fallbackFgCount++;
+      }
+    }
+  }
+
+  let bestBin = -1;
+  let bestBinW = 0;
+  for (let b = 0; b < NUM_COLOR_BINS; b++) {
+    if (binWeight[b]! > bestBinW) {
+      bestBinW = binWeight[b]!;
+      bestBin = b;
+    }
+  }
+
+  let dominantSwatchHex: string;
+  if (bestBin >= 0 && bestBinW > 0) {
+    dominantSwatchHex = rgbToHex(
+      binSumR[bestBin]! / bestBinW,
+      binSumG[bestBin]! / bestBinW,
+      binSumB[bestBin]! / bestBinW,
+    );
+  } else if (fallbackFgCount > 0) {
+    dominantSwatchHex = rgbToHex(
+      fallbackFgR / fallbackFgCount,
+      fallbackFgG / fallbackFgCount,
+      fallbackFgB / fallbackFgCount,
+    );
+  } else {
+    const avgL = totalLumaSum / totalPixels;
+    dominantSwatchHex = rgbToHex(avgL, avgL, avgL);
+  }
+
+  // Tile analysis (8x8 grid) + lower-third ice spray detection
+  const tiles: TileStats[] = [];
+  const lowerThirdStartY = Math.max(1, Math.floor(height * 0.62));
+  let lowerThirdPixels = 0;
+  let iceSpraySparklePixels = 0;
+
+  for (let ty = 0; ty < GRID_DIM; ty++) {
+    const y0 = Math.floor((ty * height) / GRID_DIM);
+    const y1 = Math.floor(((ty + 1) * height) / GRID_DIM);
+    const cy = (ty + 0.5) / GRID_DIM;
+
+    for (let tx = 0; tx < GRID_DIM; tx++) {
+      const x0 = Math.floor((tx * width) / GRID_DIM);
+      const x1 = Math.floor(((tx + 1) * width) / GRID_DIM);
+      const cx = (tx + 0.5) / GRID_DIM;
+
+      let sumL = 0;
+      let sumL2 = 0;
+      let sumChroma = 0;
+      let sumSat = 0;
+      let darkCount = 0;
+      let pixCount = 0;
+
+      for (let y = y0; y < y1; y++) {
+        const rowOff = y * width;
+        for (let x = x0; x < x1; x++) {
+          const i = rowOff + x;
+          const p = i * 4;
+          const r = rgba[p]!;
+          const g = rgba[p + 1]!;
+          const b = rgba[p + 2]!;
+          const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+          const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+          const l = luma[i]!;
+          sumL += l;
+          sumL2 += l * l;
+          sumChroma += maxC - minC;
+          sumSat += satArr[i]!;
+          if (l < 140) darkCount++;
+          pixCount++;
+        }
+      }
+
+      const safeCount = Math.max(1, pixCount);
+      const meanL = sumL / safeCount;
+      const varL = Math.max(0, sumL2 / safeCount - meanL * meanL);
+      const stdL = Math.sqrt(varL);
+      const meanChroma = sumChroma / safeCount;
+      const meanSat = sumSat / safeCount;
+      const darkRatio = darkCount / safeCount;
+
+      // Sobel gradient energy (Tenengrad) + Laplacian variance on interior pixels
+      const iy0 = Math.max(1, y0);
+      const iy1 = Math.min(height - 1, y1);
+      const ix0 = Math.max(1, x0);
+      const ix1 = Math.min(width - 1, x1);
+
+      let sumGx2 = 0;
+      let sumGy2 = 0;
+      let sumLap = 0;
+      let sumLap2 = 0;
+      let gradCount = 0;
+
+      for (let y = iy0; y < iy1; y++) {
+        const prevRow = (y - 1) * width;
+        const currRow = y * width;
+        const nextRow = (y + 1) * width;
+        const inLowerThird = y >= lowerThirdStartY;
+
+        for (let x = ix0; x < ix1; x++) {
+          const tl = luma[prevRow + x - 1]!;
+          const tc = luma[prevRow + x]!;
+          const tr = luma[prevRow + x + 1]!;
+          const ml = luma[currRow + x - 1]!;
+          const mc = luma[currRow + x]!;
+          const mr = luma[currRow + x + 1]!;
+          const bl = luma[nextRow + x - 1]!;
+          const bc = luma[nextRow + x]!;
+          const br = luma[nextRow + x + 1]!;
+
+          const gx = (-tl + tr - 2 * ml + 2 * mr - bl + br) * 0.25;
+          const gy = (-tl - 2 * tc - tr + bl + 2 * bc + br) * 0.25;
+          const lap = 4 * mc - tc - bc - ml - mr;
+
+          sumGx2 += gx * gx;
+          sumGy2 += gy * gy;
+          sumLap += lap;
+          sumLap2 += lap * lap;
+          gradCount++;
+
+          if (inLowerThird) {
+            lowerThirdPixels++;
+            if (mc >= 190 && satArr[currRow + x]! < 0.26 && Math.abs(lap) >= 26) {
+              iceSpraySparklePixels++;
+            }
+          }
+        }
+      }
+
+      const safeGradCount = Math.max(1, gradCount);
+      const meanGx2 = sumGx2 / safeGradCount;
+      const meanGy2 = sumGy2 / safeGradCount;
+      const tenengrad = meanGx2 + meanGy2;
+      const meanLap = sumLap / safeGradCount;
+      const lapVar = Math.max(0, sumLap2 / safeGradCount - meanLap * meanLap);
+
+      const tenRms = Math.sqrt(tenengrad);
+      const lapRms = Math.sqrt(lapVar);
+      const rawSharp = 0.55 * lapRms + 0.45 * tenRms;
+
+      const isIceLike =
+        meanL > 168 &&
+        meanSat < 0.3 &&
+        meanChroma < 64 &&
+        stdL < 24 &&
+        darkRatio < 0.07;
+
+      const dist2 =
+        Math.pow((cx - 0.5) / 0.5, 2) + Math.pow((cy - 0.52) / 0.5, 2);
+      const spatialPrior = clamp(1.25 - 0.52 * dist2, 0.45, 1.25);
+
+      const chromaSig = clamp(meanChroma / 42, 0, 1.4);
+      const darkSig = clamp(darkRatio * 2.3, 0, 1.35);
+      const contrastSig = clamp(stdL / 40, 0, 1.35);
+      const visualForeground =
+        (0.18 + 0.45 * chromaSig + 0.45 * darkSig + 0.35 * contrastSig) *
+        (isIceLike ? 0.12 : 1.0);
+
+      const subjectWeight = spatialPrior * visualForeground;
+      const isPeripheral =
+        tx === 0 || tx === GRID_DIM - 1 || ty === 0 || ty === GRID_DIM - 1;
+
+      tiles.push({
+        tx,
+        ty,
+        isPeripheral,
+        isIceLike,
+        subjectWeight,
+        rawSharp,
+        meanGx2,
+        meanGy2,
+      });
+    }
+  }
+
+  // Rank tiles by subjectWeight to separate foreground subject from rink ice / background
+  const bySubject = [...tiles].sort((a, b) => b.subjectWeight - a.subjectWeight);
+  const nonIceCandidates = bySubject.filter((t) => !t.isIceLike);
+  const subjectPool =
+    nonIceCandidates.length >= 6
+      ? nonIceCandidates.slice(0, Math.min(18, Math.max(8, Math.ceil(nonIceCandidates.length * 0.45))))
+      : bySubject.slice(0, 12);
+
+  const subjectSharpSorted = subjectPool
+    .map((t) => t.rawSharp)
+    .sort((a, b) => a - b);
+  const p90SubjectSharp = percentileFromSorted(subjectSharpSorted, 0.9);
+
+  let weightedSharpNum = 0;
+  let weightedSharpDen = 0;
+  for (const t of subjectPool) {
+    weightedSharpNum += t.rawSharp * t.subjectWeight;
+    weightedSharpDen += t.subjectWeight;
+  }
+  const weightedSubjectSharp =
+    weightedSharpDen > 0 ? weightedSharpNum / weightedSharpDen : p90SubjectSharp;
+
+  const subjectSharpRaw = 0.65 * p90SubjectSharp + 0.35 * weightedSubjectSharp;
+  const sharpnessScore = round1(mapRawSharpnessToScore(subjectSharpRaw));
+
+  const allSharpSorted = tiles.map((t) => t.rawSharp).sort((a, b) => a - b);
+  const meanAllSharp =
+    tiles.reduce((acc, t) => acc + t.rawSharp, 0) / Math.max(1, tiles.length);
+  const p75AllSharp = percentileFromSorted(allSharpSorted, 0.75);
+  const globalSharpnessScore = round1(
+    mapRawSharpnessToScore(0.5 * meanAllSharp + 0.5 * p75AllSharp),
+  );
+
+  // Peripheral / background tiles for bokeh & panning motion estimation
+  const subjectSet = new Set(subjectPool);
+  const bgTiles = tiles.filter((t) => t.isPeripheral && !subjectSet.has(t));
+  const effectiveBgTiles =
+    bgTiles.length >= 4 ? bgTiles : tiles.filter((t) => !subjectSet.has(t));
+
+  const bgSharpMean =
+    effectiveBgTiles.length > 0
+      ? effectiveBgTiles.reduce((acc, t) => acc + t.rawSharp, 0) /
+        effectiveBgTiles.length
+      : meanAllSharp;
+
+  const backgroundBlurRatio = round2(
+    clamp(subjectSharpRaw / Math.max(1.5, bgSharpMean), 0.1, 12.0),
+  );
+
+  // Panning anisotropy on background tiles (horizontal camera pan -> horizontal edges gy >> vertical edges gx)
+  let anisoSum = 0;
+  let anisoCount = 0;
+  for (const t of effectiveBgTiles) {
+    const energy = t.meanGx2 + t.meanGy2;
+    if (energy > 3.0) {
+      const axisDiff = Math.abs(t.meanGy2 - t.meanGx2);
+      const horizontalPanBoost = t.meanGy2 > t.meanGx2 ? 1.18 : 0.85;
+      anisoSum += (axisDiff / (energy + 6.0)) * horizontalPanBoost;
+      anisoCount++;
+    }
+  }
+  const meanAniso = anisoCount > 0 ? anisoSum / anisoCount : 0;
+  // Calibrated for 70-200mm f/2.8 telephoto hockey (real bgRatio median ~3.1, p90 ~5.0)
+  const isolationBoost = clamp((backgroundBlurRatio - 1.3) * 0.13, 0, 0.46);
+  const panningComponent = clamp(meanAniso * 1.45 + isolationBoost, 0, 1);
+
+  const sprayDensity =
+    lowerThirdPixels > 0 ? iceSpraySparklePixels / lowerThirdPixels : 0;
+  const iceSprayComponent = clamp(sprayDensity / 0.025, 0, 1);
+  const shutterComponent = computeShutterMotionPrior(exif.exposureTimeSec);
+
+  const opticalMotionScore = round1(
+    clamp(
+      100 *
+        (0.45 * panningComponent +
+          0.35 * iceSprayComponent +
+          0.2 * shutterComponent),
+      0,
+      100,
+    ),
+  );
+
+  // Ice-rink-tuned exposure score calibrated against real Canon EOS 7D Mark II hockey frames:
+  // preserves unclipped white ice (L=195..244) and -0.7 EV highlight-protected rink exposures
+  // while separating dark/underexposed bench shots and washed-out empty-ice frames instead of saturating at 100.
+  const meanLuma = totalLumaSum / totalPixels;
+  const clippedHighRatio = clippedHighCount / totalPixels;
+  const crushedDarkRatio = crushedDarkCount / totalPixels;
+  const deepShadowRatio = deepShadowCount / totalPixels;
+  const p10Luma = percentileFromHistogram(lumaHist, totalPixels, 0.1);
+  const p90Luma = percentileFromHistogram(lumaHist, totalPixels, 0.9);
+  const dynamicRange = p90Luma - p10Luma;
+
+  let exposureRaw = 84;
+
+  // Penalize blown highlights (> 252) beyond small specular glints (3%)
+  if (clippedHighRatio > 0.03) {
+    exposureRaw -= (clippedHighRatio - 0.03) * 145;
+  }
+
+  // Smoothly penalize dark/underexposed arena/bench shots while protecting -0.5..-0.8 EV rink shots
+  if (meanLuma < 52) {
+    exposureRaw -= (52 - meanLuma) * 1.45;
+  } else if (meanLuma < 86) {
+    exposureRaw -= (86 - meanLuma) * 0.35;
+  }
+  if (p90Luma < 90) {
+    exposureRaw -= (90 - p90Luma) * 0.65;
+  } else if (p90Luma < 160) {
+    exposureRaw -= (160 - p90Luma) * 0.14;
+  }
+  if (crushedDarkRatio > 0.6) {
+    exposureRaw -= (crushedDarkRatio - 0.6) * 90;
+  } else if (crushedDarkRatio > 0.08) {
+    exposureRaw -= (crushedDarkRatio - 0.08) * 35;
+  }
+  if (deepShadowRatio > 0.28) {
+    exposureRaw -= (deepShadowRatio - 0.28) * 38;
+  }
+
+  // Penalize empty washed-out ice frames lacking any dark subject anchor (p10 > 135)
+  if (p10Luma > 135 && dynamicRange < 85) {
+    exposureRaw -= (p10Luma - 135) * 0.28;
+  }
+
+  // Penalize ultra-bright washed-out haze even below hard clip (> 245 mean across entire frame)
+  if (meanLuma > 245) {
+    exposureRaw -= (meanLuma - 245) * 4.5;
+  }
+
+  // Reward healthy rink tonal separation (skaters + unclipped ice) across 40..195 dynamic range
+  if (dynamicRange >= 40) {
+    exposureRaw += Math.min(14, (dynamicRange - 40) * 0.095);
+  } else if (dynamicRange < 15) {
+    exposureRaw -= (15 - dynamicRange) * 1.1;
+  }
+
+  const exposureScore = round1(clamp(exposureRaw, 0, 100));
+  const dHashHex = computeDHashHexFromLuma(luma, width, height);
+  const isBlurry = sharpnessScore < minSharpnessGate;
+
+  const baseTech =
+    0.65 * sharpnessScore + 0.25 * exposureScore + 0.1 * opticalMotionScore;
+  const technicalQuality = round1(
+    isBlurry
+      ? clamp(Math.min(baseTech * 0.55, Math.max(0, minSharpnessGate - 0.1)), 0, 100)
+      : clamp(baseTech, 0, 100),
+  );
+
+  return {
+    width,
+    height,
+    sharpnessScore,
+    globalSharpnessScore,
+    backgroundBlurRatio,
+    opticalMotionScore,
+    exposureScore,
+    technicalQuality,
+    dHashHex,
+    dominantSwatchHex,
+    isBlurry,
+  };
+}
+
+interface CanvasSurface {
+  canvas: OffscreenCanvas | HTMLCanvasElement;
+  ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
+}
+
+function createCanvasSurface(width: number, height: number): CanvasSurface {
+  if (typeof OffscreenCanvas !== "undefined") {
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) {
+      throw new Error("Failed to acquire 2D context on OffscreenCanvas");
+    }
+    return { canvas, ctx };
+  }
+  if (typeof document !== "undefined") {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) {
+      throw new Error("Failed to acquire 2D context on HTMLCanvasElement");
+    }
+    return { canvas, ctx };
+  }
+  throw new Error(
+    "Neither OffscreenCanvas nor HTMLCanvasElement is available in this environment",
+  );
+}
+
+async function encodeSurfaceToJpeg(
+  canvas: OffscreenCanvas | HTMLCanvasElement,
+  quality: number,
+): Promise<Blob> {
+  if ("convertToBlob" in canvas && typeof canvas.convertToBlob === "function") {
+    return canvas.convertToBlob({ type: "image/jpeg", quality });
+  }
+  const htmlCanvas = canvas as HTMLCanvasElement;
+  return new Promise<Blob>((resolve, reject) => {
+    htmlCanvas.toBlob(
+      (blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error("Canvas toBlob returned null"));
+      },
+      "image/jpeg",
+      quality,
+    );
+  });
+}
+
+function applyExifOrientationTransform(
+  ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
+  orientation: number,
+  drawW: number,
+  drawH: number,
+): void {
+  switch (orientation) {
+    case 2:
+      ctx.setTransform(-1, 0, 0, 1, drawW, 0);
+      break;
+    case 3:
+      ctx.setTransform(-1, 0, 0, -1, drawW, drawH);
+      break;
+    case 4:
+      ctx.setTransform(1, 0, 0, -1, 0, drawH);
+      break;
+    case 5:
+      ctx.setTransform(0, 1, 1, 0, 0, 0);
+      break;
+    case 6:
+      ctx.setTransform(0, 1, -1, 0, drawH, 0);
+      break;
+    case 7:
+      ctx.setTransform(0, -1, -1, 0, drawH, drawW);
+      break;
+    case 8:
+      ctx.setTransform(0, -1, 1, 0, 0, drawW);
+      break;
+    case 1:
+    default:
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      break;
+  }
+}
+
+/**
+ * Decode a preview/photo Blob in Browser or Web Worker via `createImageBitmap` + `OffscreenCanvas`,
+ * applying EXIF orientation 1..8 cleanly without double-rotation, measuring Layer 1 metrics,
+ * and generating resized `analysisBlob` and `thumbnailBlob` JPEGs.
+ */
+export async function decodeAndMeasureBlob(
+  previewBlob: Blob,
+  exif: ExifMetadata,
+  applyOuterOrientation: boolean,
+  minSharpnessGate: number = DEFAULT_PORTFOLIO_CONFIG.minSharpnessGate,
+  thumbnailMaxDim = 320,
+  analysisMaxDim = 768,
+): Promise<{
+  layer1: Layer1Metrics;
+  thumbnailBlob: Blob;
+  analysisBlob: Blob;
+}> {
+  if (typeof createImageBitmap !== "function") {
+    throw new Error("createImageBitmap is not available in this runtime");
+  }
+
+  const effectiveOrientation =
+    applyOuterOrientation && exif.orientation >= 1 && exif.orientation <= 8
+      ? exif.orientation
+      : 1;
+
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(
+      previewBlob,
+      effectiveOrientation > 1
+        ? { imageOrientation: "none" }
+        : { imageOrientation: "from-image" },
+    );
+  } catch {
+    bitmap = await createImageBitmap(previewBlob);
+  }
+
+  try {
+    const srcW = Math.max(1, bitmap.width);
+    const srcH = Math.max(1, bitmap.height);
+    const scale = Math.min(1, analysisMaxDim / Math.max(srcW, srcH));
+    const drawW = Math.max(1, Math.round(srcW * scale));
+    const drawH = Math.max(1, Math.round(srcH * scale));
+
+    const swapAxes = effectiveOrientation >= 5 && effectiveOrientation <= 8;
+    const analysisW = swapAxes ? drawH : drawW;
+    const analysisH = swapAxes ? drawW : drawH;
+
+    const analysisSurface = createCanvasSurface(analysisW, analysisH);
+    applyExifOrientationTransform(
+      analysisSurface.ctx,
+      effectiveOrientation,
+      drawW,
+      drawH,
+    );
+    analysisSurface.ctx.drawImage(bitmap, 0, 0, drawW, drawH);
+    analysisSurface.ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+    const imageData = analysisSurface.ctx.getImageData(
+      0,
+      0,
+      analysisW,
+      analysisH,
+    );
+    const layer1 = computeLayer1MetricsFromRgba(
+      imageData.data,
+      analysisW,
+      analysisH,
+      exif,
+      minSharpnessGate,
+    );
+
+    const thumbScale = Math.min(
+      1,
+      thumbnailMaxDim / Math.max(analysisW, analysisH),
+    );
+    const thumbW = Math.max(1, Math.round(analysisW * thumbScale));
+    const thumbH = Math.max(1, Math.round(analysisH * thumbScale));
+    const thumbSurface = createCanvasSurface(thumbW, thumbH);
+    thumbSurface.ctx.drawImage(
+      analysisSurface.canvas,
+      0,
+      0,
+      analysisW,
+      analysisH,
+      0,
+      0,
+      thumbW,
+      thumbH,
+    );
+
+    const [analysisBlob, thumbnailBlob] = await Promise.all([
+      encodeSurfaceToJpeg(analysisSurface.canvas, 0.86),
+      encodeSurfaceToJpeg(thumbSurface.canvas, 0.78),
+    ]);
+
+    return {
+      layer1,
+      thumbnailBlob,
+      analysisBlob,
+    };
+  } finally {
+    bitmap.close();
+  }
+}
+
+/**
+ * Decode an oriented JPEG/preview Blob to raw RGBA pixel bytes off the main thread
+ * for secondary pose-guided Player Sharp inspection.
+ */
+export async function decodeBlobToRgba(
+  imageBlob: Blob,
+  maxDim = 1024,
+): Promise<{ rgba: Uint8ClampedArray; width: number; height: number }> {
+  if (typeof createImageBitmap !== "function") {
+    throw new Error("createImageBitmap is not available in this runtime");
+  }
+
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(imageBlob, { imageOrientation: "from-image" });
+  } catch {
+    bitmap = await createImageBitmap(imageBlob);
+  }
+
+  try {
+    const srcW = Math.max(1, bitmap.width);
+    const srcH = Math.max(1, bitmap.height);
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const width = Math.max(1, Math.round(srcW * scale));
+    const height = Math.max(1, Math.round(srcH * scale));
+    const surface = createCanvasSurface(width, height);
+    surface.ctx.drawImage(bitmap, 0, 0, width, height);
+    const imageData = surface.ctx.getImageData(0, 0, width, height);
+    return {
+      rgba: imageData.data,
+      width,
+      height,
+    };
+  } finally {
+    bitmap.close();
+  }
+}

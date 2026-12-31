@@ -1,0 +1,284 @@
+import { useEffect, useId } from "react";
+import {
+  CloudUpload,
+  FileDown,
+  HardDrive,
+  Pause,
+  Play,
+  RotateCcw,
+  Square,
+  Users,
+} from "lucide-react";
+import type { JerseyColor, PipelineProgress } from "../types";
+import type { PlatformGateReport } from "../lib/platformGate";
+import { ActionButton } from "./ActionButton";
+import { PlatformStatusBar } from "./PlatformGateModal";
+import { useLatestCallback } from "./useLatestCallback";
+
+export interface DetectedGame {
+  id: string;
+  label: string;
+  photoCount: number;
+}
+
+export interface PipelineHeaderProps {
+  platformReport: PlatformGateReport | null;
+  isCheckingPlatform?: boolean;
+  phase: PipelineProgress["phase"];
+  isSaving: boolean;
+  /** Name of the opened folder or card, for example "EOS_DIGITAL". */
+  sourceName?: string | null;
+  photoCount: number;
+  selectedCount: number;
+  teams: ReadonlyArray<{ id: string; label?: string; teamName: string }>;
+  selectedTeamId: string;
+  onSelectTeam: (teamId: string) => void;
+  rosterCount: number;
+  /** Games found on the opened card. The picker appears when there are two or more. */
+  detectedGames?: DetectedGame[];
+  selectedGameId?: string;
+  onSelectGame?: (gameId: string) => void;
+  /** What the team wears in the shown game. "mixed" when the shown photos differ. */
+  teamJersey: JerseyColor | "mixed" | null;
+  onSelectTeamJersey: (jersey: JerseyColor | null) => void;
+  onOpenFolder: () => void;
+  onRun: () => void;
+  onPause: () => void;
+  onResume: () => void;
+  onCancel: () => void;
+  /** False until a photo has filter results. */
+  canReset: boolean;
+  onOpenReset: () => void;
+  onOpenRoster: () => void;
+  onSave: () => void;
+  onOpenOneDriveUpload?: () => void;
+  onOpenDiagnostics: () => void;
+}
+
+export function PipelineHeader(props: PipelineHeaderProps) {
+  const { platformReport, phase, isSaving, photoCount, selectedCount, detectedGames = [] } = props;
+  const gameSelectId = useId();
+  const teamSelectId = useId();
+  const jerseySelectId = useId();
+
+  const isPaused = phase === "paused";
+  const isStopped = phase === "idle" || phase === "complete" || phase === "error";
+  const isActive = !isStopped;
+
+  const fsBlocked = !platformReport
+    ? "Checking this browser."
+    : !platformReport.canReadWriteFilesystem
+      ? "Needs the File System Access API. Open this page in Google Chrome or Microsoft Edge."
+      : !platformReport.allRequiredPassed
+        ? "A required system check failed. Open the system check for details."
+        : null;
+  const saving = isSaving ? "Wait for saving to finish." : null;
+  const busy = isActive ? "Cancel the current run first." : saving;
+  const openReason = fsBlocked ?? busy;
+  const runReason =
+    saving ?? (isStopped && photoCount === 0 ? "Open a card or folder first." : null);
+  const saveReason =
+    fsBlocked ??
+    saving ??
+    (isActive
+      ? "Wait for the run to finish, or cancel it."
+      : selectedCount === 0
+        ? "No photos are selected yet."
+        : null);
+  const oneDriveReason =
+    saving ??
+    (isActive && !isPaused
+      ? "Wait for the run to finish, or pause it."
+      : selectedCount === 0
+        ? "No photos are selected yet."
+        : null);
+
+  const handleShortcut = useLatestCallback((event: globalThis.KeyboardEvent) => {
+    if (!event.metaKey || event.shiftKey || event.altKey || event.ctrlKey) return;
+    const actions: Record<string, [string | null, () => void]> = {
+      o: [openReason, props.onOpenFolder],
+      r: [null, props.onOpenRoster],
+      e: [saveReason, props.onSave],
+    };
+    const action = actions[event.key.toLowerCase()];
+    if (!action) return;
+    // Always claimed, so that a disabled shortcut never reloads the page.
+    event.preventDefault();
+    if (event.repeat || document.querySelector("dialog[open]")) return;
+    if (!action[0]) action[1]();
+  });
+
+  useEffect(() => {
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, [handleShortcut]);
+
+  const primary = isStopped
+    ? { label: "Run", icon: <Play size={16} />, action: props.onRun }
+    : isPaused
+      ? { label: "Resume", icon: <Play size={16} />, action: props.onResume }
+      : { label: "Pause", icon: <Pause size={16} />, action: props.onPause };
+
+  return (
+    <header className="app-header">
+      <a className="skip-link" href="#photo-gallery-main">
+        Skip to photo gallery
+      </a>
+
+      <div className="app-header__brand">
+        <h1>Hockey Pic Studio</h1>
+        <p className="muted">
+          {props.sourceName ? (
+            <>
+              <span className="sr-only">Source: </span>
+              {props.sourceName}, <span className="num">{photoCount.toLocaleString("en-US")}</span>{" "}
+              photos
+            </>
+          ) : (
+            "Insert a Canon card (EOS_DIGITAL) or choose a folder"
+          )}
+        </p>
+      </div>
+
+      <div className="app-header__picker">
+        <label htmlFor={teamSelectId}>Team</label>
+        <select
+          id={teamSelectId}
+          value={props.selectedTeamId}
+          disabled={isActive}
+          title={isActive ? "Cancel the current run first." : undefined}
+          onChange={(event) => props.onSelectTeam(event.target.value)}
+        >
+          {props.teams.map((team) => (
+            <option key={team.id} value={team.id} title={team.teamName}>
+              {team.label ?? team.teamName}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {detectedGames.length > 1 && (
+        <div className="app-header__picker">
+          <label htmlFor={gameSelectId}>Game</label>
+          <select
+            id={gameSelectId}
+            value={props.selectedGameId ?? ""}
+            disabled={isActive || !props.onSelectGame}
+            onChange={(event) => props.onSelectGame?.(event.target.value)}
+          >
+            {props.selectedGameId === undefined && (
+              <option value="" disabled>
+                Choose a game
+              </option>
+            )}
+            {detectedGames.map((game) => (
+              <option key={game.id} value={game.id}>
+                {game.label} ({game.photoCount.toLocaleString("en-US")} photos)
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {photoCount > 0 && (
+        <div className="app-header__picker">
+          <label htmlFor={jerseySelectId}>Our jerseys</label>
+          <select
+            id={jerseySelectId}
+            value={props.teamJersey ?? ""}
+            disabled={busy !== null}
+            title={busy ?? "What your team wears in this game. The other team ranks lower."}
+            onChange={(event) =>
+              props.onSelectTeamJersey((event.target.value || null) as JerseyColor | null)
+            }
+          >
+            {props.teamJersey === "mixed" && (
+              <option value="mixed" disabled>
+                Varies
+              </option>
+            )}
+            <option value="">Not set</option>
+            <option value="white">White</option>
+            <option value="color">Color</option>
+          </select>
+        </div>
+      )}
+
+      <div className="app-header__actions" role="group" aria-label="Source">
+        <ActionButton
+          icon={<HardDrive size={16} />}
+          shortcut="⌘O"
+          aria-keyshortcuts="Meta+O"
+          disabledReason={openReason}
+          onClick={props.onOpenFolder}
+          variant={photoCount === 0 ? "primary" : "default"}
+        >
+          Open SD Card / Folder
+        </ActionButton>
+      </div>
+
+      <div className="app-header__actions" role="group" aria-label="Pipeline">
+        <ActionButton
+          variant={photoCount > 0 ? "primary" : "default"}
+          icon={primary.icon}
+          disabledReason={runReason}
+          onClick={primary.action}
+        >
+          {primary.label}
+        </ActionButton>
+        <ActionButton
+          icon={<Square size={14} />}
+          disabledReason={isActive ? null : "Nothing is running."}
+          onClick={props.onCancel}
+        >
+          Cancel
+        </ActionButton>
+        <ActionButton
+          icon={<RotateCcw size={14} />}
+          aria-haspopup="dialog"
+          disabledReason={busy ?? (props.canReset ? null : "Nothing has been processed yet.")}
+          onClick={props.onOpenReset}
+        >
+          Reset
+        </ActionButton>
+      </div>
+
+      <div className="app-header__actions" role="group" aria-label="Roster and export">
+        <ActionButton
+          icon={<Users size={16} />}
+          shortcut="⌘R"
+          aria-keyshortcuts="Meta+R"
+          aria-haspopup="dialog"
+          onClick={props.onOpenRoster}
+        >
+          Roster<span className="sr-only">, {props.rosterCount} players</span>
+        </ActionButton>
+        <ActionButton
+          icon={<FileDown size={16} />}
+          shortcut="⌘E"
+          aria-keyshortcuts="Meta+E"
+          disabledReason={saveReason}
+          onClick={props.onSave}
+        >
+          Save to Folder
+        </ActionButton>
+        {props.onOpenOneDriveUpload && (
+          <ActionButton
+            icon={<CloudUpload size={16} />}
+            aria-haspopup="dialog"
+            disabledReason={oneDriveReason}
+            onClick={props.onOpenOneDriveUpload}
+          >
+            OneDrive
+          </ActionButton>
+        )}
+      </div>
+
+      <PlatformStatusBar
+        report={platformReport}
+        isChecking={props.isCheckingPlatform}
+        onOpenDiagnostics={props.onOpenDiagnostics}
+      />
+    </header>
+  );
+}

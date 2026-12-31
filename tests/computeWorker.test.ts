@@ -1,0 +1,202 @@
+import { describe, expect, it } from "vitest";
+import {
+  DEFAULT_PIPELINE_CONFIG,
+  DEFAULT_PORTFOLIO_CONFIG,
+  DEFAULT_SCORING_WEIGHTS,
+  type ComputeWorkerRequest,
+  type ComputeWorkerResponse,
+  type DiscoveredAsset,
+  type PhotoRecord,
+} from "../src/types";
+import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
+import { handleComputeWorkerRequest } from "../src/workers/computeWorker";
+import type { WorkerLike } from "../src/pipeline/workerClient";
+
+function makePhoto(id: string, captureTimeMs: number, sharp: number): PhotoRecord {
+  return {
+    id,
+    sessionId: "sess-worker",
+    stemKey: id,
+    fileName: `${id}.JPG`,
+    rawFileName: null,
+    relativePath: `DCIM/101EOS7D/${id}.JPG`,
+    fingerprint: `fp-${id}`,
+    fileSize: 200_000,
+    lastModified: captureTimeMs,
+    stageStatus: "layer1_passed",
+    burstId: id,
+    burstIndex: 0,
+    burstSize: 1,
+    isBurstLeader: true,
+    exif: {
+      captureTimeMs,
+      exposureTimeSec: 0.001,
+      shutterLabel: "1/1000s",
+      fNumber: 2.8,
+      iso: 2000,
+      focalLengthMm: 200,
+      orientation: 1,
+      cameraModel: "Canon EOS 7D Mark II",
+      width: 5472,
+      height: 3648,
+    },
+    layer1: {
+      width: 768,
+      height: 512,
+      sharpnessScore: sharp,
+      globalSharpnessScore: sharp - 4,
+      backgroundBlurRatio: 2.8,
+      opticalMotionScore: 54,
+      exposureScore: 95,
+      technicalQuality: sharp,
+      dHashHex: "0011223344556677",
+      dominantSwatchHex: "#162850",
+      isBlurry: sharp < DEFAULT_PORTFOLIO_CONFIG.minSharpnessGate,
+    },
+    layer2: null,
+    layer3: null,
+    matchedPlayers: [],
+    manualJerseyNumber: null,
+    manualPlayerName: null,
+    operatorDecision: "auto",
+    starRating: 0,
+    sharpnessSubScore: 0,
+    faceEyeSubScore: 0,
+    movementSubScore: 0,
+    framingSubScore: 0,
+    editorialSubScore: 0,
+    finalScore: 0,
+    globalRank: 0,
+    selectedForGame: false,
+    selectionRank: null,
+    selectionReason: "not_selected",
+  };
+}
+
+describe("ComputeWorkerClient off-main-thread execution", () => {
+  it("stops a running save", async () => {
+    const photos = ["a", "b", "c"].map((id) => makePhoto(id, 1, 80));
+    const controller = new AbortController();
+    const summary = await new ComputeWorkerClient().saveMetadata({
+      photos,
+      // Photos without a JPEG are skipped, so nothing is written.
+      assets: photos.map(({ id }) => ({ id }) as DiscoveredAsset),
+      signal: controller.signal,
+      onProgress: () => controller.abort(),
+    });
+    expect(summary).toMatchObject({ skippedNoJpeg: 1, stopped: true });
+  });
+
+  it("runs assignBursts and scoreAndRank through a WorkerLike transport", async () => {
+    const receivedTypes: string[] = [];
+    const mockWorker: WorkerLike = {
+      onmessage: null,
+      onerror: null,
+      postMessage(msg: unknown) {
+        const req = msg as ComputeWorkerRequest;
+        receivedTypes.push(req.type);
+        queueMicrotask(() => {
+          void handleComputeWorkerRequest(req, (response: ComputeWorkerResponse) => {
+            mockWorker.onmessage?.({ data: response });
+          });
+        });
+      },
+      terminate() {},
+    };
+
+    const client = new ComputeWorkerClient(() => mockWorker);
+    const photos = [
+      makePhoto("0Q2A0001", 1_700_000_000_000, 62),
+      makePhoto("0Q2A0002", 1_700_000_000_100, 78),
+      makePhoto("0Q2A0003", 1_700_000_000_200, 55),
+    ];
+
+    const bursted = await client.assignBursts({
+      photos,
+      burstGapMs: DEFAULT_PIPELINE_CONFIG.burstGapMs,
+      burstHashSplitDistance: DEFAULT_PIPELINE_CONFIG.burstHashSplitDistance,
+      maxSurvivorsPerSubBurst: 1,
+    });
+    expect(bursted).toHaveLength(3);
+    expect(bursted.filter((p) => p.isBurstLeader)).toHaveLength(1);
+    expect(bursted.find((p) => p.isBurstLeader)?.id).toBe("0Q2A0002");
+
+    const ranked = await client.scoreAndRank({
+      photos: bursted,
+      weights: DEFAULT_SCORING_WEIGHTS,
+      roster: [],
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 2 },
+      targetTeamName: DEFAULT_PIPELINE_CONFIG.targetTeamName,
+    });
+    expect(ranked.photos[0]!.id).toBe("0Q2A0002");
+    expect(receivedTypes).toEqual(["assign_bursts", "score_and_rank"]);
+    client.terminate();
+  });
+
+  it("coalesces rapid scoreAndRankLatest calls so only the latest slider state runs after the active job", async () => {
+    let dispatchedCount = 0;
+    const pendingJobs: Array<() => void> = [];
+
+    const delayedWorker: WorkerLike = {
+      onmessage: null,
+      onerror: null,
+      postMessage(msg: unknown) {
+        dispatchedCount += 1;
+        const req = msg as ComputeWorkerRequest;
+        pendingJobs.push(() => {
+          void handleComputeWorkerRequest(req, (response: ComputeWorkerResponse) => {
+            delayedWorker.onmessage?.({ data: response });
+          });
+        });
+      },
+      terminate() {},
+    };
+
+    const client = new ComputeWorkerClient(() => delayedWorker);
+    const photos = [makePhoto("0Q2A0100", 1_700_000_000_000, 70)];
+
+    const p1 = client.scoreAndRankLatest({
+      photos,
+      weights: DEFAULT_SCORING_WEIGHTS,
+      roster: [],
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
+      targetTeamName: DEFAULT_PIPELINE_CONFIG.targetTeamName,
+    });
+    const p2 = client.scoreAndRankLatest({
+      photos,
+      weights: { ...DEFAULT_SCORING_WEIGHTS, sharpness: 10 },
+      roster: [],
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
+      targetTeamName: DEFAULT_PIPELINE_CONFIG.targetTeamName,
+    });
+    const p3 = client.scoreAndRankLatest({
+      photos,
+      weights: { ...DEFAULT_SCORING_WEIGHTS, sharpness: 40 },
+      roster: [],
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
+      targetTeamName: DEFAULT_PIPELINE_CONFIG.targetTeamName,
+    });
+    const p4 = client.scoreAndRankLatest({
+      photos,
+      weights: { ...DEFAULT_SCORING_WEIGHTS, sharpness: 80 },
+      roster: [],
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
+      targetTeamName: DEFAULT_PIPELINE_CONFIG.targetTeamName,
+    });
+
+    // Only p1 should have been dispatched while in-flight
+    expect(dispatchedCount).toBe(1);
+    pendingJobs.shift()!();
+    await p1;
+
+    // Now the coalesced latest job (p4) is dispatched once (skipping intermediate p2/p3)
+    await new Promise((r) => setTimeout(r, 0));
+    expect(dispatchedCount).toBe(2);
+    pendingJobs.shift()!();
+
+    const [r2, r3, r4] = await Promise.all([p2, p3, p4]);
+    expect(r2.photos[0]!.finalScore).toBe(r4.photos[0]!.finalScore);
+    expect(r3.photos[0]!.finalScore).toBe(r4.photos[0]!.finalScore);
+    client.terminate();
+  });
+});

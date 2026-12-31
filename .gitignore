@@ -1,9 +1,8 @@
 .DS_Store
-.venv/
-__pycache__/
-*.py[cod]
-*.egg-info/
-.pytest_cache/
-config.toml
+node_modules/
+dist/
+coverage/
+.vite/
 roster.csv
 data/
+

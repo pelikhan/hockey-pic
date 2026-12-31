@@ -1,0 +1,529 @@
+import type {
+  BoundingBoxNormalized,
+  FramingType,
+  GameJersey,
+  InferenceWorkerRequest,
+  InferenceWorkerResponse,
+  Keypoint2D,
+  Layer2PoseAnalysis,
+  Layer3SemanticAnalysis,
+  MetricsWorkerAnalyzeSuccess,
+  MetricsWorkerPlayerSharpSuccess,
+  MetricsWorkerRequest,
+  MetricsWorkerResponse,
+  PipelineConfig,
+  RosterPlayer,
+  WebGpuCapabilityReport,
+} from "../types";
+
+export interface WorkerLike {
+  postMessage(message: unknown, transfer?: Transferable[]): void;
+  terminate(): void;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onerror: ((event: { message?: string }) => void) | null;
+}
+
+interface PendingTask<T> {
+  resolve: (value: T) => void;
+  reject: (reason: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+  cleanup?: () => void;
+}
+
+function createAbortError(message: string): DOMException {
+  return new DOMException(message, "AbortError");
+}
+
+function detachAndTerminate(worker: WorkerLike): void {
+  worker.onmessage = null;
+  worker.onerror = null;
+  try {
+    worker.terminate();
+  } catch {
+    // ignore
+  }
+}
+
+type MetricsWorkerSuccess =
+  | MetricsWorkerAnalyzeSuccess
+  | MetricsWorkerPlayerSharpSuccess;
+
+/**
+ * Bounded Web Worker pool for Layer 1 container slicing, oriented preview decoding,
+ * subject-aware sharpness/motion metrics, and secondary pose-guided Player Sharp scoring.
+ * Limits concurrent microSD reads so removable flash storage stays sequential and responsive.
+ */
+export class MetricsWorkerPool {
+  private readonly workers: WorkerLike[] = [];
+  private readonly idleWorkers: WorkerLike[] = [];
+  private readonly queue: Array<{
+    request: MetricsWorkerRequest;
+    resolve: (res: MetricsWorkerSuccess) => void;
+    reject: (err: Error) => void;
+    cleanup?: () => void;
+    signal?: AbortSignal;
+  }> = [];
+  private readonly inflight = new Map<
+    string,
+    PendingTask<MetricsWorkerSuccess> & { worker: WorkerLike }
+  >();
+  private nextId = 1;
+  private disposed = false;
+
+  constructor(
+    private readonly createWorker: () => WorkerLike,
+    poolSize?: number,
+    private readonly timeoutMs = 45_000,
+  ) {
+    const hw =
+      typeof navigator !== "undefined" && navigator.hardwareConcurrency
+        ? navigator.hardwareConcurrency
+        : 4;
+    const count = Math.max(1, Math.min(poolSize ?? Math.max(2, Math.min(4, hw - 2)), 8));
+    for (let i = 0; i < count; i += 1) {
+      const worker = this.spawnWorker();
+      this.workers.push(worker);
+      this.idleWorkers.push(worker);
+    }
+  }
+
+  private replaceWorker(worker: WorkerLike): void {
+    const idx = this.workers.indexOf(worker);
+    detachAndTerminate(worker);
+    if (this.disposed) return;
+    const replacement = this.spawnWorker();
+    if (idx >= 0) {
+      this.workers[idx] = replacement;
+    } else {
+      this.workers.push(replacement);
+    }
+    this.idleWorkers.push(replacement);
+    this.pump();
+  }
+
+  private spawnWorker(): WorkerLike {
+    const worker = this.createWorker();
+    worker.onmessage = (event) => {
+      if (this.disposed || !this.workers.includes(worker)) return;
+      const msg = event.data as MetricsWorkerResponse | undefined;
+      if (
+        !msg ||
+        (msg.type !== "analyze_result" && msg.type !== "player_sharpness_result")
+      ) {
+        return;
+      }
+      const entry = this.inflight.get(msg.requestId);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      entry.cleanup?.();
+      this.inflight.delete(msg.requestId);
+      if (!this.disposed) {
+        this.idleWorkers.push(entry.worker);
+        this.pump();
+      }
+      if (msg.ok) {
+        entry.resolve(msg);
+      } else {
+        entry.reject(new Error(msg.error || "Metrics worker failed"));
+      }
+    };
+    worker.onerror = (event) => {
+      if (this.disposed || !this.workers.includes(worker)) return;
+      const errMessage = event?.message || "Metrics worker crashed";
+      for (const [reqId, entry] of this.inflight.entries()) {
+        if (entry.worker === worker) {
+          clearTimeout(entry.timer);
+          entry.cleanup?.();
+          this.inflight.delete(reqId);
+          entry.reject(new Error(errMessage));
+        }
+      }
+      this.replaceWorker(worker);
+    };
+    return worker;
+  }
+
+  private enqueueRequest<T extends MetricsWorkerSuccess>(
+    request: MetricsWorkerRequest,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    if (this.disposed) {
+      return Promise.reject(new Error("MetricsWorkerPool has been terminated"));
+    }
+    if (signal?.aborted) {
+      return Promise.reject(createAbortError("Metrics request aborted"));
+    }
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        const queuedIdx = this.queue.findIndex(
+          (q) => q.request.requestId === request.requestId,
+        );
+        if (queuedIdx >= 0) {
+          this.queue.splice(queuedIdx, 1);
+          reject(createAbortError("Metrics request aborted"));
+          return;
+        }
+        const active = this.inflight.get(request.requestId);
+        if (active) {
+          clearTimeout(active.timer);
+          this.inflight.delete(request.requestId);
+          this.replaceWorker(active.worker);
+          reject(createAbortError("Metrics request aborted"));
+        }
+      };
+      const cleanup = signal
+        ? () => {
+            signal.removeEventListener("abort", onAbort);
+          }
+        : undefined;
+      if (signal) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      this.queue.push({
+        request,
+        resolve: resolve as (res: MetricsWorkerSuccess) => void,
+        reject,
+        cleanup,
+        signal,
+      });
+      this.pump();
+    });
+  }
+
+  analyzeFile(params: {
+    file: Blob;
+    fileName: string;
+    relativePath: string;
+    lastModified: number;
+    minSharpnessGate: number;
+    thumbnailMaxDim?: number;
+    analysisMaxDim?: number;
+    signal?: AbortSignal;
+  }): Promise<MetricsWorkerAnalyzeSuccess> {
+    const { signal, ...requestParams } = params;
+    const requestId = `m_${this.nextId++}`;
+    return this.enqueueRequest<MetricsWorkerAnalyzeSuccess>(
+      {
+        type: "analyze_file",
+        requestId,
+        ...requestParams,
+      },
+      signal,
+    );
+  }
+
+  measurePlayerSharpness(params: {
+    photoId: string;
+    imageBlob: Blob;
+    primarySubjectBox: BoundingBoxNormalized;
+    eyeFocusBox: BoundingBoxNormalized | null;
+    primaryKeypoints: Keypoint2D[];
+    eyesVisible: boolean;
+    framingType: FramingType;
+    maxDim?: number;
+    signal?: AbortSignal;
+  }): Promise<MetricsWorkerPlayerSharpSuccess> {
+    const { signal, ...requestParams } = params;
+    const requestId = `ps_${this.nextId++}`;
+    return this.enqueueRequest<MetricsWorkerPlayerSharpSuccess>(
+      {
+        type: "measure_player_sharpness",
+        requestId,
+        ...requestParams,
+      },
+      signal,
+    );
+  }
+
+  private pump(): void {
+    while (!this.disposed && this.idleWorkers.length > 0 && this.queue.length > 0) {
+      const job = this.queue.shift()!;
+      if (job.signal?.aborted) {
+        job.cleanup?.();
+        job.reject(createAbortError("Metrics request aborted"));
+        continue;
+      }
+      const worker = this.idleWorkers.pop()!;
+      const label =
+        job.request.type === "analyze_file"
+          ? job.request.fileName
+          : job.request.photoId;
+      const timer = setTimeout(() => {
+        this.inflight.delete(job.request.requestId);
+        job.cleanup?.();
+        if (!this.disposed) {
+          this.idleWorkers.push(worker);
+          this.pump();
+        }
+        job.reject(new Error(`Metrics worker timed out on ${label}`));
+      }, this.timeoutMs);
+
+      this.inflight.set(job.request.requestId, {
+        resolve: job.resolve,
+        reject: job.reject,
+        timer,
+        cleanup: job.cleanup,
+        worker,
+      });
+      worker.postMessage(job.request);
+    }
+  }
+
+  terminate(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    const inflightEntries = [...this.inflight.values()];
+    this.inflight.clear();
+    const queuedJobs = this.queue.splice(0, this.queue.length);
+    const workers = this.workers.splice(0, this.workers.length);
+    this.idleWorkers.length = 0;
+
+    for (const worker of workers) {
+      detachAndTerminate(worker);
+    }
+    const err = new Error("MetricsWorkerPool terminated");
+    for (const entry of inflightEntries) {
+      clearTimeout(entry.timer);
+      entry.cleanup?.();
+      entry.reject(err);
+    }
+    for (const job of queuedJobs) {
+      job.cleanup?.();
+      job.reject(err);
+    }
+  }
+}
+
+/**
+ * Dedicated single-worker WebGPU inference client for Layer 2 (YOLOv8n-pose)
+ * and Layer 3 (SigLIP-2 + Qwen3-VL-2B in-browser WebGPU VLM), ensuring serialized
+ * GPU command queue access within the M5 24 GB unified memory budget.
+ */
+export class InferenceWorkerClient {
+  private worker: WorkerLike | null = null;
+  private readonly pending = new Map<string, PendingTask<InferenceWorkerResponse>>();
+  private nextId = 1;
+  private disposed = false;
+
+  constructor(
+    private readonly createWorker: () => WorkerLike,
+    private readonly onModelProgress?: (
+      modelId: string,
+      percent: number,
+      statusText: string,
+    ) => void,
+    private readonly timeoutMs = 240_000,
+  ) {}
+
+  private ensureWorker(): WorkerLike {
+    if (this.disposed) {
+      throw new Error("InferenceWorkerClient has been terminated");
+    }
+    if (this.worker) {
+      return this.worker;
+    }
+    const worker = this.createWorker();
+    worker.onmessage = (event) => {
+      if (this.disposed || this.worker !== worker) return;
+      const msg = event.data as InferenceWorkerResponse | undefined;
+      if (!msg) return;
+      if (msg.type === "model_progress") {
+        this.onModelProgress?.(msg.modelId, msg.percent, msg.statusText);
+        return;
+      }
+      const entry = this.pending.get(msg.requestId);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      entry.cleanup?.();
+      this.pending.delete(msg.requestId);
+      if (!msg.ok) {
+        entry.reject(new Error(msg.error || "Inference worker error"));
+      } else {
+        entry.resolve(msg);
+      }
+    };
+    worker.onerror = (event) => {
+      if (this.disposed || this.worker !== worker) return;
+      const err = new Error(event?.message || "Inference worker crashed");
+      const pendingEntries = [...this.pending.values()];
+      this.pending.clear();
+      if (this.worker === worker) {
+        this.worker = null;
+      }
+      detachAndTerminate(worker);
+      for (const entry of pendingEntries) {
+        clearTimeout(entry.timer);
+        entry.cleanup?.();
+        entry.reject(err);
+      }
+    };
+    this.worker = worker;
+    return worker;
+  }
+
+  private send<T extends InferenceWorkerResponse>(
+    buildRequest: (requestId: string) => InferenceWorkerRequest,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    if (signal?.aborted) {
+      return Promise.reject(createAbortError("Inference request aborted"));
+    }
+    const worker = this.ensureWorker();
+    const requestId = `i_${this.nextId++}`;
+    const request = buildRequest(requestId);
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        const active = this.pending.get(requestId);
+        if (!active) return;
+        clearTimeout(active.timer);
+        this.pending.delete(requestId);
+        if (this.worker === worker) {
+          this.worker = null;
+        }
+        detachAndTerminate(worker);
+        reject(createAbortError("Inference request aborted"));
+      };
+      const cleanup = signal
+        ? () => {
+            signal.removeEventListener("abort", onAbort);
+          }
+        : undefined;
+      const timer = setTimeout(() => {
+        this.pending.delete(requestId);
+        cleanup?.();
+        reject(new Error(`Inference request ${request.type} timed out`));
+      }, this.timeoutMs);
+      if (signal) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      this.pending.set(requestId, {
+        resolve: resolve as (val: InferenceWorkerResponse) => void,
+        reject,
+        timer,
+        cleanup,
+      });
+      worker.postMessage(request);
+    });
+  }
+
+  async checkCapabilities(signal?: AbortSignal): Promise<WebGpuCapabilityReport> {
+    const res = await this.send<
+      Extract<InferenceWorkerResponse, { type: "capabilities_result" }>
+    >(
+      (requestId) => ({
+        type: "check_capabilities",
+        requestId,
+      }),
+      signal,
+    );
+    return res.capabilities;
+  }
+
+  async runLayer2Pose(
+    photoId: string,
+    imageBlob: Blob,
+    poseModelId: string,
+    signal?: AbortSignal,
+  ): Promise<Layer2PoseAnalysis> {
+    const res = await this.send<
+      Extract<InferenceWorkerResponse, { type: "layer2_pose_result" }>
+    >(
+      (requestId) => ({
+        type: "run_layer2_pose",
+        requestId,
+        photoId,
+        imageBlob,
+        poseModelId,
+      }),
+      signal,
+    );
+    return res.analysis;
+  }
+
+  async runLayer3Siglip(
+    photoId: string,
+    imageBlob: Blob,
+    siglipModelId: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    siglipActionScore: number;
+    siglipPortraitScore: number;
+    siglipFramingScore: number;
+  }> {
+    const res = await this.send<
+      Extract<InferenceWorkerResponse, { type: "layer3_siglip_result" }>
+    >(
+      (requestId) => ({
+        type: "run_layer3_siglip",
+        requestId,
+        photoId,
+        imageBlob,
+        siglipModelId,
+      }),
+      signal,
+    );
+    return {
+      siglipActionScore: res.siglipActionScore,
+      siglipPortraitScore: res.siglipPortraitScore,
+      siglipFramingScore: res.siglipFramingScore,
+    };
+  }
+
+  async runLayer3Vlm(
+    params: {
+      photoId: string;
+      imageBlob: Blob;
+      jerseyCropBox: BoundingBoxNormalized | null;
+      gameJersey: GameJersey | null;
+      config: PipelineConfig;
+      rosterHint: RosterPlayer[];
+    },
+    signal?: AbortSignal,
+  ): Promise<
+    Omit<
+      Layer3SemanticAnalysis,
+      "siglipActionScore" | "siglipPortraitScore" | "siglipFramingScore"
+    >
+  > {
+    const res = await this.send<
+      Extract<InferenceWorkerResponse, { type: "layer3_vlm_result" }>
+    >(
+      (requestId) => ({
+        type: "run_layer3_vlm",
+        requestId,
+        ...params,
+      }),
+      signal,
+    );
+    return res.semantic;
+  }
+
+  async unloadModels(signal?: AbortSignal): Promise<void> {
+    if (this.disposed || !this.worker) return;
+    await this.send<Extract<InferenceWorkerResponse, { type: "unload_result" }>>(
+      (requestId) => ({
+        type: "unload_models",
+        requestId,
+      }),
+      signal,
+    );
+  }
+
+  terminate(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    const pendingEntries = [...this.pending.values()];
+    this.pending.clear();
+    if (this.worker) {
+      const worker = this.worker;
+      this.worker = null;
+      detachAndTerminate(worker);
+    }
+    const err = new Error("InferenceWorkerClient terminated");
+    for (const entry of pendingEntries) {
+      clearTimeout(entry.timer);
+      entry.cleanup?.();
+      entry.reject(err);
+    }
+  }
+}

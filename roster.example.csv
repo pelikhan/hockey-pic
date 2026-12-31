@@ -1,4 +1,17 @@
-team,jersey_number,player_name
-Falcons,7,Example Player
-Falcons,18,Second Player
-Wolves,30,Example Goalie
+number,name,position,team,jersey_color_home,jersey_color_away
+1,Chloe Lindqvist,G,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+3,Avery MacLeod,D,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+5,Harper Kowalski,D,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+7,Nora Callahan,F,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+9,Zoe Pelletier,F,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+11,Sadie Takahashi,F,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+12,Tessa Bergeron,D,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+14,Maya Chen,F,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+16,Quinn O'Sullivan,D,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+18,Riley Sorensen,F,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+19,Elena Vasquez,F,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+21,Claire Bouchard,F,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+23,Hannah Lindholm,D,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+27,Brooke Halvorsen,F,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+31,Maren Solberg,G,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green
+88,Isla Pinkside,F,Sno-King Jr. Thunderbirds 14UAA,navy/kelly-green/white,white/navy/kelly-green

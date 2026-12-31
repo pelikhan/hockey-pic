@@ -1,0 +1,689 @@
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import { Ban, Droplet, Eye, Heart, Layers, ListChecks, X } from "lucide-react";
+import {
+  decisionEdit,
+  operatorVerdict,
+  VERDICT_LABELS,
+  type OperatorEdit,
+  type OperatorVerdict,
+} from "../lib/operatorEdits";
+import { isPhotoBlurry } from "../lib/photoAnalysis";
+import type { PhotoRecord } from "../types";
+import { ActionButton } from "./ActionButton";
+import { blocksButtonKey, decisionGuard } from "./decisionGuard";
+import { HistoryControls, type OperatorHistoryControls } from "./HistoryControls";
+import {
+  countByFilter,
+  formatTimeRange,
+  displayRank,
+  filterAndSortPhotos,
+  formatExif,
+  formatPlayer,
+  FRAMING_LABELS,
+  isRejected,
+  PLAYER_FOCUS_LABELS,
+  POSE_ARCHETYPE_LABELS,
+  primaryAction,
+  resolvePhotoPlayer,
+  type GallerySort,
+  type GalleryTab,
+  type GalleryView,
+  type LoadPhotoImage,
+} from "./photoPresentation";
+import { PhotoImage } from "./PhotoImage";
+import { useLatestCallback } from "./useLatestCallback";
+
+export interface PhotoGridProps {
+  /** Every photo in the game. Filtering, sorting, and search happen here. */
+  photos: readonly PhotoRecord[];
+  view: GalleryView;
+  onViewChange: (view: GalleryView) => void;
+  targetCount: number;
+  loadImage: LoadPhotoImage;
+  /** `orderedIds` is the visible order; pass it to the Loupe for previous and next. */
+  onOpenPhoto: (photoId: string, orderedIds: string[]) => void;
+  onEdit: (label: string, edits: OperatorEdit[]) => void;
+  history: OperatorHistoryControls;
+  /** Moves to a photo, for example after undo. Increase `count` for each request. */
+  reveal?: { photoId: string; count: number } | null;
+  /** Shown when no photos are loaded. */
+  /** False until the first photos are scored, when there is nothing to filter yet. */
+  hasRanking: boolean;
+}
+
+const SORTS: Array<{ value: GallerySort; label: string }> = [
+  { value: "rank", label: "Rank" },
+  { value: "capture_time", label: "Capture time" },
+  { value: "sharpness", label: "Sharpness" },
+  { value: "face_eyes", label: "Face and eyes" },
+  { value: "movement", label: "Motion" },
+  { value: "framing", label: "Framing" },
+  { value: "file_name", label: "File name" },
+];
+
+const DROPPED_LABELS: Record<string, string> = {
+  "dropped:sharp": "Dropped: blurry or unreadable",
+  "dropped:distinct": "Dropped: burst repeats",
+  "dropped:pose": "Dropped: ranked too low for the pose check",
+  "dropped:player_sharp": "Dropped: player blurry or back-focused",
+  "dropped:jersey": "Dropped: not finalists",
+  "dropped:selected": "Dropped: finalists that were not chosen",
+};
+
+const MIN_CARD_WIDTH = 216;
+const GAP = 12;
+const CARD_TEXT_REM = 5.75;
+const OVERSCAN_ROWS = 2;
+
+interface GridMetrics {
+  columns: number;
+  cardWidth: number;
+  rowHeight: number;
+  viewportHeight: number;
+}
+
+function measure(el: HTMLElement): GridMetrics {
+  const style = getComputedStyle(el);
+  const width =
+    el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const columns = Math.max(1, Math.floor((width + GAP) / (MIN_CARD_WIDTH + GAP)));
+  const cardWidth = (width - GAP * (columns - 1)) / columns;
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return {
+    columns,
+    cardWidth,
+    rowHeight: Math.round((cardWidth * 2) / 3 + CARD_TEXT_REM * rem),
+    viewportHeight: el.clientHeight,
+  };
+}
+
+export function PhotoGrid({
+  photos,
+  view,
+  onViewChange,
+  targetCount,
+  loadImage,
+  onOpenPhoto,
+  onEdit,
+  history,
+  reveal,
+  hasRanking,
+}: PhotoGridProps) {
+  const id = useId();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const deferredQuery = useDeferredValue(view.query);
+  const { filter, sort, player, time } = view;
+
+  const visible = useMemo(
+    () => filterAndSortPhotos(photos, { filter, sort, player, time, query: deferredQuery }),
+    [photos, filter, sort, player, time, deferredQuery],
+  );
+  const counts = useMemo(() => countByFilter(photos, player, time), [photos, player, time]);
+  const indexById = useMemo(
+    () => new Map(visible.map((photo, index) => [photo.id, index])),
+    [visible],
+  );
+
+  const [metrics, setMetrics] = useState<GridMetrics | null>(null);
+  const [scrollRow, setScrollRow] = useState(0);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [message, setMessage] = useState("");
+  const [warning, setWarning] = useState("");
+  const lastActiveIndex = useRef(0);
+  const focusWithin = useRef(false);
+  const pendingFocus = useRef(false);
+
+  const activeIndex =
+    visible.length === 0
+      ? -1
+      : ((activeId !== null ? indexById.get(activeId) : undefined) ??
+        Math.min(lastActiveIndex.current, visible.length - 1));
+  const activeWasRemoved = activeId !== null && !indexById.has(activeId);
+
+  const stride = metrics ? metrics.rowHeight + GAP : 1;
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const update = () => setMetrics(measure(el));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const viewKey = `${filter}|${sort}|${player}|${time?.startMs}|${deferredQuery}`;
+  const previousViewKey = useRef(viewKey);
+  useLayoutEffect(() => {
+    if (previousViewKey.current === viewKey) return;
+    previousViewKey.current = viewKey;
+    lastActiveIndex.current = 0;
+    setActiveId(null);
+    setScrollRow(0);
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [viewKey]);
+
+  const scrollToIndex = (index: number) => {
+    const el = scrollRef.current;
+    if (!el || !metrics) return;
+    const top = Math.floor(index / metrics.columns) * stride;
+    const padding = parseFloat(getComputedStyle(el).paddingTop);
+    if (top < el.scrollTop) el.scrollTop = top;
+    else if (top + metrics.rowHeight + padding * 2 > el.scrollTop + el.clientHeight) {
+      el.scrollTop = top + metrics.rowHeight + padding * 2 - el.clientHeight;
+    }
+  };
+
+  const focusActiveCard = () =>
+    scrollRef.current
+      ?.querySelector<HTMLElement>('[data-card-open][tabindex="0"]')
+      ?.focus({ preventScroll: true });
+
+  // The active card is always rendered, so it can take focus after any move. When
+  // the focused card leaves the list (for example, excluded), its neighbor takes over.
+  useLayoutEffect(() => {
+    if (activeIndex >= 0) lastActiveIndex.current = activeIndex;
+    const lostFocus =
+      activeWasRemoved && focusWithin.current && document.activeElement === document.body;
+    if (activeWasRemoved) setActiveId(visible[activeIndex]?.id ?? null);
+    if (pendingFocus.current || lostFocus) {
+      pendingFocus.current = false;
+      if (activeIndex >= 0) focusActiveCard();
+      else {
+        focusWithin.current = false;
+        document.getElementById("photo-gallery-main")?.focus();
+      }
+    }
+  }, [activeIndex, activeWasRemoved, visible]);
+
+  const moveTo = (index: number) => {
+    const next = Math.max(0, Math.min(visible.length - 1, index));
+    const target = visible[next];
+    if (!target) return;
+    scrollToIndex(next);
+    if (next === activeIndex) return focusActiveCard();
+    pendingFocus.current = true;
+    setActiveId(target.id);
+  };
+
+  const pendingReveal = useRef<string | null>(null);
+  const revealCount = reveal?.count ?? 0;
+  const lastRevealCount = useRef(revealCount);
+  const applyReveal = useLatestCallback(() => {
+    const isNew = lastRevealCount.current !== revealCount;
+    lastRevealCount.current = revealCount;
+    if (isNew) pendingReveal.current = reveal?.photoId ?? null;
+    if (pendingReveal.current === null) return;
+    // The photo can come back into the list only after the ranking updates.
+    const found = indexById.get(pendingReveal.current);
+    if (found !== undefined) pendingReveal.current = null;
+    else if (!isNew) return;
+    const index = found ?? activeIndex;
+    if (index < 0) return;
+    const focused = document.activeElement;
+    if (
+      focusWithin.current ||
+      focused === document.body ||
+      focused?.id === "photo-gallery-main"
+    ) {
+      moveTo(index);
+    } else {
+      scrollToIndex(index);
+      setActiveId(visible[index]!.id);
+    }
+  });
+  useEffect(() => applyReveal(), [applyReveal, revealCount, indexById]);
+
+  const decide = (photo: PhotoRecord, decision: OperatorVerdict) => {
+    const verb = VERDICT_LABELS[decision];
+    onEdit(`${verb} ${photo.fileName}`, [decisionEdit(photo, decision)]);
+    setMessage(`${verb} ${photo.fileName}`);
+    setWarning("");
+  };
+  const toggle = useLatestCallback((photo: PhotoRecord, decision: OperatorVerdict) =>
+    decide(photo, operatorVerdict(photo) === decision ? "auto" : decision),
+  );
+  const open = useLatestCallback((photo: PhotoRecord) => {
+    setActiveId(photo.id);
+    onOpenPhoto(
+      photo.id,
+      visible.map((p) => p.id),
+    );
+  });
+  const activate = useCallback((photo: PhotoRecord) => {
+    setActiveId(photo.id);
+    setWarning("");
+    decisionGuard.photoShown(photo.id, performance.now());
+  }, []);
+  const firstUndecided = visible.find((p) => p.operatorDecision === "auto") ?? visible[0];
+
+  const handleKeyDown = (event: KeyboardEvent) => {
+    if (blocksButtonKey(event)) return event.preventDefault();
+    if (event.metaKey || event.ctrlKey || event.altKey || !metrics || activeIndex < 0) return;
+    const pageRows = Math.max(1, Math.floor(metrics.viewportHeight / stride));
+    const moves: Record<string, number> = {
+      ArrowLeft: activeIndex - 1,
+      ArrowRight: activeIndex + 1,
+      ArrowUp: activeIndex - metrics.columns,
+      ArrowDown: activeIndex + metrics.columns,
+      PageUp: activeIndex - pageRows * metrics.columns,
+      PageDown: activeIndex + pageRows * metrics.columns,
+      Home: 0,
+      End: visible.length - 1,
+    };
+    const target = moves[event.key];
+    if (target !== undefined) {
+      event.preventDefault();
+      pendingReveal.current = null;
+      if (event.key === "ArrowUp" && target < 0) return;
+      moveTo(target);
+      return;
+    }
+    const decisions: Record<string, OperatorVerdict> = {
+      f: "pick",
+      p: "pick",
+      x: "reject",
+      b: "blurry",
+      u: "auto",
+    };
+    const decision = decisions[event.key.toLowerCase()];
+    const photo = visible[activeIndex];
+    if (!decision || !photo) return;
+    event.preventDefault();
+    const verdict = decisionGuard.check({
+      photoId: photo.id,
+      current: operatorVerdict(photo),
+      next: decision,
+      repeat: event.repeat,
+      now: performance.now(),
+    });
+    if (verdict.accepted) decide(photo, decision);
+    else if (verdict.reason !== "repeat") {
+      setWarning(verdict.message);
+      setMessage(verdict.message);
+    }
+  };
+
+  const rendered: number[] = [];
+  if (metrics) {
+    const visibleRows = Math.ceil(metrics.viewportHeight / stride) + 1;
+    const start = Math.max(0, scrollRow - OVERSCAN_ROWS) * metrics.columns;
+    const end = Math.min(
+      visible.length,
+      (scrollRow + visibleRows + OVERSCAN_ROWS) * metrics.columns,
+    );
+    for (let i = start; i < end; i += 1) rendered.push(i);
+    if (activeIndex >= 0 && activeIndex < start) rendered.unshift(activeIndex);
+    if (activeIndex >= end) rendered.push(activeIndex);
+  }
+  const totalHeight = metrics
+    ? Math.max(0, Math.ceil(visible.length / metrics.columns) * stride - GAP)
+    : 0;
+
+  useEffect(() => {
+    setMessage(`${visible.length} ${visible.length === 1 ? "photo" : "photos"} shown`);
+  }, [visible.length, filter, player, time]);
+
+  const filters: Array<{ value: GalleryTab; label: string }> = [
+    { value: "selected", label: `Selected (~${targetCount})` },
+    { value: "all", label: "All Ranked" },
+    { value: "favorites", label: "Favorites" },
+    { value: "rejected", label: "Blurry / Rejected" },
+  ];
+
+  return (
+    <main id="photo-gallery-main" className="gallery" tabIndex={-1} aria-labelledby={`${id}-h`}>
+      <h2 id={`${id}-h`} className="sr-only">
+        Photo gallery
+      </h2>
+      <div className="gallery__toolbar">
+        <div className="segmented" role="group" aria-label="Show">
+          {filters.map(({ value, label }) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={filter === value}
+              onClick={() => onViewChange({ ...view, filter: value })}
+            >
+              {label}
+              <span className="num segmented__count">
+                <span className="sr-only">, </span>
+                {counts[value].toLocaleString("en-US")}
+                <span className="sr-only"> photos</span>
+              </span>
+            </button>
+          ))}
+        </div>
+        {filter in DROPPED_LABELS && (
+          <button
+            type="button"
+            className="pill gallery__dropped"
+            onClick={() => {
+              onViewChange({ ...view, filter: "all" });
+              document.getElementById("photo-gallery-main")?.focus();
+            }}
+          >
+            {DROPPED_LABELS[filter]}
+            <X size={14} />
+            <span className="sr-only">, remove this filter</span>
+          </button>
+        )}
+        {time && (
+          <button
+            type="button"
+            className="pill gallery__dropped num"
+            onClick={() => {
+              onViewChange({ ...view, time: null });
+              document.getElementById("photo-gallery-main")?.focus();
+            }}
+          >
+            {formatTimeRange(time)}
+            <X size={14} />
+            <span className="sr-only">, remove this filter</span>
+          </button>
+        )}
+        <div className="gallery__tools">
+          <ActionButton
+            variant="primary"
+            icon={<ListChecks size={15} />}
+            disabledReason={firstUndecided ? null : "No photos are shown."}
+            title="Go through the shown photos one by one, starting at the first undecided one"
+            onClick={() => firstUndecided && open(firstUndecided)}
+          >
+            Review
+          </ActionButton>
+          <label htmlFor={`${id}-sort`}>Sort</label>
+          <select
+            id={`${id}-sort`}
+            value={sort}
+            onChange={(e) => onViewChange({ ...view, sort: e.target.value as GallerySort })}
+          >
+            {SORTS.map(({ value, label }) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <label htmlFor={`${id}-search`} className="sr-only">
+            Search photos
+          </label>
+          <input
+            id={`${id}-search`}
+            type="search"
+            placeholder="Name, #14, action, or file"
+            value={view.query}
+            onChange={(e) => onViewChange({ ...view, query: e.target.value })}
+          />
+        </div>
+      </div>
+
+      <div className="gallery__status">
+        <p id={`${id}-keys`} className="gallery__keys">
+          <span>
+            <kbd>←</kbd> <kbd>→</kbd> move
+          </span>
+          <span>
+            <kbd>Space</kbd> open
+          </span>
+          <span>
+            <kbd>F</kbd> favorite
+          </span>
+          <span>
+            <kbd>X</kbd> exclude
+          </span>
+          <span>
+            <kbd>B</kbd> blurry
+          </span>
+          <span>
+            <kbd>U</kbd> clear
+          </span>
+        </p>
+        <HistoryControls {...history} warning={warning} />
+      </div>
+
+      <div
+        ref={scrollRef}
+        className="gallery__scroll"
+        onScroll={(e) => setScrollRow(Math.floor(e.currentTarget.scrollTop / stride))}
+        onFocus={() => {
+          focusWithin.current = true;
+        }}
+        onBlur={() => {
+          focusWithin.current = false;
+        }}
+        onKeyDown={handleKeyDown}
+      >
+        {visible.length === 0 ? (
+          <div className="empty">
+            <p className="empty__title">
+              {photos.length === 0
+                ? "No photos yet"
+                : hasRanking
+                  ? "No photos match"
+                  : "Ready to filter"}
+            </p>
+            <p className="muted">
+              {photos.length === 0
+                ? "Insert your Canon card. It appears in Finder as EOS_DIGITAL. Then choose Open SD Card / Folder."
+                : !hasRanking
+                  ? "Press Run. The best photos appear here while the filters work, and you can start choosing at once."
+                  : filter === "favorites" && counts.favorites === 0 && !time
+                  ? "Press F or click the heart on a photo. Favorites are always selected."
+                  : "Change the filter, player, time, or search."}
+            </p>
+          </div>
+        ) : (
+          <ul
+            role="list"
+            aria-label="Photos"
+            aria-describedby={`${id}-keys`}
+            className="contact-sheet"
+            style={{ blockSize: totalHeight }}
+          >
+            {metrics &&
+              rendered.map((index) => {
+                const photo = visible[index]!;
+                return (
+                  <PhotoCard
+                    key={photo.id}
+                    photo={photo}
+                    rank={displayRank(photo, filter)}
+                    position={index + 1}
+                    total={visible.length}
+                    isActive={index === activeIndex}
+                    x={(index % metrics.columns) * (metrics.cardWidth + GAP)}
+                    y={Math.floor(index / metrics.columns) * stride}
+                    width={metrics.cardWidth}
+                    height={metrics.rowHeight}
+                    loadImage={loadImage}
+                    onActivate={activate}
+                    onOpen={open}
+                    onToggle={toggle}
+                  />
+                );
+              })}
+          </ul>
+        )}
+      </div>
+      <div className="sr-only" role="status">
+        {message}
+      </div>
+    </main>
+  );
+}
+
+interface PhotoCardProps {
+  photo: PhotoRecord;
+  rank: number;
+  position: number;
+  total: number;
+  isActive: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  loadImage: LoadPhotoImage;
+  onActivate: (photo: PhotoRecord) => void;
+  onOpen: (photo: PhotoRecord) => void;
+  onToggle: (photo: PhotoRecord, decision: OperatorVerdict) => void;
+}
+
+const PhotoCard = memo(function PhotoCard({
+  photo,
+  rank,
+  position,
+  total,
+  isActive,
+  x,
+  y,
+  width,
+  height,
+  loadImage,
+  onActivate,
+  onOpen,
+  onToggle,
+}: PhotoCardProps) {
+  const player = resolvePhotoPlayer(photo);
+  const action = primaryAction(photo);
+  const exif = formatExif(photo.exif);
+  const verdict = operatorVerdict(photo);
+  // Only the active card is in the tab order; arrow keys move between cards.
+  const tabIndex = isActive ? 0 : -1;
+
+  return (
+    <li
+      className="card"
+      aria-setsize={total}
+      aria-posinset={position}
+      data-value={photo.operatorDecision}
+      data-rejected={isRejected(photo) || undefined}
+      style={{
+        inlineSize: width,
+        blockSize: height,
+        transform: `translate(${x}px, ${y}px)`,
+      }}
+      onFocus={() => onActivate(photo)}
+    >
+      <button
+        type="button"
+        className="card__open"
+        data-card-open=""
+        tabIndex={tabIndex}
+        aria-haspopup="dialog"
+        onClick={() => onOpen(photo)}
+      >
+        <span className="card__frame">
+          <PhotoImage photo={photo} variant="thumbnail" loadImage={loadImage} alt="" />
+          <span className="card__rank num">
+            <span className="sr-only">Rank </span>#{rank}
+          </span>
+        </span>
+        <span className="card__line">
+          <span className="card__player">
+            {formatPlayer(player)}
+          </span>
+          <span className="card__score num">
+            <span className="sr-only">Score </span>
+            {Math.round(photo.finalScore)}
+          </span>
+        </span>
+        <span className="card__details">
+          <span className="card__chips">
+            {photo.layer2?.playerFocusQuality === "blurry" ||
+            photo.layer2?.playerFocusQuality === "back_focused" ? (
+              <span className="chip chip--fail">
+                {PLAYER_FOCUS_LABELS[photo.layer2.playerFocusQuality]}
+              </span>
+            ) : isPhotoBlurry(photo) || verdict === "blurry" ? (
+              <span className="chip chip--fail">Blurry</span>
+            ) : photo.layer2?.playerFocusQuality === "soft" ? (
+              <span className="chip">{PLAYER_FOCUS_LABELS.soft}</span>
+            ) : photo.layer2?.playerFocusQuality === "tack_sharp" ? (
+              <span className="chip chip--eyes">{PLAYER_FOCUS_LABELS.tack_sharp}</span>
+            ) : null}
+            {player?.isPoseInferred && (
+              <span className="chip" title="Player inferred from learned pose">
+                Pose ID
+              </span>
+            )}
+            {photo.layer2 && (
+              <span className="chip">{FRAMING_LABELS[photo.layer2.framingType]}</span>
+            )}
+            {photo.layer2?.poseArchetype &&
+              photo.layer2.poseArchetype !== "unknown" &&
+              !(
+                photo.layer2.poseArchetype === "portrait_upper" &&
+                photo.layer2.framingType === "portrait_closeup"
+              ) && (
+                <span className="chip">
+                  {POSE_ARCHETYPE_LABELS[photo.layer2.poseArchetype]}
+                </span>
+              )}
+            {photo.layer2?.eyesVisible && (
+              <span className="chip chip--eyes">
+                <Eye size={12} /> Eyes ✓
+              </span>
+            )}
+            {action && <span className="chip">{action}</span>}
+          </span>
+          <span className="card__exif num">
+            <span>{exif || photo.fileName}</span>
+            {photo.burstSize > 1 && (
+              <span className="card__burst">
+                <Layers size={12} />
+                <span className="sr-only">Burst photo </span>
+                {photo.burstIndex + 1}/{photo.burstSize}
+              </span>
+            )}
+          </span>
+        </span>
+      </button>
+      <span className="card__actions" data-decision="">
+        <button
+          type="button"
+          tabIndex={tabIndex}
+          aria-pressed={verdict === "pick"}
+          aria-keyshortcuts="F"
+          aria-label={`Favorite ${photo.fileName}`}
+          title="Favorite (F): always select this photo"
+          onClick={() => onToggle(photo, "pick")}
+        >
+          <Heart size={15} />
+        </button>
+        <button
+          type="button"
+          tabIndex={tabIndex}
+          aria-pressed={verdict === "reject"}
+          aria-keyshortcuts="X"
+          aria-label={`Exclude ${photo.fileName}`}
+          title="Exclude (X)"
+          onClick={() => onToggle(photo, "reject")}
+        >
+          <Ban size={15} />
+        </button>
+        <button
+          type="button"
+          tabIndex={tabIndex}
+          aria-pressed={verdict === "blurry"}
+          aria-keyshortcuts="B"
+          aria-label={`Flag ${photo.fileName} as blurry`}
+          title="Blurry (B)"
+          onClick={() => onToggle(photo, "blurry")}
+        >
+          <Droplet size={15} />
+        </button>
+      </span>
+    </li>
+  );
+});

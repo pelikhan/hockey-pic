@@ -1,0 +1,408 @@
+import { describe, expect, it } from "vitest";
+import {
+  createCancelledProgress,
+  createInitialProgress,
+  createPauseController,
+} from "../src/pipeline/pipelineController";
+import {
+  InferenceWorkerClient,
+  MetricsWorkerPool,
+  type WorkerLike,
+} from "../src/pipeline/workerClient";
+import {
+  DEFAULT_PIPELINE_CONFIG,
+  type InferenceWorkerRequest,
+  type MetricsWorkerRequest,
+} from "../src/types";
+
+describe("MetricsWorkerPool & InferenceWorkerClient", () => {
+  it("throttles concurrent file reads across the worker pool and resolves all jobs", async () => {
+    let activeCount = 0;
+    let maxObservedConcurrency = 0;
+
+    const createMockMetricsWorker = (): WorkerLike => {
+      const worker: WorkerLike = {
+        onmessage: null,
+        onerror: null,
+        terminate: () => {},
+        postMessage(raw) {
+          const req = raw as MetricsWorkerRequest;
+          activeCount += 1;
+          maxObservedConcurrency = Math.max(maxObservedConcurrency, activeCount);
+          setTimeout(() => {
+            activeCount -= 1;
+            if (req.type === "measure_player_sharpness") {
+              worker.onmessage?.({
+                data: {
+                  type: "player_sharpness_result",
+                  requestId: req.requestId,
+                  photoId: req.photoId,
+                  ok: true,
+                  subjectSharpnessScore: 80,
+                  subjectBackgroundBlurRatio: 1.5,
+                  playerSharpnessScore: 82,
+                  headSharpnessScore: 84,
+                  subjectFocusRatio: 1.4,
+                  playerFocusQuality: "tack_sharp",
+                },
+              });
+              return;
+            }
+            worker.onmessage?.({
+              data: {
+                type: "analyze_result",
+                requestId: req.requestId,
+                ok: true,
+                fingerprint: `fp_${req.fileName}`,
+                containerKind: "jpeg",
+                exif: {
+                  captureTimeMs: 1000,
+                  exposureTimeSec: 0.001,
+                  shutterLabel: "1/1000",
+                  fNumber: 2.8,
+                  iso: 3200,
+                  focalLengthMm: 200,
+                  orientation: 1,
+                  cameraModel: "Canon EOS R7",
+                  width: 1600,
+                  height: 1067,
+                },
+                layer1: {
+                  width: 1600,
+                  height: 1067,
+                  sharpnessScore: 82,
+                  globalSharpnessScore: 70,
+                  backgroundBlurRatio: 1.6,
+                  opticalMotionScore: 68,
+                  exposureScore: 88,
+                  technicalQuality: 84,
+                  dHashHex: "0123456789abcdef",
+                  dominantSwatchHex: "#1e3a8a",
+                  isBlurry: false,
+                },
+                thumbnailBlob: new Blob(["thumb"], { type: "image/jpeg" }),
+                analysisBlob: new Blob(["analysis"], { type: "image/jpeg" }),
+              },
+            });
+          }, 10);
+        },
+      };
+      return worker;
+    };
+
+    const pool = new MetricsWorkerPool(createMockMetricsWorker, 2);
+    const jobs = Array.from({ length: 7 }, (_, idx) =>
+      pool.analyzeFile({
+        file: new Blob(["img"]),
+        fileName: `IMG_000${idx}.CR3`,
+        relativePath: `100CANON/IMG_000${idx}.CR3`,
+        lastModified: 1700000000000 + idx * 100,
+        minSharpnessGate: 26,
+      }),
+    );
+
+    const results = await Promise.all(jobs);
+    expect(results).toHaveLength(7);
+    expect(maxObservedConcurrency).toBeLessThanOrEqual(2);
+    expect(results[3].fingerprint).toBe("fp_IMG_0003.CR3");
+    pool.terminate();
+  });
+
+  it("routes WebGPU model download progress and resolves pose/VLM calls", async () => {
+    const progressEvents: Array<{ modelId: string; percent: number }> = [];
+
+    const createMockInferenceWorker = (): WorkerLike => {
+      const worker: WorkerLike = {
+        onmessage: null,
+        onerror: null,
+        terminate: () => {},
+        postMessage(raw) {
+          const req = raw as InferenceWorkerRequest;
+          if (req.type === "check_capabilities") {
+            worker.onmessage?.({
+              data: {
+                type: "capabilities_result",
+                requestId: req.requestId,
+                ok: true,
+                capabilities: {
+                  webgpuAvailable: true,
+                  fp16Supported: true,
+                  adapterDescription: "Apple M5 GPU",
+                  maxBufferSizeMb: 4096,
+                },
+              },
+            });
+          } else if (req.type === "run_layer2_pose") {
+            worker.onmessage?.({
+              data: {
+                type: "model_progress",
+                modelId: req.poseModelId,
+                percent: 55,
+                statusText: "Downloading YOLOv8n-pose...",
+              },
+            });
+            worker.onmessage?.({
+              data: {
+                type: "layer2_pose_result",
+                requestId: req.requestId,
+                photoId: req.photoId,
+                ok: true,
+                analysis: {
+                  playerCount: 1,
+                  primarySubjectBox: { x1: 0.2, y1: 0.1, x2: 0.7, y2: 0.9 },
+                  jerseyCropBox: { x1: 0.22, y1: 0.15, x2: 0.68, y2: 0.65 },
+                  eyeFocusBox: { x1: 0.38, y1: 0.12, x2: 0.52, y2: 0.24 },
+                  primaryKeypoints: [],
+                  faceEyeScore: 91,
+                  eyesVisible: true,
+                  faceOrientation: "frontal",
+                  poseMovementScore: 84,
+                  framingType: "whole_body",
+                  framingScore: 92,
+                },
+              },
+            });
+          }
+        },
+      };
+      return worker;
+    };
+
+    const client = new InferenceWorkerClient(
+      createMockInferenceWorker,
+      (modelId, percent) => progressEvents.push({ modelId, percent }),
+    );
+    const caps = await client.checkCapabilities();
+    expect(caps.webgpuAvailable).toBe(true);
+    expect(caps.adapterDescription).toBe("Apple M5 GPU");
+
+    const pose = await client.runLayer2Pose(
+      "p1",
+      new Blob(["jpg"]),
+      "Xenova/yolov8n-pose",
+    );
+    expect(pose.faceEyeScore).toBe(91);
+    expect(pose.framingType).toBe("whole_body");
+    expect(progressEvents).toEqual([
+      { modelId: "Xenova/yolov8n-pose", percent: 55 },
+    ]);
+    client.terminate();
+  });
+
+  it("immediately rejects and terminates an in-flight VLM call on abort without stale callbacks or unload delay", async () => {
+    const progressEvents: number[] = [];
+    let terminatedCount = 0;
+    let unloadCalled = false;
+    let capturedOnMessage: WorkerLike["onmessage"] = null;
+
+    const createHangingInferenceWorker = (): WorkerLike => {
+      const worker: WorkerLike = {
+        onmessage: null,
+        onerror: null,
+        terminate() {
+          terminatedCount += 1;
+        },
+        postMessage(raw) {
+          const req = raw as InferenceWorkerRequest;
+          capturedOnMessage = worker.onmessage;
+          if (req.type === "unload_models") {
+            unloadCalled = true;
+          }
+          // Deliberately never resolves run_layer3_vlm to simulate a slow GPU frame
+        },
+      };
+      return worker;
+    };
+
+    const client = new InferenceWorkerClient(
+      createHangingInferenceWorker,
+      (_modelId, percent) => progressEvents.push(percent),
+    );
+    const abortController = new AbortController();
+
+    const pendingVlm = client.runLayer3Vlm(
+      {
+        photoId: "p1",
+        imageBlob: new Blob(["jpg"]),
+        jerseyCropBox: null,
+        gameJersey: null,
+        config: DEFAULT_PIPELINE_CONFIG,
+        rosterHint: [],
+      },
+      abortController.signal,
+    );
+
+    abortController.abort();
+
+    await expect(pendingVlm).rejects.toMatchObject({ name: "AbortError" });
+    expect(terminatedCount).toBe(1);
+
+    // Late worker message arriving after termination must not fire progress callbacks
+    const staleHandler = capturedOnMessage as WorkerLike["onmessage"];
+    staleHandler?.({
+      data: {
+        type: "model_progress",
+        modelId: "qwen",
+        percent: 99,
+        statusText: "late",
+      },
+    });
+    expect(progressEvents).toEqual([]);
+
+    // unloadModels after termination must resolve immediately without sending to worker
+    await client.unloadModels();
+    expect(unloadCalled).toBe(false);
+  });
+
+  it("immediately rejects in-flight and queued MetricsWorkerPool jobs on abort and strips AbortSignal from postMessage", async () => {
+    let terminatedCount = 0;
+    const sentMessages: Array<Record<string, unknown>> = [];
+
+    const createHangingMetricsWorker = (): WorkerLike => {
+      const worker: WorkerLike = {
+        onmessage: null,
+        onerror: null,
+        terminate() {
+          terminatedCount += 1;
+        },
+        postMessage(raw) {
+          sentMessages.push(raw as Record<string, unknown>);
+          // Deliberately never resolves
+        },
+      };
+      return worker;
+    };
+
+    const pool = new MetricsWorkerPool(createHangingMetricsWorker, 1);
+    const abortController = new AbortController();
+
+    const first = pool.analyzeFile({
+      file: new Blob(["a"]),
+      fileName: "A.JPG",
+      relativePath: "A.JPG",
+      lastModified: 1,
+      minSharpnessGate: 26,
+      signal: abortController.signal,
+    });
+    const queued = pool.analyzeFile({
+      file: new Blob(["b"]),
+      fileName: "B.JPG",
+      relativePath: "B.JPG",
+      lastModified: 2,
+      minSharpnessGate: 26,
+      signal: abortController.signal,
+    });
+
+    expect(sentMessages).toHaveLength(1);
+    expect("signal" in sentMessages[0]!).toBe(false);
+
+    abortController.abort();
+
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    await expect(queued).rejects.toMatchObject({ name: "AbortError" });
+    expect(terminatedCount).toBe(1);
+    pool.terminate();
+  });
+
+  it("immediately builds cancelled idle progress and unblocks pauseController on abort", async () => {
+    const cancelled = createCancelledProgress({
+      ...createInitialProgress(450),
+      phase: "paused",
+      layer1Completed: 450,
+      layer3Completed: 63,
+      layer3Total: 450,
+      modelDownloadPercent: 42,
+      activeModelLabel: "Qwen3-VL (downloading)",
+      errorDetail: "stale error",
+      message: "Paused. Reading jersey numbers: 63 / 450",
+    });
+
+    expect(cancelled.phase).toBe("idle");
+    expect(cancelled.layer3Completed).toBe(63);
+    expect(cancelled.layer3Total).toBe(450);
+    expect(cancelled.modelDownloadPercent).toBeNull();
+    expect(cancelled.activeModelLabel).toBeNull();
+    expect(cancelled.errorDetail).toBeUndefined();
+    expect(cancelled.message).toContain("cancelled");
+
+    const pauseCtrl = createPauseController();
+    pauseCtrl.pause();
+    const ac = new AbortController();
+    const waiting = pauseCtrl.controller.waitIfPaused(ac.signal);
+    ac.abort();
+    await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+
+    // Also rejects immediately when already aborted even if not paused
+    pauseCtrl.resume();
+    await expect(pauseCtrl.controller.waitIfPaused(ac.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+  });
+
+  it("supports secondary Player Sharp requests and immediate AbortSignal cancellation in MetricsWorkerPool", async () => {
+    let terminatedCount = 0;
+    const pool = new MetricsWorkerPool(
+      () => {
+        const worker: WorkerLike = {
+          onmessage: null,
+          onerror: null,
+          terminate() {
+            terminatedCount += 1;
+          },
+          postMessage(raw) {
+            const req = raw as MetricsWorkerRequest;
+            if (req.type === "measure_player_sharpness" && req.photoId === "sharp_1") {
+              queueMicrotask(() => {
+                worker.onmessage?.({
+                  data: {
+                    type: "player_sharpness_result",
+                    requestId: req.requestId,
+                    photoId: req.photoId,
+                    ok: true,
+                    subjectSharpnessScore: 84,
+                    subjectBackgroundBlurRatio: 1.7,
+                    playerSharpnessScore: 86,
+                    headSharpnessScore: 88,
+                    subjectFocusRatio: 1.5,
+                    playerFocusQuality: "tack_sharp",
+                  },
+                });
+              });
+            }
+            // "hang_2" deliberately never replies to verify instant abort
+          },
+        };
+        return worker;
+      },
+      1,
+    );
+
+    const sharp = await pool.measurePlayerSharpness({
+      photoId: "sharp_1",
+      imageBlob: new Blob(["img"]),
+      primarySubjectBox: { x1: 0.2, y1: 0.1, x2: 0.7, y2: 0.9 },
+      eyeFocusBox: { x1: 0.4, y1: 0.15, x2: 0.55, y2: 0.25 },
+      primaryKeypoints: [{ x: 0.45, y: 0.2, score: 0.9 }],
+      eyesVisible: true,
+      framingType: "whole_body",
+    });
+    expect(sharp.playerFocusQuality).toBe("tack_sharp");
+    expect(sharp.playerSharpnessScore).toBe(86);
+
+    const ac = new AbortController();
+    const hanging = pool.measurePlayerSharpness({
+      photoId: "hang_2",
+      imageBlob: new Blob(["img"]),
+      primarySubjectBox: { x1: 0.2, y1: 0.1, x2: 0.7, y2: 0.9 },
+      eyeFocusBox: null,
+      primaryKeypoints: [{ x: 0.45, y: 0.2, score: 0.9 }],
+      eyesVisible: false,
+      framingType: "whole_body",
+      signal: ac.signal,
+    });
+    ac.abort();
+    await expect(hanging).rejects.toMatchObject({ name: "AbortError" });
+    expect(terminatedCount).toBe(1);
+    pool.terminate();
+  });
+});

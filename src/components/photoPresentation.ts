@@ -1,0 +1,311 @@
+import { isPhotoBlurry } from "../lib/photoAnalysis";
+import { captureTime, droppedAt, type DroppableStepId, type TimeRange } from "./filterFunnel";
+import type {
+  ExifMetadata,
+  FramingType,
+  HockeyPoseArchetype,
+  PhotoRecord,
+  PlayerFocusQuality,
+  PoseArchetypeScores,
+  RosterCoverageSummary,
+  RosterPlayer,
+} from "../types";
+
+/** "all", "unassigned", or a key from `playerKey`. */
+/** For example "1 portrait and 2 whole-body photos", or "" when nothing is missing. */
+export function missingFramingText({
+  missingPortraits,
+  missingBody,
+}: Pick<RosterCoverageSummary, "missingPortraits" | "missingBody">): string {
+  return [
+    missingPortraits > 0 && `${missingPortraits} ${missingPortraits === 1 ? "portrait" : "portraits"}`,
+    missingBody > 0 && `${missingBody} whole-body ${missingBody === 1 ? "photo" : "photos"}`,
+  ]
+    .filter(Boolean)
+    .join(" and ");
+}
+
+export type PlayerFilter = string;
+
+export type GalleryTab = "selected" | "all" | "favorites" | "rejected";
+
+/** `dropped:` shows the photos that left the funnel at one step. */
+export type GalleryFilter = GalleryTab | `dropped:${DroppableStepId}`;
+
+export type GallerySort =
+  | "rank"
+  | "capture_time"
+  | "sharpness"
+  | "face_eyes"
+  | "movement"
+  | "framing"
+  | "file_name";
+
+export interface GalleryView {
+  filter: GalleryFilter;
+  sort: GallerySort;
+  query: string;
+  player: PlayerFilter;
+  /** Set by choosing a slot on the game timeline. */
+  time: TimeRange | null;
+}
+
+export const DEFAULT_GALLERY_VIEW: GalleryView = {
+  filter: "selected",
+  sort: "rank",
+  query: "",
+  player: "all",
+  time: null,
+};
+
+/** `thumbnail` is for grid cards; `preview` is the larger Loupe image. */
+export type LoadPhotoImage = (
+  photo: PhotoRecord,
+  variant: "thumbnail" | "preview",
+) => Promise<Blob | null>;
+
+export const FRAMING_LABELS: Record<FramingType, string> = {
+  whole_body: "Whole Body",
+  portrait_closeup: "Portrait",
+  three_quarter: "Three-Quarter",
+  distant_wide: "Wide",
+  awkward_crop: "Awkward Crop",
+  no_subject: "No Player Found",
+};
+
+export const POSE_ARCHETYPE_LABELS: Record<HockeyPoseArchetype, string> = {
+  flying: "Flying / Dive",
+  falling: "Falling / Ice",
+  collision: "Collision / Scrum",
+  goalie_save: "Goalie Save",
+  celebration: "Celebration",
+  shooting_reach: "Shot / Reach",
+  skating_stride: "Skating Stride",
+  gliding_upright: "Gliding",
+  portrait_upper: "Upper Portrait",
+  unknown: "Unknown",
+};
+
+export const PLAYER_FOCUS_LABELS: Record<PlayerFocusQuality, string> = {
+  tack_sharp: "Tack sharp",
+  sharp: "Sharp",
+  soft: "Soft focus",
+  back_focused: "Back-focused",
+  blurry: "Blurry player",
+};
+
+export const POSE_SCORE_ENTRIES: ReadonlyArray<{
+  key: keyof PoseArchetypeScores;
+  label: string;
+}> = [
+  { key: "onSkates", label: "On skates" },
+  { key: "skatingStride", label: "Skating stride" },
+  { key: "shootingReach", label: "Shot / stick reach" },
+  { key: "collision", label: "Collision / scrum" },
+  { key: "falling", label: "Falling / on ice" },
+  { key: "flying", label: "Flying / diving" },
+  { key: "goalieSave", label: "Goalie save" },
+  { key: "celebration", label: "Celebration" },
+];
+
+const normalizeTeam = (team: string) => team.trim().toLowerCase().replace(/\s+/g, " ");
+
+export function playerKey(player: Pick<RosterPlayer, "team" | "jerseyNumber">): string {
+  return `${normalizeTeam(player.team)}::${player.jerseyNumber}`;
+}
+
+export interface DisplayPlayer {
+  jerseyNumber: string;
+  playerName: string | null;
+  isManual: boolean;
+  isPoseInferred?: boolean;
+}
+
+/** The player shown for a photo. A manual assignment wins over detection. */
+export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
+  if (photo.manualJerseyNumber !== null) {
+    return {
+      jerseyNumber: photo.manualJerseyNumber,
+      playerName: photo.manualPlayerName,
+      isManual: true,
+      isPoseInferred: false,
+    };
+  }
+  const targets = photo.matchedPlayers.filter((p) => p.isTargetTeam);
+  const match =
+    targets.find((p) => p.isPrimary) ??
+    [...targets].sort((a, b) => b.confidence - a.confidence)[0];
+  return match
+    ? {
+        jerseyNumber: match.jerseyNumber,
+        playerName: match.playerName,
+        isManual: false,
+        isPoseInferred: match.source === "pose_inference",
+      }
+    : null;
+}
+
+/** The photo and its sharp burst neighbors in shooting order, best `limit` by score. */
+export function burstAlternatives(
+  photos: readonly PhotoRecord[],
+  photo: PhotoRecord,
+  limit = 12,
+): PhotoRecord[] {
+  if (photo.burstSize <= 1) return [photo];
+  return photos
+    .filter((p) => p.burstId === photo.burstId && p.id !== photo.id && p.layer1 !== null && !isPhotoBlurry(p))
+    .sort((a, b) => b.finalScore - a.finalScore)
+    .slice(0, limit - 1)
+    .concat(photo)
+    .sort((a, b) => a.burstIndex - b.burstIndex);
+}
+
+export function formatPlayer(player: DisplayPlayer | null): string {
+  if (!player) return "Unassigned";
+  return `#${player.jerseyNumber} ${player.playerName ?? "Unknown player"}`;
+}
+
+export function photoMatchesPlayer(photo: PhotoRecord, filter: PlayerFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "unassigned") return resolvePhotoPlayer(photo) === null;
+  if (photo.manualJerseyNumber !== null) {
+    // Manual assignments store no team; they always refer to the target roster.
+    return filter.endsWith(`::${photo.manualJerseyNumber}`);
+  }
+  return photo.matchedPlayers.some((p) => p.isTargetTeam && playerKey(p) === filter);
+}
+
+export function isRejected(photo: PhotoRecord): boolean {
+  if (photo.operatorDecision === "pick") return false;
+  return (
+    photo.operatorDecision === "reject" ||
+    photo.stageStatus === "error" ||
+    isPhotoBlurry(photo)
+  );
+}
+
+function matchesFilter(photo: PhotoRecord, filter: GalleryFilter): boolean {
+  switch (filter) {
+    case "selected":
+      return photo.selectedForGame;
+    case "favorites":
+      return photo.operatorDecision === "pick";
+    case "rejected":
+      return isRejected(photo);
+    case "all":
+      return true;
+    default:
+      return droppedAt(photo, filter.slice("dropped:".length) as DroppableStepId);
+  }
+}
+
+const isInRange = (photo: PhotoRecord, range: TimeRange | null) =>
+  range === null || (captureTime(photo) >= range.startMs && captureTime(photo) < range.endMs);
+
+export function formatTimeRange({ startMs, endMs }: TimeRange): string {
+  const format = new Intl.DateTimeFormat("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    second: endMs - startMs < 60_000 ? "2-digit" : undefined,
+  });
+  return format.formatRange(startMs, endMs);
+}
+
+export function countByFilter(
+  photos: readonly PhotoRecord[],
+  player: PlayerFilter = "all",
+  time: TimeRange | null = null,
+): Record<GalleryTab, number> {
+  const counts: Record<GalleryTab, number> = { selected: 0, all: 0, favorites: 0, rejected: 0 };
+  for (const photo of photos) {
+    if (!photoMatchesPlayer(photo, player) || !isInRange(photo, time)) continue;
+    for (const key of Object.keys(counts) as GalleryTab[]) {
+      if (matchesFilter(photo, key)) counts[key] += 1;
+    }
+  }
+  return counts;
+}
+
+export function displayRank(photo: PhotoRecord, filter: GalleryFilter): number {
+  return filter === "selected" ? (photo.selectionRank ?? photo.globalRank) : photo.globalRank;
+}
+
+export function filterAndSortPhotos(
+  photos: readonly PhotoRecord[],
+  view: GalleryView,
+): PhotoRecord[] {
+  const terms = view.query.toLowerCase().split(/\s+/).filter(Boolean);
+  const visible = photos.filter((photo) => {
+    if (
+      !matchesFilter(photo, view.filter) ||
+      !photoMatchesPlayer(photo, view.player) ||
+      !isInRange(photo, view.time)
+    ) {
+      return false;
+    }
+    if (terms.length === 0) return true;
+    const haystack = [
+      photo.relativePath,
+      photo.fileName,
+      formatPlayer(resolvePhotoPlayer(photo)),
+      ...photo.matchedPlayers.map((p) => `#${p.jerseyNumber} ${p.playerName ?? ""}`),
+      photo.layer2 ? FRAMING_LABELS[photo.layer2.framingType] : "",
+      photo.layer2?.poseArchetype && photo.layer2.poseArchetype !== "unknown"
+        ? `${photo.layer2.poseArchetype} ${POSE_ARCHETYPE_LABELS[photo.layer2.poseArchetype]}`
+        : "",
+      photo.layer2?.playerFocusQuality
+        ? `${photo.layer2.playerFocusQuality} ${PLAYER_FOCUS_LABELS[photo.layer2.playerFocusQuality]}`
+        : "",
+      ...(photo.layer3?.actions ?? []),
+      photo.layer3?.caption ?? "",
+    ]
+      .join(" ")
+      .replace(/_/g, " ")
+      .toLowerCase();
+    const compact = photo.fileName.toLowerCase();
+    return terms.every((term) => haystack.includes(term) || compact.includes(term));
+  });
+
+  const byRank = (a: PhotoRecord, b: PhotoRecord) =>
+    displayRank(a, view.filter) - displayRank(b, view.filter);
+  const compare: Record<GallerySort, (a: PhotoRecord, b: PhotoRecord) => number> = {
+    rank: byRank,
+    capture_time: (a, b) => captureTime(a) - captureTime(b),
+    sharpness: (a, b) => b.sharpnessSubScore - a.sharpnessSubScore,
+    face_eyes: (a, b) => b.faceEyeSubScore - a.faceEyeSubScore,
+    movement: (a, b) => b.movementSubScore - a.movementSubScore,
+    framing: (a, b) => b.framingSubScore - a.framingSubScore,
+    file_name: (a, b) =>
+      a.relativePath.localeCompare(b.relativePath, "en", { numeric: true }),
+  };
+  return visible.sort((a, b) => compare[view.sort](a, b) || byRank(a, b));
+}
+
+export function formatExif(exif: ExifMetadata): string {
+  let shutter = exif.shutterLabel;
+  if (!shutter && exif.exposureTimeSec) {
+    shutter =
+      exif.exposureTimeSec >= 0.5
+        ? String(exif.exposureTimeSec)
+        : `1/${Math.round(1 / exif.exposureTimeSec)}`;
+  }
+  return [
+    shutter && (shutter.endsWith("s") ? shutter : `${shutter}s`),
+    exif.fNumber && `f/${exif.fNumber}`,
+    exif.iso && `ISO ${exif.iso}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export function formatAction(action: string): string {
+  return action.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+}
+
+/** The most specific detected action, or null when only generic labels exist. */
+export function primaryAction(photo: PhotoRecord): string | null {
+  const action = photo.layer3?.actions.find(
+    (a) => a !== "unknown" && a !== "portrait" && a !== "team",
+  );
+  return action ? formatAction(action) : null;
+}

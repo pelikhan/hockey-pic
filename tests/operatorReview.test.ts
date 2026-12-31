@@ -1,0 +1,379 @@
+import { describe, expect, it } from "vitest";
+import type { DiscoveredAsset, PhotoRecord } from "../src/types";
+import { CONFIRM_MS, createDecisionGuard, MIN_VIEW_MS } from "../src/components/decisionGuard";
+import {
+  bucketByCaptureTime,
+  FUNNEL_STEPS,
+  summarizeFunnel,
+  type DroppableStepId,
+} from "../src/components/filterFunnel";
+import {
+  countByFilter,
+  DEFAULT_GALLERY_VIEW,
+  filterAndSortPhotos,
+} from "../src/components/photoPresentation";
+import {
+  applyEdits,
+  decisionEdit,
+  EMPTY_OPERATOR_HISTORY,
+  operatorVerdict,
+  recordEdits,
+  redoEdits,
+  undoEdits,
+  type OperatorHistory,
+  type OperatorHistoryStep,
+  type OperatorVerdict,
+} from "../src/lib/operatorEdits";
+import {
+  clearAnalysis,
+  isProcessed,
+  matchPhotoFiles,
+  withLatestAnalysis,
+  withSavedFile,
+} from "../src/lib/photoAnalysis";
+import { buildDiscoveryResult, createInitialProgress } from "../src/pipeline/pipelineController";
+
+const sharp = { isBlurry: false } as PhotoRecord["layer1"];
+const photo = (id: string, overrides: Partial<PhotoRecord> = {}) =>
+  ({
+    id,
+    fileName: `${id}.JPG`,
+    relativePath: `DCIM/${id}.JPG`,
+    lastModified: 0,
+    exif: { captureTimeMs: null },
+    stageStatus: "discovered",
+    layer1: null,
+    layer2: null,
+    layer3: null,
+    matchedPlayers: [],
+    manualJerseyNumber: null,
+    manualPlayerName: null,
+    operatorDecision: "auto",
+    starRating: 3,
+    globalRank: 1,
+    selectionRank: null,
+    selectedForGame: false,
+    ...overrides,
+  }) as PhotoRecord;
+
+describe("decision guard", () => {
+  const press = (over: object = {}) => ({
+    photoId: "a",
+    current: "auto" as const,
+    next: "pick" as const,
+    repeat: false,
+    now: 1000,
+    ...over,
+  });
+  const ready = () => {
+    const guard = createDecisionGuard();
+    guard.photoShown("a", 0);
+    return guard;
+  };
+
+  it("ignores held keys and photos that were not on screen long enough", () => {
+    const guard = ready();
+    expect(guard.check(press({ repeat: true }))).toMatchObject({ reason: "repeat" });
+    expect(guard.check(press({ photoId: "b" }))).toMatchObject({ reason: "not_seen" });
+    expect(guard.check(press({ now: MIN_VIEW_MS - 1 }))).toMatchObject({ reason: "not_seen" });
+    expect(guard.check(press({ now: MIN_VIEW_MS }))).toEqual({ accepted: true });
+  });
+
+  it("counts only the first of two keys hit together", () => {
+    const guard = ready();
+    expect(guard.check(press()).accepted).toBe(true);
+    expect(guard.check(press({ current: "pick", next: "auto", now: 1010 })).accepted).toBe(false);
+  });
+
+  it("needs a second press in time to reverse a decision", () => {
+    const guard = ready();
+    const reverse = (now: number) => guard.check(press({ current: "pick", next: "reject", now }));
+    expect(reverse(1000)).toMatchObject({ reason: "confirm" });
+    expect(reverse(1001 + CONFIRM_MS)).toMatchObject({ reason: "confirm" });
+    expect(reverse(1500 + CONFIRM_MS)).toEqual({ accepted: true });
+  });
+
+  it("treats a blurry flag like an exclusion when it reverses a favorite", () => {
+    const guard = ready();
+    const check = (current: "pick" | "reject" | "blurry", next: "pick" | "reject" | "blurry") =>
+      guard.check(press({ current, next }));
+    expect(check("pick", "blurry")).toMatchObject({ reason: "confirm" });
+    expect(check("blurry", "pick")).toMatchObject({ reason: "confirm" });
+    expect(check("reject", "blurry")).toEqual({ accepted: true });
+  });
+
+  it("forgets a pending reversal when another photo is shown", () => {
+    const guard = ready();
+    const reverse = (now: number) => guard.check(press({ current: "pick", next: "reject", now }));
+    reverse(1000);
+    guard.photoShown("b", 1100);
+    guard.photoShown("a", 1200);
+    expect(reverse(1500)).toMatchObject({ reason: "confirm" });
+  });
+
+  it("locks when three keys are held together, but not for overlapping typing", () => {
+    const guard = ready();
+    guard.keyPressed("KeyP");
+    guard.keyPressed("ArrowRight");
+    guard.keyReleased("KeyP");
+    guard.keyPressed("KeyX");
+    expect(guard.isLocked()).toBe(false);
+    guard.keyPressed("KeyC");
+    expect(guard.check(press())).toMatchObject({ reason: "locked" });
+    guard.setLocked(false);
+    expect(guard.check(press()).accepted).toBe(true);
+  });
+});
+
+describe("operator history", () => {
+  const apply = (photos: PhotoRecord[], step: OperatorHistoryStep | null) =>
+    applyEdits(photos, step!.edits, (p) =>
+      p.manualJerseyNumber
+        ? [
+            {
+              team: "T",
+              jerseyNumber: p.manualJerseyNumber,
+              playerName: null,
+              confidence: 1,
+              isTargetTeam: true,
+              isPrimary: true,
+            },
+          ]
+        : [],
+    );
+
+  it("records a blurry flag as an exclusion, and removes it with any other decision", () => {
+    const start = [photo("a")];
+    const decide = (from: PhotoRecord[], verdict: OperatorVerdict) =>
+      apply(from, recordEdits(EMPTY_OPERATOR_HISTORY, () => from[0], "", [decisionEdit(from[0]!, verdict)]));
+    const flagged = decide(start, "blurry");
+    expect(flagged[0]).toMatchObject({ operatorDecision: "reject", starRating: 0 });
+    expect(operatorVerdict(flagged[0]!)).toBe("blurry");
+    for (const verdict of ["pick", "reject", "auto"] as const) {
+      expect(decide(flagged, verdict)[0]).toMatchObject({
+        operatorDecision: verdict,
+        operatorBlurry: false,
+      });
+    }
+  });
+
+  it("undoes and redoes a swap as one action, restoring the stars", () => {
+    const start = [photo("a", { operatorDecision: "pick", starRating: 5 }), photo("b")];
+    const find = (id: string) => start.find((p) => p.id === id);
+    const swap = recordEdits(EMPTY_OPERATOR_HISTORY, find, "Swap", [
+      decisionEdit(start[1]!, "pick"),
+      decisionEdit(start[0]!, "reject"),
+    ]);
+    const swapped = apply(start, swap);
+    expect(swapped.map((p) => [p.operatorDecision, p.starRating])).toEqual([
+      ["reject", 0],
+      ["pick", 4],
+    ]);
+    const undone = undoEdits(swap!.history);
+    expect(apply(swapped, undone)).toEqual(start);
+    expect(apply(start, redoEdits(undone!.history))).toEqual(swapped);
+  });
+
+  it("restores the matched players when a manual player is undone", () => {
+    const start = [photo("a")];
+    const step = recordEdits(EMPTY_OPERATOR_HISTORY, () => start[0], "Player", [
+      { photoId: "a", patch: { manualJerseyNumber: "14" } },
+    ]);
+    const assigned = apply(start, step);
+    expect(assigned[0]!.matchedPlayers[0]?.jerseyNumber).toBe("14");
+    expect(apply(assigned, undoEdits(step!.history))[0]!.matchedPlayers).toEqual([]);
+  });
+
+  it("records nothing for an edit that changes nothing, and drops redo after a new edit", () => {
+    const a = photo("a");
+    const rate = (history: OperatorHistory, starRating: number) =>
+      recordEdits(history, () => a, "Stars", [{ photoId: "a", patch: { starRating } }]);
+    expect(rate(EMPTY_OPERATOR_HISTORY, 3)).toBeNull();
+    const undone = undoEdits(rate(EMPTY_OPERATOR_HISTORY, 5)!.history)!;
+    expect(undone.history.future).toHaveLength(1);
+    expect(rate(undone.history, 1)!.history.future).toEqual([]);
+  });
+});
+
+describe("filter funnel", () => {
+  const pose = { playerSharpnessChecked: true, playerFocusQuality: "sharp" } as PhotoRecord["layer2"];
+  const blurryPlayerPose = {
+    playerSharpnessChecked: true,
+    playerSharpnessScore: 28,
+    subjectSharpnessScore: 26,
+    playerFocusQuality: "back_focused",
+  } as PhotoRecord["layer2"];
+  const semantic = { actions: [], caption: "" } as unknown as PhotoRecord["layer3"];
+  const photos = [
+    photo("blurry", {
+      stageStatus: "rejected_blur",
+      layer1: { isBlurry: true } as PhotoRecord["layer1"],
+    }),
+    photo("unreadable", { stageStatus: "error" }),
+    photo("duplicate", { stageStatus: "burst_duplicate", layer1: sharp }),
+    photo("noPose", { stageStatus: "layer1_passed", layer1: sharp }),
+    photo("playerBlurry", {
+      stageStatus: "rejected_blur",
+      layer1: sharp,
+      layer2: blurryPlayerPose,
+    }),
+    photo("posed", { stageStatus: "layer2_scored", layer1: sharp, layer2: pose }),
+    photo("checked", {
+      stageStatus: "layer3_scored",
+      layer1: sharp,
+      layer2: pose,
+      layer3: semantic,
+    }),
+    photo("chosen", { stageStatus: "layer1_passed", layer1: sharp, selectedForGame: true }),
+  ];
+
+  it("drops at each step exactly the photos that its gallery filter lists", () => {
+    const steps = summarizeFunnel(photos, {
+      ...createInitialProgress(photos.length),
+      phase: "complete",
+    });
+    expect(steps.map((s) => s.kept)).toEqual([8, 6, 5, 4, 3, 2, 1]);
+    for (const id of FUNNEL_STEPS.slice(1) as DroppableStepId[]) {
+      const listed = filterAndSortPhotos(photos, {
+        ...DEFAULT_GALLERY_VIEW,
+        filter: `dropped:${id}`,
+      });
+      expect(listed, id).toHaveLength(steps.find((s) => s.id === id)!.dropped!);
+    }
+    const playerBlurryList = filterAndSortPhotos(photos, {
+      ...DEFAULT_GALLERY_VIEW,
+      filter: "dropped:player_sharp",
+    });
+    expect(playerBlurryList.map((p) => p.id)).toEqual(["playerBlurry"]);
+  });
+
+  it("uses live progress while the sharpness and player sharp steps run", () => {
+    const steps = summarizeFunnel([], {
+      ...createInitialProgress(100),
+      phase: "layer1_metrics",
+      layer1Completed: 40,
+      layer1Survivors: 30,
+    });
+    expect(steps[1]).toMatchObject({
+      status: "current",
+      kept: 30,
+      dropped: 10,
+      done: 40,
+      total: 100,
+    });
+    expect(steps[2]).toMatchObject({ status: "upcoming", kept: null });
+
+    const playerSharpSteps = summarizeFunnel([], {
+      ...createInitialProgress(100),
+      phase: "layer2_player_sharp",
+      layer1Completed: 100,
+      layer1Survivors: 60,
+      layer2Total: 50,
+      layer2Completed: 50,
+      playerSharpTotal: 50,
+      playerSharpCompleted: 30,
+      playerSharpSurvivors: 22,
+    });
+    expect(playerSharpSteps[4]).toMatchObject({
+      id: "player_sharp",
+      status: "current",
+      kept: 22,
+      dropped: 8,
+      done: 30,
+      total: 50,
+    });
+    expect(playerSharpSteps[5]).toMatchObject({ id: "jersey", status: "upcoming", kept: null });
+  });
+
+  it("places photos on the game timeline and refuses spans of several days", () => {
+    const at = (id: string, ms: number, over: Partial<PhotoRecord> = {}) =>
+      photo(id, { lastModified: ms, ...over });
+    const buckets = bucketByCaptureTime(
+      [at("a", 0), at("b", 950, { layer1: sharp, selectedForGame: true }), at("c", 1000)],
+      10,
+    );
+    expect(buckets?.map((b) => b.captured)).toEqual([1, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
+    expect(buckets?.[9]).toMatchObject({ sharp: 1, selected: 1 });
+    expect(bucketByCaptureTime([at("a", 0), at("b", 48 * 3_600_000)], 10)).toBeNull();
+  });
+
+  it("shows exactly the photos that a timeline slot counts", () => {
+    const shots = Array.from({ length: 500 }, (_, i) =>
+      photo(`p${i}`, { lastModified: 1_700_000_000_000 + ((i * 7919) % 5_400_001) }),
+    );
+    const buckets = bucketByCaptureTime(shots, 60)!;
+    for (const { startMs, endMs, captured } of buckets) {
+      const time = { startMs, endMs };
+      const shown = filterAndSortPhotos(shots, { ...DEFAULT_GALLERY_VIEW, filter: "all", time });
+      expect(shown).toHaveLength(captured);
+      expect(countByFilter(shots, "all", time).all).toBe(captured);
+    }
+    expect(buckets.reduce((sum, b) => sum + b.captured, 0)).toBe(500);
+  });
+});
+
+describe("stored filter results", () => {
+  const layer3 = { vlmAnalyzed: true, detectedPlayers: [] } as unknown as PhotoRecord["layer3"];
+  const player = { jerseyNumber: "4", isTargetTeam: true } as PhotoRecord["matchedPlayers"][number];
+
+  it("clears results but keeps what the operator decided", () => {
+    const processed = photo("a", {
+      stageStatus: "layer3_scored",
+      layer1: sharp,
+      layer3,
+      matchedPlayers: [player],
+      selectedForGame: true,
+      operatorDecision: "reject",
+      operatorBlurry: true,
+      manualJerseyNumber: "7",
+    });
+    const cleared = clearAnalysis(processed);
+    expect(isProcessed(processed)).toBe(true);
+    expect(isProcessed(cleared)).toBe(false);
+    expect(cleared).toMatchObject({
+      layer1: null,
+      layer3: null,
+      matchedPlayers: [],
+      selectedForGame: false,
+      manualJerseyNumber: "7",
+    });
+    expect(operatorVerdict(cleared)).toBe("blurry");
+  });
+
+  it("does not take a file with the same name from another card", () => {
+    const photos = [photo("a", { fileSize: 10 }), photo("b", { fileSize: 10 }), photo("c")];
+    const asset = (id: string, fileSize: number) =>
+      [id, { id, fileSize, lastModified: 0 } as DiscoveredAsset] as const;
+    const files = matchPhotoFiles(photos, new Map([asset("a", 10), asset("b", 11)]));
+    expect([...files.keys()]).toEqual(["a"]);
+  });
+
+  it("recognizes a saved photo and keeps it in its game", () => {
+    const gameTime = Date.UTC(2025, 0, 4, 18);
+    const nextWeek = gameTime + 7 * 24 * 3_600_000;
+    const analyzed = ["a", "b"].map((id) =>
+      photo(id, { fileSize: 8_000_000, lastModified: gameTime, stageStatus: "layer1_passed" }),
+    );
+    const saved = withSavedFile(analyzed[0]!, { photoId: "a", fileSize: 8_004_096, lastModified: nextWeek });
+    const asset = (id: string, fileSize: number, lastModified: number) =>
+      ({ id, fileName: `${id}.JPG`, relativePath: `DCIM/${id}.JPG`, fileSize, lastModified }) as DiscoveredAsset;
+    const reopened = buildDiscoveryResult(
+      [asset("a", 8_004_096, nextWeek + 1000), asset("b", 8_000_000, gameTime)],
+      "s",
+      new Map([saved, analyzed[1]!].map((p) => [p.id, p])),
+    );
+    expect(reopened.games).toHaveLength(1);
+    expect(reopened.initialPhotos.map(isProcessed)).toEqual([true, true]);
+  });
+
+  it("shows new results until the ranked list has its own", () => {
+    const latest = photo("a", { layer1: sharp, layer3, matchedPlayers: [player] });
+    expect(withLatestAnalysis(photo("a", { globalRank: 3 }), latest)).toMatchObject({
+      globalRank: 3,
+      layer3,
+      matchedPlayers: [player],
+    });
+    const ranked = photo("a", { layer1: sharp, layer3, matchedPlayers: [] });
+    expect(withLatestAnalysis(ranked, latest).matchedPlayers).toEqual([]);
+  });
+});
