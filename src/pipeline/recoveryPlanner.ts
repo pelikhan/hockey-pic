@@ -2,6 +2,10 @@ import type { PhotoRecord, RosterPlayer } from "../types";
 import { effectivePlayerSharpness, isPhotoBlurry } from "../lib/photoAnalysis";
 import { missingFramedPhotos, type PlayerMinimums } from "../lib/portfolioRanker";
 import { normalizeJerseyNumber } from "../lib/roster";
+import { isMainPlayerOpponentByJersey } from "../lib/teamJersey";
+
+/** Larger than any quality difference, so the slow model checks our own team first. */
+const OPPONENT_JERSEY_PENALTY = 200;
 
 /**
  * Stage 1 -> Stage 2 funnel selector:
@@ -89,7 +93,8 @@ export function computePreSemanticPriority(photo: PhotoRecord): number {
     l2.framingScore * 0.2 +
     effectiveTechQuality * 0.2 +
     eyeBonus +
-    framingBonus
+    framingBonus -
+    (isMainPlayerOpponentByJersey(photo) ? OPPONENT_JERSEY_PENALTY : 0)
   );
 }
 
@@ -143,7 +148,8 @@ function getEffectiveJerseyNumbers(photo: PhotoRecord): string[] {
   const matched = photo.matchedPlayers
     .filter((m) => m.isTargetTeam && m.jerseyNumber.trim())
     .map((m) => m.jerseyNumber.trim());
-  if (matched.length > 0) return matched;
+  // With a known jersey, the remaining numbers belong to the other team.
+  if (matched.length > 0 || photo.teamJersey) return matched;
 
   const detected =
     photo.layer3?.detectedPlayers
@@ -250,6 +256,8 @@ export function selectUnderQuotaRecoveryCandidates(params: {
   for (const bucket of buckets) {
     bucket.sort(
       (a, b) =>
+        Number(isMainPlayerOpponentByJersey(a)) -
+          Number(isMainPlayerOpponentByJersey(b)) ||
         isLackingFraming(b) - isLackingFraming(a) ||
         computePreSemanticPriority(b) - computePreSemanticPriority(a),
     );

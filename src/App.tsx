@@ -11,6 +11,7 @@ import {
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
   type DiscoveredAsset,
+  type JerseyColor,
   type PhotoRecord,
   type PipelineConfig,
   type PipelineProgress,
@@ -77,7 +78,8 @@ import {
   needsPoseLearningAndInference,
   POSE_IDENTITY_VERSION,
 } from "./lib/poseIdentity";
-import { resolvePhotoPlayers } from "./lib/roster";
+import { withTeamJersey } from "./lib/portfolioRanker";
+import { matchPhotoPlayers, sharedTeamJersey } from "./lib/teamJersey";
 import {
   findTeamRoster,
   playersForTeam,
@@ -253,6 +255,8 @@ export function App() {
     poseInferredCount?: number;
   }>({});
   const poseRefilterInFlightRef = useRef(false);
+  /** What the last jersey choice did, shown together with the result of the pose pass. */
+  const jerseyMessageRef = useRef("");
 
   useKeyboardGuard();
 
@@ -332,10 +336,12 @@ export function App() {
         roster,
       )
     ) {
+      jerseyMessageRef.current = "";
       return;
     }
 
-    let cancelled = false;
+    // No cleanup cancels this pass: it changes the phase itself, which runs this effect again.
+    // Run, the team and the jersey setting are disabled while the phase is not idle.
     poseRefilterInFlightRef.current = true;
     const previousPhase = progress.phase;
     setProgress((prev) => ({
@@ -351,7 +357,6 @@ export function App() {
         roster,
       })
       .then(async (result) => {
-        if (cancelled) return;
         const learnedPlayers = result.corpus.prototypes.length;
         const inferredCount = result.inferredCount;
         const nextPoseMeta = {
@@ -382,10 +387,15 @@ export function App() {
           }).catch(() => {});
         }
 
-        const summaryMessage =
+        const refilterMessage =
           inferredCount > 0
             ? `Re-filtered ${activeGamePhotos.length.toLocaleString()} photos · Learned poses for ${learnedPlayers} players and inferred ${inferredCount} unnumbered photos`
             : `Re-filtered ${activeGamePhotos.length.toLocaleString()} photos · Learned poses for ${learnedPlayers} players`;
+        const summaryMessage = [jerseyMessageRef.current, refilterMessage]
+          .filter(Boolean)
+          .join(" ");
+        jerseyMessageRef.current = "";
+        poseRefilterInFlightRef.current = false;
         setProgress((prev) => ({
           ...prev,
           phase: previousPhase,
@@ -394,17 +404,13 @@ export function App() {
         setPoliteAnnouncement(summaryMessage);
       })
       .catch(() => {
-        if (!cancelled) {
-          setProgress((prev) => ({ ...prev, phase: previousPhase }));
-        }
-      })
-      .finally(() => {
-        poseRefilterInFlightRef.current = false;
+        // The pass stays marked as in flight, so that a failure does not repeat forever.
+        setProgress((prev) => ({
+          ...prev,
+          phase: previousPhase,
+          message: "Could not learn player poses. Press Run to try again.",
+        }));
       });
-
-    return () => {
-      cancelled = true;
-    };
   }, [
     activeGamePhotos,
     pipelineConfig.targetTeamName,
@@ -908,17 +914,54 @@ export function App() {
     [pipelineConfig, rosterEdits],
   );
 
+  const handleSelectTeamJersey = useCallback(
+    (jersey: JerseyColor | null) => {
+      const ids = new Set(activeGamePhotos.map((p) => p.id));
+      const photos = allPhotosRef.current.map((p) =>
+        ids.has(p.id)
+          ? withTeamJersey(p, jersey, roster, pipelineConfig.targetTeamName)
+          : p,
+      );
+      updatePhotos(photos);
+      const changed = photos.filter((p) => ids.has(p.id));
+      void (async () => {
+        // Before the first Run there is no saved session, so save all of it.
+        const isSaved = (await loadSessionMeta(sessionId)) !== null;
+        await savePhotosBatch(isSaved ? changed : photos);
+        if (isSaved || (await loadSessionMeta(sessionId))) return;
+        await saveSessionMeta({
+          id: sessionId,
+          name: sourceName ?? "Photos",
+          sourceFolderName: sourceName ?? "Photos",
+          totalPhotos: photos.length,
+          selectedCount: 0,
+          phase: "idle",
+          createdAtMs: Date.now(),
+          updatedAtMs: Date.now(),
+        });
+      })().catch(() => {
+        setAssertiveAnnouncement("Could not save the jersey setting in this browser.");
+      });
+
+      const setting = jersey ? `Our team wears ${jersey}.` : "Jersey setting removed.";
+      // Results from an older version of the filters have no measured jersey.
+      const needsReset =
+        jersey !== null && changed.some((p) => p.layer2 && p.layer2.jerseyColor === undefined);
+      const message = needsReset
+        ? `${setting} These photos were checked before jerseys were measured. Press Reset, then Run.`
+        : setting;
+      jerseyMessageRef.current = message;
+      setProgress((prev) => ({ ...prev, message }));
+      setPoliteAnnouncement(message);
+    },
+    [activeGamePhotos, pipelineConfig.targetTeamName, roster, sessionId, sourceName, updatePhotos],
+  );
+
   const applyHistoryStep = useCallback(
     (step: OperatorHistoryStep) => {
       updateHistory(step.history);
       const photos = applyEdits(allPhotosRef.current, step.edits, (photo) =>
-        resolvePhotoPlayers(
-          photo.layer3?.detectedPlayers ?? [],
-          roster,
-          pipelineConfig.targetTeamName,
-          photo.manualJerseyNumber,
-          photo.manualPlayerName,
-        ),
+        matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName),
       );
       updatePhotos(photos);
       const changedIds = new Set(step.edits.map((e) => e.photoId));
@@ -1183,6 +1226,8 @@ export function App() {
           setSelectedGameId(id);
           setGalleryView((prev) => ({ ...prev, time: null }));
         }}
+        teamJersey={sharedTeamJersey(activeGamePhotos)}
+        onSelectTeamJersey={handleSelectTeamJersey}
         onOpenFolder={() => {
           void handleOpenFolder();
         }}

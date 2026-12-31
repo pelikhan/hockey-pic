@@ -16,6 +16,7 @@ import {
   teamsFuzzyMatch,
 } from "./roster";
 import type { SessionMeta } from "./storage";
+import { isMainPlayerOpponentByJersey } from "./teamJersey";
 
 /**
  * Increment whenever the pose feature representation or inference rules change
@@ -271,6 +272,9 @@ function isOpponentOnlyPhoto(
   if (photo.manualJerseyNumber || photo.manualPlayerName) {
     return false;
   }
+  if (isMainPlayerOpponentByJersey(photo)) {
+    return true;
+  }
   const confirmedMatches = photo.matchedPlayers.filter(
     (mp) => mp.source !== "pose_inference",
   );
@@ -505,6 +509,10 @@ export function getConfirmedTargetPlayer(
         team: rosterHit?.team ?? canonicalTeam,
       };
     }
+  }
+
+  if (isMainPlayerOpponentByJersey(photo)) {
+    return null;
   }
 
   const confirmedTarget = photo.matchedPlayers.find(

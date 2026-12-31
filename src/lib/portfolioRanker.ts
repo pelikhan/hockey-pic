@@ -1,8 +1,8 @@
 import {
   DEFAULT_SCORING_WEIGHTS,
-  type DetectedJerseyPlayer,
   type FramingType,
   type HockeyAction,
+  type JerseyColor,
   type MatchedPlayer,
   type PhotoRecord,
   type PortfolioConfig,
@@ -22,6 +22,7 @@ import {
   resolvePhotoPlayers,
   teamsFuzzyMatch,
 } from "./roster";
+import { isMainPlayerOpponentByJersey, matchPhotoPlayers } from "./teamJersey";
 
 const HIGH_INTENSITY_ACTIONS = new Set<HockeyAction>([
   "goal",
@@ -40,6 +41,9 @@ const ACTIVE_PLAY_ACTIONS = new Set<HockeyAction>([
 ]);
 
 const TIMELINE_BUCKET_COUNT = 12;
+
+/** Selection only. Large enough to put opponents behind our own team in most cases. */
+const OPPONENT_JERSEY_PENALTY = 12;
 
 export interface PhotoSubScores {
   sharpnessSubScore: number;
@@ -316,48 +320,28 @@ function syncMatchedPlayers(
     });
   };
 
-  const detectedFromL3 = photo.layer3?.detectedPlayers ?? [];
-  let resolved: MatchedPlayer[] = [];
-
-  if (detectedFromL3.length > 0) {
-    resolved = preserveSource(
-      resolvePhotoPlayers(
-        detectedFromL3,
-        roster,
-        targetTeamName,
-        photo.manualJerseyNumber,
-        photo.manualPlayerName,
-      ),
-    );
-  } else if (photo.matchedPlayers.length > 0) {
-    const syntheticDetected: DetectedJerseyPlayer[] = photo.matchedPlayers.map(
-      (mp) => ({
-        team: mp.team,
-        jerseyNumber: mp.jerseyNumber || null,
-        confidence: mp.confidence,
-        isPrimary: mp.isPrimary,
-      }),
-    );
-    resolved = preserveSource(
-      resolvePhotoPlayers(
-        syntheticDetected,
-        roster,
-        targetTeamName,
-        photo.manualJerseyNumber,
-        photo.manualPlayerName,
-      ),
-    );
-  } else if (photo.manualJerseyNumber || photo.manualPlayerName) {
-    resolved = preserveSource(
-      resolvePhotoPlayers(
-        [],
-        roster,
-        targetTeamName,
-        photo.manualJerseyNumber,
-        photo.manualPlayerName,
-      ),
-    );
-  }
+  const hasFreshEvidence =
+    (photo.layer3?.detectedPlayers.length ?? 0) > 0 ||
+    isMainPlayerOpponentByJersey(photo) ||
+    photo.manualJerseyNumber ||
+    photo.manualPlayerName;
+  const resolved = preserveSource(
+    hasFreshEvidence
+      ? matchPhotoPlayers(photo, roster, targetTeamName)
+      : resolvePhotoPlayers(
+          // Players without a number came from the jersey setting, which can have changed since.
+          photo.matchedPlayers
+            .filter((player) => player.jerseyNumber || player.playerName)
+            .map((player) => ({
+              team: player.team,
+              jerseyNumber: player.jerseyNumber || null,
+              confidence: player.confidence,
+              isPrimary: player.isPrimary,
+            })),
+          roster,
+          targetTeamName,
+        ),
+  );
 
   // Keep pose-inferred player match when no manual override or confirmed target-team read exists
   const hasManual = Boolean(
@@ -366,7 +350,12 @@ function syncMatchedPlayers(
   const hasTargetMatch = resolved.some(
     (mp) => mp.isTargetTeam && Boolean(normalizeJerseyNumber(mp.jerseyNumber)),
   );
-  if (!hasManual && !hasTargetMatch && photo.poseInference) {
+  if (
+    !hasManual &&
+    !hasTargetMatch &&
+    photo.poseInference &&
+    !isMainPlayerOpponentByJersey(photo)
+  ) {
     const poseResolved = resolvePhotoPlayers(
       [
         {
@@ -388,6 +377,22 @@ function syncMatchedPlayers(
   }
 
   return resolved;
+}
+
+/** Changes the jersey setting. The guess from the pose is dropped, so that it is made again. */
+export function withTeamJersey(
+  photo: PhotoRecord,
+  jersey: JerseyColor | null,
+  roster: RosterPlayer[],
+  targetTeamName: string,
+): PhotoRecord {
+  const next: PhotoRecord = {
+    ...photo,
+    teamJersey: jersey ?? undefined,
+    poseInference: undefined,
+    matchedPlayers: photo.matchedPlayers.filter((mp) => mp.source !== "pose_inference"),
+  };
+  return { ...next, matchedPlayers: syncMatchedPlayers(next, roster, targetTeamName) };
 }
 
 function comparePhotosDeterministic(a: PhotoRecord, b: PhotoRecord): number {
@@ -863,7 +868,8 @@ export function selectGamePortfolio(
       const isConfirmedOpponentOnly =
         cand.matchedPlayers.length > 0 && !hasAnyTargetTeam;
       if (isConfirmedOpponentOnly && targetRosterByJersey.size > 0) {
-        playerPenalty = 1.5;
+        // The operator told us which jersey is ours, so an opponent is not a guess.
+        playerPenalty = cand.teamJersey ? OPPONENT_JERSEY_PENALTY : 1.5;
       }
     }
 

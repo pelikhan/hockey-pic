@@ -142,6 +142,15 @@ export interface PoseDetection {
   keypoints: Keypoint2D[]; // Length 17
 }
 
+/** In a hockey game one team wears white and the other wears a dark or strong color. */
+export type JerseyColor = "white" | "color";
+
+/** What the operator set for the game, and what was measured on the main player. */
+export interface GameJersey {
+  team: JerseyColor;
+  mainPlayer: JerseyColor | null;
+}
+
 export interface Layer2PoseAnalysis {
   playerCount: number;
   primarySubjectBox: BoundingBoxNormalized | null;
@@ -158,6 +167,8 @@ export interface Layer2PoseAnalysis {
   poseMovementScore: number; // 0..100 stride, knee flexion, torso lean, stick reach
   framingType: FramingType;
   framingScore: number;      // 0..100 favors whole_body and cinematic portrait_closeup
+  /** Jersey of the main player, measured on the torso. Null when unclear, missing in older results. */
+  jerseyColor?: JerseyColor | null;
 }
 
 export interface DetectedJerseyPlayer {
@@ -165,6 +176,8 @@ export interface DetectedJerseyPlayer {
   jerseyNumber: string | null;
   confidence: number; // 0..1
   isPrimary: boolean;
+  /** Jersey as described by the vision model. */
+  jerseyColor?: JerseyColor | null;
 }
 
 export type PlayerMatchSource =
@@ -290,6 +303,8 @@ export interface PhotoRecord {
   layer2: Layer2PoseAnalysis | null;
   layer3: Layer3SemanticAnalysis | null;
 
+  /** What the operator's team wears in this game. Missing when the operator has not set it. */
+  teamJersey?: JerseyColor;
   matchedPlayers: MatchedPlayer[];
   /** Non-face pose-based player estimate when jersey number is unreadable (null = evaluated/abstained, undefined = not yet evaluated). */
   poseInference?: PosePlayerInference | null;
@@ -614,6 +629,8 @@ export type InferenceWorkerRequest =
       photoId: string;
       imageBlob: Blob;
       jerseyCropBox: BoundingBoxNormalized | null;
+      /** Null when the operator has not set what the team wears. */
+      gameJersey: GameJersey | null;
       config: PipelineConfig;
       rosterHint: RosterPlayer[];
     }

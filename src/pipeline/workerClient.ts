@@ -1,5 +1,6 @@
 import type {
   BoundingBoxNormalized,
+  GameJersey,
   InferenceWorkerRequest,
   InferenceWorkerResponse,
   Layer2PoseAnalysis,
@@ -322,6 +323,7 @@ export class InferenceWorkerClient {
     photoId: string;
     imageBlob: Blob;
     jerseyCropBox: BoundingBoxNormalized | null;
+    gameJersey: GameJersey | null;
     config: PipelineConfig;
     rosterHint: RosterPlayer[];
   }): Promise<

@@ -78,6 +78,7 @@ export async function handleInferenceWorkerRequest(
         const semantic = await runVlmInference(
           request.imageBlob,
           request.jerseyCropBox,
+          request.gameJersey,
           request.config,
           request.rosterHint,
           onProgress,

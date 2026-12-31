@@ -7,11 +7,11 @@ import {
 import {
   getTargetTeamRoster,
   normalizeJerseyNumber,
-  resolvePhotoPlayers,
   teamsFuzzyMatch,
 } from "../lib/roster";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
 import { poseConsistencyCompatible } from "../lib/poseIdentity";
+import { matchPhotoPlayers, playersByJersey } from "../lib/teamJersey";
 import type { PhotoRecord, PipelineConfig, RosterPlayer } from "../types";
 import { computePreSemanticPriority } from "./recoveryPlanner";
 
@@ -22,13 +22,13 @@ function photoTimestampMs(photo: PhotoRecord): number {
   return photo.exif.captureTimeMs ?? photo.lastModified;
 }
 
-function getPrimaryDetected(photo: PhotoRecord) {
-  const players = photo.layer3?.detectedPlayers ?? [];
+function getPrimaryDetected(photo: PhotoRecord, targetTeamName: string) {
+  const players = playersByJersey(photo, targetTeamName);
   return players.find((p) => p.isPrimary) ?? players[0] ?? null;
 }
 
 function isPrimaryOpponent(photo: PhotoRecord, targetTeamName: string): boolean {
-  const primary = getPrimaryDetected(photo);
+  const primary = getPrimaryDetected(photo, targetTeamName);
   if (!primary?.team || !targetTeamName.trim()) {
     return false;
   }
@@ -55,7 +55,7 @@ function isUnresolvedTargetSkater(
   if (isPrimaryOpponent(photo, targetTeamName)) {
     return false;
   }
-  const primary = getPrimaryDetected(photo);
+  const primary = getPrimaryDetected(photo, targetTeamName);
   return !primary || primary.jerseyNumber === null;
 }
 
@@ -79,7 +79,7 @@ function isUnresolvedTargetGoalie(
   if (isPrimaryOpponent(photo, targetTeamName)) {
     return false;
   }
-  const primary = getPrimaryDetected(photo);
+  const primary = getPrimaryDetected(photo, targetTeamName);
   return !primary || primary.jerseyNumber === null;
 }
 
@@ -111,7 +111,7 @@ function extractSkaterReadsFromPhoto(
     return reads;
   }
 
-  for (const player of l3.detectedPlayers) {
+  for (const player of playersByJersey(photo, targetTeamName)) {
     if (!player.jerseyNumber || player.confidence < 0.65) {
       continue;
     }
@@ -286,7 +286,7 @@ function collectConfirmedTargetGoalieObservations(
     if (!l3?.vlmAnalyzed) {
       continue;
     }
-    for (const player of l3.detectedPlayers) {
+    for (const player of playersByJersey(photo, targetTeamName)) {
       if (!player.jerseyNumber || player.confidence < 0.7) {
         continue;
       }
@@ -421,7 +421,11 @@ export function propagateCrossFrameHockeyIdentities(
       continue;
     }
 
-    const enriched = applyHockeyIdentityHeuristics(photo.layer3, config, roster, {
+    const corrected = {
+      ...photo.layer3,
+      detectedPlayers: playersByJersey(photo, config.targetTeamName),
+    };
+    const enriched = applyHockeyIdentityHeuristics(corrected, config, roster, {
       primaryIsGoalie: false,
       burstSiblingNumbers: siblingReads,
     });
@@ -435,13 +439,9 @@ export function propagateCrossFrameHockeyIdentities(
         ...photo.layer3,
         ...enriched,
       };
-      photo.matchedPlayers = resolvePhotoPlayers(
-        photo.layer3.detectedPlayers,
-        roster,
-        config.targetTeamName,
-        photo.manualJerseyNumber,
-        photo.manualPlayerName,
-      ).map((mp) => (mp.isPrimary ? { ...mp, source: "burst_propagation" as const } : mp));
+      photo.matchedPlayers = matchPhotoPlayers(photo, roster, config.targetTeamName).map((mp) =>
+        mp.isPrimary ? { ...mp, source: "burst_propagation" as const } : mp,
+      );
       updated.set(photo.id, photo);
     }
   }
@@ -461,7 +461,11 @@ export function propagateCrossFrameHockeyIdentities(
       photoTimestampMs(photo),
       goalieObservations,
     );
-    const enriched = applyHockeyIdentityHeuristics(photo.layer3, config, roster, {
+    const corrected = {
+      ...photo.layer3,
+      detectedPlayers: playersByJersey(photo, config.targetTeamName),
+    };
+    const enriched = applyHockeyIdentityHeuristics(corrected, config, roster, {
       primaryIsGoalie: true,
       knownActiveGoalieNumber: activeGoalie,
     });
@@ -475,13 +479,9 @@ export function propagateCrossFrameHockeyIdentities(
         ...photo.layer3,
         ...enriched,
       };
-      photo.matchedPlayers = resolvePhotoPlayers(
-        photo.layer3.detectedPlayers,
-        roster,
-        config.targetTeamName,
-        photo.manualJerseyNumber,
-        photo.manualPlayerName,
-      ).map((mp) => (mp.isPrimary ? { ...mp, source: "goalie_backfill" as const } : mp));
+      photo.matchedPlayers = matchPhotoPlayers(photo, roster, config.targetTeamName).map((mp) =>
+        mp.isPrimary ? { ...mp, source: "goalie_backfill" as const } : mp,
+      );
       updated.set(photo.id, photo);
     }
   }

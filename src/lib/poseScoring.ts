@@ -6,6 +6,7 @@ import type {
   PoseDetection,
 } from "../types";
 import { mapRawSharpnessToScore } from "./imageMetrics";
+import { measureJerseyColor } from "./teamJersey";
 
 const NUM_COCO_KEYPOINTS = 17;
 
@@ -1517,6 +1518,10 @@ export function evaluatePoseAndFraming(
     rgbaOptional,
   );
 
+  const jerseyColor = rgbaOptional
+    ? measureJerseyColor(rgbaOptional, imageWidth, imageHeight, normalizedKeypoints)
+    : null;
+
   const poseMovementScore = evaluateMovementKinematics(
     primaryBox,
     normalizedKeypoints,
@@ -1544,5 +1549,6 @@ export function evaluatePoseAndFraming(
     poseMovementScore,
     framingType,
     framingScore,
+    jerseyColor,
   };
 }

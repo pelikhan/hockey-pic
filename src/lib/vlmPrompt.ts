@@ -2,10 +2,12 @@ import {
   ALLOWED_HOCKEY_ACTIONS,
   type DetectedJerseyPlayer,
   type HockeyAction,
+  type JerseyColor,
   type Layer3SemanticAnalysis,
   type PipelineConfig,
   type RosterPlayer,
 } from "../types";
+import { parseJerseyColor } from "./teamJersey";
 
 export type VlmSemanticPayload = Omit<
   Layer3SemanticAnalysis,
@@ -400,6 +402,7 @@ function parseDetectedPlayers(
       jerseyNumber: finalJersey,
       confidence,
       isPrimary,
+      jerseyColor: parseJerseyColor(jerseyColors),
     });
     playerIsGoalieFlags.push(entryGoalie);
   }
@@ -868,11 +871,25 @@ export function buildHockeyVlmPrompt(
   hasJerseyCrop: boolean,
   /** True when the crop sits below the frame in one image instead of being a second image. */
   cropIsStacked = false,
+  /** What the target team wears in this game, when the operator has set it. */
+  teamJersey?: JerseyColor | null,
 ): string {
-  const teamLines =
-    config.teamDescriptions.length > 0
-      ? config.teamDescriptions.map((t) => `- ${t}`).join("\n")
-      : `- ${config.targetTeamName}`;
+  const otherUniform = teamJersey === "white" ? /\bdark\b/i : /\bwhite\b/i;
+  const descriptions = config.teamDescriptions.filter(
+    (text) => !teamJersey || !otherUniform.test(text.split(":")[0]),
+  );
+  const teamLines = [
+    ...(descriptions.length > 0 ? descriptions : [config.targetTeamName]),
+    ...(teamJersey === "white"
+      ? ["In this game the target team wears WHITE jerseys. Players in dark or colored jerseys are opponents."]
+      : teamJersey === "color"
+        ? ["In this game the target team wears DARK or COLORED jerseys. Players in white jerseys are opponents."]
+        : []),
+  ]
+    .map((line) => `- ${line}`)
+    .join("\n");
+  const targetUniform =
+    teamJersey === "white" ? "white" : teamJersey === "color" ? "navy" : "navy/white";
 
   const targetTeam = config.targetTeamName.trim();
   const goalieRoster = rosterHint.filter(
@@ -934,7 +951,7 @@ Required JSON schema:
 }
 
 Rules:
-1. First observe jerseyColors honestly. Set "team" to "target" ONLY if the player clearly wears the target team uniform (navy/white with kelly green stripes or Thunderbirds crest). Set "team" to "opponent" for any contrasting jersey colors (red, orange, yellow/gold, purple, maroon, ice-blue/teal, etc.) or different crest. Set "team" to null if unclear. NEVER label opponents as "target".
+1. First observe jerseyColors honestly. Set "team" to "target" ONLY if the player clearly wears the target team uniform (${targetUniform} with kelly green stripes or Thunderbirds crest). Set "team" to "opponent" for any contrasting jersey colors (red, orange, yellow/gold, purple, maroon, ice-blue/teal, etc.) or different crest. Set "team" to null if unclear. NEVER label opponents as "target".
 2. HOCKEY JERSEYS DO NOT HAVE FRONT CHEST NUMBERS — the front chest only displays the team logo/crest. NEVER invent digits from a front jersey logo. For forward-facing skaters, check BOTH upper sleeves/shoulders, the front helmet forehead number decal, and hockey pant leg numbers (plus back numbers when turned sideways or away).
 3. If a forward-facing skater has no visible sleeve/helmet/back number, still return their matched "team" (by jersey colors/crest), "jerseyNumber": null, "isPrimary": true, and "needsJerseyReview": true — do NOT penalize vlmCoolnessScore for a missing front number.
 4. GOALIES ARE ALMOST NEVER SEEN FROM THE BACK: detect goalies visually by thick leg pads, blocker, catching glove (trapper), wide goalie stick, goalie mask, or painted blue crease/net. Set "isGoalie": true, include "goalie_save" in actions when defending or saving in the crease, and read any visible sleeve/mask/cuff number (or set "jerseyNumber": null and describe pad/mask colors in caption if unreadable).

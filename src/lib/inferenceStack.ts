@@ -15,6 +15,7 @@ import {
 
 import type {
   BoundingBoxNormalized,
+  GameJersey,
   Layer2PoseAnalysis,
   Layer3SemanticAnalysis,
   PipelineConfig,
@@ -36,6 +37,7 @@ import {
   postProcessYoloPoseOutput,
   transposeYoloOutput,
 } from "./poseScoring";
+import { applyTeamJersey } from "./teamJersey";
 
 /**
  * Configure ONNX Runtime / Transformers.js for static hosting (e.g. GitHub Pages)
@@ -1222,6 +1224,7 @@ export function stackRgbImages(top: RawImage, bottom: RawImage, gap = 12): RawIm
 export async function runVlmInference(
   imageBlob: Blob,
   jerseyCropBox: BoundingBoxNormalized | null,
+  gameJersey: GameJersey | null,
   config: PipelineConfig,
   rosterHint: RosterPlayer[],
   onProgress?: ModelProgressCallback,
@@ -1268,6 +1271,7 @@ export async function runVlmInference(
       rosterHint,
       cropForVlm !== null,
       true,
+      gameJersey?.team,
     );
 
     const vlmImage = cropForVlm ? stackRgbImages(fullForVlm, cropForVlm) : fullForVlm;
@@ -1369,6 +1373,24 @@ export async function runVlmInference(
             needsJerseyReview: true,
           };
         }
+      }
+
+      // The operator knows what the team wears, so the measured jersey overrules the model.
+      // Other players are corrected when the result is read, so the setting can still change.
+      if (gameJersey?.mainPlayer) {
+        payload = {
+          ...payload,
+          detectedPlayers: payload.detectedPlayers.flatMap((player) =>
+            player.isPrimary
+              ? applyTeamJersey(
+                  [player],
+                  gameJersey.team,
+                  gameJersey.mainPlayer,
+                  config.targetTeamName,
+                )
+              : [player],
+          ),
+        };
       }
 
       const enriched = applyHockeyIdentityHeuristics(

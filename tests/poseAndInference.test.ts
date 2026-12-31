@@ -605,6 +605,7 @@ Hope this helps!`;
       jerseyNumber: "14",
       confidence: 1,
       isPrimary: true,
+      jerseyColor: null,
     });
     // Partially obscured "1?" must NOT be guessed as "1" -> null, and duplicate primary demoted
     expect(parsed.detectedPlayers[1]).toEqual({
@@ -612,6 +613,7 @@ Hope this helps!`;
       jerseyNumber: null,
       confidence: 0,
       isPrimary: false,
+      jerseyColor: null,
     });
     expect(parsed.detectedPlayers[2].jerseyNumber).toBe("00");
     expect(parsed.needsJerseyReview).toBe(true);
@@ -661,6 +663,7 @@ Hope this helps!`;
       jerseyNumber: null,
       confidence: 0,
       isPrimary: true,
+      jerseyColor: "color",
     });
     // High-confidence complete "1" in navy/green is preserved as target team
     expect(res.detectedPlayers[1]).toEqual({
@@ -668,6 +671,7 @@ Hope this helps!`;
       jerseyNumber: "1",
       confidence: 0.92,
       isPrimary: false,
+      jerseyColor: "color",
     });
     expect(res.needsJerseyReview).toBe(true);
   });
@@ -905,6 +909,7 @@ describe("Inference stack environment & worker protocol", () => {
         photoId: "photo-1",
         imageBlob: new Blob([new Uint8Array([1, 2, 3])]),
         jerseyCropBox: null,
+        gameJersey: null,
         config: DEFAULT_PIPELINE_CONFIG,
         rosterHint: [],
       },
@@ -1143,7 +1148,7 @@ describe("Inference stack environment & worker protocol", () => {
     try {
       for (let i = 0; i < 3; i += 1) {
         await runPoseInference(blob, "Xenova/yolov8n-pose");
-        const vlmRes = await runVlmInference(blob, null, vlmCfg, []);
+        const vlmRes = await runVlmInference(blob, null, null, vlmCfg, []);
         expect(vlmRes.vlmAnalyzed).toBe(true);
         expect(vlmRes.detectedPlayers[0]?.jerseyNumber).toBe("14");
       }
@@ -1283,7 +1288,7 @@ describe("Inference stack environment & worker protocol", () => {
 
     try {
       await runPoseInference(blob, "Xenova/yolov8n-pose");
-      const res = await runVlmInference(blob, null, vlmCfg, []);
+      const res = await runVlmInference(blob, null, null, vlmCfg, []);
       expect(res.vlmAnalyzed).toBe(true);
       expect(poseDispose).toHaveBeenCalledTimes(1);
       expect(vlmModelSpy).toHaveBeenCalledTimes(2);

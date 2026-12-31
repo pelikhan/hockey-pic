@@ -47,11 +47,13 @@ flowchart LR
 3. **Layer 2 — WebGPU Pose, Eyes, Movement & Cinematographic Framing (`Xenova/yolov8n-pose`)**
    - **Face Facing & Eyes Visible**: Scores frontal symmetry and confidence of `left_eye`, `right_eye`, and `nose` vs. `ears` (heavily penalizing back-of-helmet frames) plus local pixel focus inside the helmet cage/visor eye box.
    - **Movement Kinematics**: Measures knee flexion crouch, skating stride ankle spread, forward/lateral torso lean, and shooting/stickhandling arm extension.
+   - **Jersey Color**: Compares the main player's torso with the ice to tell white jerseys from colored ones. Unclear jerseys are left undecided.
    - **Whole Body or Cinematographic Angles**: Rewards clean head-to-skate **whole-body** framing and tight **portrait close-ups** with shallow depth of field while penalizing awkward shin-chopped crops and distant wide clutter.
 
 4. **Layer 3 — WebGPU Semantic Reranking & Roster Jersey Identification**
    - **Stage 3A (`onnx-community/siglip2-base-patch16-256-ONNX`)**: Fast WebGPU zero-shot scoring for hockey action intensity, close-up eye/portrait impact, and clean framing.
    - **Stage 3B (`onnx-community/Qwen3-VL-2B-Instruct-ONNX` `q4f16` on WebGPU)**: Reads visible team colors and jersey numbers using high-resolution player torso/sleeve crops, classifies hockey actions (`skating`, `shooting`, `goalie_save`, `celebration`, `portrait`, etc.), and runs a **Targeted Roster Recovery Pass** to find underrepresented roster players.
+   - **Our Jerseys**: When the operator sets what the team wears, the measured jersey decides the main player's team. The slow vision model then checks our own players first, and opponents are the last choice for the selection.
    - **Privacy by Design**: Players are matched strictly by **team + jersey number** against the selected team's roster — never by biometric facial recognition.
 
 5. **Layer 4 — Global Ranking & Constrained 200-Photo Player-Quota Optimizer**
@@ -80,6 +82,7 @@ flowchart LR
    - To add or update a team for everyone, put a CSV with the columns `team,jersey_number,player_name,position` in [`rosters/`](rosters). The file name becomes the name in the picker.
    - The two included rosters come from the club's public pages for [14UAA](https://snokinghockey.sprocketsports.com/team/100318/program/20027/roster?navigationTeamID=29834) and [18UC](https://snokinghockey.sprocketsports.com/team/62931/program/15064/roster?navigationTeamID=29863), which show first names and last initials only. Please don't add full names of minors.
 3. Insert your Canon microSD/SD card (e.g., `/Volumes/EOS_DIGITAL`) or choose a local game folder and click **Open Folder / Canon SD Card**, then select the game session you want to rank.
+   - Set **Our jerseys** to **White** or **Color** for each game, best before you click **Run**. You can change it after a run too, and the ranking updates at once. Games checked by an older version need **Reset** and **Run** first.
 4. Review the automated Top 200 in the culling grid or Loupe (`←`/`→` navigate, `F` favorite, `X` exclude, `B` flag as blurry, `1`–`5` stars, **Zoom to Eyes**), then click **Save to Folder**. While the filters run, click any photo under **Latest results** to open it. Click a bar on the **Game timeline** to see only the photos from that time. Favorites are always part of the selection.
 5. Results are saved in your browser and reused. After an update changes the filters, click **Reset**, then **Run**, to check every photo again. Reset keeps your favorites, flags, stars, and player assignments, and needs the original card or folder.
 

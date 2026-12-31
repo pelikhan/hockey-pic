@@ -20,7 +20,7 @@ import { operatorFields, type OperatorFields } from "../lib/operatorEdits";
 import { isPhotoBlurry, isSameFile } from "../lib/photoAnalysis";
 import { POSE_IDENTITY_VERSION } from "../lib/poseIdentity";
 import { scanFileList } from "../lib/sdScanner";
-import { resolvePhotoPlayers } from "../lib/roster";
+import { matchPhotoPlayers } from "../lib/teamJersey";
 import {
   loadAnalysisPreview,
   loadPhotoThumbnail,
@@ -696,6 +696,9 @@ export async function runLayeredPipeline(
             photoId: photo.id,
             imageBlob: previewBlob,
             jerseyCropBox: photo.layer2?.jerseyCropBox ?? null,
+            gameJersey: photo.teamJersey
+              ? { team: photo.teamJersey, mainPlayer: photo.layer2?.jerseyColor ?? null }
+              : null,
             config: pipelineConfig,
             rosterHint: roster,
           });
@@ -711,13 +714,7 @@ export async function runLayeredPipeline(
       }
 
       photo.layer3 = layer3;
-      photo.matchedPlayers = resolvePhotoPlayers(
-        layer3.detectedPlayers,
-        roster,
-        pipelineConfig.targetTeamName,
-        photo.manualJerseyNumber,
-        photo.manualPlayerName,
-      );
+      photo.matchedPlayers = matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName);
       photo.stageStatus = "layer3_scored";
       onPhotoProcessed?.(photo);
     };

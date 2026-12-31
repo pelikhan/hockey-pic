@@ -9,7 +9,7 @@ import {
   Square,
   Users,
 } from "lucide-react";
-import type { PipelineProgress } from "../types";
+import type { JerseyColor, PipelineProgress } from "../types";
 import type { PlatformGateReport } from "../lib/platformGate";
 import { ActionButton } from "./ActionButton";
 import { PlatformStatusBar } from "./PlatformGateModal";
@@ -38,6 +38,9 @@ export interface PipelineHeaderProps {
   detectedGames?: DetectedGame[];
   selectedGameId?: string;
   onSelectGame?: (gameId: string) => void;
+  /** What the team wears in the shown game. "mixed" when the shown photos differ. */
+  teamJersey: JerseyColor | "mixed" | null;
+  onSelectTeamJersey: (jersey: JerseyColor | null) => void;
   onOpenFolder: () => void;
   onRun: () => void;
   onPause: () => void;
@@ -56,6 +59,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const { platformReport, phase, isSaving, photoCount, selectedCount, detectedGames = [] } = props;
   const gameSelectId = useId();
   const teamSelectId = useId();
+  const jerseySelectId = useId();
 
   const isPaused = phase === "paused";
   const isStopped = phase === "idle" || phase === "complete" || phase === "error";
@@ -172,6 +176,30 @@ export function PipelineHeader(props: PipelineHeaderProps) {
                 {game.label} ({game.photoCount.toLocaleString("en-US")} photos)
               </option>
             ))}
+          </select>
+        </div>
+      )}
+
+      {photoCount > 0 && (
+        <div className="app-header__picker">
+          <label htmlFor={jerseySelectId}>Our jerseys</label>
+          <select
+            id={jerseySelectId}
+            value={props.teamJersey ?? ""}
+            disabled={busy !== null}
+            title={busy ?? "What your team wears in this game. The other team ranks lower."}
+            onChange={(event) =>
+              props.onSelectTeamJersey((event.target.value || null) as JerseyColor | null)
+            }
+          >
+            {props.teamJersey === "mixed" && (
+              <option value="mixed" disabled>
+                Varies
+              </option>
+            )}
+            <option value="">Not set</option>
+            <option value="white">White</option>
+            <option value="color">Color</option>
           </select>
         </div>
       )}

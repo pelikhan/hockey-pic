@@ -8,7 +8,8 @@ import type {
 } from "../types";
 import { formatFinderFileName } from "../lib/exporter";
 import { scoreAndRankAllPhotos } from "../lib/portfolioRanker";
-import { normalizeJerseyNumber, resolvePhotoPlayers } from "../lib/roster";
+import { normalizeJerseyNumber } from "../lib/roster";
+import { matchPhotoPlayers } from "../lib/teamJersey";
 
 export type GalleryFilterTab =
   | "selected_200"
@@ -197,19 +198,12 @@ export function applyManualJerseyOverride(
   const normalized = jerseyNumber ? normalizeJerseyNumber(jerseyNumber) : null;
   const updated = photos.map((photo) => {
     if (photo.id !== photoId) return photo;
-    const matchedPlayers = resolvePhotoPlayers(
-      photo.layer3?.detectedPlayers ?? [],
-      roster,
-      targetTeamName,
-      normalized,
-      playerName,
-    );
-    return {
+    const assigned = {
       ...photo,
       manualJerseyNumber: normalized,
       manualPlayerName: playerName,
-      matchedPlayers,
     };
+    return { ...assigned, matchedPlayers: matchPhotoPlayers(assigned, roster, targetTeamName) };
   });
   return scoreAndRankAllPhotos(
     updated,

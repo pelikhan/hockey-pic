@@ -18,7 +18,7 @@ import {
   poseConsistencyCompatible,
   runPoseLearningAndInference,
 } from "../src/lib/poseIdentity";
-import { scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
+import { scoreAndRankAllPhotos, withTeamJersey } from "../src/lib/portfolioRanker";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { handleComputeWorkerRequest } from "../src/workers/computeWorker";
 import { propagateCrossFrameHockeyIdentities } from "../src/pipeline/identityPropagation";
@@ -505,5 +505,45 @@ describe("Non-face pose player learning and inference", () => {
     // Pose-inferred photo still retains its pose_inference source after ranking
     const rankedInferred = ranked.photos.find((p) => p.id === "inf-10")!;
     expect(rankedInferred.matchedPlayers[0]?.source).toBe("pose_inference");
+  });
+
+  it("neither learns from nor guesses a player whose jersey is the other team's color", () => {
+    const withColor = (photo: PhotoRecord, jerseyColor: "white" | "color"): PhotoRecord => ({
+      ...photo,
+      layer2: { ...photo.layer2!, jerseyColor },
+    });
+    const known = [1000, 4000, 8000].map((captureTimeMs) =>
+      withColor(
+        makePosePhoto(`k-${captureTimeMs}`, TALL_LEFTY, { jerseyNumber: "10", captureTimeMs }),
+        "white",
+      ),
+    );
+    const unread = withColor(makePosePhoto("q", TALL_LEFTY, { captureTimeMs: 12_000 }), "color");
+    const guessed = runPoseLearningAndInference([...known, unread], TEAM, ROSTER).photos;
+    expect(guessed.find((p) => p.id === "q")!.poseInference?.jerseyNumber).toBe("10");
+
+    const set = (jersey: "white" | "color" | null) =>
+      guessed.map((p) => withTeamJersey(p, jersey, ROSTER, TEAM));
+
+    const white = runPoseLearningAndInference(set("white"), TEAM, ROSTER);
+    expect(white.corpus.prototypes[0]?.sampleCount).toBe(3);
+    expect(white.inferredCount).toBe(0);
+    const ranked = scoreAndRankAllPhotos(
+      white.photos,
+      DEFAULT_SCORING_WEIGHTS,
+      ROSTER,
+      DEFAULT_PORTFOLIO_CONFIG,
+      TEAM,
+    );
+    expect(
+      ranked.photos.find((p) => p.id === "q")!.matchedPlayers.some((mp) => mp.isTargetTeam),
+    ).toBe(false);
+
+    // The numbers on the other team's jerseys teach nothing about our players.
+    expect(runPoseLearningAndInference(set("color"), TEAM, ROSTER).corpus.prototypes).toEqual([]);
+
+    // Without the setting, the guess is made again.
+    const cleared = set(null);
+    expect(needsPoseLearningAndInference(cleared, { poseCorpusVersion: POSE_IDENTITY_VERSION, learnedPosePlayers: 1 }, TEAM, ROSTER)).toBe(true);
   });
 });
