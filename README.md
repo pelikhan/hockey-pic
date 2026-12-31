@@ -86,6 +86,8 @@ The browser cannot set Finder tags. Its green XMP label is separate from Finderâ
 
 The helper adds Red to selected JPEGs that were saved or already up to date, without duplicating or removing tags. Deselecting a photo later does not remove Red. Failed, skipped, and unprocessed files are not tagged. Without the helper, Save still writes ratings as before.
 
+Terminal shows timestamped progress, including the number of JPEGs the browser confirmed, each fileâ€™s Red tag result, restored tag counts, and errors. If it stays at **Watching** after you save, check that both folder choices match. The helper does not log existing tag names or write a log file.
+
 The helper needs a writable volume with macOS extended attributes. It exchanges relative paths, file details and results through a temporary `.hockey-pic-finder.json` in the chosen folder, not a network service. If the helper crashes, quit all helpers and remove that leftover file before restarting. Finder tags are filesystem metadata, so copying to a volume that does not support them can lose the tags.
 
 ## Quick Start

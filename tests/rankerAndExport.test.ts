@@ -2994,6 +2994,8 @@ describe("Save to Folder", () => {
     mkdirSync(resolve(folder, "DCIM"));
     const mailbox = resolve(folder, ".hockey-pic-finder.json");
     const helper = spawn("swift", ["public/finder-tags.swift", folder]);
+    let log = "";
+    helper.stdout.setEncoding("utf8").on("data", (chunk) => { log += chunk; });
     const exited = once(helper, "exit");
     try {
       await vi.waitFor(() => expect(JSON.parse(readFileSync(mailbox, "utf8")).state).toBe("idle"), { timeout: 10000 });
@@ -3050,6 +3052,11 @@ describe("Save to Folder", () => {
       expect(await run(false)).toMatchObject({ unchanged: 2, finderTagged: 1 });
       removed.photo.selectedForGame = true;
       expect(await run(false, new AbortController())).toMatchObject({ stopped: true, finderTagged: 1 });
+      await vi.waitFor(() => expect(log).toContain("browser confirmed 1 of 4 prepared JPEGs"));
+      expect(log).toContain('"DCIM/pick.JPG": added Red; restored 1 existing tag');
+      expect(log).toContain('"DCIM/pick.JPG": already Red');
+      expect(log).toContain('"DCIM/removed.JPG": not selected');
+      expect(log).not.toContain("Custom");
       expect(tags(pick)).toEqual(["Custom\n4", "Red\n6"]);
       for (const file of files.slice(1)) expect(tags(file)).toEqual(["Custom\n4"]);
     } finally {
