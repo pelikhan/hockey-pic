@@ -74,6 +74,7 @@ export type SelectionReason =
   | "top_ranked"
   | "not_selected"
   | "excluded_blurry"
+  | "excluded_review"
   | "excluded_wrong_team"
   | "excluded_manual";
 
@@ -467,6 +468,7 @@ export interface CandidatePlayerPose {
   jerseyColor?: JerseyColor | null;
   shootingReachScore?: number;
   goalieSaveScore?: number;
+  offBalance?: OffBalanceCue;
   facingDirX?: number;
   sharpnessPreview?: number | null;
   sharpnessHiRes?: number | null;
@@ -741,6 +743,12 @@ export interface PosePlayerInference {
   sampleCount: number; // Number of confirmed frames that built the matched player's pose model
 }
 
+export interface OffBalanceCue {
+  kind: "fall" | "airborne" | "bracing" | "stumble";
+  score: number;
+  possibleContact: boolean;
+}
+
 export interface SiglipMomentScores {
   /** Shot loading / release vs pass, poke check, faceoff, coasting (0..100). */
   effortScore: number;
@@ -754,6 +762,8 @@ export interface SiglipMomentScores {
   panoShotOnGoalScore?: number;
   /** Panoramic complete-play story vs routine wide rink (0..100; SigLIP prompt version >= 3). */
   panoActionStoryScore?: number;
+  /** Independent full-frame contrasts, not calibrated probabilities (prompt set v4). */
+  offBalance?: { lossOfControl: number; injury: number; foul: number };
 }
 
 export interface Layer3SemanticAnalysis {

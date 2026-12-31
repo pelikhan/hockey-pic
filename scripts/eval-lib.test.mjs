@@ -93,3 +93,31 @@ test("registerSrcTsHooks loads live TypeScript modules from src/lib", async () =
   assert.equal(typeof pose.postProcessYolo26End2EndPoseOutput, "function");
   assert.equal(typeof ranker.computePeakMomentScore, "function");
 });
+
+test("off-balance evaluation separates raw pose recall from safety-screened matches", async () => {
+  const { summarize } = await import("./eval-off-balance.mjs");
+  const sample = (label, foul, lossOfControl = 85) => ({
+    label,
+    photo: {
+      layer2: {
+        playerCount: 1, playerSharpnessScore: 85,
+        candidatePoses: [{
+          box: { x1: 0.1, y1: 0.2, x2: 0.8, y2: 0.6 }, score: 0.9,
+          offBalance: { kind: "fall", score: 85, possibleContact: false },
+        }],
+      },
+      layer3: { actions: [], siglipMoments: { offBalance: { lossOfControl, injury: 3, foul } } },
+    },
+  });
+  const rows = [sample("off_balance", 5), sample("unsafe", 80), sample("controlled", 5, 12), sample(undefined, 4)];
+  const raw = summarize(rows, true);
+  assert.equal(raw.matches, null);
+  assert.equal(raw.labeled.unsafeMatches, 1);
+  assert.equal(raw.labeled.precision, 1 / 3);
+  const screened = summarize(rows, false);
+  assert.equal(screened.matches.fall, 2);
+  assert.equal(screened.withheld, 1);
+  assert.equal(screened.labeled.unsafeMatches, 0);
+  assert.equal(screened.labeled.precision, 1);
+  assert.equal(screened.labeled.recall, 1);
+});

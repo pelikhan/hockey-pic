@@ -32,6 +32,7 @@ import {
   isActivePanoramicPhoto,
 } from "./panoramicDetection";
 import { adjustedScore } from "../learning/ranking";
+import { evaluateOffBalance } from "./offBalance";
 import {
   computeGroupRankingBonus,
   fuseGroupSemanticsAndTeam,
@@ -946,6 +947,10 @@ export function selectGamePortfolio(
     photoPlayerKeys.set(photo.id, keys);
 
     const blurry = isBlurryPhoto(photo);
+    if (!blurry && photo.operatorDecision === "auto" && evaluateOffBalance(photo) === "review") {
+      photo.selectionReason = "excluded_review";
+      continue;
+    }
     if (!blurry && photo.operatorDecision !== "reject") {
       for (const k of keys) {
         playerAllNonBlurryCandidates.get(k)?.push(photo);

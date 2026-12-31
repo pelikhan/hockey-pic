@@ -3,6 +3,7 @@ import { effectiveExposureScore, hasPreview, measuredPlayerSharpness, isPhotoBlu
 import { isConfirmedMatch } from "../lib/roster";
 import { isMainPlayerOpponentByJersey } from "../lib/teamJersey";
 import { isActivePanoramicPhoto } from "../lib/panoramicDetection";
+import { evaluateOffBalance, offBalanceCue } from "../lib/offBalance";
 
 /** Larger than any quality difference, so the slow model checks our own team first. */
 const OPPONENT_JERSEY_PENALTY = 200;
@@ -148,9 +149,7 @@ function hasGenuinePoseCueEvidence(photo: PhotoRecord): boolean {
  * Stage 2 -> Stage 3A (SigLIP) funnel selector:
  * Keeps the same priority ordering as `selectLayer3VlmCandidates` for the control
  * majority, while reserving a small quota (default 10% of non-pinned slots)
- * round-robin across rare high-drama pose cues (`shootingReach`, `goalieSave`,
- * `celebration` >= 45 with real pose keypoints) so sideways shots, goalie saves,
- * and goal celebrations are not starved out before SigLIP sees them.
+ * round-robin across rare action, group and off-balance cues.
  */
 export function selectPreSiglipCandidates(
   photos: readonly PhotoRecord[],
@@ -229,7 +228,7 @@ export function selectPreSiglipCandidates(
     usedBurstCounts.set(key, (usedBurstCounts.get(key) ?? 0) + 1);
   }
 
-  // Round-robin action-cue reserve across shootingReach, goalieSave, celebration, and groupMoment
+  // Round-robin within the existing budget; no extra model passes.
   const cueKeys = ["shootingReach", "goalieSave", "celebration"] as const;
   const poseCueQueues = cueKeys.map((cueKey) =>
     nonPinned
@@ -264,7 +263,12 @@ export function selectPreSiglipCandidates(
       if (diff !== 0) return diff;
       return computePreSemanticPriority(b) - computePreSemanticPriority(a);
     });
-  const cueQueues = [...poseCueQueues, groupMomentQueue];
+  const balanceQueue = nonPinned.filter((photo) => {
+    if (selectedIds.has(photo.id) || !hasGenuinePoseCueEvidence(photo)) return false;
+    const cue = offBalanceCue(photo);
+    return cue && !cue.possibleContact;
+  });
+  const cueQueues = [...poseCueQueues, groupMomentQueue, balanceQueue];
   const queueOffsets = cueQueues.map(() => 0);
 
   let reserveAdded = 0;
@@ -309,6 +313,7 @@ export function needsJerseyRead(photo: PhotoRecord, minSharpnessGate: number): b
     !photo.layer3?.vlmAnalyzed &&
     !photo.matchedPlayers.some((player) => isConfirmedMatch(photo, player)) &&
     photo.layer1 !== null &&
+    (photo.operatorDecision === "pick" || evaluateOffBalance(photo) !== "review") &&
     (photo.operatorDecision === "pick" || !isPhotoBlurry(photo, minSharpnessGate)) &&
     photo.layer2 !== null &&
     photo.layer2.playerCount > 0 &&
