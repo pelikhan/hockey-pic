@@ -82,7 +82,7 @@ export type ModelProgressCallback = (
   statusText: string,
 ) => void;
 
-export const SIGLIP_PROMPT_VERSION = 3;
+export const SIGLIP_PROMPT_VERSION = 4;
 
 export interface SiglipZeroShotScores {
   siglipActionScore: number;
@@ -168,6 +168,19 @@ const SIGLIP_MOMENT_LABELS = {
     "cluttered ice hockey scrum or distant spectators with no clear shot on goal",
 } as const;
 
+const SIGLIP_BALANCE_LABELS = {
+  slip: "an ice hockey skater slipping on open ice and catching a harmless fall with a glove",
+  airborne: "an ice hockey skater losing balance midair with skates flying up and arms flailing",
+  stumble: "a hockey player stumbling sideways, arms spread trying to regain balance during play",
+  controlled: "a balanced ice hockey player leaning into a turn, striding, shooting or reaching for the puck",
+  deliberate: "an ice hockey goalie making a diving save or a skater deliberately sliding to block a shot",
+  celebration: "an ice hockey player jumping or sliding on the knees to celebrate a goal",
+  injury: "an injured hockey player lying motionless on the ice or clutching a painful body part",
+  assistance: "a trainer or teammates kneeling beside a hurt hockey player during a stoppage",
+  trip: "an ice hockey player tripping or hooking another player with a stick or skate",
+  hit: "a dangerous hockey hit from behind into the boards, high stick to the head or cross-check",
+} as const;
+
 const SIGLIP_GROUP_LABELS = {
   celebrationPos1:
     "two or three ice hockey teammates hugging, embracing, raising sticks, and celebrating a goal together",
@@ -237,6 +250,7 @@ const ALL_SIGLIP_LABELS: string[] = [
   SIGLIP_MOMENT_LABELS.panoStoryPos1,
   SIGLIP_MOMENT_LABELS.panoStoryPos2,
   SIGLIP_MOMENT_LABELS.panoStoryNeg1,
+  ...Object.values(SIGLIP_BALANCE_LABELS),
 ];
 
 type RuntimeDevice = "webgpu" | "wasm" | "cpu";
@@ -1051,7 +1065,7 @@ export function capSiglipTokenizerLength(
 /**
  * Precomputes the normalized text embeddings and exact `logit_scale` / `logit_bias`
  * for `ALL_SIGLIP_LABELS` once per session so per-photo zero-shot scoring only runs a
- * `[1, 64]` text stub instead of re-encoding all 41 text sequences on every photo (~7.8x faster).
+ * `[1, 64]` text stub instead of re-encoding the full prompt set on every photo.
  */
 export async function buildCachedSiglipTextBank(
   classifier: ZeroShotImageClassificationPipeline,
@@ -1703,9 +1717,25 @@ export function scoreSiglipContrastAxis(
   return roundScore((0.76 * relativeContrast + 0.24 * absoluteStrength) * 100);
 }
 
-/**
- * Runs Stage 3A SigLIP2 zero-shot image aesthetic/action/cage-portrait scoring.
- */
+export function scoreSkatingBalance(scores: Map<string, number>): SiglipMomentScores["offBalance"] {
+  const labels = SIGLIP_BALANCE_LABELS;
+  // Missing hazard labels must not be interpreted as evidence of a clean play.
+  if (!Object.values(labels).every((label) => {
+    const score = scores.get(label);
+    return score !== undefined && score > 0 && score <= 1;
+  })) return undefined;
+
+  const slips = [labels.slip, labels.airborne, labels.stumble];
+  const controlled = [labels.controlled, labels.deliberate, labels.celebration];
+  const normalPlay = [...slips, ...controlled];
+  return {
+    lossOfControl: scoreSiglipContrastAxis(scores, slips, controlled),
+    injury: scoreSiglipContrastAxis(scores, [labels.injury, labels.assistance], normalPlay),
+    foul: scoreSiglipContrastAxis(scores, [labels.trip, labels.hit], normalPlay),
+  };
+}
+
+/** Runs Stage 3A SigLIP2 zero-shot image aesthetic/action/cage-portrait scoring. */
 export async function runSiglipZeroShot(
   imageBlob: Blob,
   modelId: string,
@@ -1790,6 +1820,7 @@ export async function runSiglipZeroShot(
       }
 
       const siglipMoments: SiglipMomentScores = {
+        offBalance: scoreSkatingBalance(scoreMap),
         effortScore: scoreSiglipContrastAxis(
           scoreMap,
           [SIGLIP_MOMENT_LABELS.effortPos1, SIGLIP_MOMENT_LABELS.effortPos2],

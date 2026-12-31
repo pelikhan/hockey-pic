@@ -1,4 +1,5 @@
 import { groupCategoryLabel } from "../lib/groupInteraction";
+import { evaluateOffBalance } from "../lib/offBalance";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
 import { isActivePanoramicPhoto } from "../lib/panoramicDetection";
 import { isConfirmedMatch } from "../lib/roster";
@@ -8,6 +9,7 @@ import type {
   FramingType,
   GroupInteractionCategory,
   HockeyPoseArchetype,
+  OffBalanceCue,
   PanoramicActionType,
   PanoramicNarrativePerspective,
   PhotoRecord,
@@ -34,7 +36,7 @@ export function missingFramingText({
 
 export type PlayerFilter = string;
 
-export type GalleryTab = "selected" | "panoramic" | "all" | "favorites" | "rejected";
+export type GalleryTab = "selected" | "panoramic" | "off_balance" | "all" | "favorites" | "rejected";
 
 /** A step shows survivors; `dropped:` shows only photos that left at that step. */
 export type GalleryFilter = GalleryTab | DroppableStepId | `dropped:${DroppableStepId}`;
@@ -306,12 +308,27 @@ export function isRejected(photo: PhotoRecord): boolean {
   );
 }
 
+const OFF_BALANCE_LABELS: Record<OffBalanceCue["kind"], string> = {
+  fall: "Fall / slide",
+  airborne: "Airborne",
+  bracing: "Bracing for a fall",
+  stumble: "Stumble",
+};
+
+export function offBalanceLabel(photo: PhotoRecord): string | null {
+  if (isRejected(photo) || photo.selectionReason === "excluded_blurry") return null;
+  const kind = evaluateOffBalance(photo);
+  return kind && kind !== "review" ? OFF_BALANCE_LABELS[kind] : null;
+}
+
 function matchesFilter(photo: PhotoRecord, filter: GalleryFilter): boolean {
   switch (filter) {
     case "selected":
       return photo.selectedForGame;
     case "panoramic":
       return isActivePanoramicPhoto(photo) && !isRejected(photo);
+    case "off_balance":
+      return offBalanceLabel(photo) !== null;
     case "favorites":
       return photo.operatorDecision === "pick";
     case "rejected":
@@ -348,6 +365,7 @@ export function countByFilter(
   const counts: Record<GalleryTab, number> = {
     selected: 0,
     panoramic: 0,
+    off_balance: 0,
     all: 0,
     favorites: 0,
     rejected: 0,
@@ -384,12 +402,14 @@ export function filterAndSortPhotos(
     const gi = photo.layer2?.groupInteraction;
     const activeGroupCount = activeGroupSubjectCount(photo);
     const groupCat = photo.manualGroupCategory ?? gi?.primaryCategory;
+    const balance = offBalanceLabel(photo);
     const haystack = [
       photo.relativePath,
       photo.fileName,
       formatPlayer(resolvePhotoPlayer(photo)),
       ...photo.matchedPlayers.map((p) => `#${p.jerseyNumber} ${p.playerName ?? ""}`),
       photo.layer2 ? FRAMING_LABELS[photo.layer2.framingType] : "",
+      balance ? `off balance ${balance}` : "",
       photo.layer2?.poseArchetype && photo.layer2.poseArchetype !== "unknown"
         ? `${photo.layer2.poseArchetype} ${POSE_ARCHETYPE_LABELS[photo.layer2.poseArchetype]}`
         : "",

@@ -66,6 +66,19 @@ node scripts/eval-ranking.mjs \
 
 Pass `--refine none` to compare Stage-1 pose alone, `--min-sharpness <n>` to sweep blur gates, or `--json /tmp/report.json` to save aggregate metrics outside the repository.
 
+### Off-balance evaluation
+
+```sh
+node scripts/eval-off-balance.mjs --dir /path/to/photos --limit 120 --json /tmp/balance.json
+node scripts/eval-off-balance.mjs --dir /path/to/photos --pose-only --rtmo-onnx /path/to/l.onnx
+```
+
+The first command runs the studio's pose, refinement and SigLIP models on a stratified sample of JPEG, PNG or WebP photos. It reports pose cues before contact screening, frames withheld for review, and matches after scene and focus checks. It evaluates individual pictures, not burst selection or later jersey reads. Missing model evidence stops the run rather than counting pixel estimates as detections.
+
+`--pose-only` measures candidates only, **not** injury/foul screening or gallery matches. `--rtmo-onnx` uses a local 640x640 OpenMMLab RTMO export with `dets` and `keypoints` outputs instead of downloading the pose models; this skips ViTPose refinement.
+
+For precision and recall on manually reviewed pictures, add `--labels /path/to/labels.json`. Map slash-separated paths relative to `--dir` to `off_balance` (clear, non-contact loss of control), `controlled`, or `unsafe` (possible injury or foul). Only labeled samples count toward these metrics. `unsafeMatches` counts unsafe examples detected at the evaluated stage. Without labels, counts describe the sample, not accuracy. Keep pictures and labels outside the repository; reports contain aggregates only.
+
 ### Synthetic auto-crop, panoramic crop & panoramic action benchmarks
 
 ```sh

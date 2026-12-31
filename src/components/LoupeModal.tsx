@@ -97,6 +97,7 @@ import {
   formatExif,
   formatPlayer,
   FRAMING_LABELS,
+  offBalanceLabel,
   PANORAMIC_PERSPECTIVE_LABELS,
   PANORAMIC_PHASE_LABELS,
   PANORAMIC_TYPE_LABELS,
@@ -697,6 +698,7 @@ export function LoupeModal({
 
   if (!queued || !photo) return null;
 
+  const balance = offBalanceLabel(photo);
   const { layer1, layer2, layer3, autoCrop } = photo;
   const canToggleAutoCrop = Boolean(autoCrop?.applied || photo.disableAutoCrop);
   const showCropped = cropPreview && !(zoomed && layer2?.eyeFocusBox) && activeCrop !== null;
@@ -2242,6 +2244,10 @@ export function LoupeModal({
 
         <section aria-labelledby={`${id}-l3`}>
           <h3 id={`${id}-l3`}>Layer 3: action and jersey</h3>
+          {balance && <p>Off balance · {balance}. Check the full frame before sharing.</p>}
+          {photo.selectionReason === "excluded_review" && (
+            <p>Not auto-selected. Check the full frame for possible injury or unsafe contact.</p>
+          )}
           {layer3 ? (
             <>
               <Meter label="Hockey action" value={layer3.siglipActionScore} />
