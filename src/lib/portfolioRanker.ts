@@ -2,6 +2,7 @@ import {
   DEFAULT_SCORING_WEIGHTS,
   type FramingType,
   type HockeyAction,
+  type HockeyPoseArchetype,
   type JerseyColor,
   type MatchedPlayer,
   type PhotoRecord,
@@ -45,6 +46,34 @@ const TIMELINE_BUCKET_COUNT = 12;
 /** Selection only. Large enough to put opponents behind our own team in most cases. */
 const OPPONENT_JERSEY_PENALTY = 12;
 
+const HIGH_DRAMA_POSE_ARCHETYPES = new Set<HockeyPoseArchetype>([
+  "flying",
+  "celebration",
+  "goalie_save",
+  "collision",
+  "falling",
+  "shooting_reach",
+]);
+
+/**
+ * Editorial target shares across a balanced ~200-photo hockey game album.
+ * Used as a soft diversity guide in Pass 3 so rare dramatic moments (flying dives,
+ * falls, collisions, goalie saves, celebrations, shots) are showcased alongside
+ * dynamic skating strides and portraits rather than crowded out by upright glides.
+ */
+const POSE_TARGET_SHARE: Record<HockeyPoseArchetype, number> = {
+  flying: 0.04,
+  celebration: 0.05,
+  falling: 0.07,
+  goalie_save: 0.1,
+  collision: 0.16,
+  shooting_reach: 0.18,
+  skating_stride: 0.24,
+  portrait_upper: 0.12,
+  gliding_upright: 0.04,
+  unknown: 0,
+};
+
 export interface PhotoSubScores {
   sharpnessSubScore: number;
   faceEyeSubScore: number;
@@ -79,25 +108,75 @@ export function computePhotoScores(
 ): PhotoSubScores {
   const { layer1, layer2, layer3 } = photo;
 
-  // 1. Sharpness sub-score (0..100): prefer Layer 2's pose-region player sharpness
-  //    once available so back-focused shots with sharp rink boards don't score high.
-  const baseSharpness = effectivePlayerSharpness(photo);
-  const bgBlurRatio = effectiveBackgroundBlurRatio(photo);
-  let rawSharpness = baseSharpness !== null ? clamp100(baseSharpness) : 0;
-  const failsSharpnessGate =
-    layer1 === null ||
-    layer1.isBlurry ||
-    rawSharpness < portfolioConfig.minSharpnessGate;
-  if (
-    !failsSharpnessGate &&
-    bgBlurRatio !== null &&
-    bgBlurRatio > 1.25
-  ) {
-    // Telephoto shallow-DOF isolation (median ~3.5 on operator picks vs ~3.0 raw)
-    const isolationBonus = Math.min(7, (bgBlurRatio - 1.25) * 2.5);
-    rawSharpness = clamp100(rawSharpness + isolationBonus);
+  // 1. Sharpness sub-score (0..100)
+  // Once Layer 2 measures true framed-player sharpness (head + torso/jersey vs background),
+  // it supersedes blind whole-frame sharpness so crisp rink boards can never mask a soft player.
+  const l1Sharpness = layer1 ? clamp100(layer1.sharpnessScore) : 0;
+  const hasPlayerSharpness =
+    layer2 !== null &&
+    layer2.playerSharpnessScore !== undefined &&
+    Number.isFinite(layer2.playerSharpnessScore);
+  const playerFocusQuality = layer2?.playerFocusQuality;
+
+  let rawSharpness: number;
+  if (hasPlayerSharpness) {
+    const playerSharp = clamp100(layer2!.playerSharpnessScore!);
+    rawSharpness = layer1
+      ? 0.8 * playerSharp + 0.2 * l1Sharpness
+      : playerSharp;
+
+    // Prevent sharp background boards/glass (high Layer 1) from rescuing a soft/blurry framed player
+    if (playerSharp < portfolioConfig.minSharpnessGate + 8) {
+      rawSharpness = Math.min(rawSharpness, playerSharp + 6);
+    }
+
+    if (playerFocusQuality === "back_focused") {
+      rawSharpness = Math.max(0, rawSharpness - 14);
+      if (playerSharp < 50) {
+        rawSharpness = Math.min(
+          rawSharpness,
+          Math.max(0, portfolioConfig.minSharpnessGate - 2),
+        );
+      }
+    } else if (
+      !layer1?.isBlurry &&
+      playerSharp >= portfolioConfig.minSharpnessGate
+    ) {
+      // Reward nailed telephoto focus isolation on the framed player + crisp head/eye plane
+      const focusRatio = layer2!.subjectFocusRatio ?? 1.0;
+      if (focusRatio > 1.15) {
+        rawSharpness = clamp100(
+          rawSharpness + Math.min(8, (focusRatio - 1.15) * 3.2),
+        );
+      }
+      if (
+        layer2!.headSharpnessScore !== undefined &&
+        layer2!.headSharpnessScore >= 78
+      ) {
+        rawSharpness = clamp100(
+          rawSharpness + Math.min(4, (layer2!.headSharpnessScore - 78) * 0.2),
+        );
+      }
+    }
+  } else {
+    const baseSharpness = effectivePlayerSharpness(photo);
+    const bgBlurRatio = effectiveBackgroundBlurRatio(photo);
+    rawSharpness = baseSharpness !== null ? clamp100(baseSharpness) : 0;
+    const failsSharpnessGate =
+      layer1 === null ||
+      layer1.isBlurry ||
+      rawSharpness < portfolioConfig.minSharpnessGate;
+    if (
+      !failsSharpnessGate &&
+      bgBlurRatio !== null &&
+      bgBlurRatio > 1.25
+    ) {
+      // Telephoto shallow-DOF isolation (median ~3.5 on operator picks vs ~3.0 raw)
+      const isolationBonus = Math.min(7, (bgBlurRatio - 1.25) * 2.5);
+      rawSharpness = clamp100(rawSharpness + isolationBonus);
+    }
   }
-  const sharpnessSubScore = round2(rawSharpness);
+  const sharpnessSubScore = round2(clamp100(rawSharpness));
 
   // 2. Face & Eye visibility sub-score (0..100)
   let faceBase = 0;
@@ -132,7 +211,12 @@ export function computePhotoScores(
   let moveWeightedSum = 0;
   let moveWeightTotal = 0;
   if (layer2 !== null) {
-    moveWeightedSum += 0.45 * clamp100(layer2.poseMovementScore);
+    const poseSignal =
+      layer2.poseAestheticScore !== undefined
+        ? 0.65 * clamp100(layer2.poseMovementScore) +
+          0.35 * clamp100(layer2.poseAestheticScore)
+        : clamp100(layer2.poseMovementScore);
+    moveWeightedSum += 0.45 * poseSignal;
     moveWeightTotal += 0.45;
   }
   if (layer1 !== null) {
@@ -256,7 +340,22 @@ export function computePhotoScores(
 
   const isBlurry =
     layer1 === null ||
-    isPhotoBlurry(photo, portfolioConfig.minSharpnessGate);
+    isPhotoBlurry(photo, portfolioConfig.minSharpnessGate) ||
+    playerFocusQuality === "blurry" ||
+    sharpnessSubScore < portfolioConfig.minSharpnessGate;
+
+  // Borderline-soft frames lose perceived quality nonlinearly vs tack-sharp framed players
+  const softnessGap =
+    !isBlurry && sharpnessSubScore < 64
+      ? Math.min(
+          1,
+          (64 - sharpnessSubScore) /
+            Math.max(1, 64 - portfolioConfig.minSharpnessGate),
+        )
+      : 0;
+  const softnessPenalty =
+    softnessGap > 0 ? Math.pow(softnessGap, 1.6) * 14 : 0;
+  const adjustedComposite = clamp100(rawComposite - softnessPenalty);
 
   // Empty rink / dasher-board ad / QR-code shots detected with zero players by Layer 2
   // should never outrank real player photos (unless manually picked or player-tagged).
@@ -274,12 +373,12 @@ export function computePhotoScores(
     );
     finalScore = Math.min(24.9, round2((blurryOrderMetric / 100) * 24.9));
   } else if (isEmptyNoSubject) {
-    finalScore = Math.min(24.5, round2((rawComposite / 100) * 24.5));
-  } else if (rawComposite < 35) {
+    finalScore = Math.min(24.5, round2((adjustedComposite / 100) * 24.5));
+  } else if (adjustedComposite < 35) {
     // Strictly map crisp low-feature frames into 25.0..35.0 so they always outrank blurry (<= 24.9)
-    finalScore = round2(25 + (rawComposite / 35) * 10);
+    finalScore = round2(25 + (adjustedComposite / 35) * 10);
   } else {
-    finalScore = round2(rawComposite);
+    finalScore = round2(adjustedComposite);
   }
 
   return {
@@ -525,6 +624,69 @@ function computeFramingComplementarityBonus(
   return 0;
 }
 
+function computePoseComplementarityBonus(
+  candidatePose: HockeyPoseArchetype | null,
+  existingPoses: Set<HockeyPoseArchetype>,
+): number {
+  if (!candidatePose || candidatePose === "unknown" || existingPoses.size === 0) {
+    return 0;
+  }
+  if (existingPoses.has(candidatePose)) {
+    return 0;
+  }
+  if (
+    existingPoses.has("gliding_upright") &&
+    candidatePose !== "gliding_upright" &&
+    candidatePose !== "portrait_upper"
+  ) {
+    return 8;
+  }
+  if (HIGH_DRAMA_POSE_ARCHETYPES.has(candidatePose)) {
+    return 7;
+  }
+  if (candidatePose !== "gliding_upright") {
+    return 4.5;
+  }
+  return 0;
+}
+
+function computePortfolioPoseDiversityAdjustment(
+  candidatePose: HockeyPoseArchetype | null,
+  poseSelectedCounts: Map<HockeyPoseArchetype, number>,
+  targetCount: number,
+): number {
+  if (!candidatePose || candidatePose === "unknown" || targetCount <= 0) {
+    return 0;
+  }
+
+  const count = poseSelectedCounts.get(candidatePose) ?? 0;
+  const share = POSE_TARGET_SHARE[candidatePose] ?? 0;
+  const idealCount = Math.max(1, targetCount * share);
+
+  if (candidatePose === "gliding_upright") {
+    if (count < idealCount) {
+      return 0;
+    }
+    const excessRatio = (count - idealCount) / Math.max(1, idealCount);
+    return -Math.min(5.5, 1.5 + excessRatio * 3.5);
+  }
+
+  // Ensure the gallery showcases rare dramatic moments when they occur in the game
+  if (count === 0) {
+    return HIGH_DRAMA_POSE_ARCHETYPES.has(candidatePose) ? 6.5 : 3.5;
+  }
+
+  if (count < idealCount) {
+    const scarcity = 1 - count / idealCount;
+    const maxBoost = HIGH_DRAMA_POSE_ARCHETYPES.has(candidatePose) ? 3.5 : 2.0;
+    return scarcity * maxBoost;
+  }
+
+  // Gentle saturation damping so one dominant pose doesn't crowd out other archetypes
+  const excessRatio = (count - idealCount) / Math.max(1, idealCount);
+  return -Math.min(4.5, excessRatio * 3.5);
+}
+
 function assignTimelineBuckets(photos: PhotoRecord[]): Map<string, number> {
   const withTime = photos
     .map((p, idx) => ({
@@ -610,6 +772,7 @@ export function selectGamePortfolio(
     return (
       p.layer1 === null ||
       isPhotoBlurry(p, portfolioConfig.minSharpnessGate) ||
+      p.layer2?.playerFocusQuality === "blurry" ||
       p.sharpnessSubScore < portfolioConfig.minSharpnessGate
     );
   };
@@ -625,14 +788,17 @@ export function selectGamePortfolio(
 
   const selectedIds = new Set<string>();
   const burstSelectedCount = new Map<string, number>();
+  const poseSelectedCounts = new Map<HockeyPoseArchetype, number>();
   const playerSelectedPhotos = new Map<string, PhotoRecord[]>();
   const playerSelectedBursts = new Map<string, Set<string>>();
   const playerSelectedFramings = new Map<string, Set<FramingType>>();
+  const playerSelectedPoses = new Map<string, Set<HockeyPoseArchetype>>();
 
   for (const key of targetRosterByJersey.keys()) {
     playerSelectedPhotos.set(key, []);
     playerSelectedBursts.set(key, new Set());
     playerSelectedFramings.set(key, new Set());
+    playerSelectedPoses.set(key, new Set());
   }
 
   const timelineBuckets = assignTimelineBuckets(workingPhotos);
@@ -652,6 +818,14 @@ export function selectGamePortfolio(
     const burstKey = photo.burstId || photo.id;
     burstSelectedCount.set(burstKey, (burstSelectedCount.get(burstKey) ?? 0) + 1);
 
+    const poseArchetype = photo.layer2?.poseArchetype;
+    if (poseArchetype && poseArchetype !== "unknown") {
+      poseSelectedCounts.set(
+        poseArchetype,
+        (poseSelectedCounts.get(poseArchetype) ?? 0) + 1,
+      );
+    }
+
     const bucket = timelineBuckets.get(photo.id) ?? 0;
     bucketSelectedCounts[bucket] += 1;
 
@@ -661,6 +835,9 @@ export function selectGamePortfolio(
       playerSelectedBursts.get(key)?.add(burstKey);
       if (photo.layer2?.framingType) {
         playerSelectedFramings.get(key)?.add(photo.layer2.framingType);
+      }
+      if (poseArchetype && poseArchetype !== "unknown") {
+        playerSelectedPoses.get(key)?.add(poseArchetype);
       }
     }
   };
@@ -792,6 +969,7 @@ export function selectGamePortfolio(
 
         const usedBursts = playerSelectedBursts.get(playerKey)!;
         const existingFramings = playerSelectedFramings.get(playerKey)!;
+        const existingPoses = playerSelectedPoses.get(playerKey)!;
 
         const distinctBurstPool = remaining.filter(
           (c) => !usedBursts.has(c.burstId || c.id),
@@ -809,6 +987,10 @@ export function selectGamePortfolio(
             cand.layer2?.framingType ?? null,
             existingFramings,
           );
+          const poseBonus = computePoseComplementarityBonus(
+            cand.layer2?.poseArchetype ?? null,
+            existingPoses,
+          );
           const freshGlobalBurstBonus = globalBurstUses === 0 ? 4 : -4 * globalBurstUses;
           const primaryPlayerBonus = cand.matchedPlayers.some(
             (mp) =>
@@ -822,6 +1004,7 @@ export function selectGamePortfolio(
           const eff =
             cand.finalScore +
             framingBonus +
+            poseBonus +
             freshGlobalBurstBonus +
             primaryPlayerBonus;
           if (eff > bestEffectiveScore) {
@@ -880,11 +1063,21 @@ export function selectGamePortfolio(
         ? 2.5
         : -1.5 * Math.max(0, (bucketCount - idealPerBucket) / idealPerBucket);
 
+    const poseDiversityAdjustment = computePortfolioPoseDiversityAdjustment(
+      cand.layer2?.poseArchetype ?? null,
+      poseSelectedCounts,
+      targetCount,
+    );
+
     const relaxedBurstPenalty =
       currentBurstUses >= maxPerBurst ? currentBurstUses * 8 : 0;
 
     return (
-      cand.finalScore - playerPenalty + timelineAdjustment - relaxedBurstPenalty
+      cand.finalScore -
+      playerPenalty +
+      timelineAdjustment +
+      poseDiversityAdjustment -
+      relaxedBurstPenalty
     );
   };
 

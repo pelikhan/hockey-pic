@@ -8,6 +8,10 @@ export const isProcessed = (photo: PhotoRecord): boolean => photo.stageStatus !=
  * initial sharpness when pose data or pixel measurements aren't available.
  */
 export function effectivePlayerSharpness(photo: PhotoRecord): number | null {
+  const framedSharp = photo.layer2?.playerSharpnessScore;
+  if (typeof framedSharp === "number" && Number.isFinite(framedSharp)) {
+    return framedSharp;
+  }
   const poseSharp = photo.layer2?.subjectSharpnessScore;
   if (typeof poseSharp === "number" && Number.isFinite(poseSharp)) {
     return poseSharp;
@@ -21,6 +25,10 @@ export function effectivePlayerSharpness(photo: PhotoRecord): number | null {
  * pose-localized measurement when present.
  */
 export function effectiveBackgroundBlurRatio(photo: PhotoRecord): number | null {
+  const focusRatio = photo.layer2?.subjectFocusRatio;
+  if (typeof focusRatio === "number" && Number.isFinite(focusRatio)) {
+    return focusRatio;
+  }
   const poseRatio = photo.layer2?.subjectBackgroundBlurRatio;
   if (typeof poseRatio === "number" && Number.isFinite(poseRatio)) {
     return poseRatio;
@@ -36,7 +44,11 @@ export function isPhotoBlurry(
   photo: PhotoRecord,
   minSharpnessGate?: number,
 ): boolean {
-  if (photo.stageStatus === "rejected_blur" || photo.layer1?.isBlurry === true) {
+  if (
+    photo.stageStatus === "rejected_blur" ||
+    photo.layer1?.isBlurry === true ||
+    photo.layer2?.playerFocusQuality === "blurry"
+  ) {
     return true;
   }
   if (minSharpnessGate !== undefined) {

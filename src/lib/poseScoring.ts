@@ -1,8 +1,11 @@
 import type {
   BoundingBoxNormalized,
   FramingType,
+  HockeyPoseArchetype,
   Keypoint2D,
   Layer2PoseAnalysis,
+  PlayerFocusQuality,
+  PoseArchetypeScores,
   PoseDetection,
 } from "../types";
 import { mapRawSharpnessToScore } from "./imageMetrics";
@@ -296,6 +299,432 @@ export function computeLocalEyeSharpness(
   // Combine high-frequency Laplacian micro-focus, Sobel/central gradient, and local contrast
   const rawSignal = 0.52 * rmsLap + 0.36 * rmsGrad + 0.12 * Math.min(stdLum, 60);
   return roundScore((rawSignal / 42) * 100, 0, 100);
+}
+
+interface RegionSharpnessMetrics {
+  score: number;       // 0..100 noise-resistant optical edge sharpness
+  snrHf: number;       // noise-suppressed high-frequency edge steepness (MTF proxy)
+  acuity: number;      // 1px vs 2px gradient steepness ratio
+  edgeStrength: number; // RMS 1px Sobel magnitude on strong edges
+  noiseFloor: number;  // flat-area Laplacian grain estimate
+  areaPx: number;
+}
+
+/**
+ * Measures noise-resistant optical edge sharpness inside an image rectangle.
+ * Compares 1px fine gradients/Laplacian against 2px coarse gradients on the
+ * strongest 20% of structural edges while subtracting flat-area ISO noise.
+ * This stays invariant to jersey brightness/color and rejects high-ISO grain on soft frames.
+ */
+function measureRegionSharpness(
+  rgba: Uint8ClampedArray,
+  imageWidth: number,
+  imageHeight: number,
+  rx0: number,
+  ry0: number,
+  rx1: number,
+  ry1: number,
+): RegionSharpnessMetrics | null {
+  if (
+    imageWidth < 10 ||
+    imageHeight < 10 ||
+    rgba.length < imageWidth * imageHeight * 4
+  ) {
+    return null;
+  }
+
+  const x0 = clamp(Math.floor(rx0), 2, imageWidth - 3);
+  const y0 = clamp(Math.floor(ry0), 2, imageHeight - 3);
+  const x1 = clamp(Math.ceil(rx1), x0, imageWidth - 2);
+  const y1 = clamp(Math.ceil(ry1), y0, imageHeight - 2);
+  const rw = x1 - x0;
+  const rh = y1 - y0;
+  if (rw < 6 || rh < 6) {
+    return null;
+  }
+
+  // Extract local luminance patch with 2px border so exact 1px and 2px stencils are fast
+  const patchX0 = x0 - 2;
+  const patchY0 = y0 - 2;
+  const patchW = rw + 4;
+  const patchH = rh + 4;
+  const luma = new Float32Array(patchW * patchH);
+  for (let py = 0; py < patchH; py++) {
+    const srcRow = (patchY0 + py) * imageWidth + patchX0;
+    const dstRow = py * patchW;
+    for (let px = 0; px < patchW; px++) {
+      const idx = (srcRow + px) * 4;
+      luma[dstRow + px] =
+        0.299 * rgba[idx]! + 0.587 * rgba[idx + 1]! + 0.114 * rgba[idx + 2]!;
+    }
+  }
+
+  // Subsample interior grid positions on very large boxes while preserving exact 1px/2px stencils
+  const stepX = Math.max(1, Math.floor(rw / 180));
+  const stepY = Math.max(1, Math.floor(rh / 180));
+
+  const g1s: number[] = [];
+  const g2s: number[] = [];
+  const laps: number[] = [];
+  const peakMetric: number[] = [];
+
+  for (let ly = 2; ly < rh + 2; ly += stepY) {
+    const rm2 = (ly - 2) * patchW;
+    const rm1 = (ly - 1) * patchW;
+    const r0 = ly * patchW;
+    const rp1 = (ly + 1) * patchW;
+    const rp2 = (ly + 2) * patchW;
+
+    for (let lx = 2; lx < rw + 2; lx += stepX) {
+      const c = luma[r0 + lx]!;
+      const gx =
+        (-luma[rm1 + lx - 1]! +
+          luma[rm1 + lx + 1]! -
+          2 * luma[r0 + lx - 1]! +
+          2 * luma[r0 + lx + 1]! -
+          luma[rp1 + lx - 1]! +
+          luma[rp1 + lx + 1]!) *
+        0.25;
+      const gy =
+        (-luma[rm1 + lx - 1]! -
+          2 * luma[rm1 + lx]! -
+          luma[rm1 + lx + 1]! +
+          luma[rp1 + lx - 1]! +
+          2 * luma[rp1 + lx]! +
+          luma[rp1 + lx + 1]!) *
+        0.25;
+      const g1 = Math.hypot(gx, gy);
+      const lap = Math.abs(
+        4 * c -
+          luma[rm1 + lx]! -
+          luma[rp1 + lx]! -
+          luma[r0 + lx - 1]! -
+          luma[r0 + lx + 1]!,
+      );
+      const gx2 = (luma[r0 + lx + 2]! - luma[r0 + lx - 2]!) * 0.5;
+      const gy2 = (luma[rp2 + lx]! - luma[rm2 + lx]!) * 0.5;
+      const g2 = Math.hypot(gx2, gy2);
+
+      g1s.push(g1);
+      g2s.push(g2);
+      laps.push(lap);
+      peakMetric.push(g1 + 0.5 * g2);
+    }
+  }
+
+  const n = g1s.length;
+  if (n < 16) {
+    return null;
+  }
+
+  // Select structural edge peaks using g1 + 0.5*g2 (avoiding 1px outer halo pixels
+  // around crisp step edges), and estimate ISO grain only on genuinely flat pixels
+  // (low in both g1 and g2, so periodic textures like helmet cages or jersey stripes
+  // do not inflate the noise floor).
+  const peakSorted = [...peakMetric].sort((a, b) => a - b);
+  const g1Sorted = [...g1s].sort((a, b) => a - b);
+  const g2Sorted = [...g2s].sort((a, b) => a - b);
+  const peakP85 = Math.max(10, peakSorted[Math.floor((n - 1) * 0.85)]!);
+  const g1P50 = g1Sorted[Math.floor((n - 1) * 0.5)]!;
+  const g2P35 = g2Sorted[Math.floor((n - 1) * 0.35)]!;
+
+  let edgeG1Sq = 0;
+  let edgeG1 = 0;
+  let edgeG2 = 0;
+  let edgeLap = 0;
+  let edgeN = 0;
+  let flatLap = 0;
+  let flatN = 0;
+
+  for (let i = 0; i < n; i++) {
+    const g1 = g1s[i]!;
+    const g2 = g2s[i]!;
+    if (peakMetric[i]! >= peakP85 && g2 >= 6) {
+      edgeG1Sq += g1 * g1;
+      edgeG1 += g1;
+      edgeG2 += g2;
+      edgeLap += laps[i]!;
+      edgeN++;
+    } else if (g2 <= g2P35 && g1 <= g1P50) {
+      flatLap += laps[i]!;
+      flatN++;
+    }
+  }
+
+  if (edgeN < 12) {
+    edgeG1Sq = 0;
+    edgeG1 = 0;
+    edgeG2 = 0;
+    edgeLap = 0;
+    for (let i = 0; i < n; i++) {
+      const g1 = g1s[i]!;
+      edgeG1Sq += g1 * g1;
+      edgeG1 += g1;
+      edgeG2 += g2s[i]!;
+      edgeLap += laps[i]!;
+    }
+    edgeN = n;
+  }
+
+  const noiseFloor = flatN >= 10 ? flatLap / flatN : 0;
+  const meanEdgeG1 = edgeG1 / edgeN;
+  const meanEdgeG2 = edgeG2 / edgeN;
+  const meanEdgeLap = edgeLap / edgeN;
+  const edgeStrength = Math.sqrt(edgeG1Sq / edgeN);
+
+  const cleanEdgeLap = Math.max(0, meanEdgeLap - 1.15 * noiseFloor);
+  const snrHf = cleanEdgeLap / (meanEdgeG2 + 2.0);
+  const acuity = meanEdgeG1 / (meanEdgeG2 + 1.5);
+
+  // Calibrated on real 768px Canon EOS 7D Mark II hockey frames & controlled optical blur tests:
+  // tack-sharp player edges -> snrHf ~0.70..1.10, mild defocus (sigma=1.2) -> ~0.25, blur -> <0.14
+  const hfScore = clamp(((snrHf - 0.14) / 0.86) * 100, 0, 100);
+  const acScore = clamp(((acuity - 0.98) / 0.28) * 100, 0, 100);
+  const strengthGate = clamp((edgeStrength - 4) / 26, 0.12, 1.0);
+  const score = clamp((0.72 * hfScore + 0.28 * acScore) * strengthGate, 0, 100);
+
+  return {
+    score: roundScore(score, 0, 100),
+    snrHf,
+    acuity,
+    edgeStrength,
+    noiseFloor,
+    areaPx: rw * rh,
+  };
+}
+
+export interface FramedPlayerSharpnessResult {
+  playerSharpnessScore: number;
+  headSharpnessScore: number;
+  subjectFocusRatio: number;
+  playerFocusQuality: PlayerFocusQuality;
+}
+
+/**
+ * Evaluates true focus sharpness specifically on the framed primary player
+ * (head/helmet/eye plane + keypoint-guided torso/jersey core + full body),
+ * and compares it against the outside-player background to detect AF back-focus.
+ */
+export function evaluateFramedPlayerSharpness(
+  rgba: Uint8ClampedArray,
+  imageWidth: number,
+  imageHeight: number,
+  primaryBox: BoundingBoxNormalized,
+  eyeFocusBox: BoundingBoxNormalized | null,
+  keypoints: Keypoint2D[],
+  eyesVisible: boolean,
+  framingType: FramingType,
+): FramedPlayerSharpnessResult | null {
+  if (
+    imageWidth < 16 ||
+    imageHeight < 16 ||
+    rgba.length < imageWidth * imageHeight * 4
+  ) {
+    return null;
+  }
+
+  const bx0 = primaryBox.x1 * imageWidth;
+  const by0 = primaryBox.y1 * imageHeight;
+  const bx1 = primaryBox.x2 * imageWidth;
+  const by1 = primaryBox.y2 * imageHeight;
+  const bw = bx1 - bx0;
+  const bh = by1 - by0;
+  if (bw < 10 || bh < 10) {
+    return null;
+  }
+
+  // 1. Keypoint-guided upper-body / jersey core avoids background rink boards in bbox corners
+  const torsoPts = [
+    KP_NOSE,
+    KP_LEFT_SHOULDER,
+    KP_RIGHT_SHOULDER,
+    KP_LEFT_HIP,
+    KP_RIGHT_HIP,
+  ]
+    .map((idx) => getKeypoint(keypoints, idx))
+    .filter((kp) => kp.score >= 0.25);
+
+  let ux0 = bx0 + 0.12 * bw;
+  let ux1 = bx1 - 0.12 * bw;
+  let uy0 = by0 + 0.04 * bh;
+  let uy1 = by0 + 0.65 * bh;
+
+  if (torsoPts.length >= 3) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of torsoPts) {
+      minX = Math.min(minX, p.x * imageWidth);
+      maxX = Math.max(maxX, p.x * imageWidth);
+      minY = Math.min(minY, p.y * imageHeight);
+      maxY = Math.max(maxY, p.y * imageHeight);
+    }
+    const spanX = Math.max(bw * 0.28, maxX - minX);
+    const padX = Math.max(4, spanX * 0.25);
+    const candX0 = clamp(minX - padX, bx0, bx1);
+    const candX1 = clamp(maxX + padX, bx0, bx1);
+    const candY0 = clamp(Math.min(by0 + 0.04 * bh, minY - 0.06 * bh), by0, by1);
+    const candY1 = clamp(Math.max(maxY + 0.06 * bh, by0 + 0.45 * bh), by0, by1);
+    if (candX1 - candX0 >= 10 && candY1 - candY0 >= 10) {
+      ux0 = candX0;
+      ux1 = candX1;
+      uy0 = candY0;
+      uy1 = candY1;
+    }
+  }
+
+  const upperMetrics = measureRegionSharpness(
+    rgba,
+    imageWidth,
+    imageHeight,
+    ux0,
+    uy0,
+    ux1,
+    uy1,
+  );
+  const coreMetrics = measureRegionSharpness(
+    rgba,
+    imageWidth,
+    imageHeight,
+    bx0 + 0.12 * bw,
+    by0 + 0.06 * bh,
+    bx1 - 0.12 * bw,
+    by1 - 0.08 * bh,
+  );
+
+  // 2. Head / helmet / eye focus plane
+  let headMetrics: RegionSharpnessMetrics | null = null;
+  if (eyeFocusBox) {
+    let hx0 = eyeFocusBox.x1 * imageWidth;
+    let hy0 = eyeFocusBox.y1 * imageHeight;
+    let hx1 = eyeFocusBox.x2 * imageWidth;
+    let hy1 = eyeFocusBox.y2 * imageHeight;
+    // Pad very small head crops slightly so 2px stencils have enough structural pixels
+    if (hx1 - hx0 < 16) {
+      const cx = 0.5 * (hx0 + hx1);
+      hx0 = cx - 8;
+      hx1 = cx + 8;
+    }
+    if (hy1 - hy0 < 16) {
+      const cy = 0.5 * (hy0 + hy1);
+      hy0 = cy - 8;
+      hy1 = cy + 8;
+    }
+    headMetrics = measureRegionSharpness(rgba, imageWidth, imageHeight, hx0, hy0, hx1, hy1);
+  }
+  if (!headMetrics) {
+    headMetrics = measureRegionSharpness(
+      rgba,
+      imageWidth,
+      imageHeight,
+      bx0 + 0.2 * bw,
+      by0 + 0.02 * bh,
+      bx1 - 0.2 * bw,
+      by0 + 0.28 * bh,
+    );
+  }
+
+  const primaryRegion = upperMetrics ?? coreMetrics ?? headMetrics;
+  if (!primaryRegion) {
+    return null;
+  }
+
+  const torsoScore = upperMetrics ? upperMetrics.score : primaryRegion.score;
+  const coreScore = coreMetrics ? coreMetrics.score : torsoScore;
+  const headScore = headMetrics ? headMetrics.score : torsoScore;
+
+  // Weight head focus strongly when the head box is well-resolved; taper when tiny/distant
+  const headAreaNorm = headMetrics ? clamp01((Math.sqrt(headMetrics.areaPx) - 10) / 30) : 0;
+  const wHead = headMetrics ? 0.18 + 0.22 * headAreaNorm : 0;
+  const wCore = coreMetrics ? 0.18 : 0;
+  const wTorso = Math.max(0.2, 1 - wHead - wCore);
+
+  let playerSharpness = wTorso * torsoScore + wHead * headScore + wCore * coreScore;
+
+  // In close-up portraits or frontal eye shots, a soft head/helmet drags down perceived sharpness
+  if (
+    headMetrics &&
+    headAreaNorm >= 0.35 &&
+    (framingType === "portrait_closeup" || eyesVisible) &&
+    torsoScore - headScore >= 18 &&
+    headScore < 48
+  ) {
+    const headLagPenalty = Math.min(14, (torsoScore - headScore - 16) * 0.45);
+    playerSharpness = Math.max(0, playerSharpness - headLagPenalty);
+  }
+
+  const playerSnrHf =
+    headMetrics && headAreaNorm >= 0.35
+      ? 0.65 * primaryRegion.snrHf + 0.35 * headMetrics.snrHf
+      : primaryRegion.snrHf;
+
+  // 3. Outside-player background bands (left, right, above) to detect AF back-focus on boards/glass
+  const marginX = Math.max(8, 0.05 * imageWidth);
+  const marginY = Math.max(8, 0.05 * imageHeight);
+  const bgCandidates: Array<[number, number, number, number]> = [
+    [0, 0, bx0 - marginX, imageHeight],
+    [bx1 + marginX, 0, imageWidth, imageHeight],
+    [bx0, 0, bx1, by0 - marginY],
+  ];
+
+  const bgMetrics: RegionSharpnessMetrics[] = [];
+  for (const [rx0, ry0, rx1, ry1] of bgCandidates) {
+    if (rx1 - rx0 >= 24 && ry1 - ry0 >= 24) {
+      const m = measureRegionSharpness(rgba, imageWidth, imageHeight, rx0, ry0, rx1, ry1);
+      if (m) {
+        bgMetrics.push(m);
+      }
+    }
+  }
+
+  let subjectFocusRatio = 1.0;
+  let isBackFocused = false;
+  if (bgMetrics.length > 0) {
+    const bgSnrHf =
+      bgMetrics.reduce((acc, m) => acc + m.snrHf, 0) / bgMetrics.length;
+    const maxBgScore = Math.max(...bgMetrics.map((m) => m.score));
+    const maxBgEdge = Math.max(...bgMetrics.map((m) => m.edgeStrength));
+    subjectFocusRatio = clamp(playerSnrHf / Math.max(0.12, bgSnrHf), 0.1, 6.0);
+
+    // Classic hockey AF miss: rink boards / glass / spectators are crisp while framed player is soft
+    if (
+      maxBgScore >= 52 &&
+      maxBgEdge >= 10 &&
+      subjectFocusRatio < 0.82 &&
+      maxBgScore - playerSharpness >= 14 &&
+      playerSharpness < 64
+    ) {
+      isBackFocused = true;
+    }
+  }
+
+  const roundedPlayer = roundScore(playerSharpness, 0, 100);
+  const roundedHead = roundScore(headScore, 0, 100);
+  const roundedRatio = Math.round(subjectFocusRatio * 100) / 100;
+
+  let playerFocusQuality: PlayerFocusQuality;
+  if (roundedPlayer < 38) {
+    playerFocusQuality = "blurry";
+  } else if (isBackFocused) {
+    playerFocusQuality = "back_focused";
+  } else if (roundedPlayer < 56) {
+    playerFocusQuality = "soft";
+  } else if (
+    roundedPlayer >= 76 &&
+    (roundedRatio >= 1.1 || roundedHead >= 78)
+  ) {
+    playerFocusQuality = "tack_sharp";
+  } else {
+    playerFocusQuality = "sharp";
+  }
+
+  return {
+    playerSharpnessScore: roundedPlayer,
+    headSharpnessScore: roundedHead,
+    subjectFocusRatio: roundedRatio,
+    playerFocusQuality,
+  };
 }
 
 function selectPrimarySubject(detections: PoseDetection[]): PoseDetection {
@@ -1449,6 +1878,434 @@ export function computePoseSubjectSharpness(
   };
 }
 
+function emptyPoseScores(): PoseArchetypeScores {
+  return {
+    onSkates: 0,
+    skatingStride: 0,
+    shootingReach: 0,
+    collision: 0,
+    falling: 0,
+    flying: 0,
+    goalieSave: 0,
+    celebration: 0,
+  };
+}
+
+/**
+ * Classifies hockey pose archetypes (on skates, skating stride, shooting/stick reach,
+ * multi-player collision/scrum, falling on ice, flying/airborne dive, goalie butterfly save,
+ * goal celebration, upper-body portrait) and computes distinct hockey-photojournalism
+ * aesthetic scores per pose type.
+ */
+export function evaluateHockeyPoseArchetypes(
+  primaryBox: BoundingBoxNormalized,
+  primaryKeypoints: Keypoint2D[],
+  allDetections: PoseDetection[],
+  imageWidth: number,
+  imageHeight: number,
+  rawKinematics: number,
+): {
+  poseArchetype: HockeyPoseArchetype;
+  poseScores: PoseArchetypeScores;
+  poseAestheticScore: number;
+} {
+  const safeW = imageWidth > 0 ? imageWidth : 1000;
+  const safeH = imageHeight > 0 ? imageHeight : 1000;
+
+  const kpPx = (index: number) => {
+    const kp = getKeypoint(primaryKeypoints, index);
+    return { x: kp.x * safeW, y: kp.y * safeH, score: kp.score };
+  };
+
+  const nose = kpPx(KP_NOSE);
+  const lShoulder = kpPx(KP_LEFT_SHOULDER);
+  const rShoulder = kpPx(KP_RIGHT_SHOULDER);
+  const lWrist = kpPx(KP_LEFT_WRIST);
+  const rWrist = kpPx(KP_RIGHT_WRIST);
+  const lHip = kpPx(KP_LEFT_HIP);
+  const rHip = kpPx(KP_RIGHT_HIP);
+  const lKnee = kpPx(KP_LEFT_KNEE);
+  const rKnee = kpPx(KP_RIGHT_KNEE);
+  const lAnkle = kpPx(KP_LEFT_ANKLE);
+  const rAnkle = kpPx(KP_RIGHT_ANKLE);
+
+  const boxW = Math.max(1e-4, primaryBox.x2 - primaryBox.x1);
+  const boxH = Math.max(1e-4, primaryBox.y2 - primaryBox.y1);
+  const boxWidthPx = Math.max(1, boxW * safeW);
+  const boxHeightPx = Math.max(1, boxH * safeH);
+  const boxAspect = boxWidthPx / boxHeightPx;
+
+  const ok = (pt: { score: number }, thresh = 0.25) => pt.score >= thresh;
+  const bothShoulders = ok(lShoulder) && ok(rShoulder);
+  const bothHips = ok(lHip) && ok(rHip);
+  const bothKnees = ok(lKnee) && ok(rKnee);
+  const bothAnkles = ok(lAnkle) && ok(rAnkle);
+
+  const ankles = [lAnkle, rAnkle].filter((p) => ok(p));
+  const knees = [lKnee, rKnee].filter((p) => ok(p));
+  const hasLegs = knees.length > 0 || ankles.length > 0;
+
+  const shoulderMid = bothShoulders
+    ? { x: 0.5 * (lShoulder.x + rShoulder.x), y: 0.5 * (lShoulder.y + rShoulder.y) }
+    : ok(lShoulder)
+      ? { x: lShoulder.x, y: lShoulder.y }
+      : ok(rShoulder)
+        ? { x: rShoulder.x, y: rShoulder.y }
+        : null;
+
+  const hipMid = bothHips
+    ? { x: 0.5 * (lHip.x + rHip.x), y: 0.5 * (lHip.y + rHip.y) }
+    : ok(lHip)
+      ? { x: lHip.x, y: lHip.y }
+      : ok(rHip)
+        ? { x: rHip.x, y: rHip.y }
+        : null;
+
+  const torsoLen =
+    shoulderMid && hipMid
+      ? Math.max(8, Math.hypot(shoulderMid.x - hipMid.x, shoulderMid.y - hipMid.y))
+      : Math.max(8, boxHeightPx * 0.35);
+
+  // Full 0..180 deg torso angle from vertical upright (0 = upright, 90 = horizontal, >90 = inverted)
+  const torsoAngleDeg =
+    shoulderMid && hipMid
+      ? (Math.atan2(
+          Math.abs(shoulderMid.x - hipMid.x),
+          hipMid.y - shoulderMid.y,
+        ) *
+          180) /
+        Math.PI
+      : 12;
+
+  const kneeAngles: number[] = [];
+  if (ok(lHip) && ok(lKnee) && ok(lAnkle)) {
+    kneeAngles.push(jointAngleDegrees(lHip, lKnee, lAnkle));
+  }
+  if (ok(rHip) && ok(rKnee) && ok(rAnkle)) {
+    kneeAngles.push(jointAngleDegrees(rHip, rKnee, rAnkle));
+  }
+  const minKneeDeg = kneeAngles.length > 0 ? Math.min(...kneeAngles) : 170;
+
+  // Vertical leg support separates deep bent-over skaters on skates from collapsed falls on the ice
+  const maxAnkleY = ankles.length > 0 ? Math.max(...ankles.map((p) => p.y)) : null;
+  const minAnkleY = ankles.length > 0 ? Math.min(...ankles.map((p) => p.y)) : null;
+  const maxKneeY = knees.length > 0 ? Math.max(...knees.map((p) => p.y)) : null;
+  const hipToAnkleDy =
+    hipMid && maxAnkleY !== null ? (maxAnkleY - hipMid.y) / torsoLen : null;
+  const hipToKneeDy =
+    hipMid && maxKneeY !== null ? (maxKneeY - hipMid.y) / torsoLen : null;
+  const kneeToAnkleDy =
+    maxAnkleY !== null && maxKneeY !== null
+      ? (maxAnkleY - maxKneeY) / torsoLen
+      : null;
+
+  // Multi-player proximity for physical collisions AND same-depth peer ice-plane reference
+  const primaryArea = boxW * boxH;
+  const primaryCx = 0.5 * (primaryBox.x1 + primaryBox.x2);
+  let maxPeerIoU = 0;
+  let closePeers = 0;
+  const sameDepthPeerY2s: number[] = [];
+
+  for (const det of allDetections) {
+    if (!det?.box) {
+      continue;
+    }
+    const ov = computeBoxIoU(primaryBox, det.box);
+    if (ov > 0.9) {
+      continue; // Primary player's own detection
+    }
+    const peerW = Math.max(1e-4, det.box.x2 - det.box.x1);
+    const peerH = Math.max(1e-4, det.box.y2 - det.box.y1);
+    const peerArea = peerW * peerH;
+    const areaRatio =
+      Math.min(primaryArea, peerArea) / Math.max(1e-6, Math.max(primaryArea, peerArea));
+    if (areaRatio < 0.25) {
+      continue; // Ignore distant background players/spectators
+    }
+
+    const yOverlap =
+      Math.max(0, Math.min(primaryBox.y2, det.box.y2) - Math.max(primaryBox.y1, det.box.y1)) /
+      Math.max(1e-4, Math.min(boxH, peerH));
+    const peerCx = 0.5 * (det.box.x1 + det.box.x2);
+    const horizProx = Math.abs(primaryCx - peerCx) / Math.max(1e-4, 0.5 * (boxW + peerW));
+
+    if (ov > maxPeerIoU) {
+      maxPeerIoU = ov;
+    }
+    if (ov >= 0.12 || (horizProx <= 0.95 && yOverlap >= 0.58)) {
+      closePeers += 1;
+    }
+
+    // Same-depth peers share comparable apparent height so perspective depth doesn't fake elevation
+    const heightRatio = peerH / boxH;
+    if (heightRatio >= 0.72 && heightRatio <= 1.38 && horizProx <= 3.0) {
+      sameDepthPeerY2s.push(det.box.y2);
+    }
+  }
+
+  // 1. Multi-player collision / board check / crease scrum (0..100)
+  let collision = 0;
+  if (closePeers >= 1 || maxPeerIoU >= 0.1) {
+    const iouSignal = clamp01((maxPeerIoU - 0.06) / 0.28);
+    const crowdSignal = clamp01(closePeers / 2.2);
+    const dynamicSignal = clamp01((torsoAngleDeg - 8) / 30);
+    collision = 100 * clamp01(0.55 * iouSignal + 0.3 * crowdSignal + 0.15 * dynamicSignal);
+  }
+
+  // 2. Goalie butterfly / pad split / crease save (0..100)
+  // Requires knees dropped onto the ice (near bottom of box or level with tucked ankles),
+  // separating true crease butterfly saves from crouched skaters on their blades.
+  let goalieSave = 0;
+  if (bothKnees && hipMid) {
+    const kneeSpan = Math.hypot(lKnee.x - rKnee.x, lKnee.y - rKnee.y);
+    const kneeMidY = 0.5 * (lKnee.y + rKnee.y);
+    const h2kMid = (kneeMidY - hipMid.y) / torsoLen;
+    const minKneeRelY = (Math.min(lKnee.y, rKnee.y) - primaryBox.y1 * safeH) / boxHeightPx;
+    const kneesNearIce =
+      minKneeRelY >= 0.72 || (kneeToAnkleDy !== null && kneeToAnkleDy < 0.35);
+    if (
+      kneesNearIce &&
+      boxAspect >= 0.72 &&
+      kneeSpan / torsoLen >= 0.9 &&
+      h2kMid < 0.72 &&
+      torsoAngleDeg < 42
+    ) {
+      goalieSave =
+        55 +
+        45 *
+          clamp01(
+            0.45 * clamp01((kneeSpan / torsoLen - 0.85) / 0.75) +
+              0.35 * clamp01((0.72 - h2kMid) / 0.5) +
+              0.2 * clamp01((boxAspect - 0.72) / 0.55),
+          );
+    }
+  }
+
+  // 3. Goal celebration: wrists raised clearly above shoulders/head & separated (0..100)
+  let celebration = 0;
+  if (shoulderMid && torsoAngleDeg < 38) {
+    const shoulderW = bothShoulders
+      ? Math.hypot(lShoulder.x - rShoulder.x, lShoulder.y - rShoulder.y)
+      : boxWidthPx * 0.42;
+    const lWristConf = ok(lWrist, 0.45);
+    const rWristConf = ok(rWrist, 0.45);
+    const lUp = lWristConf ? (shoulderMid.y - lWrist.y) / torsoLen : -1;
+    const rUp = rWristConf ? (shoulderMid.y - rWrist.y) / torsoLen : -1;
+    const wristSep =
+      lWristConf && rWristConf
+        ? Math.hypot(lWrist.x - rWrist.x, lWrist.y - rWrist.y) / Math.max(1, shoulderW)
+        : 0;
+    const headRefY = ok(nose, 0.35) ? nose.y : shoulderMid.y - 0.35 * torsoLen;
+    const highestWristY = Math.min(
+      lWristConf ? lWrist.y : Infinity,
+      rWristConf ? rWrist.y : Infinity,
+    );
+
+    if (lUp > 0.14 && rUp > 0.14 && wristSep >= 0.55) {
+      celebration = 65 + 35 * clamp01((0.5 * (lUp + rUp) - 0.14) / 0.5);
+    } else if (
+      Math.max(lUp, rUp) > 0.45 &&
+      highestWristY < headRefY - 0.1 * torsoLen
+    ) {
+      celebration = 60 + 32 * clamp01((Math.max(lUp, rUp) - 0.45) / 0.45);
+    }
+  }
+
+  // 4. Flying / airborne leap / horizontal superman dive (0..100; requires visible legs)
+  let flying = 0;
+  if (hasLegs && shoulderMid && hipMid) {
+    const sameDepthElev =
+      sameDepthPeerY2s.length > 0
+        ? Math.max(...sameDepthPeerY2s) - primaryBox.y2
+        : 0;
+    const feetAboveHips =
+      minAnkleY !== null && (minAnkleY - hipMid.y) / torsoLen <= 0.08;
+    const bothFeetHigh =
+      maxAnkleY !== null && (maxAnkleY - hipMid.y) / torsoLen <= 0.55;
+
+    const horizontalFlyingDive =
+      torsoAngleDeg >= 58 &&
+      boxAspect >= 1.2 &&
+      (feetAboveHips || sameDepthElev >= 0.08);
+    const verticalAirborneLeap =
+      sameDepthElev >= 0.16 &&
+      primaryBox.y2 < 0.76 &&
+      (bothFeetHigh || minKneeDeg < 118);
+
+    if (horizontalFlyingDive) {
+      flying =
+        72 +
+        28 *
+          clamp01(
+            0.4 * clamp01((torsoAngleDeg - 58) / 35) +
+              0.3 * clamp01((boxAspect - 1.2) / 0.6) +
+              0.3 * Math.max(feetAboveHips ? 0.9 : 0, clamp01(sameDepthElev / 0.18)),
+          );
+    } else if (verticalAirborneLeap) {
+      flying =
+        68 +
+        28 *
+          clamp01(
+            0.6 * clamp01((sameDepthElev - 0.16) / 0.16) +
+              0.4 * (bothFeetHigh ? 1 : clamp01((118 - minKneeDeg) / 45)),
+          );
+    }
+  }
+
+  // 5. Falling / down on the ice / ice pileup (0..100; requires legs & collapsed vertical support)
+  let falling = 0;
+  if (hasLegs && shoulderMid && hipMid && goalieSave < 55) {
+    const noVerticalLegSupport =
+      (hipToAnkleDy !== null && hipToAnkleDy < 0.85) ||
+      (kneeToAnkleDy !== null &&
+        kneeToAnkleDy < 0.3 &&
+        hipToKneeDy !== null &&
+        hipToKneeDy < 0.48);
+    const inverted = torsoAngleDeg >= 85;
+    const sprawledLow =
+      torsoAngleDeg >= 50 && boxAspect >= 1.12 && noVerticalLegSupport;
+    const collapsedIce =
+      noVerticalLegSupport &&
+      (torsoAngleDeg >= 40 || (hipToKneeDy !== null && hipToKneeDy < 0.22));
+
+    if (inverted || sprawledLow || collapsedIce) {
+      const tiltSignal = clamp01((torsoAngleDeg - 38) / 50);
+      const collapseRef = hipToAnkleDy ?? (hipToKneeDy !== null ? hipToKneeDy * 1.6 : 0.45);
+      const collapseSignal = 1 - clamp01(collapseRef / 0.95);
+      const aspectSignal = clamp01((boxAspect - 0.92) / 0.65);
+      falling =
+        52 + 48 * clamp01(0.45 * tiltSignal + 0.35 * collapseSignal + 0.2 * aspectSignal);
+      if (flying >= 68) {
+        falling *= 0.72;
+      }
+    }
+  }
+
+  // 6. On skates: vertical skate support under hips (0..100)
+  let onSkates = 0;
+  if (hasLegs && hipMid) {
+    const effectiveLegDrop =
+      hipToAnkleDy ?? (hipToKneeDy !== null ? hipToKneeDy * 1.8 : 1.0);
+    const legSupport = clamp01((effectiveLegDrop - 0.45) / 0.95);
+    const notDownOrAirborne = clamp01(1 - Math.max(falling, flying, goalieSave) / 85);
+    onSkates = 100 * clamp01(legSupport * notDownOrAirborne);
+  }
+
+  // 7. Skating stride & 8. Shooting / stick reach (0..100)
+  const shoulderSpan = bothShoulders
+    ? Math.hypot(lShoulder.x - rShoulder.x, lShoulder.y - rShoulder.y)
+    : boxWidthPx * 0.42;
+  const hipSpan = bothHips
+    ? Math.hypot(lHip.x - rHip.x, lHip.y - rHip.y)
+    : Math.max(shoulderSpan * 0.78, boxWidthPx * 0.3);
+  const refPelvis = Math.max(hipSpan, shoulderSpan * 0.65, boxWidthPx * 0.18);
+
+  const ankleSpread = bothAnkles
+    ? Math.hypot(lAnkle.x - rAnkle.x, lAnkle.y - rAnkle.y) / Math.max(1, refPelvis)
+    : 0;
+
+  let armExt = 0;
+  if (ok(lShoulder) && ok(lWrist)) {
+    armExt = Math.max(armExt, Math.abs(lWrist.x - lShoulder.x) / Math.max(1, refPelvis));
+  }
+  if (ok(rShoulder) && ok(rWrist)) {
+    armExt = Math.max(armExt, Math.abs(rWrist.x - rShoulder.x) / Math.max(1, refPelvis));
+  }
+
+  let skatingStride = 0;
+  let shootingReach = 0;
+  if (onSkates >= 30) {
+    const kneeSignal = clamp01((162 - minKneeDeg) / 55);
+    const spreadSignal = clamp01((ankleSpread - 1.05) / 1.55);
+    const leanSignal = clamp01((torsoAngleDeg - 9) / 30);
+    skatingStride =
+      100 * clamp01(0.38 * kneeSignal + 0.34 * spreadSignal + 0.28 * leanSignal);
+
+    const reachSignal = clamp01((armExt - 0.72) / 1.15);
+    shootingReach = 100 * clamp01(0.68 * reachSignal + 0.32 * leanSignal);
+  }
+
+  const poseScores: PoseArchetypeScores = {
+    onSkates: roundScore(onSkates),
+    skatingStride: roundScore(skatingStride),
+    shootingReach: roundScore(shootingReach),
+    collision: roundScore(collision),
+    falling: roundScore(falling),
+    flying: roundScore(flying),
+    goalieSave: roundScore(goalieSave),
+    celebration: roundScore(celebration),
+  };
+
+  let poseArchetype: HockeyPoseArchetype;
+  if (!hasLegs) {
+    poseArchetype = "portrait_upper";
+  } else if (poseScores.flying >= 65) {
+    poseArchetype = "flying";
+  } else if (poseScores.celebration >= 60) {
+    poseArchetype = "celebration";
+  } else if (poseScores.goalieSave >= 58) {
+    poseArchetype = "goalie_save";
+  } else if (poseScores.falling >= 50) {
+    poseArchetype = "falling";
+  } else if (poseScores.collision >= 50) {
+    poseArchetype = "collision";
+  } else if (
+    poseScores.shootingReach >= 55 &&
+    poseScores.shootingReach >= poseScores.skatingStride + 5
+  ) {
+    poseArchetype = "shooting_reach";
+  } else if (poseScores.skatingStride >= 38) {
+    poseArchetype = "skating_stride";
+  } else {
+    poseArchetype = "gliding_upright";
+  }
+
+  // Distinct hockey-photojournalism aesthetic tiers per pose archetype
+  let aestheticRaw: number;
+  switch (poseArchetype) {
+    case "flying":
+      aestheticRaw = 84 + 14 * (poseScores.flying / 100);
+      break;
+    case "celebration":
+      aestheticRaw = 82 + 14 * (poseScores.celebration / 100);
+      break;
+    case "goalie_save":
+      aestheticRaw = 80 + 15 * (poseScores.goalieSave / 100);
+      break;
+    case "collision":
+      aestheticRaw =
+        74 +
+        16 * (poseScores.collision / 100) +
+        4 * (Math.max(poseScores.falling, poseScores.skatingStride) / 100);
+      break;
+    case "shooting_reach":
+      aestheticRaw = 70 + 20 * (poseScores.shootingReach / 100);
+      break;
+    case "falling":
+      aestheticRaw =
+        68 +
+        18 * (poseScores.falling / 100) +
+        4 * (poseScores.collision / 100);
+      break;
+    case "skating_stride":
+      aestheticRaw = 54 + 30 * (poseScores.skatingStride / 100);
+      break;
+    case "portrait_upper":
+      aestheticRaw = 34 + 34 * clamp01(rawKinematics / 72);
+      break;
+    case "gliding_upright":
+    default:
+      aestheticRaw = 14 + 30 * clamp01(rawKinematics / 60);
+      break;
+  }
+
+  return {
+    poseArchetype,
+    poseScores,
+    poseAestheticScore: roundScore(aestheticRaw, 0, 100),
+  };
+}
+
 /**
  * Pure geometric, kinematic, and local focus evaluator for Layer 2 pose detections.
  */
@@ -1481,6 +2338,9 @@ export function evaluatePoseAndFraming(
       poseMovementScore: 0,
       framingType: "no_subject",
       framingScore: 0,
+      poseArchetype: "unknown",
+      poseScores: emptyPoseScores(),
+      poseAestheticScore: 0,
     };
   }
 
@@ -1522,11 +2382,28 @@ export function evaluatePoseAndFraming(
     ? measureJerseyColor(rgbaOptional, imageWidth, imageHeight, normalizedKeypoints)
     : null;
 
-  const poseMovementScore = evaluateMovementKinematics(
+  const rawKinematics = evaluateMovementKinematics(
     primaryBox,
     normalizedKeypoints,
     imageWidth,
     imageHeight,
+  );
+
+  const { poseArchetype, poseScores, poseAestheticScore } =
+    evaluateHockeyPoseArchetypes(
+      primaryBox,
+      normalizedKeypoints,
+      validDetections,
+      imageWidth,
+      imageHeight,
+      rawKinematics,
+    );
+
+  // Blend classic joint kinematics with archetype-aware hockey photojournalism aesthetics
+  const poseMovementScore = roundScore(
+    0.55 * poseAestheticScore + 0.45 * rawKinematics,
+    0,
+    100,
   );
 
   const { framingType, framingScore } = evaluateFraming(
@@ -1534,6 +2411,19 @@ export function evaluatePoseAndFraming(
     normalizedKeypoints,
     faceOrientation,
   );
+
+  const playerSharpness = rgbaOptional
+    ? evaluateFramedPlayerSharpness(
+        rgbaOptional,
+        imageWidth,
+        imageHeight,
+        primaryBox,
+        eyeFocusBox,
+        normalizedKeypoints,
+        eyesVisible,
+        framingType,
+      )
+    : null;
 
   return {
     playerCount: validDetections.length,
@@ -1550,5 +2440,9 @@ export function evaluatePoseAndFraming(
     framingType,
     framingScore,
     jerseyColor,
+    poseArchetype,
+    poseScores,
+    poseAestheticScore,
+    ...(playerSharpness ?? {}),
   };
 }

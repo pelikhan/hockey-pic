@@ -47,6 +47,9 @@ import {
   formatPlayer,
   FRAMING_LABELS,
   playerKey,
+  PLAYER_FOCUS_LABELS,
+  POSE_ARCHETYPE_LABELS,
+  POSE_SCORE_ENTRIES,
   resolvePhotoPlayer,
   type LoadPhotoImage,
 } from "./photoPresentation";
@@ -680,7 +683,7 @@ export function LoupeModal({
           <h3 id={`${id}-l1`}>Layer 1: sharpness and exposure</h3>
           {layer1 ? (
             <>
-              <Meter label="Initial sharpness" value={layer1.sharpnessScore} />
+              <Meter label="Frame sharpness (L1)" value={layer1.sharpnessScore} />
               <Meter label="Whole-frame sharpness" value={layer1.globalSharpnessScore} />
               <Meter label="Panning and ice spray" value={layer1.opticalMotionScore} />
               <Meter label="Exposure" value={layer1.exposureScore} />
@@ -694,28 +697,64 @@ export function LoupeModal({
           <h3 id={`${id}-l2`}>Layer 2: pose and framing</h3>
           {layer2 ? (
             <>
-              {layer2.subjectSharpnessScore != null && (
+              {layer2.playerSharpnessScore !== undefined ? (
+                <Meter label="Framed player sharpness" value={layer2.playerSharpnessScore} />
+              ) : layer2.subjectSharpnessScore != null ? (
                 <Meter label="Player sharpness" value={layer2.subjectSharpnessScore} />
+              ) : null}
+              {layer2.headSharpnessScore !== undefined && (
+                <Meter label="Head / eye sharpness" value={layer2.headSharpnessScore} />
               )}
               <Meter label="Face and eyes" value={layer2.faceEyeScore} />
               <Meter label="Pose movement" value={layer2.poseMovementScore} />
+              {layer2.poseAestheticScore !== undefined && (
+                <Meter label="Pose aesthetic" value={layer2.poseAestheticScore} />
+              )}
               <Meter label="Framing" value={layer2.framingScore} />
               <dl className="facts">
-                {layer2.subjectBackgroundBlurRatio != null && (
+                {layer2.playerFocusQuality && (
+                  <>
+                    <dt>Player focus</dt>
+                    <dd>{PLAYER_FOCUS_LABELS[layer2.playerFocusQuality]}</dd>
+                  </>
+                )}
+                {layer2.subjectFocusRatio !== undefined ? (
+                  <>
+                    <dt>Focus vs bg</dt>
+                    <dd className="num">{layer2.subjectFocusRatio.toFixed(2)}×</dd>
+                  </>
+                ) : layer2.subjectBackgroundBlurRatio != null ? (
                   <>
                     <dt>Player / background</dt>
                     <dd className="num">{layer2.subjectBackgroundBlurRatio.toFixed(2)}×</dd>
                   </>
-                )}
+                ) : null}
                 <dt>Eyes</dt>
                 <dd>{layer2.eyesVisible ? "Visible" : "Not visible"}</dd>
                 <dt>Face</dt>
                 <dd>{FACE_LABELS[layer2.faceOrientation]}</dd>
                 <dt>Framing</dt>
                 <dd>{FRAMING_LABELS[layer2.framingType]}</dd>
+                {layer2.poseArchetype && layer2.poseArchetype !== "unknown" && (
+                  <>
+                    <dt>Pose</dt>
+                    <dd>{POSE_ARCHETYPE_LABELS[layer2.poseArchetype]}</dd>
+                  </>
+                )}
                 <dt>Players</dt>
                 <dd className="num">{layer2.playerCount}</dd>
               </dl>
+              {layer2.poseScores &&
+                POSE_SCORE_ENTRIES.filter(
+                  ({ key }) =>
+                    key === "onSkates" || (layer2.poseScores?.[key] ?? 0) >= 15,
+                ).map(({ key, label }) => (
+                  <Meter
+                    key={key}
+                    label={label}
+                    value={layer2.poseScores![key]}
+                  />
+                ))}
             </>
           ) : (
             <p className="muted">Not analyzed.</p>

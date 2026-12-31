@@ -1,6 +1,15 @@
 import { isPhotoBlurry } from "../lib/photoAnalysis";
 import { captureTime, droppedAt, type DroppableStepId, type TimeRange } from "./filterFunnel";
-import type { ExifMetadata, FramingType, PhotoRecord, RosterCoverageSummary, RosterPlayer } from "../types";
+import type {
+  ExifMetadata,
+  FramingType,
+  HockeyPoseArchetype,
+  PhotoRecord,
+  PlayerFocusQuality,
+  PoseArchetypeScores,
+  RosterCoverageSummary,
+  RosterPlayer,
+} from "../types";
 
 /** "all", "unassigned", or a key from `playerKey`. */
 /** For example "1 portrait and 2 whole-body photos", or "" when nothing is missing. */
@@ -63,6 +72,41 @@ export const FRAMING_LABELS: Record<FramingType, string> = {
   awkward_crop: "Awkward Crop",
   no_subject: "No Player Found",
 };
+
+export const POSE_ARCHETYPE_LABELS: Record<HockeyPoseArchetype, string> = {
+  flying: "Flying / Dive",
+  falling: "Falling / Ice",
+  collision: "Collision / Scrum",
+  goalie_save: "Goalie Save",
+  celebration: "Celebration",
+  shooting_reach: "Shot / Reach",
+  skating_stride: "Skating Stride",
+  gliding_upright: "Gliding",
+  portrait_upper: "Upper Portrait",
+  unknown: "Unknown",
+};
+
+export const PLAYER_FOCUS_LABELS: Record<PlayerFocusQuality, string> = {
+  tack_sharp: "Tack sharp",
+  sharp: "Sharp",
+  soft: "Soft focus",
+  back_focused: "Back-focused",
+  blurry: "Blurry player",
+};
+
+export const POSE_SCORE_ENTRIES: ReadonlyArray<{
+  key: keyof PoseArchetypeScores;
+  label: string;
+}> = [
+  { key: "onSkates", label: "On skates" },
+  { key: "skatingStride", label: "Skating stride" },
+  { key: "shootingReach", label: "Shot / stick reach" },
+  { key: "collision", label: "Collision / scrum" },
+  { key: "falling", label: "Falling / on ice" },
+  { key: "flying", label: "Flying / diving" },
+  { key: "goalieSave", label: "Goalie save" },
+  { key: "celebration", label: "Celebration" },
+];
 
 const normalizeTeam = (team: string) => team.trim().toLowerCase().replace(/\s+/g, " ");
 
@@ -206,6 +250,12 @@ export function filterAndSortPhotos(
       formatPlayer(resolvePhotoPlayer(photo)),
       ...photo.matchedPlayers.map((p) => `#${p.jerseyNumber} ${p.playerName ?? ""}`),
       photo.layer2 ? FRAMING_LABELS[photo.layer2.framingType] : "",
+      photo.layer2?.poseArchetype && photo.layer2.poseArchetype !== "unknown"
+        ? `${photo.layer2.poseArchetype} ${POSE_ARCHETYPE_LABELS[photo.layer2.poseArchetype]}`
+        : "",
+      photo.layer2?.playerFocusQuality
+        ? `${photo.layer2.playerFocusQuality} ${PLAYER_FOCUS_LABELS[photo.layer2.playerFocusQuality]}`
+        : "",
       ...(photo.layer3?.actions ?? []),
       photo.layer3?.caption ?? "",
     ]

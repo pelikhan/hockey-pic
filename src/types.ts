@@ -151,6 +151,36 @@ export interface GameJersey {
   mainPlayer: JerseyColor | null;
 }
 
+export type HockeyPoseArchetype =
+  | "flying"
+  | "falling"
+  | "collision"
+  | "goalie_save"
+  | "celebration"
+  | "shooting_reach"
+  | "skating_stride"
+  | "gliding_upright"
+  | "portrait_upper"
+  | "unknown";
+
+export interface PoseArchetypeScores {
+  onSkates: number;      // 0..100 upright/balanced on skates (vs. downed, flying, or butterfly)
+  skatingStride: number; // 0..100 dynamic power stride, knee drive, edge lean
+  shootingReach: number; // 0..100 shot wind-up, follow-through, or extended stick reach
+  collision: number;     // 0..100 multi-player physical contact, board battle, or crease scrum
+  falling: number;       // 0..100 down on the ice, sliding, tumbling, or ice pileup
+  flying: number;        // 0..100 airborne leap, feet-off-ice lift, or horizontal diving lunge
+  goalieSave: number;    // 0..100 goalie butterfly / pad split / crease save posture
+  celebration: number;   // 0..100 arms-raised goal celebration emotion
+}
+
+export type PlayerFocusQuality =
+  | "tack_sharp"
+  | "sharp"
+  | "soft"
+  | "back_focused"
+  | "blurry";
+
 export interface Layer2PoseAnalysis {
   playerCount: number;
   primarySubjectBox: BoundingBoxNormalized | null;
@@ -164,11 +194,18 @@ export interface Layer2PoseAnalysis {
   faceEyeScore: number;      // 0..100 frontal face & visible eyes + local eye focus
   eyesVisible: boolean;
   faceOrientation: "frontal" | "three_quarter" | "profile" | "away" | "unknown";
-  poseMovementScore: number; // 0..100 stride, knee flexion, torso lean, stick reach
+  poseMovementScore: number; // 0..100 stride, knee flexion, torso lean, stick reach & pose drama
   framingType: FramingType;
   framingScore: number;      // 0..100 favors whole_body and cinematic portrait_closeup
   /** Jersey of the main player, measured on the torso. Null when unclear, missing in older results. */
   jerseyColor?: JerseyColor | null;
+  poseArchetype?: HockeyPoseArchetype;
+  poseScores?: PoseArchetypeScores;
+  poseAestheticScore?: number; // 0..100 hockey-photojournalism pose aesthetic & drama score
+  playerSharpnessScore?: number; // 0..100 noise-resistant framed-player edge sharpness (head + torso/jersey)
+  headSharpnessScore?: number;   // 0..100 local head/helmet/eye-plane focus sharpness
+  subjectFocusRatio?: number;    // framed-player HF edge steepness / outside-player background (>1.1 = nailed focus, <0.85 = back-focused)
+  playerFocusQuality?: PlayerFocusQuality;
 }
 
 export interface DetectedJerseyPlayer {
@@ -336,19 +373,19 @@ export interface RosterPlayer {
 }
 
 export interface ScoringWeights {
-  sharpness: number; // Default 30
-  faceEyes: number;  // Default 22
-  movement: number;  // Default 26
-  framing: number;   // Default 14
-  editorial: number; // Default 8
+  sharpness: number; // Default 36
+  faceEyes: number;  // Default 20
+  movement: number;  // Default 24
+  framing: number;   // Default 13
+  editorial: number; // Default 7
 }
 
 export const DEFAULT_SCORING_WEIGHTS: ScoringWeights = {
-  sharpness: 30,
-  faceEyes: 22,
-  movement: 26,
-  framing: 14,
-  editorial: 8,
+  sharpness: 36,
+  faceEyes: 20,
+  movement: 24,
+  framing: 13,
+  editorial: 7,
 };
 
 export interface PortfolioConfig {

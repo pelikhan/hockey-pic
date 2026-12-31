@@ -1313,6 +1313,195 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(rank(0, 2).selectedPhotos.map((p) => p.id)).not.toContain("portrait");
   });
 
+  it("brings pose diversity in Pass 2 (per-player complementarity) and Pass 3 (game-wide rare pose archetypes)", () => {
+    const roster = parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV).slice(0, 1); // #1 Chloe Lindqvist
+    const mkPosePhoto = (
+      id: string,
+      poseArchetype: NonNullable<PhotoRecord["layer2"]>["poseArchetype"],
+      sharpness: number,
+      movement: number,
+      poseAesthetic: number,
+      withPlayer = false,
+    ): PhotoRecord =>
+      makePhotoRecord({
+        id,
+        burstId: `burst-${id}`,
+        layer1: {
+          width: 6000,
+          height: 4000,
+          sharpnessScore: sharpness,
+          globalSharpnessScore: sharpness - 5,
+          backgroundBlurRatio: 1.4,
+          opticalMotionScore: movement,
+          exposureScore: 80,
+          technicalQuality: sharpness,
+          dHashHex: "1122334455667788",
+          dominantSwatchHex: "#1b2d59",
+          isBlurry: false,
+        },
+        layer2: {
+          playerCount: poseArchetype === "collision" ? 3 : 1,
+          primarySubjectBox: { x1: 0.3, y1: 0.15, x2: 0.7, y2: 0.88 },
+          jerseyCropBox: null,
+          eyeFocusBox: null,
+          primaryKeypoints: null,
+          faceEyeScore: 82,
+          eyesVisible: true,
+          faceOrientation: "frontal",
+          poseMovementScore: movement,
+          framingType: "whole_body",
+          framingScore: 86,
+          poseArchetype,
+          poseAestheticScore: poseAesthetic,
+        },
+        layer3: withPlayer
+          ? {
+              siglipActionScore: movement,
+              siglipPortraitScore: 80,
+              siglipFramingScore: 84,
+              vlmAnalyzed: true,
+              detectedPlayers: [
+                {
+                  team: "Sno-King Jr. Thunderbirds 14UAA",
+                  jerseyNumber: "1",
+                  confidence: 0.96,
+                  isPrimary: true,
+                },
+              ],
+              actions: ["skating"],
+              caption: `Player #1 ${poseArchetype}`,
+              vlmCoolnessScore: 80,
+              vlmFaceEyesVisible: true,
+              needsJerseyReview: false,
+              modelUsed: "Qwen2-VL-2B-Instruct",
+            }
+          : null,
+      });
+
+    // Pass 2 test: player #1 has a top gliding_upright frame, a slightly higher-scored duplicate
+    // gliding_upright frame, and a slightly lower-scored collision frame — Pass 2 should pair
+    // the collision with the first frame instead of two upright glides!
+    const playerPhotos = [
+      mkPosePhoto("p1-glide-1", "gliding_upright", 95, 50, 42, true),
+      mkPosePhoto("p1-glide-2", "gliding_upright", 88, 50, 42, true),
+      mkPosePhoto("p1-collision", "collision", 85, 50, 45, true),
+    ];
+
+    // Pass 3 pool: 12 near-identical high-scoring gliding_upright shots competing against
+    // slightly lower-raw-score rare poses (flying, falling, goalie_save, celebration, collision)
+    const poolPhotos: PhotoRecord[] = [...playerPhotos];
+    for (let i = 0; i < 12; i += 1) {
+      poolPhotos.push(
+        mkPosePhoto(`glide-${i}`, "gliding_upright", 86, 65, 42, false),
+      );
+    }
+    poolPhotos.push(
+      mkPosePhoto("rare-flying", "flying", 81, 68, 92, false),
+      mkPosePhoto("rare-falling", "falling", 81, 66, 82, false),
+      mkPosePhoto("rare-goalie", "goalie_save", 81, 68, 90, false),
+      mkPosePhoto("rare-celeb", "celebration", 81, 68, 91, false),
+      mkPosePhoto("rare-collision", "collision", 81, 68, 88, false),
+    );
+
+    const output = scoreAndRankAllPhotos(
+      poolPhotos,
+      DEFAULT_SCORING_WEIGHTS,
+      roster,
+      {
+        ...DEFAULT_PORTFOLIO_CONFIG,
+        targetCount: 10,
+        minPortraitsPerPlayer: 0,
+        minBodyPerPlayer: 1,
+        preferredMinPerPlayer: 2,
+      },
+      "Sno-King Jr. Thunderbirds 14UAA",
+    );
+
+    const selectedIds = new Set(output.selectedPhotos.map((p) => p.id));
+    // Pass 2 paired player #1's collision photo instead of a second gliding_upright photo
+    expect(selectedIds.has("p1-collision")).toBe(true);
+    // Pass 3 surfaced all rare dramatic pose archetypes into the 10-photo gallery
+    expect(selectedIds.has("rare-flying")).toBe(true);
+    expect(selectedIds.has("rare-falling")).toBe(true);
+    expect(selectedIds.has("rare-goalie")).toBe(true);
+    expect(selectedIds.has("rare-celeb")).toBe(true);
+    expect(selectedIds.has("rare-collision")).toBe(true);
+  });
+
+  it("prioritizes framed-player sharpness over blind Layer 1 sharpness, demotes back-focus, and gates blurry players", () => {
+    const mkFocusPhoto = (
+      id: string,
+      l1Sharp: number,
+      playerSharp: number,
+      headSharp: number,
+      focusRatio: number,
+      focusQuality: NonNullable<PhotoRecord["layer2"]>["playerFocusQuality"],
+      poseScore = 76,
+    ): PhotoRecord =>
+      makePhotoRecord({
+        id,
+        burstId: `burst-${id}`,
+        layer1: {
+          width: 6000,
+          height: 4000,
+          sharpnessScore: l1Sharp,
+          globalSharpnessScore: l1Sharp - 4,
+          backgroundBlurRatio: 1.5,
+          opticalMotionScore: 68,
+          exposureScore: 80,
+          technicalQuality: l1Sharp,
+          dHashHex: "1122334455667788",
+          dominantSwatchHex: "#1b2d59",
+          isBlurry: false,
+        },
+        layer2: {
+          playerCount: 1,
+          primarySubjectBox: { x1: 0.3, y1: 0.15, x2: 0.7, y2: 0.88 },
+          jerseyCropBox: null,
+          eyeFocusBox: { x1: 0.42, y1: 0.16, x2: 0.58, y2: 0.28 },
+          primaryKeypoints: null,
+          faceEyeScore: 80,
+          eyesVisible: true,
+          faceOrientation: "frontal",
+          poseMovementScore: poseScore,
+          framingType: "whole_body",
+          framingScore: 84,
+          playerSharpnessScore: playerSharp,
+          headSharpnessScore: headSharp,
+          subjectFocusRatio: focusRatio,
+          playerFocusQuality: focusQuality,
+        },
+      });
+
+    // Tack-sharp player on creamy bokeh (modest L1 score 72 because background is blurred)
+    const tackSharp = mkFocusPhoto("tack-sharp", 72, 88, 86, 2.3, "tack_sharp", 74);
+    // Soft player with slightly better pose & higher blind L1 score (sharp boards!)
+    const softPlayer = mkFocusPhoto("soft-player", 86, 48, 44, 0.95, "soft", 88);
+    // Back-focused player: very high L1 score from crisp boards, soft player off focal plane
+    const backFocused = mkFocusPhoto("back-focused", 90, 49, 42, 0.62, "back_focused", 88);
+    // Blurry player even though blind L1 saw crisp boards (l1Sharp = 88)
+    const blurryPlayer = mkFocusPhoto("blurry-player", 88, 28, 22, 0.45, "blurry", 92);
+
+    const sTack = computePhotoScores(tackSharp, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
+    const sSoft = computePhotoScores(softPlayer, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
+    const sBack = computePhotoScores(backFocused, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
+    const sBlur = computePhotoScores(blurryPlayer, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
+
+    // Sharp Layer 1 boards must NEVER rescue a blurry framed player
+    expect(sBlur.isBlurry).toBe(true);
+    expect(sBlur.finalScore).toBeLessThanOrEqual(24.9);
+
+    // Back-focused framed player is strongly demoted / gated out despite l1Sharp = 90
+    expect(sBack.sharpnessSubScore).toBeLessThan(DEFAULT_PORTFOLIO_CONFIG.minSharpnessGate);
+    expect(sBack.isBlurry).toBe(true);
+
+    // Tack-sharp framed player decisively outranks a mildly soft player even with a slightly lower pose score
+    expect(sTack.isBlurry).toBe(false);
+    expect(sSoft.isBlurry).toBe(false);
+    expect(sTack.sharpnessSubScore).toBeGreaterThan(sSoft.sharpnessSubScore + 30);
+    expect(sTack.finalScore).toBeGreaterThan(sSoft.finalScore + 15);
+  });
+
   it("identifies underrepresentedPlayers when a rostered player has < preferredMinPerPlayer candidates", () => {
     const roster = parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV).slice(0, 3); // #1, #4, #7
     const photos = [

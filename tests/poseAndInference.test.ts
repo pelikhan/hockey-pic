@@ -544,6 +544,326 @@ describe("Athletic skating kinematics & framing classification", () => {
     expect(noSubject.framingType).toBe("no_subject");
     expect(noSubject.framingScore).toBe(0);
     expect(noSubject.playerCount).toBe(0);
+    expect(noSubject.poseArchetype).toBe("unknown");
+    expect(noSubject.poseAestheticScore).toBe(0);
+  });
+
+  it("classifies distinct hockey pose archetypes (gliding, skating, shooting, falling, flying, collision, goalie_save, celebration) with aesthetic score differentiation", () => {
+    // 1. Upright gliding on skates (low aesthetic & movement score, high onSkates)
+    const gliding = evaluatePoseAndFraming(
+      [
+        {
+          box: { x1: 0.42, y1: 0.12, x2: 0.58, y2: 0.9 },
+          score: 0.94,
+          keypoints: createFullBodySkaterKeypoints({ crouch: false }),
+        },
+      ],
+      1500,
+      1000,
+    );
+    expect(gliding.poseArchetype).toBe("gliding_upright");
+    expect(gliding.poseScores!.onSkates).toBeGreaterThanOrEqual(75);
+    expect(gliding.poseAestheticScore!).toBeLessThanOrEqual(45);
+
+    // 2. Dynamic skating stride on skates
+    const stride = evaluatePoseAndFraming(
+      [
+        {
+          box: { x1: 0.24, y1: 0.12, x2: 0.74, y2: 0.88 },
+          score: 0.94,
+          keypoints: createFullBodySkaterKeypoints({ crouch: true }),
+        },
+      ],
+      1500,
+      1000,
+    );
+    expect(["skating_stride", "shooting_reach"]).toContain(stride.poseArchetype);
+    expect(stride.poseScores!.onSkates).toBeGreaterThanOrEqual(65);
+    expect(stride.poseAestheticScore!).toBeGreaterThan(gliding.poseAestheticScore! + 30);
+
+    // 3. Falling / sprawled down on ice (hips, knees, and ankles collapsed horizontally near ice plane)
+    const falling = evaluatePoseAndFraming(
+      [
+        {
+          box: { x1: 0.28, y1: 0.56, x2: 0.72, y2: 0.84 },
+          score: 0.92,
+          keypoints: makeKeypoints({
+            0: { x: 0.36, y: 0.62, score: 0.85 },
+            5: { x: 0.42, y: 0.65, score: 0.9 },
+            6: { x: 0.44, y: 0.69, score: 0.9 },
+            9: { x: 0.32, y: 0.75, score: 0.8 },
+            10: { x: 0.38, y: 0.77, score: 0.8 },
+            11: { x: 0.56, y: 0.74, score: 0.9 },
+            12: { x: 0.58, y: 0.77, score: 0.9 },
+            13: { x: 0.62, y: 0.8, score: 0.88 },
+            14: { x: 0.64, y: 0.81, score: 0.88 },
+            15: { x: 0.68, y: 0.82, score: 0.85 },
+            16: { x: 0.7, y: 0.83, score: 0.85 },
+          }),
+        },
+      ],
+      1500,
+      1000,
+    );
+    expect(falling.poseArchetype).toBe("falling");
+    expect(falling.poseScores!.falling).toBeGreaterThanOrEqual(55);
+    expect(falling.poseScores!.onSkates).toBeLessThanOrEqual(35);
+    expect(falling.poseAestheticScore!).toBeGreaterThan(gliding.poseAestheticScore! + 35);
+
+    // 4. Flying / horizontal diving lunge with feet kicked above hip level
+    const flyingDive = evaluatePoseAndFraming(
+      [
+        {
+          box: { x1: 0.22, y1: 0.36, x2: 0.78, y2: 0.66 },
+          score: 0.93,
+          keypoints: makeKeypoints({
+            0: { x: 0.28, y: 0.49, score: 0.85 },
+            5: { x: 0.36, y: 0.5, score: 0.9 },
+            6: { x: 0.38, y: 0.54, score: 0.9 },
+            9: { x: 0.24, y: 0.56, score: 0.85 },
+            10: { x: 0.26, y: 0.58, score: 0.85 },
+            11: { x: 0.54, y: 0.55, score: 0.9 },
+            12: { x: 0.56, y: 0.57, score: 0.9 },
+            13: { x: 0.66, y: 0.51, score: 0.88 },
+            14: { x: 0.68, y: 0.54, score: 0.88 },
+            15: { x: 0.75, y: 0.44, score: 0.86 }, // Skate kicked above hip height
+            16: { x: 0.76, y: 0.5, score: 0.86 },
+          }),
+        },
+      ],
+      1500,
+      1000,
+    );
+    expect(flyingDive.poseArchetype).toBe("flying");
+    expect(flyingDive.poseScores!.flying).toBeGreaterThanOrEqual(72);
+    expect(flyingDive.poseScores!.onSkates).toBeLessThanOrEqual(20);
+    expect(flyingDive.poseAestheticScore!).toBeGreaterThanOrEqual(90);
+
+    // 5. Multi-player physical collision / board battle
+    const collision = evaluatePoseAndFraming(
+      [
+        {
+          box: { x1: 0.32, y1: 0.16, x2: 0.58, y2: 0.86 },
+          score: 0.95,
+          keypoints: createFullBodySkaterKeypoints({ crouch: true }),
+        },
+        {
+          box: { x1: 0.42, y1: 0.18, x2: 0.68, y2: 0.87 }, // Heavy overlap with primary skater
+          score: 0.91,
+          keypoints: createFullBodySkaterKeypoints({ crouch: true }),
+        },
+      ],
+      1500,
+      1000,
+    );
+    expect(collision.poseArchetype).toBe("collision");
+    expect(collision.poseScores!.collision).toBeGreaterThanOrEqual(55);
+    expect(collision.poseAestheticScore!).toBeGreaterThanOrEqual(80);
+
+    // 6. Goalie butterfly / pad split crease save
+    const goalieSave = evaluatePoseAndFraming(
+      [
+        {
+          box: { x1: 0.32, y1: 0.36, x2: 0.68, y2: 0.84 },
+          score: 0.94,
+          keypoints: makeKeypoints({
+            0: { x: 0.5, y: 0.42, score: 0.9 },
+            5: { x: 0.44, y: 0.5, score: 0.92 },
+            6: { x: 0.56, y: 0.5, score: 0.92 },
+            9: { x: 0.36, y: 0.58, score: 0.85 },
+            10: { x: 0.64, y: 0.58, score: 0.85 },
+            11: { x: 0.45, y: 0.68, score: 0.9 },
+            12: { x: 0.55, y: 0.68, score: 0.9 },
+            13: { x: 0.35, y: 0.78, score: 0.9 }, // Wide splayed butterfly knees near ice
+            14: { x: 0.65, y: 0.78, score: 0.9 },
+            15: { x: 0.38, y: 0.82, score: 0.75 },
+            16: { x: 0.62, y: 0.82, score: 0.75 },
+          }),
+        },
+      ],
+      1500,
+      1000,
+    );
+    expect(goalieSave.poseArchetype).toBe("goalie_save");
+    expect(goalieSave.poseScores!.goalieSave).toBeGreaterThanOrEqual(65);
+    expect(goalieSave.poseAestheticScore!).toBeGreaterThanOrEqual(85);
+
+    // 7. Goal celebration (both wrists raised clearly above shoulders and separated)
+    const celebration = evaluatePoseAndFraming(
+      [
+        {
+          box: { x1: 0.36, y1: 0.14, x2: 0.64, y2: 0.88 },
+          score: 0.94,
+          keypoints: makeKeypoints({
+            0: { x: 0.5, y: 0.24, score: 0.9 },
+            5: { x: 0.45, y: 0.34, score: 0.92 },
+            6: { x: 0.55, y: 0.34, score: 0.92 },
+            7: { x: 0.4, y: 0.24, score: 0.88 },
+            8: { x: 0.6, y: 0.24, score: 0.88 },
+            9: { x: 0.38, y: 0.16, score: 0.9 }, // Raised celebrating fists
+            10: { x: 0.62, y: 0.16, score: 0.9 },
+            11: { x: 0.47, y: 0.56, score: 0.9 },
+            12: { x: 0.53, y: 0.56, score: 0.9 },
+            13: { x: 0.47, y: 0.72, score: 0.88 },
+            14: { x: 0.53, y: 0.72, score: 0.88 },
+            15: { x: 0.47, y: 0.86, score: 0.88 },
+            16: { x: 0.53, y: 0.86, score: 0.88 },
+          }),
+        },
+      ],
+      1500,
+      1000,
+    );
+    expect(celebration.poseArchetype).toBe("celebration");
+    expect(celebration.poseScores!.celebration).toBeGreaterThanOrEqual(75);
+    expect(celebration.poseAestheticScore!).toBeGreaterThanOrEqual(88);
+
+    // 8. Depth perspective guard: a smaller farther-away upright skater with a larger foreground
+    // skater standing lower in the frame must NOT falsely trigger "flying"!
+    const depthPerspectiveCheck = evaluatePoseAndFraming(
+      [
+        {
+          // Closer foreground skater (larger box, lower y2)
+          box: { x1: 0.68, y1: 0.36, x2: 0.92, y2: 0.97 },
+          score: 0.85,
+          keypoints: createFullBodySkaterKeypoints({ crouch: false }),
+        },
+        {
+          // Centered smaller upright skater higher up in image due to perspective
+          box: { x1: 0.43, y1: 0.2, x2: 0.57, y2: 0.68 },
+          score: 0.96,
+          keypoints: makeKeypoints({
+            0: { x: 0.5, y: 0.24, score: 0.9 },
+            5: { x: 0.47, y: 0.31, score: 0.9 },
+            6: { x: 0.53, y: 0.31, score: 0.9 },
+            11: { x: 0.48, y: 0.46, score: 0.9 },
+            12: { x: 0.52, y: 0.46, score: 0.9 },
+            13: { x: 0.48, y: 0.57, score: 0.9 },
+            14: { x: 0.52, y: 0.57, score: 0.9 },
+            15: { x: 0.48, y: 0.67, score: 0.9 },
+            16: { x: 0.52, y: 0.67, score: 0.9 },
+          }),
+        },
+      ],
+      1500,
+      1000,
+    );
+    expect(depthPerspectiveCheck.poseArchetype).not.toBe("flying");
+    expect(depthPerspectiveCheck.poseScores!.flying).toBe(0);
+  });
+
+  it("measures framed-player optical sharpness, detects AF back-focus on rink boards, and rejects high-ISO noisy blur", () => {
+    const W = 200;
+    const H = 200;
+    const playerBox = { x1: 0.35, y1: 0.15, x2: 0.65, y2: 0.85 };
+    const det: PoseDetection = {
+      box: playerBox,
+      score: 0.96,
+      keypoints: createFullBodySkaterKeypoints({ crouch: true, orientation: "frontal" }),
+    };
+
+    const fillRect = (
+      luma: Float32Array,
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      pattern: "sharp_stripes" | "smooth",
+    ) => {
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          if (pattern === "sharp_stripes") {
+            const stripe = ((Math.floor(x / 6) + Math.floor(y / 6)) % 2 === 0) ? 235 : 25;
+            luma[y * W + x] = stripe;
+          } else {
+            luma[y * W + x] = 170 + Math.sin(x * 0.03) * 8;
+          }
+        }
+      }
+    };
+
+    const boxBlur = (src: Float32Array, radius: number, passes = 2): Float32Array => {
+      let cur = new Float32Array(src);
+      for (let p = 0; p < passes; p++) {
+        const tmp = new Float32Array(W * H);
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            let sum = 0;
+            let cnt = 0;
+            for (let dx = -radius; dx <= radius; dx++) {
+              const xx = Math.max(0, Math.min(W - 1, x + dx));
+              sum += cur[y * W + xx]!;
+              cnt++;
+            }
+            tmp[y * W + x] = sum / cnt;
+          }
+        }
+        const next = new Float32Array(W * H);
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            let sum = 0;
+            let cnt = 0;
+            for (let dy = -radius; dy <= radius; dy++) {
+              const yy = Math.max(0, Math.min(H - 1, y + dy));
+              sum += tmp[yy * W + x]!;
+              cnt++;
+            }
+            next[y * W + x] = sum / cnt;
+          }
+        }
+        cur = next;
+      }
+      return cur;
+    };
+
+    const toRgba = (luma: Float32Array): Uint8ClampedArray => {
+      const out = new Uint8ClampedArray(W * H * 4);
+      for (let i = 0; i < W * H; i++) {
+        const v = Math.max(0, Math.min(255, Math.round(luma[i]!)));
+        out[i * 4] = v;
+        out[i * 4 + 1] = v;
+        out[i * 4 + 2] = v;
+        out[i * 4 + 3] = 255;
+      }
+      return out;
+    };
+
+    // 1. Tack-sharp framed player isolated on smooth bokeh ice/boards
+    const sharpPlayerLuma = new Float32Array(W * H);
+    fillRect(sharpPlayerLuma, 0, 0, W, H, "smooth");
+    fillRect(sharpPlayerLuma, 70, 30, 130, 170, "sharp_stripes");
+    const tackSharp = evaluatePoseAndFraming([det], W, H, toRgba(sharpPlayerLuma));
+    expect(tackSharp.playerSharpnessScore).toBeGreaterThanOrEqual(80);
+    expect(tackSharp.headSharpnessScore).toBeGreaterThanOrEqual(75);
+    expect(tackSharp.subjectFocusRatio).toBeGreaterThan(2.0);
+    expect(tackSharp.playerFocusQuality).toBe("tack_sharp");
+
+    // 2. AF back-focus: sharp rink boards outside player box + soft blurred player inside box
+    const sharpBgLuma = new Float32Array(W * H);
+    fillRect(sharpBgLuma, 0, 0, W, H, "sharp_stripes");
+    const blurredPlayerSource = boxBlur(sharpPlayerLuma, 2, 2);
+    for (let y = 30; y < 170; y++) {
+      for (let x = 70; x < 130; x++) {
+        sharpBgLuma[y * W + x] = blurredPlayerSource[y * W + x]!;
+      }
+    }
+    const backFocused = evaluatePoseAndFraming([det], W, H, toRgba(sharpBgLuma));
+    expect(backFocused.playerSharpnessScore!).toBeLessThan(55);
+    expect(backFocused.subjectFocusRatio!).toBeLessThan(0.75);
+    expect(["back_focused", "blurry"]).toContain(backFocused.playerFocusQuality);
+
+    // 3. High-ISO noisy blurred player: sensor grain must NOT fake tack-sharp edges
+    const noisySoftLuma = new Float32Array(blurredPlayerSource);
+    let seed = 98765;
+    for (let i = 0; i < noisySoftLuma.length; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const grain = (seed / 4294967296 - 0.5) * 44;
+      noisySoftLuma[i] = Math.max(0, Math.min(255, noisySoftLuma[i]! + grain));
+    }
+    const noisySoft = evaluatePoseAndFraming([det], W, H, toRgba(noisySoftLuma));
+    expect(noisySoft.playerSharpnessScore!).toBeLessThan(35);
+    expect(noisySoft.playerFocusQuality).toBe("blurry");
+    expect(tackSharp.playerSharpnessScore! - noisySoft.playerSharpnessScore!).toBeGreaterThan(50);
   });
 });
 

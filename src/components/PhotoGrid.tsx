@@ -32,6 +32,8 @@ import {
   formatPlayer,
   FRAMING_LABELS,
   isRejected,
+  PLAYER_FOCUS_LABELS,
+  POSE_ARCHETYPE_LABELS,
   primaryAction,
   resolvePhotoPlayer,
   type GallerySort,
@@ -597,7 +599,18 @@ const PhotoCard = memo(function PhotoCard({
         </span>
         <span className="card__details">
           <span className="card__chips">
-            {(isPhotoBlurry(photo) || verdict === "blurry") && <span className="chip chip--fail">Blurry</span>}
+            {photo.layer2?.playerFocusQuality === "blurry" ||
+            photo.layer2?.playerFocusQuality === "back_focused" ? (
+              <span className="chip chip--fail">
+                {PLAYER_FOCUS_LABELS[photo.layer2.playerFocusQuality]}
+              </span>
+            ) : isPhotoBlurry(photo) || verdict === "blurry" ? (
+              <span className="chip chip--fail">Blurry</span>
+            ) : photo.layer2?.playerFocusQuality === "soft" ? (
+              <span className="chip">{PLAYER_FOCUS_LABELS.soft}</span>
+            ) : photo.layer2?.playerFocusQuality === "tack_sharp" ? (
+              <span className="chip chip--eyes">{PLAYER_FOCUS_LABELS.tack_sharp}</span>
+            ) : null}
             {player?.isPoseInferred && (
               <span className="chip" title="Player inferred from learned pose">
                 Pose ID
@@ -606,6 +619,16 @@ const PhotoCard = memo(function PhotoCard({
             {photo.layer2 && (
               <span className="chip">{FRAMING_LABELS[photo.layer2.framingType]}</span>
             )}
+            {photo.layer2?.poseArchetype &&
+              photo.layer2.poseArchetype !== "unknown" &&
+              !(
+                photo.layer2.poseArchetype === "portrait_upper" &&
+                photo.layer2.framingType === "portrait_closeup"
+              ) && (
+                <span className="chip">
+                  {POSE_ARCHETYPE_LABELS[photo.layer2.poseArchetype]}
+                </span>
+              )}
             {photo.layer2?.eyesVisible && (
               <span className="chip chip--eyes">
                 <Eye size={12} /> Eyes ✓
