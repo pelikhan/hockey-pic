@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -29,6 +29,7 @@ import {
   teamsFuzzyMatch,
 } from "../src/lib/roster";
 import { photosToSave, saveMetadataToOriginals } from "../src/lib/metadataSave";
+import { buildPhotosImportScript } from "../src/lib/applePhotos";
 import { computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
 import { selectLayer3VlmCandidates } from "../src/pipeline/recoveryPlanner";
 import {
@@ -2973,6 +2974,54 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
       } else {
         Reflect.deleteProperty(globalThis, "localStorage");
       }
+    }
+  });
+});
+
+describe("Apple Photos import", () => {
+  it("encodes filenames as data and excludes player details and paired RAW files", () => {
+    const pick = makePhotoRecord({
+      id: "pick", relativePath: 'DCIM/ice "day"\n100%.JPG', rawFileName: "ice.CR3",
+      manualPlayerName: "Private Player",
+    });
+    const script = buildPhotosImportScript([pick]);
+    expect(script).toContain(`{"DCIM/ice%20%22day%22%0A100%25.JPG", ${pick.fileSize}, ${pick.lastModified}}`);
+    expect(script).not.toContain("Private Player");
+    expect(script).not.toContain("ice.CR3");
+  });
+
+  it.runIf(process.platform === "darwin")("resolves only matching originals before handing anything to Photos", () => {
+    const folder = mkdtempSync(resolve(tmpdir(), "hockey-pic-photos-"));
+    try {
+      mkdirSync(resolve(folder, "DCIM"));
+      const picks = ['DCIM/ice "1" 50%.JPG', "DCIM/ice 2.CR3"].map((relativePath) => {
+        const path = resolve(folder, relativePath);
+        writeFileSync(path, "original");
+        const { size, mtimeMs } = statSync(path);
+        return { relativePath, fileSize: size, lastModified: Math.floor(mtimeMs) };
+      });
+      const script = resolve(folder, "selection.scpt");
+      execFileSync("osacompile", ["-o", script, "-"], { input: buildPhotosImportScript(picks) });
+      // Load the script without running its UI or sending any Apple events to Photos.
+      const check = () => execFileSync("osascript", ["-", script, folder], {
+        encoding: "utf8", stdio: "pipe",
+        input: `on run argv
+          set scriptFile to (POSIX file (item 1 of argv)) as alias
+          set helper to load script scriptFile
+          set picks to helper's filesForFolder(item 2 of argv)
+          return {count of picks, name of (info for item 1 of picks), name of (info for item 2 of picks)}
+        end run`,
+      }).trim();
+      expect(check()).toBe('2, ice "1" 50%.JPG, ice 2.CR3');
+      const path = resolve(folder, picks[1].relativePath);
+      utimesSync(path, 100, 100);
+      expect(check).toThrow("File changed");
+      rmSync(path);
+      expect(check).toThrow("Cannot find the original");
+      symlinkSync(resolve(folder, picks[0].relativePath), path);
+      expect(check).toThrow("symbolic link");
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
     }
   });
 });

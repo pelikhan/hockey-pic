@@ -2,6 +2,7 @@ import { useEffect, useId } from "react";
 import {
   FileDown,
   HardDrive,
+  Images,
   Pause,
   Play,
   RotateCcw,
@@ -51,6 +52,7 @@ export interface PipelineHeaderProps {
   onOpenReset: () => void;
   onOpenRoster: () => void;
   onSave: () => void;
+  onDownloadPhotosImport: () => void;
   onOpenDiagnostics: () => void;
 }
 
@@ -60,6 +62,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const teamSelectId = useId();
   const jerseySelectId = useId();
   const finderId = useId();
+  const photosId = useId();
 
   const isPaused = phase === "paused";
   const isStopped = phase === "idle" || phase === "complete" || phase === "error";
@@ -283,6 +286,28 @@ export function PipelineHeader(props: PipelineHeaderProps) {
               </p>
               <p>In Finder, switch to List view and click the Tags column to sort.</p>
               <ActionButton popoverTarget={finderId} popoverTargetAction="hide">Close</ActionButton>
+            </section>
+            <ActionButton icon={<Images size={16} />} popoverTarget={photosId} disabledReason={saveReason}>
+              Apple Photos
+            </ActionButton>
+            <section id={photosId} popover="auto" className="finder-help" aria-label="Apple Photos">
+              <h2>Copy picks to Apple Photos</h2>
+              <p>
+                In Photos → Settings → General, turn on <strong>Copy items to the Photos library</strong>.
+                Enable iCloud Photos if you want Photos to sync the copies.
+              </p>
+              <p>
+                Download the script for the current selection. Open it in Script Editor, click
+                Run, then choose the same card or folder you opened here. The originals stay unchanged.
+              </p>
+              <ActionButton
+                variant="primary"
+                disabledReason={saveReason}
+                onClick={props.onDownloadPhotosImport}
+              >
+                Download import script ({selectedCount.toLocaleString("en-US")} selected)
+              </ActionButton>{" "}
+              <ActionButton popoverTarget={photosId} popoverTargetAction="hide">Close</ActionButton>
             </section>
           </>
         )}

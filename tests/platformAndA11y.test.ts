@@ -192,25 +192,44 @@ describe("platform gate", () => {
   });
 });
 
-describe("Save to Folder", () => {
+describe("Save and import actions", () => {
+  const header = (platformReport: PlatformGateReport, phase: PipelineHeaderProps["phase"], selectedCount = 2, isSaving = false) => {
+    const noop = vi.fn();
+    return renderToStaticMarkup(createElement(PipelineHeader, {
+      platformReport, phase, selectedCount, isSaving, photoCount: 10, rosterCount: 0,
+      teams: [], selectedTeamId: "", teamJersey: null, canReset: true,
+      onSelectTeam: noop, onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
+      onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
+      onOpenRoster: noop, onSave: noop, onDownloadPhotosImport: noop, onOpenDiagnostics: noop,
+    }));
+  };
+
   it("allows saving a selection during analysis or pause, but not during a folder switch or another save", async () => {
     const platformReport = await runPlatformPreflight(chromeScope());
-    const saveButton = (phase: PipelineHeaderProps["phase"], selectedCount = 2, isSaving = false) => {
-      const noop = vi.fn();
-      const html = renderToStaticMarkup(createElement(PipelineHeader, {
-        platformReport, phase, selectedCount, isSaving, photoCount: 10, rosterCount: 0,
-        teams: [], selectedTeamId: "", teamJersey: null, canReset: true,
-        onSelectTeam: noop, onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
-        onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
-        onOpenRoster: noop, onSave: noop, onOpenDiagnostics: noop,
-      }));
-      return html.match(/<button[^>]*aria-keyshortcuts="Meta\+E"[^>]*>/)?.[0];
-    };
+    const saveButton = (phase: PipelineHeaderProps["phase"], selectedCount = 2, isSaving = false) =>
+      header(platformReport, phase, selectedCount, isSaving).match(/<button[^>]*aria-keyshortcuts="Meta\+E"[^>]*>/)?.[0];
     expect(saveButton("layer2_pose")).not.toContain('aria-disabled="true"');
     expect(saveButton("paused")).not.toContain('aria-disabled="true"');
     expect(saveButton("layer1_metrics", 0)).toContain('aria-disabled="true"');
     expect(saveButton("layer3_vlm", 2, true)).toContain('aria-disabled="true"');
     expect(saveButton("scanning")).toContain('aria-disabled="true"');
+  });
+
+  it("offers Apple Photos only on Mac and blocks downloads during saves or without picks", async () => {
+    const report = await runPlatformPreflight(chromeScope());
+    try {
+      vi.stubGlobal("navigator", { platform: "Win32" });
+      expect(header(report, "complete")).not.toContain("Apple Photos");
+      vi.stubGlobal("navigator", { platform: "MacIntel" });
+      const download = (selected: number, saving = false) =>
+        header(report, "complete", selected, saving).match(/<button[^>]*><span>Download import script \(\d+ selected\)/)?.[0];
+      expect(download(3)).toContain("3 selected");
+      expect(download(3)).not.toContain('aria-disabled="true"');
+      expect(download(0)).toContain('aria-disabled="true"');
+      expect(download(3, true)).toContain('aria-disabled="true"');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

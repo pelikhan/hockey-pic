@@ -50,6 +50,7 @@ import { linkedPhoto } from "./components/galleryLink";
 import { useGalleryLink } from "./components/useGalleryLink";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
 import { photosToSave } from "./lib/metadataSave";
+import { downloadPhotosImport } from "./lib/applePhotos";
 import {
   applyEdits,
   EMPTY_OPERATOR_HISTORY,
@@ -1319,6 +1320,7 @@ export function App() {
         onSave={() => {
           void handleSave();
         }}
+        onDownloadPhotosImport={() => downloadPhotosImport(rankedOutput.selectedPhotos)}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
       />
 
