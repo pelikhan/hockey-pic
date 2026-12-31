@@ -29,6 +29,8 @@ flowchart LR
   L4 --> F["Save to Folder\nRatings, Players & Rank\nin the Original JPEGs"]
 ```
 
+For proposed improvements to shot, save, puck and referee detection, see the [photo ranking research](docs/hockey-photo-ranking.md) and [evaluation and rollout plan](docs/hockey-ranking-plan.md). These experiments are not part of the current pipeline.
+
 ### Layer Breakdown
 
 1. **Layer 0 — Zero-Copy Canon Container & SD Scanner (`File.slice()`)**
