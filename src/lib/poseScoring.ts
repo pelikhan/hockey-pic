@@ -694,10 +694,17 @@ export function evaluateFramedPlayerSharpness(
     ? cageScore
     : Math.min(cageScore, (cageScore + 2 * eyeDetailScore) / 3);
 
-  // Weight head focus strongly when the head box is well-resolved; taper when tiny/distant
+  // Shot-type-aware focus weighting:
+  // - In close-up face portraits, the head/eye plane IS the subject (shallow DOF often softens the torso).
+  // - In full/three-quarter poses, the whole body (jersey/torso + head) shares the focal plane.
+  const isPortraitShot = framingType === "portrait_closeup";
   const headAreaNorm = headMetrics ? clamp01((Math.sqrt(headMetrics.areaPx) - 10) / 30) : 0;
-  const wHead = headMetrics ? 0.18 + 0.22 * headAreaNorm : 0;
-  const wCore = coreMetrics ? 0.18 : 0;
+  const wHead = headMetrics
+    ? isPortraitShot
+      ? 0.56 + 0.08 * headAreaNorm
+      : 0.18 + 0.22 * headAreaNorm
+    : 0;
+  const wCore = coreMetrics ? (isPortraitShot ? 0.14 : 0.18) : 0;
   const wTorso = Math.max(0.2, 1 - wHead - wCore);
 
   let playerSharpness = wTorso * torsoScore + wHead * headScore + wCore * coreScore;
@@ -706,7 +713,7 @@ export function evaluateFramedPlayerSharpness(
   if (
     headMetrics &&
     headAreaNorm >= 0.35 &&
-    (framingType === "portrait_closeup" || eyesVisible) &&
+    (isPortraitShot || eyesVisible) &&
     torsoScore - headScore >= 18 &&
     headScore < 48
   ) {
@@ -714,9 +721,22 @@ export function evaluateFramedPlayerSharpness(
     playerSharpness = Math.max(0, playerSharpness - headLagPenalty);
   }
 
-  // A high grade needs independent head and jersey detail. Allow more
-  // latitude for plain jerseys. This ceiling alone never forces rejection.
-  if (resolvedHead && upperMetrics && headMetrics) {
+  // Shot-type-aware consistency ceiling:
+  // - Portraits: a blurry face/eyes (< 48) cannot hide behind a sharp jersey; a tack-sharp face
+  //   with normal shallow-DOF shoulder falloff (torso >= 30) gets generous headroom, while
+  //   completely lost jersey detail (< 30) still guards against wire-cage-only false sharpness.
+  // - Full/action poses: a high grade needs independent head and jersey detail, with latitude for plain jerseys.
+  if (isPortraitShot && resolvedHead && upperMetrics && headMetrics) {
+    if (headScore < 48) {
+      playerSharpness = Math.min(playerSharpness, headScore + 5);
+    } else if (torsoScore < 30) {
+      const supported = Math.min(headScore + 4, torsoScore + 8);
+      playerSharpness = Math.min(playerSharpness, Math.max(50, supported));
+    } else {
+      const supported = Math.min(headScore + 6, torsoScore + 28);
+      playerSharpness = Math.min(playerSharpness, Math.max(50, supported));
+    }
+  } else if (resolvedHead && upperMetrics && headMetrics) {
     const supported = Math.min(headScore + 4, torsoScore + 8);
     playerSharpness = Math.min(playerSharpness, Math.max(50, supported));
   } else {
@@ -796,11 +816,109 @@ export function evaluateFramedPlayerSharpness(
   };
 }
 
-function selectPrimarySubject(detections: PoseDetection[]): PoseDetection {
-  let best = detections[0];
-  let bestSaliency = -1;
+function estimateCandidateFocusScore(
+  det: PoseDetection,
+  rgba: Uint8ClampedArray,
+  imageWidth: number,
+  imageHeight: number,
+): number | null {
+  const bx0 = clamp01(det.box.x1) * imageWidth;
+  const by0 = clamp01(det.box.y1) * imageHeight;
+  const bx1 = clamp01(det.box.x2) * imageWidth;
+  const by1 = clamp01(det.box.y2) * imageHeight;
+  const bw = bx1 - bx0;
+  const bh = by1 - by0;
+  if (bw < 10 || bh < 14) return null;
 
-  for (const det of detections) {
+  const shoulders = [KP_LEFT_SHOULDER, KP_RIGHT_SHOULDER]
+    .map((idx) => getKeypoint(det.keypoints, idx))
+    .filter((kp) => kp.score >= 0.25);
+  const torsoPts = shoulders.concat(
+    [KP_LEFT_HIP, KP_RIGHT_HIP]
+      .map((idx) => getKeypoint(det.keypoints, idx))
+      .filter((kp) => kp.score >= 0.25),
+  );
+
+  let ux0 = bx0 + 0.14 * bw;
+  let ux1 = bx1 - 0.14 * bw;
+  let uy0 = by0 + 0.12 * bh;
+  let uy1 = by0 + 0.62 * bh;
+
+  if (shoulders.length === 2 || torsoPts.length >= 3) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of torsoPts) {
+      minX = Math.min(minX, p.x * imageWidth);
+      maxX = Math.max(maxX, p.x * imageWidth);
+      minY = Math.min(minY, p.y * imageHeight);
+      maxY = Math.max(maxY, p.y * imageHeight);
+    }
+    const spanX = Math.max(bw * 0.28, maxX - minX);
+    const padX = Math.max(4, spanX * 0.22);
+    const cx0 = clamp(minX - padX, bx0, bx1);
+    const cx1 = clamp(maxX + padX, bx0, bx1);
+    const cy0 = clamp(minY, by0, by1);
+    const cy1 = torsoPts.length === shoulders.length
+      ? by1 - 0.1 * bh
+      : clamp(Math.max(maxY + 0.05 * bh, by0 + 0.45 * bh), by0, by1);
+    if (cx1 - cx0 >= 10 && cy1 - cy0 >= 10) {
+      ux0 = cx0;
+      ux1 = cx1;
+      uy0 = cy0;
+      uy1 = cy1;
+    }
+  }
+
+  const torso = measureRegionSharpness(rgba, imageWidth, imageHeight, ux0, uy0, ux1, uy1);
+  const fullBox = measureRegionSharpness(
+    rgba,
+    imageWidth,
+    imageHeight,
+    bx0,
+    by0,
+    bx1,
+    by1,
+  );
+  const headBox = computeEyeFocusBox(
+    {
+      x1: clamp01(det.box.x1),
+      y1: clamp01(det.box.y1),
+      x2: clamp01(det.box.x2),
+      y2: clamp01(det.box.y2),
+    },
+    det.keypoints,
+  );
+  const head = headBox
+    ? measureRegionSharpness(
+        rgba,
+        imageWidth,
+        imageHeight,
+        headBox.x1 * imageWidth,
+        headBox.y1 * imageHeight,
+        headBox.x2 * imageWidth,
+        headBox.y2 * imageHeight,
+      )
+    : null;
+
+  const interiorScore =
+    torso && head ? 0.6 * torso.score + 0.4 * head.score : (torso?.score ?? head?.score ?? null);
+  // Plain solid-color jerseys can have low interior texture while still having crisp
+  // silhouette/trim/helmet edges across the full player box; truly blurry foreground
+  // passers-by are soft across both interior and full box.
+  if (interiorScore === null) return fullBox?.score ?? null;
+  if (!fullBox) return interiorScore;
+  return Math.max(interiorScore, fullBox.score * 0.92);
+}
+
+function selectPrimarySubject(
+  detections: PoseDetection[],
+  rgbaOptional?: Uint8ClampedArray,
+  imageWidth = 0,
+  imageHeight = 0,
+): PoseDetection {
+  const scored = detections.map((det) => {
     const boxW = Math.max(1e-4, det.box.x2 - det.box.x1);
     const boxH = Math.max(1e-4, det.box.y2 - det.box.y1);
     const area = boxW * boxH;
@@ -829,10 +947,48 @@ function selectPrimarySubject(detections: PoseDetection[]): PoseDetection {
     }
     const kpWeight = 0.88 + 0.03 * visibleTorsoPts;
 
-    const saliency = Math.pow(area, 0.65) * centrality * confWeight * kpWeight;
-    if (saliency > bestSaliency) {
-      bestSaliency = saliency;
-      best = det;
+    return {
+      det,
+      boxH,
+      geoSaliency: Math.pow(area, 0.65) * centrality * confWeight * kpWeight,
+    };
+  });
+
+  scored.sort((a, b) => b.geoSaliency - a.geoSaliency);
+
+  if (
+    scored.length <= 1 ||
+    !rgbaOptional ||
+    imageWidth < 16 ||
+    imageHeight < 16
+  ) {
+    return scored[0].det;
+  }
+
+  // Prevent out-of-focus foreground passers-by from hijacking primary subject selection
+  // from a tack-sharp skater or goalie in the actual focal plane.
+  const topGeo = scored[0].geoSaliency;
+  const shortlist = scored.slice(0, 6).filter(
+    (item, idx) => idx === 0 || (item.boxH >= 0.2 && item.geoSaliency >= topGeo * 0.22),
+  );
+
+  let best = scored[0].det;
+  let bestScore = -1;
+  for (const item of shortlist) {
+    const focus = estimateCandidateFocusScore(
+      item.det,
+      rgbaOptional,
+      imageWidth,
+      imageHeight,
+    );
+    // Saturates at 1.0 for sharp players (>= 60), preserving pure geometric saliency
+    // whenever multiple prominent subjects are already sharp.
+    const focusWeight =
+      focus === null ? 0.85 : 0.22 + 0.78 * clamp01((focus - 15) / 45);
+    const effective = item.geoSaliency * focusWeight;
+    if (effective > bestScore) {
+      bestScore = effective;
+      best = item.det;
     }
   }
 
@@ -2465,7 +2621,7 @@ export function evaluatePoseAndFraming(
     };
   }
 
-  const primary = selectPrimarySubject(players);
+  const primary = selectPrimarySubject(players, rgbaOptional, imageWidth, imageHeight);
   const normalizedKeypoints: Keypoint2D[] = Array.from(
     { length: NUM_COCO_KEYPOINTS },
     (_, i) => getKeypoint(primary.keypoints, i),

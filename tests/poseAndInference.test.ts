@@ -33,6 +33,7 @@ import {
   runPoseInference,
   runSiglipZeroShot,
   runVlmInference,
+  scoreSiglipContrastAxis,
   unloadAllModels,
 } from "../src/lib/inferenceStack";
 import { handleInferenceWorkerRequest } from "../src/workers/inferenceWorker";
@@ -1050,6 +1051,161 @@ describe("Athletic skating kinematics & framing classification", () => {
     expect(noisySoft.playerSharpnessScore!).toBeLessThan(35);
     expect(noisySoft.playerFocusQuality).toBe("blurry");
     expect(tackSharp.playerSharpnessScore! - noisySoft.playerSharpnessScore!).toBeGreaterThan(50);
+  });
+
+  it("prefers a sharp skater over a larger blurry foreground passer-by in selectPrimarySubject", () => {
+    const W = 240;
+    const H = 200;
+    const rgba = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        // Uniform smooth ice background
+        let v = 185;
+        // Blurry foreground passer-by on the left (x: 12..115, y: 12..192) — smooth low-frequency gradient
+        if (x >= 12 && x <= 115 && y >= 12 && y <= 192) {
+          v = 110 + Math.round(12 * Math.sin(x * 0.04) * Math.cos(y * 0.04));
+        }
+        // Slightly smaller tack-sharp skater on the right (x: 132..204, y: 30..176) — crisp edges
+        if (x >= 132 && x <= 204 && y >= 30 && y <= 176) {
+          v = ((Math.floor(x / 5) + Math.floor(y / 5)) % 2 === 0) ? 235 : 30;
+        }
+        const i = (y * W + x) * 4;
+        rgba[i] = v;
+        rgba[i + 1] = v;
+        rgba[i + 2] = v;
+        rgba[i + 3] = 255;
+      }
+    }
+
+    const blurryPasserby: PoseDetection = {
+      box: { x1: 0.05, y1: 0.06, x2: 0.48, y2: 0.96 },
+      score: 0.96,
+      keypoints: makeKeypoints({
+        0: { x: 0.26, y: 0.2, score: 0.9 },
+        5: { x: 0.16, y: 0.35, score: 0.9 },
+        6: { x: 0.36, y: 0.35, score: 0.9 },
+        11: { x: 0.18, y: 0.62, score: 0.9 },
+        12: { x: 0.34, y: 0.62, score: 0.9 },
+        15: { x: 0.18, y: 0.92, score: 0.9 },
+        16: { x: 0.34, y: 0.92, score: 0.9 },
+      }),
+    };
+    const sharpSkater: PoseDetection = {
+      box: { x1: 0.55, y1: 0.15, x2: 0.85, y2: 0.88 },
+      score: 0.94,
+      keypoints: makeKeypoints({
+        0: { x: 0.7, y: 0.25, score: 0.92 },
+        1: { x: 0.68, y: 0.23, score: 0.9 },
+        2: { x: 0.72, y: 0.23, score: 0.9 },
+        5: { x: 0.63, y: 0.36, score: 0.92 },
+        6: { x: 0.77, y: 0.36, score: 0.92 },
+        11: { x: 0.65, y: 0.58, score: 0.92 },
+        12: { x: 0.75, y: 0.58, score: 0.92 },
+        15: { x: 0.64, y: 0.84, score: 0.92 },
+        16: { x: 0.76, y: 0.84, score: 0.92 },
+      }),
+    };
+
+    const res = evaluatePoseAndFraming([blurryPasserby, sharpSkater], W, H, rgba);
+    expect(res.primarySubjectBox!.x1).toBeCloseTo(0.55, 2);
+    expect(res.playerSharpnessScore!).toBeGreaterThanOrEqual(75);
+    expect(["tack_sharp", "sharp"]).toContain(res.playerFocusQuality);
+  });
+
+  it("evaluates player sharpness differently for portrait close-ups vs full-body poses", () => {
+    const W = 200;
+    const H = 200;
+    const makeRgba = (headMode: "sharp" | "blur", torsoMode: "sharp" | "bokeh") => {
+      const luma = new Float32Array(W * H).fill(130);
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          if (x >= 70 && x <= 130 && y >= 20 && y <= 76) {
+            luma[y * W + x] = headMode === "sharp"
+              ? (((Math.floor(x / 3) + Math.floor(y / 3)) % 2 === 0) ? 240 : 20)
+              : 130 + 6 * Math.sin(x * 0.08);
+          } else if (x >= 56 && x <= 144 && y >= 80 && y <= 176) {
+            luma[y * W + x] = ((Math.floor(x / 14) + Math.floor(y / 14)) % 2 === 0) ? 225 : 40;
+          }
+        }
+      }
+      if (torsoMode === "bokeh") {
+        // Real 1-pass 3x3 box blur (optical PSF) over the torso region to simulate f/2.8 shoulder bokeh
+        const next = new Float32Array(luma);
+        for (let y = 80; y <= 176; y++) {
+          for (let x = 56; x <= 144; x++) {
+            let sum = 0;
+            for (let dy = -1; dy <= 1; dy++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                sum += luma[(y + dy) * W + (x + dx)]!;
+              }
+            }
+            next[y * W + x] = 0.25 * luma[y * W + x]! + 0.75 * (sum / 9);
+          }
+        }
+        luma.set(next);
+      }
+      const out = new Uint8ClampedArray(W * H * 4);
+      for (let i = 0; i < W * H; i++) {
+        const v = Math.max(0, Math.min(255, Math.round(luma[i]!)));
+        out[i * 4] = v;
+        out[i * 4 + 1] = v;
+        out[i * 4 + 2] = v;
+        out[i * 4 + 3] = 255;
+      }
+      return out;
+    };
+
+    const portraitBox = { x1: 0.28, y1: 0.1, x2: 0.72, y2: 0.88 };
+    const portraitHead = { x1: 0.35, y1: 0.1, x2: 0.65, y2: 0.38 };
+    const portraitKps = makeKeypoints({
+      0: { x: 0.5, y: 0.24, score: 0.92 },
+      1: { x: 0.45, y: 0.2, score: 0.92 },
+      2: { x: 0.55, y: 0.2, score: 0.92 },
+      5: { x: 0.34, y: 0.44, score: 0.92 },
+      6: { x: 0.66, y: 0.44, score: 0.92 },
+      11: { x: 0.38, y: 0.84, score: 0.9 },
+      12: { x: 0.62, y: 0.84, score: 0.9 },
+    });
+
+    // 1. Portrait with blurry face + sharp jersey must stay blurry (< 50), not rescued by jersey
+    const blurryFacePortrait = evaluateFramedPlayerSharpness(
+      makeRgba("blur", "sharp"), W, H, portraitBox, portraitHead, portraitKps, true, "portrait_closeup",
+    )!;
+    expect(blurryFacePortrait.headSharpnessScore!).toBeLessThan(35);
+    expect(blurryFacePortrait.playerSharpnessScore!).toBeLessThan(45);
+    expect(blurryFacePortrait.playerFocusQuality).toBe("blurry");
+
+    // 2. Portrait with sharp face + soft f/2.8 shoulder bokeh stays sharp, whereas whole_body caps it lower
+    const bokehRgba = makeRgba("sharp", "bokeh");
+    const sharpFacePortrait = evaluateFramedPlayerSharpness(
+      bokehRgba, W, H, portraitBox, portraitHead, portraitKps, true, "portrait_closeup",
+    )!;
+    const sameAsWholeBody = evaluateFramedPlayerSharpness(
+      bokehRgba, W, H, portraitBox, portraitHead, portraitKps, true, "whole_body",
+    )!;
+    expect(sharpFacePortrait.torsoSharpnessScore!).toBeGreaterThanOrEqual(30);
+    expect(sharpFacePortrait.playerSharpnessScore!).toBeGreaterThan(sameAsWholeBody.playerSharpnessScore! + 10);
+    expect(["tack_sharp", "sharp"]).toContain(sharpFacePortrait.playerFocusQuality);
+  });
+
+  it("scores SigLIP multi-negative contrast axes cleanly and omits siglipMoments on fallback", async () => {
+    const highPos = new Map([["pos", 0.85], ["neg1", 0.2], ["neg2", 0.15]]);
+    expect(scoreSiglipContrastAxis(highPos, ["pos"], ["neg1", "neg2"])).toBeGreaterThan(75);
+    const highNeg = new Map([["pos", 0.1], ["neg1", 0.2], ["neg2", 0.8]]);
+    expect(scoreSiglipContrastAxis(highNeg, ["pos"], ["neg1", "neg2"])).toBeLessThan(25);
+    // Max-negative semantics: a strong second negative suppresses the axis even if neg1 is low
+    expect(scoreSiglipContrastAxis(highNeg, ["pos"], ["neg1"])).toBeGreaterThan(
+      scoreSiglipContrastAxis(highNeg, ["pos"], ["neg1", "neg2"]) + 10,
+    );
+    expect(scoreSiglipContrastAxis(new Map(), ["pos"], ["neg1", "neg2"])).toBe(50);
+
+    const invalidBlob = new Blob([new Uint8Array([0, 1, 2, 3])]);
+    const fallback = await runSiglipZeroShot(
+      invalidBlob,
+      "onnx-community/siglip2-base-patch16-256-ONNX",
+    );
+    expect(fallback.siglipMoments).toBeUndefined();
+    expect(fallback.siglipPromptVersion).toBeUndefined();
   });
 });
 

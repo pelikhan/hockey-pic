@@ -25,6 +25,7 @@ import type {
   RosterPlayer,
   SiglipEmbeddingRequest,
   SiglipEmbeddingResult,
+  SiglipMomentScores,
   WebGpuCapabilityReport,
 } from "../types";
 import {
@@ -67,10 +68,16 @@ export type ModelProgressCallback = (
   statusText: string,
 ) => void;
 
+export const SIGLIP_PROMPT_VERSION = 2;
+
 export interface SiglipZeroShotScores {
   siglipActionScore: number;
   siglipPortraitScore: number;
   siglipFramingScore: number;
+  /** Hockey-specific moment contrast evidence captured in the same full-frame pass. */
+  siglipMoments?: SiglipMomentScores;
+  /** Prompt-set version marker (omitted when falling back to pixel estimates). */
+  siglipPromptVersion?: number;
   /** Set when the scores are a pixel estimate because the model could not run. */
   siglipFallbackReason: string | null;
 }
@@ -102,6 +109,35 @@ const SIGLIP_CANDIDATE_LABELS = {
     "awkwardly cropped, obstructed, or tiny distant hockey players behind cluttered rink boards and glass",
 } as const;
 
+const SIGLIP_MOMENT_LABELS = {
+  effortPos1:
+    "ice hockey player loading a shot with stick flexed and weight transferring forward",
+  effortPos2:
+    "ice hockey player releasing a powerful shot, arms driving through the puck with stick follow-through",
+  effortNeg1:
+    "ice hockey player coasting upright, waiting for a pass, or standing at a faceoff",
+  effortNeg2:
+    "ice hockey players in a casual stick battle, poke check, or routine pass",
+  goaliePos1:
+    "ice hockey goalie reaching out with glove or blocker making an active save at the net",
+  goaliePos2:
+    "ice hockey goaltender diving or extending leg pad laterally across the crease to stop a shot",
+  goalieNeg1:
+    "ice hockey goalie resting still in butterfly or standing idle in the crease during a stoppage",
+  netPos1:
+    "ice hockey goal net and red goal frame clearly visible with game action in front of the crease",
+  netPos2:
+    "hockey players battling or shooting right in front of the goal net and red goal posts",
+  netNeg1:
+    "open ice hockey rink, dasher boards, glass, or protective arena netting with no goal frame in play",
+  reactionPos1:
+    "ice hockey players celebrating a goal with raised arms, hugging teammates, or excited smiles",
+  reactionPos2:
+    "hockey team bench cheering and reacting excitedly after a big play or goal",
+  reactionNeg1:
+    "routine hockey line change at the bench, referee signaling, or players skating calmly",
+} as const;
+
 const ALL_SIGLIP_LABELS: string[] = [
   SIGLIP_CANDIDATE_LABELS.actionPos1,
   SIGLIP_CANDIDATE_LABELS.actionPos2,
@@ -112,6 +148,19 @@ const ALL_SIGLIP_LABELS: string[] = [
   SIGLIP_CANDIDATE_LABELS.framingPos1,
   SIGLIP_CANDIDATE_LABELS.framingPos2,
   SIGLIP_CANDIDATE_LABELS.framingNeg,
+  SIGLIP_MOMENT_LABELS.effortPos1,
+  SIGLIP_MOMENT_LABELS.effortPos2,
+  SIGLIP_MOMENT_LABELS.effortNeg1,
+  SIGLIP_MOMENT_LABELS.effortNeg2,
+  SIGLIP_MOMENT_LABELS.goaliePos1,
+  SIGLIP_MOMENT_LABELS.goaliePos2,
+  SIGLIP_MOMENT_LABELS.goalieNeg1,
+  SIGLIP_MOMENT_LABELS.netPos1,
+  SIGLIP_MOMENT_LABELS.netPos2,
+  SIGLIP_MOMENT_LABELS.netNeg1,
+  SIGLIP_MOMENT_LABELS.reactionPos1,
+  SIGLIP_MOMENT_LABELS.reactionPos2,
+  SIGLIP_MOMENT_LABELS.reactionNeg1,
 ];
 
 interface VisionModelSession {
@@ -1243,22 +1292,26 @@ export async function runSiglipEmbeddings(
   });
 }
 
-function scoreSiglipContrastAxis(
+export function scoreSiglipContrastAxis(
   scoreByLabel: Map<string, number>,
-  posLabels: string[],
-  negLabel: string,
+  posLabels: readonly string[],
+  negLabels: string | readonly string[],
 ): number {
   let maxPos = 0;
   for (const lbl of posLabels) {
     maxPos = Math.max(maxPos, scoreByLabel.get(lbl) ?? 0);
   }
-  const neg = scoreByLabel.get(negLabel) ?? 0;
+  const negList = typeof negLabels === "string" ? [negLabels] : negLabels;
+  let maxNeg = 0;
+  for (const lbl of negList) {
+    maxNeg = Math.max(maxNeg, scoreByLabel.get(lbl) ?? 0);
+  }
 
-  if (maxPos <= 0 && neg <= 0) {
+  if (maxPos <= 0 && maxNeg <= 0) {
     return 50;
   }
 
-  const relativeContrast = maxPos / Math.max(1e-6, maxPos + neg);
+  const relativeContrast = maxPos / Math.max(1e-6, maxPos + maxNeg);
   const absoluteStrength = clamp(Math.sqrt(maxPos), 0, 1);
   return roundScore((0.76 * relativeContrast + 0.24 * absoluteStrength) * 100);
 }
@@ -1303,6 +1356,29 @@ export async function runSiglipZeroShot(
         }
       }
 
+      const siglipMoments: SiglipMomentScores = {
+        effortScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_MOMENT_LABELS.effortPos1, SIGLIP_MOMENT_LABELS.effortPos2],
+          [SIGLIP_MOMENT_LABELS.effortNeg1, SIGLIP_MOMENT_LABELS.effortNeg2],
+        ),
+        goalieSaveScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_MOMENT_LABELS.goaliePos1, SIGLIP_MOMENT_LABELS.goaliePos2],
+          SIGLIP_MOMENT_LABELS.goalieNeg1,
+        ),
+        netActionScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_MOMENT_LABELS.netPos1, SIGLIP_MOMENT_LABELS.netPos2],
+          SIGLIP_MOMENT_LABELS.netNeg1,
+        ),
+        reactionScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_MOMENT_LABELS.reactionPos1, SIGLIP_MOMENT_LABELS.reactionPos2],
+          SIGLIP_MOMENT_LABELS.reactionNeg1,
+        ),
+      };
+
       return {
         siglipActionScore: scoreSiglipContrastAxis(
           scoreMap,
@@ -1325,6 +1401,8 @@ export async function runSiglipZeroShot(
           ],
           SIGLIP_CANDIDATE_LABELS.framingNeg,
         ),
+        siglipMoments,
+        siglipPromptVersion: SIGLIP_PROMPT_VERSION,
         siglipFallbackReason: null,
       };
     } catch (err) {

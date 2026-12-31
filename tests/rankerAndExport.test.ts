@@ -32,7 +32,7 @@ import { photosToSave, saveMetadataToOriginals } from "../src/lib/metadataSave";
 import { rebalancePixels } from "../src/lib/enhancePicks";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { buildPhotosImportScript } from "../src/lib/applePhotos";
-import { computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
+import { computePeakMomentScore, computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
 import { selectLayer3VlmCandidates } from "../src/pipeline/recoveryPlanner";
 import {
   extractLargestEmbeddedJpeg,
@@ -2192,6 +2192,226 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(sIso.movementSubScore).toBeGreaterThan(sFlat.movementSubScore + 8);
     expect(sIso.finalScore).toBeGreaterThan(sFlat.finalScore);
   });
+
+  it("applies shot-type-aware weights, strongly penalizes blurry players, and aligns back_focused gating with sharpness", () => {
+    const baseLayer1 = {
+      width: 5472,
+      height: 3648,
+      sharpnessScore: 84,
+      globalSharpnessScore: 72,
+      backgroundBlurRatio: 2.4,
+      opticalMotionScore: 42,
+      exposureScore: 95,
+      technicalQuality: 85,
+      dHashHex: "abcdef0123456789",
+      dominantSwatchHex: "#1b2d59",
+      isBlurry: false,
+    };
+    const makeL2 = (overrides: Partial<NonNullable<PhotoRecord["layer2"]>>) => ({
+      playerCount: 2,
+      primarySubjectBox: { x1: 0.3, y1: 0.14, x2: 0.66, y2: 0.86 },
+      jerseyCropBox: { x1: 0.35, y1: 0.28, x2: 0.62, y2: 0.56 },
+      eyeFocusBox: { x1: 0.42, y1: 0.18, x2: 0.54, y2: 0.26 },
+      primaryKeypoints: null,
+      faceEyeScore: 70,
+      eyesVisible: true,
+      faceOrientation: "frontal" as const,
+      poseMovementScore: 60,
+      framingType: "whole_body" as const,
+      framingScore: 85,
+      playerSharpnessScore: 84,
+      playerFocusQuality: "tack_sharp" as const,
+      ...overrides,
+    });
+
+    // 1. Sharp vs blurry player separation
+    const sharp = computePhotoScores(
+      makePhotoRecord({ id: "sharp", layer1: baseLayer1, layer2: makeL2({ playerSharpnessScore: 86 }), layer3: null }),
+      DEFAULT_SCORING_WEIGHTS,
+      DEFAULT_PORTFOLIO_CONFIG,
+    );
+    const blurry = computePhotoScores(
+      makePhotoRecord({ id: "blurry", layer1: baseLayer1, layer2: makeL2({ playerSharpnessScore: 34, playerFocusQuality: "blurry" }), layer3: null }),
+      DEFAULT_SCORING_WEIGHTS,
+      DEFAULT_PORTFOLIO_CONFIG,
+    );
+    expect(sharp.isBlurry).toBe(false);
+    expect(blurry.isBlurry).toBe(true);
+    expect(sharp.finalScore - blurry.finalScore).toBeGreaterThan(45);
+
+    // 2. back_focused label only gates when playerSharpnessScore falls below the player blur gate
+    const sharpBackFocused = computePhotoScores(
+      makePhotoRecord({ id: "bf-sharp", layer1: baseLayer1, layer2: makeL2({ playerSharpnessScore: 64, playerFocusQuality: "back_focused" }), layer3: null }),
+      DEFAULT_SCORING_WEIGHTS,
+      DEFAULT_PORTFOLIO_CONFIG,
+    );
+    const softBackFocused = computePhotoScores(
+      makePhotoRecord({ id: "bf-soft", layer1: baseLayer1, layer2: makeL2({ playerSharpnessScore: 44, playerFocusQuality: "back_focused" }), layer3: null }),
+      DEFAULT_SCORING_WEIGHTS,
+      DEFAULT_PORTFOLIO_CONFIG,
+    );
+    expect(sharpBackFocused.isBlurry).toBe(false);
+    expect(softBackFocused.isBlurry).toBe(true);
+
+    // 3. Shot-type-aware weight balance: portrait_closeup favors faceEyes over movement; whole_body favors movement
+    const portraitFaceHeavy = computePhotoScores(
+      makePhotoRecord({ id: "pf", layer1: baseLayer1, layer2: makeL2({ framingType: "portrait_closeup", faceEyeScore: 95, poseMovementScore: 30 }), layer3: null }),
+      DEFAULT_SCORING_WEIGHTS,
+      DEFAULT_PORTFOLIO_CONFIG,
+    );
+    const portraitMoveHeavy = computePhotoScores(
+      makePhotoRecord({ id: "pm", layer1: baseLayer1, layer2: makeL2({ framingType: "portrait_closeup", faceEyeScore: 30, poseMovementScore: 95 }), layer3: null }),
+      DEFAULT_SCORING_WEIGHTS,
+      DEFAULT_PORTFOLIO_CONFIG,
+    );
+    expect(portraitFaceHeavy.finalScore).toBeGreaterThan(portraitMoveHeavy.finalScore + 8);
+
+    const bodyFaceHeavy = computePhotoScores(
+      makePhotoRecord({
+        id: "bf",
+        layer1: { ...baseLayer1, opticalMotionScore: 30 },
+        layer2: makeL2({ framingType: "whole_body", eyesVisible: false, faceEyeScore: 90, poseMovementScore: 30 }),
+        layer3: null,
+      }),
+      DEFAULT_SCORING_WEIGHTS,
+      DEFAULT_PORTFOLIO_CONFIG,
+    );
+    const bodyMoveHeavy = computePhotoScores(
+      makePhotoRecord({
+        id: "bm",
+        layer1: { ...baseLayer1, opticalMotionScore: 90 },
+        layer2: makeL2({ framingType: "whole_body", eyesVisible: false, faceEyeScore: 30, poseMovementScore: 90 }),
+        layer3: null,
+      }),
+      DEFAULT_SCORING_WEIGHTS,
+      DEFAULT_PORTFOLIO_CONFIG,
+    );
+    expect(bodyMoveHeavy.finalScore).toBeGreaterThan(bodyFaceHeavy.finalScore + 5);
+  });
+
+  it("elevates SigLIP peak moments and promotes close within-burst decisive moments only when player sharpness holds", () => {
+    const team = DEFAULT_PIPELINE_CONFIG.targetTeamName;
+    const roster = [{ team, jerseyNumber: "14", playerName: "Maya R.", position: "F" }];
+
+    expect(
+      computePeakMomentScore({
+        effortScore: 45,
+        goalieSaveScore: 30,
+        netActionScore: 40,
+        reactionScore: 88,
+      }),
+    ).toBeCloseTo(88, 1);
+
+    const makeBurstFrame = (
+      id: string,
+      opts: {
+        playerSharp: number;
+        framingScore: number;
+        reactionScore: number;
+        effortScore?: number;
+      },
+    ) =>
+      makePhotoRecord({
+        id,
+        burstId: "burst_moment",
+        stageStatus: "layer3_scored",
+        layer1: {
+          width: 5472,
+          height: 3648,
+          sharpnessScore: 82,
+          globalSharpnessScore: 70,
+          backgroundBlurRatio: 2.8,
+          opticalMotionScore: 48,
+          exposureScore: 95,
+          technicalQuality: 85,
+          dHashHex: "abcdef0123456789",
+          dominantSwatchHex: "#1b2d59",
+          isBlurry: false,
+        },
+        layer2: {
+          playerCount: 2,
+          primarySubjectBox: { x1: 0.3, y1: 0.14, x2: 0.66, y2: 0.86 },
+          jerseyCropBox: { x1: 0.35, y1: 0.28, x2: 0.62, y2: 0.56 },
+          eyeFocusBox: { x1: 0.42, y1: 0.18, x2: 0.54, y2: 0.26 },
+          primaryKeypoints: null,
+          faceEyeScore: 76,
+          eyesVisible: true,
+          faceOrientation: "frontal",
+          poseMovementScore: 60,
+          framingType: "whole_body",
+          framingScore: opts.framingScore,
+          playerSharpnessScore: opts.playerSharp,
+          playerFocusQuality: "tack_sharp",
+        },
+        layer3: {
+          siglipActionScore: 52,
+          siglipPortraitScore: 65,
+          siglipFramingScore: 70,
+          siglipMoments: {
+            effortScore: opts.effortScore ?? 55,
+            goalieSaveScore: 30,
+            netActionScore: 45,
+            reactionScore: opts.reactionScore,
+          },
+          siglipPromptVersion: 2,
+          siglipFallbackReason: null,
+          vlmAnalyzed: true,
+          detectedPlayers: [{ team, jerseyNumber: "14", confidence: 0.92, isPrimary: true }],
+          actions: ["skating"],
+          caption: "Skater #14 on ice.",
+          vlmCoolnessScore: 72,
+          vlmFaceEyesVisible: true,
+          needsJerseyReview: false,
+          modelUsed: "Qwen3-VL-2B-Instruct",
+        },
+      });
+
+    // 1. Close contender with decisive moment (+14 peakMoment) and comparable player sharpness wins Pass 3 swap
+    const calmLeader = makeBurstFrame("calm-leader", {
+      playerSharp: 84,
+      framingScore: 95,
+      reactionScore: 40,
+      effortScore: 52,
+    });
+    const momentContender = makeBurstFrame("moment-contender", {
+      playerSharp: 81, // within -4 sharpness guard
+      framingScore: 80,
+      reactionScore: 84,
+      effortScore: 65,
+    });
+    const pass3Config = {
+      ...DEFAULT_PORTFOLIO_CONFIG,
+      targetCount: 1,
+      maxPerBurst: 1,
+      preferredMinPerPlayer: 0,
+      minPortraitsPerPlayer: 0,
+      minBodyPerPlayer: 0,
+    };
+    const rankedSwap = scoreAndRankAllPhotos(
+      [calmLeader, momentContender],
+      DEFAULT_SCORING_WEIGHTS,
+      roster,
+      pass3Config,
+      team,
+    );
+    expect(rankedSwap.selectedPhotos.map((p) => p.id)).toEqual(["moment-contender"]);
+
+    // 2. Softer contender (> 4 player sharpness points worse) must NOT displace a sharper burst leader
+    const softContender = makeBurstFrame("soft-contender", {
+      playerSharp: 75, // 9 pts softer than calmLeader
+      framingScore: 86,
+      reactionScore: 88,
+      effortScore: 70,
+    });
+    const rankedNoSwap = scoreAndRankAllPhotos(
+      [calmLeader, softContender],
+      DEFAULT_SCORING_WEIGHTS,
+      roster,
+      pass3Config,
+      team,
+    );
+    expect(rankedNoSwap.selectedPhotos.map((p) => p.id)).toEqual(["calm-leader"]);
+  });
 });
 
 describe("Lossless JPEG XMP Injection, CR3 Preview Extraction & Finder Naming", () => {
@@ -2963,7 +3183,7 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     expect(restored).toMatchObject({ sharpness: 0, playerSharpness: 78, faceEyes: 10 });
     expect(restoreScoringWeights(restored)).toEqual(restored);
     expect(restoreScoringWeights({ sharpness: 0 })).toMatchObject({ sharpness: 0, playerSharpness: 0 });
-    expect(restoreScoringWeights({ sharpness: 36 })).toEqual(DEFAULT_SCORING_WEIGHTS);
+    expect(restoreScoringWeights({ sharpness: DEFAULT_SCORING_WEIGHTS.playerSharpness })).toEqual(DEFAULT_SCORING_WEIGHTS);
   });
 
   it("persists and clears session checkpoints, blobs, handles, and settings via storage helpers", async () => {

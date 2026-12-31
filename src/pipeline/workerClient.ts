@@ -15,6 +15,7 @@ import type {
   RosterPlayer,
   SiglipEmbeddingRequest,
   SiglipEmbeddingResult,
+  SiglipMomentScores,
   WebGpuCapabilityReport,
 } from "../types";
 
@@ -473,6 +474,8 @@ export class InferenceWorkerClient {
     siglipActionScore: number;
     siglipPortraitScore: number;
     siglipFramingScore: number;
+    siglipMoments?: SiglipMomentScores;
+    siglipPromptVersion?: number;
     siglipFallbackReason: string | null;
   }> {
     const res = await this.send<
@@ -491,6 +494,10 @@ export class InferenceWorkerClient {
       siglipActionScore: res.siglipActionScore,
       siglipPortraitScore: res.siglipPortraitScore,
       siglipFramingScore: res.siglipFramingScore,
+      ...(res.siglipMoments ? { siglipMoments: res.siglipMoments } : {}),
+      ...(res.siglipPromptVersion !== undefined
+        ? { siglipPromptVersion: res.siglipPromptVersion }
+        : {}),
       siglipFallbackReason: res.siglipFallbackReason ?? null,
     };
   }
