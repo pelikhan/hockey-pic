@@ -108,12 +108,13 @@ export function summarizeFunnel(
   return FUNNEL_STEPS.map((id, i) => {
     let status: "done" | "current" | "upcoming" =
       i < current ? "done" : i === current ? "current" : "upcoming";
-    // Capture, Pose & Eyes, and Player Sharp run concurrently via chunks before Distinct.
-    // Show Pose and Player Sharp as active as soon as they have processed at least one photo.
-    if (status === "upcoming" && current <= 1) {
+    // Downstream stages can be active while earlier stages still have work.
+    if (status === "upcoming") {
       if (id === "pose" && p.layer2Total > 0 && p.layer2Completed > 0) {
         status = "current";
       } else if (id === "player_sharp" && p.playerSharpTotal > 0 && p.playerSharpCompleted > 0) {
+        status = "current";
+      } else if (id === "distinct" && p.distinctCompleted > 0) {
         status = "current";
       }
     }
@@ -121,6 +122,15 @@ export function summarizeFunnel(
     if (id === "captured") {
       const reading = !p.capturePaused && (p.phase === "scanning" || p.phase === "paused");
       return { ...base, kept: captured, dropped: null, done: reading ? p.layer1Completed : null, total: captured };
+    }
+    if (id === "distinct" && status === "current" && p.distinctCompleted > 0) {
+      return {
+        ...base,
+        done: p.distinctCompleted,
+        total: captured,
+        kept: p.distinctSurvivors,
+        dropped: p.distinctDuplicates,
+      };
     }
     if (id === "player_sharp") {
       const progress =

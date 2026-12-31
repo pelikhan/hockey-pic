@@ -27,7 +27,13 @@ import { livePhotoFields, type OperatorFields } from "../lib/operatorEdits";
 import { hasPreview, isPhotoBlurry, isSameFile } from "../lib/photoAnalysis";
 import { POSE_IDENTITY_VERSION } from "../lib/poseIdentity";
 import { coverageNotice, isConfirmedMatch, normalizeJerseyNumber } from "../lib/roster";
-import { applyBurstSelectionToGroup, scanFileList } from "../lib/sdScanner";
+import {
+  applyBurstSelectionToGroup,
+  burstIdForIndex,
+  getEffectiveTimestampMs,
+  groupBursts,
+  scanFileList,
+} from "../lib/sdScanner";
 import { computePhotoAutoCrop } from "../lib/smartCrop";
 import { matchPhotoPlayers } from "../lib/teamJersey";
 import {
@@ -60,6 +66,7 @@ import {
   CaptureOutputChunker,
   ChunkChannel,
   computeFocusChunkSize,
+  FocusOutputChunker,
   groupActionOutputsForJersey,
   groupDistinctOutputsForAction,
   groupRecoveryOutputsForJersey,
@@ -290,6 +297,9 @@ export function createInitialProgress(totalDiscovered = 0): PipelineProgress {
     playerSharpCompleted: 0,
     playerSharpTotal: 0,
     playerSharpSurvivors: 0,
+    distinctCompleted: 0,
+    distinctSurvivors: 0,
+    distinctDuplicates: 0,
     layer3Completed: 0,
     layer3Total: 0,
     selectedCount: 0,
@@ -606,9 +616,7 @@ export async function runLayeredPipeline(
     };
 
     // -------------------------------------------------------------------------
-    // PARALLEL CHUNKED PRE-DISTINCT PIPELINE:
-    //   Capture (Layer 1)  --chunks-->  Pose & Eyes (Layer 2)  --chunks-->  Player Sharp (Layer 2B)
-    // Only Distinct (burst grouping) acts as a full-game barrier requiring all photos.
+    // Capture -> Pose & Eyes -> Player Sharp -> Distinct run concurrently.
     // -------------------------------------------------------------------------
     syncOperatorEdits(workingPhotos);
     const layer2Cap = layer2Limit(workingPhotos.length, pipelineConfig, portfolioConfig);
@@ -806,6 +814,8 @@ export async function runLayeredPipeline(
     const captureToPoseChannel = new ChunkChannel<PhotoChunkItem[]>(2);
     const focusChunkSize = computeFocusChunkSize(metricsPool.size);
     const poseToFocusChannel = new ChunkChannel<PhotoChunkItem[]>(0);
+    const focusToDistinctChannel = new ChunkChannel<PhotoRecord[]>(2);
+    const focusChunker = new FocusOutputChunker(workingPhotos, pipelineConfig.burstGapMs);
 
     const stageAbort = new AbortController();
     const forwardAbort = () => stageAbort.abort();
@@ -817,16 +827,19 @@ export async function runLayeredPipeline(
       if (!firstStageError) firstStageError = { error: err };
       captureToPoseChannel.fail(err);
       poseToFocusChannel.fail(err);
+      focusToDistinctChannel.fail(err);
       stageAbort.abort();
     };
 
-    const pendingCapturePushes: PhotoChunkItem[][] = [];
+    const pendingCapturePushes: CaptureWindowGroupingResult[] = [];
     let capturePushDrain: Promise<void> | null = null;
     const drainCapturePushes = async () => {
       try {
         while (pendingCapturePushes.length > 0) {
-          const next = pendingCapturePushes.shift()!;
-          await captureToPoseChannel.push(next, stageSignal);
+          const { selected, skipped } = pendingCapturePushes.shift()!;
+          // Unposed frames still participate in time/hash continuity and burst metadata.
+          if (skipped.length) await focusToDistinctChannel.push(skipped, stageSignal);
+          if (selected.length) await captureToPoseChannel.push(selected, stageSignal);
         }
       } finally {
         capturePushDrain = null;
@@ -837,9 +850,7 @@ export async function runLayeredPipeline(
     ): Promise<void> => {
       layer2Total = cachedPoses.length + captureChunker.expectedPoseTotal;
       for (const grouped of groupedWindows) {
-        if (grouped.selected.length > 0) {
-          pendingCapturePushes.push(grouped.selected);
-        }
+        if (grouped.selected.length || grouped.skipped.length) pendingCapturePushes.push(grouped);
       }
       if (pendingCapturePushes.length === 0) return Promise.resolve();
       capturePushDrain ??= drainCapturePushes();
@@ -942,6 +953,7 @@ export async function runLayeredPipeline(
           // Cached photos may be interleaved with unread jobs, even in later windows.
           const deferredIds = new Set(deferred.map((photo) => photo.id));
           workingPhotos = workingPhotos.filter((photo) => !deferredIds.has(photo.id));
+          focusChunker.excludeDeferred(deferredIds);
           progress = { ...progress, capturePaused: true };
           params.onCapturePaused?.(workingPhotos.map((photo) => ({ ...photo })));
         }
@@ -1006,7 +1018,9 @@ export async function runLayeredPipeline(
             emitPreDistinctProgress("pose", poseSpeedMeter.add(layer2Done), true);
             if (pauseController.isPaused()) await waitToDispatch(stageSignal);
 
-            if (photo.layer2) {
+            if (!photo.layer2 || photo.layer2.playerSharpnessChecked) {
+              await focusToDistinctChannel.push([photo], stageSignal);
+            } else {
               const readyFocusChunk = poseChunker.add(
                 { photo, previewBlob },
                 poseToFocusChannel.hasWaitingConsumer,
@@ -1080,6 +1094,7 @@ export async function runLayeredPipeline(
         if (itemFailure) throw itemFailure.error;
         throwIfAborted(stageSignal);
 
+        await focusToDistinctChannel.push(chunk.map((item) => item.photo), stageSignal);
         if (pauseController.isPaused()) await waitToDispatch(stageSignal);
         if (unflushedById.size >= 12) {
           await persistCheckpoint([...unflushedById.values()]);
@@ -1087,6 +1102,8 @@ export async function runLayeredPipeline(
       };
 
       try {
+        const checked = cachedPoses.filter((p) => p.layer2?.playerSharpnessChecked);
+        if (checked.length) await focusToDistinctChannel.push(checked, stageSignal);
         if (pendingCachedFocus.length > 0) {
           const cachedFocusChunks = partitionIntoChunks(pendingCachedFocus, focusChunkSize);
           for (const chunk of cachedFocusChunks) {
@@ -1100,6 +1117,79 @@ export async function runLayeredPipeline(
           if (chunk === null) break;
           await processFocusChunk(chunk);
         }
+        focusToDistinctChannel.close();
+      } catch (err) {
+        failPreDistinct(err);
+        throw err;
+      }
+    };
+
+    const burstOperatorSignature = (p: PhotoRecord): string =>
+      JSON.stringify([
+        p.operatorDecision, p.starRating, p.manualJerseyNumber, p.manualPlayerName,
+        p.panoramicOverride?.status,
+      ]);
+    const burstPolicy = pipelineConfig.burstSelectionPolicy ?? "distinct-v1";
+    const preBurstOperatorSigs = new Map<string, string>();
+    const distinctGroups: PhotoRecord[][] = [];
+    let previousEnd = -Infinity;
+    let overlappingWindows = false;
+    let distinctCompleted = 0;
+    let distinctSurvivors = 0;
+    let distinctDuplicates = 0;
+    const countDistinct = (photo: PhotoRecord) => {
+      if (!hasPreview(photo) || !photo.layer2 || photo.stageStatus === "rejected_blur") return;
+      if (photo.stageStatus === "burst_duplicate") distinctDuplicates++;
+      else distinctSurvivors++;
+    };
+
+    const processDistinctChunk = async (photos: PhotoRecord[]) => {
+      await waitToDispatch(stageSignal);
+      syncOperatorEdits(photos);
+      for (const p of photos) preBurstOperatorSigs.set(p.id, burstOperatorSignature(p));
+      const grouped = await computeClient.assignBursts({
+        photos,
+        burstGapMs: pipelineConfig.burstGapMs,
+        burstHashSplitDistance: pipelineConfig.burstHashSplitDistance,
+        maxSurvivorsPerSubBurst: pipelineConfig.maxSurvivorsPerSubBurst,
+        burstSelectionPolicy: burstPolicy,
+        minSharpnessGate: portfolioConfig.minSharpnessGate,
+      });
+      throwIfAborted(stageSignal);
+      if (getEffectiveTimestampMs(grouped[0]!) - previousEnd <= pipelineConfig.burstGapMs) {
+        overlappingWindows = true;
+      }
+      previousEnd = getEffectiveTimestampMs(grouped[grouped.length - 1]!);
+      for (const result of grouped) {
+        if (result.burstIndex === 0) distinctGroups.push([]);
+        const photo = photoById.get(result.id)!;
+        photo.burstId = burstIdForIndex(distinctGroups.length - 1);
+        photo.burstIndex = result.burstIndex;
+        photo.burstSize = result.burstSize;
+        photo.isBurstLeader = result.isBurstLeader;
+        photo.stageStatus = result.stageStatus;
+        distinctGroups[distinctGroups.length - 1]!.push(photo);
+        unflushedById.set(photo.id, photo);
+        countDistinct(photo);
+      }
+      distinctCompleted += grouped.length;
+      emitProgress({ distinctCompleted, distinctSurvivors, distinctDuplicates });
+    };
+
+    const runDistinctStage = async () => {
+      try {
+        while (true) {
+          const ready = await focusToDistinctChannel.pull(stageSignal);
+          if (ready === null) break;
+          for (const chunk of focusChunker.add(ready)) await processDistinctChunk(chunk);
+        }
+        await waitToDispatch(stageSignal);
+        emitProgress({
+          phase: "grouping_bursts",
+          ...focusCounts(),
+          message: "Choosing distinct photos from each burst...",
+        });
+        for (const chunk of focusChunker.flush()) await processDistinctChunk(chunk);
       } catch (err) {
         failPreDistinct(err);
         throw err;
@@ -1111,6 +1201,7 @@ export async function runLayeredPipeline(
         runCaptureStage(),
         runPoseStage(),
         runFocusStage(),
+        runDistinctStage(),
       ]);
       if (firstStageError) throw firstStageError.error;
       const rejected = stageResults.find(
@@ -1125,66 +1216,36 @@ export async function runLayeredPipeline(
     await persistCheckpoint([...unflushedById.values()]);
     throwIfAborted(signal);
 
-    // Wait for every focus lane before comparing players within a burst.
-    emitProgress({
-      phase: "grouping_bursts",
-      ...focusCounts(),
-      message: "Choosing distinct photos from each burst...",
-    });
-    const burstOperatorSignature = (p: PhotoRecord): string =>
-      `${p.operatorDecision}|${p.starRating}|${p.manualJerseyNumber ?? ""}|${p.manualPlayerName ?? ""}`;
-    const burstPolicy = pipelineConfig.burstSelectionPolicy ?? "distinct-v1";
+    // EXIF discovered during Capture can put a later window inside an earlier burst.
+    // Rebuild boundaries only then, and reselect only changed groups or late edits.
     syncOperatorEdits(workingPhotos);
-    const preBurstOperatorSigs = new Map<string, string>();
-    for (const p of workingPhotos) {
-      preBurstOperatorSigs.set(p.id, burstOperatorSignature(p));
-    }
-    const withBursts = await computeClient.assignBursts({
-      photos: workingPhotos,
-      burstGapMs: pipelineConfig.burstGapMs,
-      burstHashSplitDistance: pipelineConfig.burstHashSplitDistance,
-      maxSurvivorsPerSubBurst: pipelineConfig.maxSurvivorsPerSubBurst,
-      burstSelectionPolicy: burstPolicy,
-      minSharpnessGate: portfolioConfig.minSharpnessGate,
-    });
-    throwIfAborted(signal);
-    for (let i = 0; i < withBursts.length; i += 1) {
-      workingPhotos[i] = withBursts[i];
-      photoById.set(withBursts[i].id, withBursts[i]);
-    }
-    // Re-sync late operator edits made while the compute worker was running and
-    // re-evaluate any affected burst groups so operator pins/rejects are respected.
-    syncOperatorEdits(workingPhotos);
-    const dirtyBurstIds = new Set<string>();
-    for (const p of workingPhotos) {
-      if (p.burstId && preBurstOperatorSigs.get(p.id) !== burstOperatorSignature(p)) {
-        dirtyBurstIds.add(p.burstId);
-      }
-    }
-    if (dirtyBurstIds.size > 0) {
-      const dirtyGroups = new Map<string, PhotoRecord[]>();
-      for (const p of workingPhotos) {
-        if (p.burstId && dirtyBurstIds.has(p.burstId)) {
-          let grp = dirtyGroups.get(p.burstId);
-          if (!grp) {
-            grp = [];
-            dirtyGroups.set(p.burstId, grp);
-          }
-          grp.push(p);
-        }
-      }
-      for (const [burstId, grp] of dirtyGroups) {
-        grp.sort((a, b) => a.burstIndex - b.burstIndex);
+    const groups = overlappingWindows
+      ? groupBursts(workingPhotos, pipelineConfig.burstGapMs, pipelineConfig.burstHashSplitDistance)
+      : distinctGroups;
+    let position = 0;
+    distinctSurvivors = distinctDuplicates = 0;
+    for (const [index, group] of groups.entries()) {
+      const burstId = burstIdForIndex(index);
+      const changed = group.some((p, i) =>
+        p.burstId !== group[0]!.burstId || p.burstIndex !== i || p.burstSize !== group.length ||
+        preBurstOperatorSigs.get(p.id) !== burstOperatorSignature(p),
+      );
+      if (changed) {
         applyBurstSelectionToGroup(
-          grp,
+          group,
           burstId,
           pipelineConfig.maxSurvivorsPerSubBurst,
           burstPolicy,
           { minSharpnessGate: portfolioConfig.minSharpnessGate },
         );
       }
+      for (const photo of group) {
+        if (changed || photo.burstId !== burstId) unflushedById.set(photo.id, photo);
+        photo.burstId = burstId;
+        workingPhotos[position++] = photo;
+        countDistinct(photo);
+      }
     }
-
     const afterBursts = await rankWorkingPhotos();
     throwIfAborted(signal);
     for (let i = 0; i < afterBursts.photos.length; i += 1) {
@@ -1193,6 +1254,8 @@ export async function runLayeredPipeline(
     }
     onRankedSnapshot(afterBursts);
     emitProgress({
+      distinctSurvivors,
+      distinctDuplicates,
       selectedCount: afterBursts.selectedPhotos.length,
       message: `Found ${workingPhotos.filter((p) => p.isBurstLeader).length.toLocaleString()} bursts`,
     });

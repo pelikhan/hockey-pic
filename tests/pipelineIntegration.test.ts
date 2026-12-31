@@ -13,9 +13,11 @@ import {
   type RankedGameOutput,
 } from "../src/types";
 import { droppedAt } from "../src/components/filterFunnel";
+import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { exportPhotosToFinder } from "../src/lib/exporter";
 import { withSavedFile } from "../src/lib/photoAnalysis";
 import { evaluatePoseAndFraming } from "../src/lib/poseScoring";
+import { assignBursts } from "../src/lib/sdScanner";
 import { loadSessionMeta, loadSessionPhotos } from "../src/lib/storage";
 import { DEFAULT_14UAA_ROSTER_CSV, parseRosterCsv } from "../src/lib/roster";
 import {
@@ -593,8 +595,10 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     );
   });
 
-  it("streams Capture chunks into Pose and Player Sharp before Capture finishes while Distinct waits for all pictures", async () => {
+  it("streams capture-time windows through Distinct before Player Sharp finishes", async () => {
     const params = await syntheticRun(36);
+    const computeClient = new ComputeWorkerClient();
+    const batches = vi.spyOn(computeClient, "assignBursts");
     const latePick = params.photos[34]!;
     latePick.operatorDecision = "pick";
 
@@ -603,9 +607,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     let focusCompleted = 0;
     let captureAtFirstPose = -1;
     let captureAtFirstFocus = -1;
-    let captureAtDistinct = -1;
-    let poseAtDistinct = -1;
-    let focusAtDistinct = -1;
+    const distinctProgress: PipelineProgress[] = [];
     let activeGpu = 0;
     let peakGpu = 0;
     const modelOrder: string[] = [];
@@ -614,6 +616,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       ...params,
       hooks: {
         ...params.hooks,
+        computeClient,
         createMetricsWorker: () =>
           intercept(createFakeMetricsWorker(), (req, send) => {
             // Delay later Capture windows so earlier chunks clearly overlap with Pose & Player Sharp.
@@ -658,10 +661,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
         }
       },
       onProgress: (p) => {
-        if (p.phase === "grouping_bursts" && captureAtDistinct < 0) {
-          captureAtDistinct = captureCompleted;
-          poseAtDistinct = poseCompleted;
-          focusAtDistinct = focusCompleted;
+        if (p.distinctCompleted > (distinctProgress.at(-1)?.distinctCompleted ?? 0)) {
+          distinctProgress.push(p);
         }
       },
     });
@@ -672,10 +673,12 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(captureAtFirstFocus).toBeGreaterThanOrEqual(12);
     expect(captureAtFirstFocus).toBeLessThan(36);
 
-    // Distinct waited until 100% of Capture, Pose, and Player Sharp finished.
-    expect(captureAtDistinct).toBe(36);
-    expect(poseAtDistinct).toBeGreaterThan(0);
-    expect(focusAtDistinct).toBe(poseAtDistinct);
+    expect(batches.mock.calls.map(([batch]) => batch.photos.length)).toEqual([15, 15, 6]);
+    expect(distinctProgress[0]!.playerSharpCompleted).toBeLessThan(focusCompleted);
+    expect(distinctProgress.map((p) => p.distinctCompleted)).toEqual([15, 30, 36]);
+    expect(distinctProgress.at(-1)).toMatchObject({ distinctSurvivors: 24, distinctDuplicates: 12 });
+    expect(focusCompleted).toBe(poseCompleted);
+    expect(new Set(ranked.photos.map((p) => p.burstId)).size).toBe(12);
 
     // GPU stays strictly serialized and model phases never interleave.
     expect(peakGpu).toBe(1);
@@ -684,6 +687,60 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     // Operator pick in a later Capture window still advanced through Pose & Player Sharp.
     const latePickFinal = ranked.photos.find((p) => p.id === latePick.id)!;
     expect(latePickFinal.layer2?.playerSharpnessChecked).toBe(true);
+  });
+
+  it("reconciles late EXIF and operator changes against whole-game burst selection", async () => {
+    const params = await syntheticRun(36);
+    const first = params.photos[0]!;
+    const late = params.photos[32]!;
+    params.assetMap.get(late.id)!.lastModified = first.lastModified + 50;
+    let pinned = false;
+    const result = await runLayeredPipeline({
+      ...params,
+      onProgress: (p) => {
+        if (p.distinctCompleted > 0 && p.playerSharpCompleted < p.playerSharpTotal) pinned = true;
+      },
+      getOperatorFields: (id) => id === params.photos[3]!.id && pinned
+        ? { ...params.photos[3]!, operatorDecision: "pick" }
+        : undefined,
+    });
+    expect(pinned).toBe(true);
+    expect(result.photos.find((p) => p.id === late.id)?.burstSize).toBe(4);
+    const expected = assignBursts(result.photos);
+    const metadata = (photos: PhotoRecord[]) => photos.map((p) => [
+      p.id, p.burstId, p.burstIndex, p.burstSize, p.isBurstLeader, p.stageStatus === "burst_duplicate",
+    ]).sort();
+    expect(metadata(result.photos)).toEqual(metadata(expected));
+  });
+
+  it("reselects an earlier burst when a panoramic confirmation changes its saved shot", async () => {
+    const params = await syntheticRun(18);
+    const cached = await runLayeredPipeline(params);
+    const photos = cached.photos.map((p) => ({ ...p, layer3: null }));
+    const [first, confirmed, leader] = params.photos.slice(0, 3)
+      .map((p) => photos.find((photo) => photo.id === p.id)!);
+    leader.layer2 = { ...leader.layer2!, playerSharpnessScore: 99 };
+    for (const shot of [first, confirmed]) {
+      shot.panoramicAction = {
+        version: 1, isCandidate: true, type: "shot_on_goal", confidence: 0.3,
+        phase: "release", phaseConfidence: 0.8, perspective: "offensive",
+        geomScore: shot === first ? 0.7 : 0.65, hiResVerified: false,
+        shooter: null, goalie: null, goalStructure: null, puck: null, corridor: null,
+      };
+    }
+    let edited = false;
+    const result = await runLayeredPipeline({
+      ...params, photos,
+      pipelineConfig: { ...params.pipelineConfig, maxSurvivorsPerSubBurst: 1 },
+      onProgress: (p) => {
+        if (p.distinctCompleted > 0 && p.distinctCompleted < photos.length) edited = true;
+      },
+      getOperatorFields: (id) => id === confirmed.id && edited
+        ? { ...confirmed, panoramicOverride: { status: "confirmed" } }
+        : undefined,
+    });
+    expect(result.photos.find((p) => p.id === confirmed.id)?.layer3?.siglipActionScore).toBeDefined();
+    expect(result.photos.find((p) => p.id === first.id)?.stageStatus).toBe("burst_duplicate");
   });
 
   it("pauses only Capture, ranks a partial window and resumes unread files from the saved session", async () => {
@@ -722,6 +779,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(progress.at(-1)).toMatchObject({
       phase: "complete", capturePaused: true, totalDiscovered: 36, layer1Completed: count,
       layer2Completed: count, layer2Total: count, playerSharpCompleted: count, playerSharpTotal: count,
+      distinctCompleted: count,
     });
 
     const saved = await loadSessionPhotos(sessionId);
