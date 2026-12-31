@@ -1,6 +1,11 @@
 // Run with `swift finder-tags.swift [photo-folder]` before Save to Folder.
 import AppKit
 
+func log(_ message: String, error: Bool = false) {
+    let stream = error ? FileHandle.standardError : FileHandle.standardOutput
+    stream.write(Data("[\(Date().ISO8601Format())] \(message)\n".utf8))
+}
+
 struct Problem: LocalizedError {
     let errorDescription: String?
     init(_ text: String) { errorDescription = text }
@@ -19,14 +24,14 @@ struct Target: Decodable {
             throw Problem("Invalid JPEG path.")
         }
         let fd = openat(root, path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK)
-        guard fd >= 0 else { throw Problem("Cannot open \(path).") }
+        guard fd >= 0 else { throw Problem("Cannot open JPEG: \(String(cString: strerror(errno))).") }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
               info.st_size == fileSize,
               abs(Double(info.st_mtimespec.tv_sec) * 1000 + Double(info.st_mtimespec.tv_nsec) / 1e6
                   - Double(lastModified)) < 2 else {
             close(fd)
-            throw Problem("File changed or is not a regular photo: \(path).")
+            throw Problem("File changed or is not a regular photo.")
         }
         return fd
     }
@@ -38,7 +43,8 @@ let infoKey = "com.apple.FinderInfo"
 func attribute(_ fd: Int32, _ attribute: String) throws -> Data? {
     let size = fgetxattr(fd, attribute, nil, 0, 0, 0)
     if size < 0 && errno == ENOATTR { return nil }
-    guard size > 0 else { throw Problem("Cannot read Finder tags.") }
+    if size < 0 { throw Problem("Cannot read \(attribute): \(String(cString: strerror(errno))).") }
+    guard size > 0 else { throw Problem("Empty \(attribute).") }
     var data = Data(count: size)
     guard data.withUnsafeMutableBytes({ fgetxattr(fd, attribute, $0.baseAddress, size, 0, 0) }) == size else {
         throw Problem("Finder tags changed while reading.")
@@ -47,8 +53,10 @@ func attribute(_ fd: Int32, _ attribute: String) throws -> Data? {
 }
 
 func store(_ fd: Int32, _ key: String, _ data: Data) throws {
-    guard data.withUnsafeBytes({ fsetxattr(fd, key, $0.baseAddress, data.count, 0, 0) }) == 0,
-          try attribute(fd, key) == data else { throw Problem("Cannot store Finder tags on this volume.") }
+    guard data.withUnsafeBytes({ fsetxattr(fd, key, $0.baseAddress, data.count, 0, 0) }) == 0 else {
+        throw Problem("Cannot write \(key): \(String(cString: strerror(errno))).")
+    }
+    guard try attribute(fd, key) == data else { throw Problem("Could not verify \(key) after writing.") }
 }
 
 struct FinderTags {
@@ -63,14 +71,16 @@ struct FinderTags {
         guard info.count == 32 else { throw Problem("Invalid Finder info.") }
     }
 
-    func restore(_ fd: Int32, selected: Bool) throws {
+    func restore(_ fd: Int32, selected: Bool) throws -> String {
         let current = try FinderTags(fd)
         var merged = current.tags
         func name(_ tag: String) -> String { String(tag.prefix { $0 != "\n" }) }
         for tag in tags where !merged.contains(where: { name($0) == name(tag) }) {
             merged.append(tag)
         }
-        if selected && !merged.contains(where: { name($0) == "Red" }) { merged.append("Red\n6") }
+        let restored = merged.count - current.tags.count
+        let addRed = selected && !merged.contains(where: { name($0) == "Red" })
+        if addRed { merged.append("Red\n6") }
         if merged != current.tags {
             try store(fd, tagKey, PropertyListEncoder().encode(merged))
         }
@@ -79,6 +89,8 @@ struct FinderTags {
             info[9] |= label != 0 ? label : 6 << 1
             try store(fd, infoKey, info)
         }
+        let result = selected ? (addRed ? "added Red" : "already Red") : "not selected"
+        return restored > 0 ? "\(result); restored \(restored) existing tag(s)" : result
     }
 }
 
@@ -125,7 +137,8 @@ func run() throws {
     signal(SIGINT) { _ in stopping = true }
     signal(SIGTERM) { _ in stopping = true }
     signal(SIGHUP) { _ in stopping = true }
-    print("Ready for Save to Folder in \(folder.path). Press Control-C after saving to stop.")
+    log("Ready for Save to Folder in \(folder.path.debugDescription). Press Control-C after saving to stop.")
+    log("Watching \(mailbox.lastPathComponent). Choose this same folder in Hockey Pic.")
     var pending: String?
     var snapshots: [String: FinderTags] = [:]
     while !stopping {
@@ -133,40 +146,50 @@ func run() throws {
         let request = try JSONDecoder().decode(Request.self, from: Data(contentsOf: mailbox))
         guard request.protocol == Reply().protocol else { throw Problem("Unexpected helper file.") }
         guard let files = request.files else { continue }
+        let batch = "Save \(request.id.prefix(8))"
+        let started = Date()
         var reply = Reply(id: request.id)
         do {
             switch request.state {
             case "prepare" where pending == nil:
+                log("\(batch): reading existing Finder tags for \(files.count) JPEGs.")
                 for file in files {
                     do {
                         let fd = try file.openJPEG(in: root)
                         defer { close(fd) }
                         snapshots[file.path] = try FinderTags(fd)
                     } catch {
-                        print("\(file.path): \(error.localizedDescription)")
+                        log("\(batch): skipping \(file.path.debugDescription): \(error.localizedDescription)", error: true)
                         reply.skipped.append(file.path)
                     }
                 }
                 pending = request.id
                 reply.state = "prepared"
+                log("\(batch): prepared \(snapshots.count), skipped \(reply.skipped.count). Waiting for the browser to finish saving.")
             case "apply" where request.id == pending:
-                for file in files {
+                log("\(batch): browser confirmed \(files.count) of \(snapshots.count) prepared JPEGs.")
+                var failures = 0
+                for (index, file) in files.enumerated() {
+                    let progress = "\(batch) [\(index + 1)/\(files.count)] \(file.path.debugDescription)"
                     do {
                         guard let original = snapshots[file.path] else { throw Problem("No tag snapshot.") }
                         let fd = try file.openJPEG(in: root)
                         defer { close(fd) }
-                        try original.restore(fd, selected: file.selected)
+                        let result = try original.restore(fd, selected: file.selected)
+                        log("\(progress): \(result).")
                         if file.selected { reply.tagged += 1 }
                     } catch {
-                        print("\(file.path): \(error.localizedDescription)")
+                        failures += 1
+                        log("\(progress): \(error.localizedDescription)", error: true)
                         reply.error = "Some Finder tags could not be saved. Check Terminal."
                     }
                 }
-                print("Red in Finder: \(reply.tagged) selected JPEGs.")
+                log("\(batch): Red in Finder: \(reply.tagged) selected JPEGs. Tagging failures: \(failures).")
             default:
                 throw Problem("Unexpected save request. Use only one Hockey Pic tab at a time.")
             }
         } catch {
+            log("\(batch): \(error.localizedDescription)", error: true)
             reply.error = error.localizedDescription
         }
         if reply.state == "idle" {
@@ -174,13 +197,15 @@ func run() throws {
             snapshots.removeAll()
         }
         try encoder.encode(reply).write(to: mailbox, options: .atomic)
+        log("\(batch): replied \(reply.state) in \(Int(Date().timeIntervalSince(started) * 1000)) ms.")
     }
     guard unlinkat(root, mailbox.lastPathComponent, 0) == 0 else { throw Problem("Cannot remove helper file.") }
+    log("Stopped. Removed \(mailbox.lastPathComponent).")
 }
 
 do {
     try run()
 } catch {
-    fputs("Finder helper: \(error.localizedDescription)\n", stderr)
+    log("Finder helper: \(error.localizedDescription)", error: true)
     exit(1)
 }
