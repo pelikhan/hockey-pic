@@ -150,12 +150,15 @@ function makeBurstFrame(opts: BurstFrameOpts): PhotoRecord {
     },
     layer2: {
       playerCount: opts.playerCount ?? 3,
-      primarySubjectBox: opts.primarySubjectBox ?? {
-        x1: 0.35,
-        y1: 0.25,
-        x2: 0.65,
-        y2: 0.80,
-      },
+      primarySubjectBox:
+        opts.primarySubjectBox === undefined
+          ? {
+              x1: 0.35,
+              y1: 0.25,
+              x2: 0.65,
+              y2: 0.80,
+            }
+          : opts.primarySubjectBox,
       jerseyCropBox: { x1: 0.38, y1: 0.32, x2: 0.62, y2: 0.62 },
       eyeFocusBox: { x1: 0.44, y1: 0.26, x2: 0.56, y2: 0.34 },
       primaryKeypoints: opts.keypoints ?? makeKeypoints(),
@@ -710,5 +713,158 @@ describe("burstSelection — worker transport & late operator-edit re-evaluation
     expect(leader.isBurstLeader).toBe(false);
     expect(duplicate.stageStatus).toBe("layer2_scored");
     expect(bursted.filter((p) => p.isBurstLeader)).toHaveLength(1);
+  });
+});
+
+describe("burstSelection — review regression cases", () => {
+  it("preserves an operator-pinned control runner-up after a leader swap instead of marking it burst_duplicate", () => {
+    const f0 = makeBurstFrame({
+      id: "F0_AWK",
+      captureTimeMs: 100_000,
+      focus: 98,
+      poseArchetype: "gliding_upright",
+      poseAestheticScore: 30,
+      faceOrientation: "away",
+      eyesVisible: false,
+      framingType: "awkward_crop",
+    });
+    const f1Pinned = makeBurstFrame({
+      id: "F1_PINNED",
+      captureTimeMs: 100_100,
+      focus: 95,
+      starRating: 5,
+      manualJerseyNumber: "14",
+    });
+    const f2Drama = makeBurstFrame({
+      id: "F2_DRAMA",
+      captureTimeMs: 100_200,
+      focus: 93,
+      poseArchetype: "shooting_reach",
+      poseAestheticScore: 92,
+      poseMovementScore: 88,
+      faceOrientation: "frontal",
+      eyesVisible: true,
+      faceEyeScore: 88,
+      framingType: "whole_body",
+    });
+
+    const out = assignBursts([f0, f1Pinned, f2Drama], 450, 28, 2);
+    expect(out.find((p) => p.id === "F2_DRAMA")?.isBurstLeader).toBe(true);
+    expect(out.find((p) => p.id === "F1_PINNED")?.stageStatus).toBe("layer2_scored");
+    expect(out.find((p) => p.id === "F0_AWK")?.stageStatus).toBe("burst_duplicate");
+  });
+
+  it("compares defects individually so a back_focused challenger cannot replace a sharp opponent_jersey baseline", () => {
+    const leader = makeBurstFrame({
+      id: "L",
+      captureTimeMs: 110_000,
+      focus: 96,
+      teamJersey: "color",
+      jerseyColor: "color",
+    });
+    const oppBaseline = makeBurstFrame({
+      id: "OPP_SHARP",
+      captureTimeMs: 110_100,
+      focus: 90,
+      teamJersey: "color",
+      jerseyColor: "white",
+      playerFocusQuality: "sharp",
+      framingType: "whole_body",
+    });
+    const backFocusedChallenger = makeBurstFrame({
+      id: "BACK_FOCUSED",
+      captureTimeMs: 110_200,
+      focus: 78,
+      teamJersey: "color",
+      jerseyColor: "color",
+      playerFocusQuality: "back_focused",
+      poseArchetype: "collision",
+      poseAestheticScore: 92,
+      faceOrientation: "frontal",
+      eyesVisible: true,
+      faceEyeScore: 90,
+      keypoints: makeKeypoints({
+        leftWrist: [-0.22, -0.10],
+        rightWrist: [0.22, -0.10],
+      }),
+    });
+
+    const group = [leader, oppBaseline, backFocusedChallenger];
+    const eligible = getControlEligibleIndices(group);
+    const decision = selectBurstSurvivors(group, eligible, 2, "distinct-v1");
+
+    expect(decision.keptIndices).toEqual([0, 1]);
+    expect(decision.keptIndices).not.toContain(2);
+  });
+
+  it("reports runnerUpSwap as null and reason as hockey_aesthetic when control runner-up swaps into Slot 1 and control leader stays in Slot 2", () => {
+    const f0 = makeBurstFrame({
+      id: "A",
+      captureTimeMs: 120_000,
+      focus: 99,
+      poseArchetype: "gliding_upright",
+      poseAestheticScore: 34,
+      faceOrientation: "away",
+      eyesVisible: false,
+      framingType: "awkward_crop",
+    });
+    const f1 = makeBurstFrame({
+      id: "B",
+      captureTimeMs: 120_100,
+      focus: 96,
+      poseArchetype: "goalie_save",
+      poseAestheticScore: 92,
+      faceOrientation: "frontal",
+      eyesVisible: true,
+      faceEyeScore: 90,
+      framingType: "whole_body",
+    });
+
+    const group = [f0, f1];
+    const eligible = getControlEligibleIndices(group);
+    const decision = selectBurstSurvivors(group, eligible, 2, "distinct-v1");
+
+    expect(decision.leaderSwap).toEqual({ outIndex: 0, inIndex: 1 });
+    expect(decision.runnerUpSwap).toBeNull();
+    expect(decision.keptIndices).toEqual([1, 0]);
+    expect(decision.reason).toBe("hockey_aesthetic");
+  });
+
+  it("abstains in compareBurstPoses when primarySubjectBox is missing instead of matching skaters across the rink", () => {
+    const leftSkater = makeBurstFrame({
+      id: "LEFT",
+      captureTimeMs: 130_000,
+      focus: 94,
+      primarySubjectBox: null,
+      keypoints: makeKeypoints({ cx: 0.15, cy: 0.50 }),
+    });
+    const rightSkater = makeBurstFrame({
+      id: "RIGHT",
+      captureTimeMs: 130_100,
+      focus: 93,
+      primarySubjectBox: null,
+      keypoints: makeKeypoints({ cx: 0.85, cy: 0.50 }),
+    });
+
+    const cmp = compareBurstPoses(leftSkater, rightSkater);
+    expect(cmp.relation).toBe("unknown");
+    expect(cmp.abstainReason).toBe("missing_subject_box");
+    expect(cmp.sameSubject).toBe(false);
+  });
+
+  it("enforces minSharpnessGate in getControlEligibleIndices so sub-gate frames cannot occupy survivor slots", () => {
+    const sharp1 = makeBurstFrame({ id: "S1", captureTimeMs: 140_000, focus: 90 });
+    const soft = makeBurstFrame({ id: "S2_SOFT", captureTimeMs: 140_100, focus: 50 });
+    const sharp2 = makeBurstFrame({ id: "S3", captureTimeMs: 140_200, focus: 82 });
+
+    expect(getControlEligibleIndices([sharp1, soft, sharp2], 60)).toEqual([0, 2]);
+    expect(getControlEligibleIndices([sharp1, soft, sharp2], 44)).toEqual([0, 2, 1]);
+
+    const out = assignBursts([sharp1, soft, sharp2], 450, 28, 1, "distinct-v1", {
+      minSharpnessGate: 60,
+    });
+    expect(out.find((p) => p.id === "S1")?.isBurstLeader).toBe(true);
+    expect(out.find((p) => p.id === "S3")?.stageStatus).toBe("burst_duplicate");
+    expect(out.find((p) => p.id === "S2_SOFT")?.isBurstLeader).toBe(false);
   });
 });

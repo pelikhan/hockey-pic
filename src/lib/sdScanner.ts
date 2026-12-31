@@ -357,7 +357,7 @@ export function applyBurstSelectionToGroup(
     }
   }
 
-  const eligibleIndices = getControlEligibleIndices(group);
+  const eligibleIndices = getControlEligibleIndices(group, options?.minSharpnessGate);
   if (eligibleIndices.length === 0) return;
 
   const decision = selectBurstSurvivors(

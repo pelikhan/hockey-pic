@@ -1,10 +1,11 @@
-import type {
-  BoundingBoxNormalized,
-  BurstDecisionReason,
-  BurstSelectionPolicy,
-  HockeyPoseArchetype,
-  Keypoint2D,
-  PhotoRecord,
+import {
+  DEFAULT_PORTFOLIO_CONFIG,
+  type BoundingBoxNormalized,
+  type BurstDecisionReason,
+  type BurstSelectionPolicy,
+  type HockeyPoseArchetype,
+  type Keypoint2D,
+  type PhotoRecord,
 } from "../types.ts";
 import { effectiveExposureScore, hasPreview, isPhotoBlurry, measuredPlayerSharpness } from "./photoAnalysis.ts";
 import { computeBoxIoU } from "./poseScoring.ts";
@@ -183,7 +184,10 @@ function hasConflictingJerseyColors(a: PhotoRecord, b: PhotoRecord): boolean {
 /**
  * Computes control-ordered eligible indices for a single chronological burst group.
  */
-export function getControlEligibleIndices(group: readonly PhotoRecord[]): number[] {
+export function getControlEligibleIndices(
+  group: readonly PhotoRecord[],
+  minSharpnessGate?: number,
+): number[] {
   const eligibleIndices: number[] = [];
   for (let i = 0; i < group.length; i += 1) {
     const frame = group[i]!;
@@ -191,7 +195,7 @@ export function getControlEligibleIndices(group: readonly PhotoRecord[]): number
       hasPreview(frame) &&
       frame.layer2 &&
       frame.operatorDecision !== "reject" &&
-      !isPhotoBlurry(frame)
+      !isPhotoBlurry(frame, minSharpnessGate)
     ) {
       eligibleIndices.push(i);
     }
@@ -437,11 +441,15 @@ export function compareBurstPoses(
       ? computeBoxIoU(l2A.primarySubjectBox!, l2B.primarySubjectBox!)
       : null;
 
+  if (boxIoU === null) {
+    return unknown("missing_subject_box");
+  }
+
   const multiPlayer = l2A.playerCount >= 2 || l2B.playerCount >= 2;
 
   // In multi-player hockey bursts, a very low box IoU indicates the primary subject shifted
   // cleanly to a different skater/goalie on ice — a visually distinct moment rather than a repeat.
-  if (multiPlayer && boxIoU !== null && boxIoU < MAX_SUBJECT_SHIFT_IOU) {
+  if (multiPlayer && boxIoU < MAX_SUBJECT_SHIFT_IOU) {
     return {
       relation: "subject_shift",
       sameSubject: false,
@@ -455,12 +463,12 @@ export function compareBurstPoses(
 
   if (
     hasConflictingJerseyColors(leader, other) &&
-    (boxIoU === null || boxIoU < JERSEY_CONFLICT_IOU_EXEMPTION)
+    boxIoU < JERSEY_CONFLICT_IOU_EXEMPTION
   ) {
     return unknown("jersey_color_conflict", { boxIoU });
   }
 
-  if (boxIoU !== null && boxIoU + EPS < MIN_SAME_SUBJECT_IOU) {
+  if (boxIoU + EPS < MIN_SAME_SUBJECT_IOU) {
     return unknown("low_box_iou", { boxIoU });
   }
 
@@ -650,7 +658,7 @@ export function selectBurstSurvivors(
   options: BurstSelectionOptions = {},
 ): BurstSelectionDecision {
   const kSurvivors = Math.max(1, Math.floor(effectiveLimit));
-  const minSharpnessGate = options.minSharpnessGate ?? 50;
+  const minSharpnessGate = options.minSharpnessGate ?? DEFAULT_PORTFOLIO_CONFIG.minSharpnessGate;
   const burstId = group[0]?.burstId ?? "burst_0000";
   const controlKeptIndices = controlEligibleIndices.slice(0, kSurvivors);
   const controlLeaderIndex = controlEligibleIndices[0] ?? null;
@@ -769,23 +777,48 @@ export function selectBurstSurvivors(
 
   // Step 2: Greedily select slots 2..k maximizing hockey aesthetics + min distinctness
   // relative to all already-selected survivors, bounded by sharpness and defect safety gates.
+  // Any operator-pinned member of controlKeptIndices is guaranteed a surviving slot.
+  const controlKeptSet = new Set(controlKeptIndices);
   let slot2Comparison: PoseComparisonResult | null = null;
   let slot2RunnerUpQuality: BurstCandidateQuality | null = null;
   let slot2RepeatDetected = false;
   let slot2OperatorProtected = false;
+  let runnerUpSwap: { outIndex: number; inIndex: number } | null = null;
+  let additionalSlotSwapped = false;
+  let additionalSlotRepeatSwapped = false;
   const slot2Traces: BurstCandidateTrace[] = [];
 
   const targetCount = Math.min(kSurvivors, controlEligibleIndices.length);
   while (selected.length < targetCount && remaining.length > 0) {
+    const isSlot2 = selected.length === 1;
+    const slotsLeft = targetCount - selected.length;
+    const remainingPinnedControl = remaining.filter(
+      (idx) => controlKeptSet.has(idx) && hasOperatorPin(group[idx]!),
+    );
+
+    // Reserve remaining slots whenever needed so no pinned control survivor can be evicted.
+    if (remainingPinnedControl.length >= slotsLeft) {
+      const pinnedIdx = remainingPinnedControl[0]!;
+      if (isSlot2) {
+        slot2RunnerUpQuality = qualities.get(pinnedIdx)!;
+        slot2Comparison = compareBurstPoses(group[leaderIdx]!, group[pinnedIdx]!);
+        slot2OperatorProtected = true;
+      }
+      selected.push(pinnedIdx);
+      const removePos = remaining.indexOf(pinnedIdx);
+      if (removePos >= 0) remaining.splice(removePos, 1);
+      continue;
+    }
+
     const focusNextIdx = remaining[0]!;
     const focusNextQ = qualities.get(focusNextIdx)!;
 
-    if (selected.length === 1) {
+    if (isSlot2) {
       slot2RunnerUpQuality = focusNextQ;
     }
 
     if (hasOperatorPin(group[focusNextIdx]!)) {
-      if (selected.length === 1) {
+      if (isSlot2) {
         slot2Comparison = compareBurstPoses(group[leaderIdx]!, group[focusNextIdx]!);
         slot2OperatorProtected = true;
       }
@@ -817,7 +850,7 @@ export function selectBurstSurvivors(
     };
 
     const baseline = evalCandidate(focusNextIdx);
-    if (selected.length === 1) {
+    if (isSlot2) {
       slot2Comparison = baseline.comparisonToLeader;
       slot2RepeatDetected = baseline.isRepeat;
     }
@@ -828,7 +861,7 @@ export function selectBurstSurvivors(
     for (let pos = 1; pos < remaining.length; pos += 1) {
       const candIdx = remaining[pos]!;
       const candQ = qualities.get(candIdx)!;
-      const recordTrace = selected.length === 1;
+      const recordTrace = isSlot2;
 
       if (!candQ.usable || candQ.quality === null || candQ.focus === null) {
         if (recordTrace) {
@@ -848,7 +881,11 @@ export function selectBurstSurvivors(
         continue;
       }
 
-      if (candQ.hasDefect && !focusNextQ.hasDefect) {
+      // Compare defects individually: never introduce a defect not already present on the baseline.
+      const introducedDefect = candQ.defectReasons.find(
+        (defect) => !focusNextQ.defectReasons.includes(defect),
+      );
+      if (introducedDefect !== undefined) {
         if (recordTrace) {
           slot2Traces.push({
             index: candIdx,
@@ -860,13 +897,16 @@ export function selectBurstSurvivors(
             isRepeat: false,
             combinedScore: null,
             eligibleForSwap: false,
-            rejectionReason: candQ.defectReasons[0] ?? "has_defect",
+            rejectionReason: introducedDefect,
           });
         }
         continue;
       }
 
-      const maxDrop = focusNextQ.hasDefect
+      const removesDefect = focusNextQ.defectReasons.some(
+        (defect) => !candQ.defectReasons.includes(defect),
+      );
+      const maxDrop = removesDefect
         ? 14
         : baseline.isRepeat
           ? candQ.focus >= 82
@@ -895,7 +935,7 @@ export function selectBurstSurvivors(
       }
 
       const evaluated = evalCandidate(candIdx);
-      const requiredMargin = !baseline.isRepeat && !focusNextQ.hasDefect ? 1.5 : 0.01;
+      const requiredMargin = !baseline.isRepeat && !removesDefect ? 1.5 : 0.01;
       const beatsBaseline =
         evaluated.combinedScore !== null &&
         baseline.combinedScore !== null &&
@@ -925,6 +965,17 @@ export function selectBurstSurvivors(
       }
     }
 
+    if (best.idx !== focusNextIdx) {
+      if (isSlot2) {
+        runnerUpSwap = { outIndex: focusNextIdx, inIndex: best.idx };
+      } else {
+        additionalSlotSwapped = true;
+        if (baseline.isRepeat) {
+          additionalSlotRepeatSwapped = true;
+        }
+      }
+    }
+
     selected.push(best.idx);
     const removePos = remaining.indexOf(best.idx);
     if (removePos >= 0) remaining.splice(removePos, 1);
@@ -932,19 +983,11 @@ export function selectBurstSurvivors(
 
   const proposedOrdered = [...selected, ...remaining];
   const proposedKeptIndices = proposedOrdered.slice(0, kSurvivors);
-  const controlRunnerUpIdx = controlEligibleIndices[1];
-  const proposedRunnerUpIdx = proposedOrdered[1];
-  const runnerUpSwap =
-    controlRunnerUpIdx !== undefined &&
-    proposedRunnerUpIdx !== undefined &&
-    proposedRunnerUpIdx !== controlRunnerUpIdx
-      ? { outIndex: controlRunnerUpIdx, inIndex: proposedRunnerUpIdx }
-      : null;
 
   let reason: BurstDecisionReason;
-  if (runnerUpSwap && slot2RepeatDetected) {
+  if ((runnerUpSwap && slot2RepeatDetected) || additionalSlotRepeatSwapped) {
     reason = "different_pose";
-  } else if (leaderSwap || runnerUpSwap) {
+  } else if (leaderSwap || runnerUpSwap || additionalSlotSwapped) {
     reason = "hockey_aesthetic";
   } else if (slot2OperatorProtected) {
     reason = "operator_protected";
