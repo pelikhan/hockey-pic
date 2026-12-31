@@ -4,6 +4,15 @@ Browser-sandboxed **WebGPU + File System Access API** culling and ranking studio
 
 Hosted statically on **GitHub Pages** and executed locally inside **Google Chrome or Microsoft Edge**. The browser does not upload photos or roster edits. The team rosters in [`rosters/`](rosters) are part of the published site, so anyone who can open the site can read them.
 
+## Photographic gear
+
+Hockey Pic Studio’s photo ranking was optimized using hockey photos shot with:
+
+- **Canon EOS 7D Mark II**
+- **Tamron SP 70–200mm f/2.8 G2 — Canon EF**
+
+This setup is not required, but results will vary with other gear and shooting conditions.
+
 ## Platform Requirements & Origin Isolation
 
 - **Google Chrome or Microsoft Edge (124+)**: Enforced at startup via the built-in capability gate, which verifies **File System Access API** (`window.showDirectoryPicker`), **WebGPU** (`navigator.gpu` + adapter inspection), **Web Workers**, **OffscreenCanvas**, and **IndexedDB** before opening the culling studio.

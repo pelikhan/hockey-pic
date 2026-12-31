@@ -1,4 +1,4 @@
-import { useEffect, useId } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   FileDown,
   Github,
@@ -15,6 +15,7 @@ import {
 import type { EnhanceCropMode, JerseyColor, PipelineProgress } from "../types";
 import type { PlatformGateReport } from "../lib/platformGate";
 import { ActionButton } from "./ActionButton";
+import { ModalDialog } from "./ModalDialog";
 import { PlatformStatusBar } from "./PlatformGateModal";
 import { useLatestCallback } from "./useLatestCallback";
 
@@ -70,6 +71,7 @@ export interface PipelineHeaderProps {
 
 export function PipelineHeader(props: PipelineHeaderProps) {
   const { platformReport, phase, isSaving, photoCount, selectedCount, detectedGames = [] } = props;
+  const [showGear, setShowGear] = useState(false);
   const gameSelectId = useId();
   const teamSelectId = useId();
   const jerseySelectId = useId();
@@ -170,10 +172,23 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           )}
         </p>
         <nav className="app-header__links" aria-label="About">
+          <button type="button" aria-haspopup="dialog" onClick={() => setShowGear(true)}>
+            Photographic gear
+          </button>
           <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">
             Privacy
           </a>
         </nav>
+        {showGear && (
+          <ModalDialog title="Photographic gear" onClose={() => setShowGear(false)}>
+            <p>Hockey Pic Studio’s photo ranking was optimized using hockey photos shot with:</p>
+            <ul>
+              <li>Canon EOS 7D Mark II</li>
+              <li>Tamron SP 70–200mm f/2.8 G2 — Canon EF</li>
+            </ul>
+            <p>This setup is not required, but results will vary with other gear and shooting conditions.</p>
+          </ModalDialog>
+        )}
       </div>
 
       <div className="app-header__picker">
