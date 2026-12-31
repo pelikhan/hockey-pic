@@ -111,11 +111,12 @@ export function LearningWorkspace(props: Props) {
         focusView.current = true;
         setView(setup ? "Library" : "Setup");
       }}>{setup ? "More learning tools" : "Back to setup"}</button>}>
-      {setup ? <fieldset className="stack" disabled={!!progress}>
+      {setup ? <div className="stack">
         <section className="learning-card">
           <h3 ref={setupStart} tabIndex={-1}>Recording</h3>
           <label className="learning-check"><input type="checkbox" checked={settings.collect} disabled={busy}
             onChange={(e) => session.configure({ collect: e.target.checked })} /> Record my culling decisions</label>
+          {busy && <p className="hint">Wait for the current operation to finish to change recording.</p>}
           <p className="hint">Turn this on before Run, then cull as usual. Recording alone won’t change your picks, and saving photos doesn’t count as feedback.</p>
         </section>
         <section className="learning-card">
@@ -127,11 +128,11 @@ export function LearningWorkspace(props: Props) {
             Use a private folder outside your camera card.</p>}
           <div className="learning-row">
             {folder
-              ? <button className="button button--primary" onClick={() => session.storage("sync", props.source)}>Sync now</button>
-              : <button className="button button--primary" onClick={() => session.storage("choose", props.source)}>Choose library folder</button>}
+              ? <button className="button button--primary" disabled={!!progress} onClick={() => session.storage("sync", props.source)}>Sync now</button>
+              : <button className="button button--primary" disabled={!!progress} onClick={() => session.storage("choose", props.source)}>Choose library folder</button>}
           </div>
         </section>
-      </fieldset> : <>
+      </div> : <>
         <nav className="learning-row" aria-label="Learning tools">
           {tabs.map((name) => <button className="button" key={name} aria-pressed={name === view}
             ref={name === view ? toolsStart : undefined} onClick={() => setView(name)}>{name}</button>)}
