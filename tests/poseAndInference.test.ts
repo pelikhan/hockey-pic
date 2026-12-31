@@ -210,6 +210,37 @@ describe("YOLOv8-pose tensor post-processing & IoU NMS", () => {
 describe("Pose face/eye scoring & local eye-plane focus sharpness", () => {
   const baseBox = { x1: 0.34, y1: 0.12, x2: 0.66, y2: 0.88 };
 
+  it("measures lost detail on the player before the separate sharpness pass, not on surrounding ice", () => {
+    const width = 300;
+    const height = 200;
+    const detection = { box: baseBox, score: 0.92, keypoints: createFullBodySkaterKeypoints() };
+    function measure(headGain: number, shirt: number[], flat = false) {
+      const rgba = new Uint8ClampedArray(width * height * 4).fill(255);
+      for (let y = 20; y < 110; y++) {
+        for (let x = 105; x < 186; x++) {
+          const stripe = ((x >> 2) ^ (y >> 2)) & 1;
+          const head = flat ? 205 : headGain * (stripe ? 160 : 55);
+          rgba.set(y < 54 ? [head, head, head] : shirt, (y * width + x) * 4);
+        }
+      }
+      return evaluatePoseAndFraming([detection], width, height, rgba, { includePlayerSharpness: false });
+    }
+    const navy = [22, 45, 89];
+    const white = [236, 242, 255];
+    const normal = measure(1, navy);
+    const dim = measure(0.4, navy);
+    const black = measure(0, navy);
+    expect(normal.playerSharpnessScore).toBeUndefined();
+    expect(normal.playerExposureScore).toBeGreaterThanOrEqual(90);
+    expect(measure(1, white).playerExposureScore).toBeCloseTo(normal.playerExposureScore!);
+    expect(dim.playerExposureScore).toBeLessThan(normal.playerExposureScore! - 10);
+    expect(black.playerExposureScore).toBeLessThan(dim.playerExposureScore!);
+    expect(measure(1, navy, true).playerExposureScore).toBeLessThan(85);
+    expect(measure(1, [255, 255, 255]).playerExposureScore).toBeLessThan(60);
+    expect(measure(1, [5, 7, 9]).playerExposureScore).toBeLessThan(60);
+    expect(evaluatePoseAndFraming([detection], width, height).playerExposureScore).toBeNull();
+  });
+
   it("ranks frontal > three_quarter > profile > away (back of helmet) accurately", () => {
     const frontal = evaluatePoseAndFraming(
       [{ box: baseBox, score: 0.92, keypoints: createFullBodySkaterKeypoints({ orientation: "frontal" }) }],

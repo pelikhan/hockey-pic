@@ -42,6 +42,7 @@ flowchart LR
    - Keeps 2–4 metrics workers busy with a rolling queue of at most two files per worker, including reads and cache writes. Burst grouping and the pose budget wait for all technical scores.
    - Evaluates **ice-rink-tuned sharpness** on an $8 \times 8$ tile grid (separating high-contrast/saturated skaters from bright white rink ice so back-focused boards don't fool global sharpness and white ice isn't penalized as overexposed).
    - Rejects blurry frames below the configurable sharpness gate while keeping deterministic ranks across all 4,000–8,000 photos.
+   - Uses the brightness of the ice and boards, shadow detail and highlight clipping to rank burst candidates. Exposure never rejects a photo.
    - Measures **optical movement cues** (subject-to-background panning blur ratio, ice-spray highlights, shutter speed prior).
    - Computes a 64-bit perceptual `dHash` to split camera bursts when panning to a new player and advances the sharpest distinct frames per sub-burst.
 
@@ -51,6 +52,7 @@ flowchart LR
    - **Player focus**: Checks the head, visible eye areas when large enough, and jersey separately on the 768 px analysis preview. **Ultra sharp** requires strong head and torso detail, not just sharp cage wires or a soft background. The ranker uses the framed score without adding points for background separation. Soft focus can still pass the blur gate, and favorites override automatic selection. Use **Reset** then **Run** to remeasure cached results without losing manual decisions.
    - **Movement Kinematics**: Measures knee flexion crouch, skating stride ankle spread, forward/lateral torso lean, and shooting/stickhandling arm extension.
    - **Jersey Color**: Compares the main player's torso with the ice to tell white jerseys from colored ones. Unclear jerseys are left undecided.
+   - **Player exposure**: Checks the head and jersey separately on the existing preview. The lighting score gives more weight to the worse of player and frame exposure for vision-model priority and final **Semantic quality**. Without a usable pose or on older cached results, only frame exposure is used.
    - **Whole Body or Cinematographic Angles**: Rewards clean head-to-skate **whole-body** framing and tight **portrait close-ups** with shallow depth of field while penalizing awkward shin-chopped crops and distant wide clutter.
 
 4. **Layer 3 — WebGPU Semantic Reranking & Roster Jersey Identification**

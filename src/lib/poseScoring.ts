@@ -9,6 +9,7 @@ import type {
   PoseDetection,
 } from "../types";
 import { mapRawSharpnessToScore } from "./imageMetrics";
+import { measurePlayerExposure } from "./playerExposure";
 import { measureJerseyColor } from "./teamJersey";
 
 const NUM_COCO_KEYPOINTS = 17;
@@ -2489,6 +2490,15 @@ export function evaluatePoseAndFraming(
   const jerseyColor = rgbaOptional
     ? measureJerseyColor(rgbaOptional, imageWidth, imageHeight, normalizedKeypoints)
     : null;
+  const playerExposureScore = rgbaOptional
+    ? measurePlayerExposure(
+        rgbaOptional,
+        imageWidth,
+        imageHeight,
+        normalizedKeypoints,
+        faceOrientation === "away" ? null : eyeFocusBox,
+      )
+    : null;
 
   const rawKinematics = evaluateMovementKinematics(
     primaryBox,
@@ -2548,6 +2558,7 @@ export function evaluatePoseAndFraming(
     framingType,
     framingScore,
     jerseyColor,
+    playerExposureScore,
     poseArchetype,
     poseScores,
     poseAestheticScore,

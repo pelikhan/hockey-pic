@@ -14,6 +14,7 @@ import {
 } from "../types";
 import {
   effectiveBackgroundBlurRatio,
+  effectiveExposureScore,
   effectivePlayerSharpness,
   isPhotoBlurry,
 } from "./photoAnalysis";
@@ -267,17 +268,18 @@ export function computePhotoScores(
 
   // 5. Editorial / Coolness / Exposure sub-score (0..100)
   let editBase = 0;
-  const hasL1Exp = layer1 !== null;
+  const exposure = effectiveExposureScore(photo);
   const hasVlmCool = layer3 !== null && layer3.vlmCoolnessScore !== null;
 
-  if (hasL1Exp && hasVlmCool) {
+  if (exposure !== null && hasVlmCool) {
+    // Preserve the action score in good light, taper its influence as detail is lost.
     editBase =
-      0.35 * clamp100(layer1.exposureScore) +
-      0.65 * clamp100(layer3.vlmCoolnessScore!);
+      0.35 * clamp100(exposure) +
+      0.65 * clamp100(layer3.vlmCoolnessScore!) * Math.min(1, exposure / 75);
   } else if (hasVlmCool) {
     editBase = clamp100(layer3.vlmCoolnessScore!);
-  } else if (hasL1Exp) {
-    editBase = clamp100(layer1.exposureScore) * 0.85;
+  } else if (exposure !== null) {
+    editBase = clamp100(exposure) * 0.85;
   }
   const editorialSubScore = round2(clamp100(editBase));
 

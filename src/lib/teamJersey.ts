@@ -30,7 +30,7 @@ interface Point {
 }
 
 /** Shoulder and hip midpoints in pixels, with the half-width of the torso around that line. */
-function locateTorso(
+export function locateTorso(
   keypoints: readonly Keypoint2D[] | null,
   width: number,
   height: number,
@@ -88,7 +88,7 @@ function measureWhiteReference(rgba: Uint8ClampedArray, width: number, height: n
   return 0;
 }
 
-function lumaAt(rgba: Uint8ClampedArray, index: number): number {
+export function lumaAt(rgba: Uint8ClampedArray, index: number): number {
   return Math.round(0.299 * rgba[index] + 0.587 * rgba[index + 1] + 0.114 * rgba[index + 2]);
 }
 

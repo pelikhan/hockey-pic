@@ -716,6 +716,9 @@ export function LoupeModal({
               {layer2.torsoSharpnessScore !== undefined && (
                 <Meter label="Jersey / torso sharpness" value={layer2.torsoSharpnessScore} />
               )}
+              {layer2.playerExposureScore != null && (
+                <Meter label="Player exposure" value={layer2.playerExposureScore} />
+              )}
               <Meter label="Face and eye visibility" value={layer2.faceEyeScore} />
               <Meter label="Pose movement" value={layer2.poseMovementScore} />
               {layer2.poseAestheticScore !== undefined && (

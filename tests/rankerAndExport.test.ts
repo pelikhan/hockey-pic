@@ -27,6 +27,7 @@ import {
 } from "../src/lib/roster";
 import { photosToSave, saveMetadataToOriginals } from "../src/lib/metadataSave";
 import { computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
+import { selectLayer3VlmCandidates } from "../src/pipeline/recoveryPlanner";
 import {
   extractLargestEmbeddedJpeg,
   formatFinderFileName,
@@ -703,6 +704,30 @@ describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
 });
 
 describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
+  it("uses player lighting for model priority and ranking, without vetoing an operator pick", () => {
+    const shadow = makePhotoRecord({ id: "shadow", burstId: "same" });
+    const lit = makePhotoRecord({ id: "lit", burstId: "same" });
+    shadow.layer2!.playerExposureScore = 25;
+    lit.layer2!.playerExposureScore = 95;
+    const photos = [shadow, lit];
+    const rank = () => scoreAndRankAllPhotos(
+      photos, DEFAULT_SCORING_WEIGHTS, [], { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 }, "",
+    );
+    expect(selectLayer3VlmCandidates(photos, 1)).toEqual([lit]);
+    const result = rank();
+    expect(result.selectedPhotos.map(p => p.id)).toEqual(["lit"]);
+    const [first, second] = result.photos;
+    expect(first.id).toBe("lit");
+    expect(first.finalScore).toBeGreaterThan(second.finalScore + 1);
+    expect(first.sharpnessSubScore).toBe(second.sharpnessSubScore);
+    shadow.layer3 = null;
+    lit.layer3 = null;
+    expect(rank().selectedPhotos.map(p => p.id)).toEqual(["lit"]);
+    shadow.operatorDecision = "pick";
+    expect(selectLayer3VlmCandidates(photos, 1)).toEqual([shadow]);
+    expect(rank().selectedPhotos.map(p => p.id)).toEqual(["shadow"]);
+  });
+
   it("replaces a photo that the operator flagged as blurry", () => {
     const photos = [
       makePhotoRecord({ id: "p1", operatorDecision: "reject", operatorBlurry: true }),

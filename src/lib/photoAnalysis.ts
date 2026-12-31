@@ -2,6 +2,16 @@ import type { DiscoveredAsset, PhotoRecord, SavedFile } from "../types";
 
 export const isProcessed = (photo: PhotoRecord): boolean => photo.stageStatus !== "discovered";
 
+/** Keep the frame score when pose pixels are unavailable, including on resumed sessions. */
+export function effectiveExposureScore(photo: PhotoRecord): number | null {
+  const frame = photo.layer1?.exposureScore;
+  if (frame === undefined) return null;
+  const player = photo.layer2?.playerExposureScore;
+  if (player == null || !Number.isFinite(player)) return frame;
+  // Good lighting in one region shouldn't cancel lost detail in the other.
+  return 0.7 * Math.min(frame, player) + 0.3 * Math.max(frame, player);
+}
+
 /**
  * Best available 0..100 player sharpness score: prefers Layer 2's pose-masked
  * subject sharpness once pose detection has run, falling back to Layer 1's

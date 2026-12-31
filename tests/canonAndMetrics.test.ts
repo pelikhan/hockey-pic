@@ -995,6 +995,35 @@ describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
     expect(mSharp.sharpnessScore).toBeGreaterThan(mBlur.sharpnessScore * 2.5);
   });
 
+  it("ranks detailed white-on-ice above dim or clipped versions without changing the blur gate", () => {
+    const { rgba, width, height } = createHockeyRgbaFrame({});
+    // White gear on cool ice with only a narrow navy stripe and dark helmet.
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        if (y < 40) rgba.set([220, 229, 255], i);
+        if (y >= 58 && x > 90 && x < 150 && rgba[i] === 22 && x % 8 > 1) {
+          rgba.set([198, 202, 205], i);
+        }
+      }
+    }
+    const measure = (gain: number) => computeLayer1MetricsFromRgba(
+      rgba.map((value, i) => i % 4 === 3 ? value : value * gain),
+      width, height, defaultExifMetadata(),
+    );
+    const normal = measure(1);
+    const dim = measure(0.65);
+    const dark = measure(0.45);
+    const clipped = measure(1.25);
+    expect(normal.exposureScore).toBeGreaterThanOrEqual(90);
+    expect(dim.exposureScore).toBeLessThan(normal.exposureScore - 12);
+    expect(dark.exposureScore).toBeLessThan(dim.exposureScore);
+    expect(clipped.exposureScore).toBeLessThan(30);
+    expect(normal.technicalQuality).toBeGreaterThan(dim.technicalQuality);
+    expect(normal.technicalQuality).toBeGreaterThan(clipped.technicalQuality);
+    expect(clipped.isBlurry).toBe(false);
+  });
+
   it("tolerates unclipped white ice AND -0.7 EV EOS 7D dark-jersey rink exposure while penalizing blown/crushed frames", () => {
     const exif = defaultExifMetadata();
     const whiteIce = createHockeyRgbaFrame({ exposureMode: "bright_ice" });

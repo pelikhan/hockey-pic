@@ -199,6 +199,8 @@ export interface Layer2PoseAnalysis {
   framingScore: number;      // 0..100 favors whole_body and cinematic portrait_closeup
   /** Jersey of the main player, measured on the torso. Null when unclear, missing in older results. */
   jerseyColor?: JerseyColor | null;
+  /** 0..100 lighting on the head and torso; absent on older analyses. */
+  playerExposureScore?: number | null;
   poseArchetype?: HockeyPoseArchetype;
   poseScores?: PoseArchetypeScores;
   poseAestheticScore?: number; // 0..100 hockey-photojournalism pose aesthetic & drama score

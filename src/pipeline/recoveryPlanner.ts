@@ -1,5 +1,5 @@
 import type { PhotoRecord, RosterCoverageSummary } from "../types";
-import { effectivePlayerSharpness, isPhotoBlurry } from "../lib/photoAnalysis";
+import { effectiveExposureScore, effectivePlayerSharpness, isPhotoBlurry } from "../lib/photoAnalysis";
 import { isConfirmedMatch } from "../lib/roster";
 import { isMainPlayerOpponentByJersey } from "../lib/teamJersey";
 
@@ -83,7 +83,7 @@ export function computePreSemanticPriority(photo: PhotoRecord): number {
   const playerSharpness = effectivePlayerSharpness(photo) ?? l1.sharpnessScore;
   const effectiveTechQuality =
     0.65 * playerSharpness +
-    0.25 * l1.exposureScore +
+    0.25 * (effectiveExposureScore(photo) ?? l1.exposureScore) +
     0.1 * l1.opticalMotionScore;
 
   return (
