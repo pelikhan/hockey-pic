@@ -597,6 +597,33 @@ export async function runLayeredPipeline(
       message: `Layer 1 complete: ${layer1Survivors.toLocaleString()} sharp frames across ${burstDistinctCount.toLocaleString()} bursts`,
     });
 
+    // Models fall back to pixel estimates instead of failing a photo, so record every
+    // fallback and error here; otherwise a broken model looks like a working one.
+    type SemanticModel = "pose" | "siglip" | "vlm";
+    const modelProblems = new Map<SemanticModel, { count: number; reason: string }>();
+    const noteModelProblem = (model: SemanticModel, reason: unknown) => {
+      const text = reason instanceof Error ? reason.message : String(reason);
+      const entry = modelProblems.get(model);
+      if (entry) entry.count += 1;
+      else modelProblems.set(model, { count: 1, reason: text || "unknown error" });
+    };
+    const modelProblemText: Record<SemanticModel, [string, string]> = {
+      pose: ["Pose model failed on", "pixel estimate used"],
+      siglip: ["Action scoring model failed on", "pixel estimate used"],
+      vlm: ["Jersey reader failed on", "jersey not read"],
+    };
+    const describeModelProblem = (model: SemanticModel) => {
+      const entry = modelProblems.get(model);
+      if (!entry) return "";
+      const [failed, outcome] = modelProblemText[model];
+      const photos = entry.count === 1 ? "photo" : "photos";
+      return `${failed} ${entry.count.toLocaleString()} ${photos} (${outcome}): ${entry.reason}`;
+    };
+    const withModelProblem = (message: string, model: SemanticModel) => {
+      const problem = describeModelProblem(model);
+      return problem ? `${message} · ${problem}` : message;
+    };
+
     // -------------------------------------------------------------------------
     // LAYER 2: WebGPU YOLOv8n-Pose (Frontal Face/Eyes + Skating Motion + Framing)
     // -------------------------------------------------------------------------
@@ -707,6 +734,7 @@ export async function runLayeredPipeline(
             signal,
           );
           throwIfAborted(signal);
+          if (analysis.fallbackReason) noteModelProblem("pose", analysis.fallbackReason);
           applyLayer2PoseResult(photo, analysis);
           l2Batch.push(photo);
           unflushedById.set(photo.id, photo);
@@ -714,6 +742,7 @@ export async function runLayeredPipeline(
         } catch (err) {
           if (signal.aborted) throw err;
           // Non-fatal: keep Layer 1 metrics if a single frame fails pose inference
+          noteModelProblem("pose", err);
         }
       }
       throwIfAborted(signal);
@@ -726,7 +755,10 @@ export async function runLayeredPipeline(
           layer2Completed: layer2Done,
           modelDownloadPercent: null,
           activeModelLabel: null,
-          message: `Layer 2 pose: ${layer2Done.toLocaleString()} / ${layer2Candidates.length.toLocaleString()}`,
+          message: withModelProblem(
+            `Layer 2 pose: ${layer2Done.toLocaleString()} / ${layer2Candidates.length.toLocaleString()}`,
+            "pose",
+          ),
         },
         speedMeter.add(layer2Done),
       );
@@ -863,7 +895,6 @@ export async function runLayeredPipeline(
 
     // Only one large model fits in memory, and loading one evicts the other. Each
     // model therefore handles every photo before the next model is loaded.
-    type SemanticModel = "pose" | "siglip" | "vlm";
     const emptyLayer3: Layer3SemanticAnalysis = {
       siglipActionScore: null,
       siglipPortraitScore: null,
@@ -907,6 +938,7 @@ export async function runLayeredPipeline(
             signal,
           );
           throwIfAborted(signal);
+          if (analysis.fallbackReason) noteModelProblem("pose", analysis.fallbackReason);
           applyLayer2PoseResult(photo, analysis);
           await evaluateAndGatePlayerSharpness(photo, previewBlob);
           throwIfAborted(signal);
@@ -914,6 +946,7 @@ export async function runLayeredPipeline(
           onPhotoProcessed?.(photo);
         } catch (err) {
           if (signal.aborted) throw err;
+          noteModelProblem("pose", err);
         }
         return;
       }
@@ -928,6 +961,9 @@ export async function runLayeredPipeline(
             signal,
           );
           throwIfAborted(signal);
+          if (scores.siglipFallbackReason) {
+            noteModelProblem("siglip", scores.siglipFallbackReason);
+          }
           layer3 = { ...layer3, ...scores };
         } else {
           const semantic = await inferenceClient.runLayer3Vlm(
@@ -950,6 +986,7 @@ export async function runLayeredPipeline(
       } catch (error) {
         if (signal.aborted) throw error;
         // Keep the scores from the other layers if one model fails on a photo.
+        noteModelProblem(model, error);
         if (model === "vlm") {
           vlmFailuresInARow += 1;
           vlmError = error instanceof Error ? error.message : String(error);
@@ -977,7 +1014,7 @@ export async function runLayeredPipeline(
     ) => {
       const total = candidates.length;
       const describe = (done: number) =>
-        `${label}: ${done.toLocaleString()} / ${total.toLocaleString()}`;
+        withModelProblem(`${label}: ${done.toLocaleString()} / ${total.toLocaleString()}`, model);
       const counts = (done: number) =>
         phase !== "roster_recovery"
           ? { layer3Completed: done, layer3Total: total }
@@ -1162,10 +1199,13 @@ export async function runLayeredPipeline(
     const unread = layer3Candidates.filter(
       (c) => !photoById.get(c.id)?.layer3?.vlmAnalyzed,
     ).length;
-    const jerseyProblem =
-      vlmError && unread > 0
-        ? `. Jersey numbers were not read on ${unread.toLocaleString()} photos: ${vlmError}`
-        : "";
+    const problems = (["pose", "siglip"] as const)
+      .map(describeModelProblem)
+      .filter((text) => text.length > 0);
+    if (vlmError && unread > 0) {
+      problems.push(`Jersey numbers were not read on ${unread.toLocaleString()} photos: ${vlmError}`);
+    }
+    const jerseyProblem = problems.length > 0 ? `. ${problems.join(". ")}` : "";
     const poseSummary =
       learnedPosePlayers > 0 && poseInferredCount > 0
         ? ` · Pose ID inferred ${poseInferredCount} (${learnedPosePlayers} players learned)`

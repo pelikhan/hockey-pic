@@ -65,6 +65,14 @@ export interface SiglipZeroShotScores {
   siglipActionScore: number;
   siglipPortraitScore: number;
   siglipFramingScore: number;
+  /** Set when the scores are a pixel estimate because the model could not run. */
+  siglipFallbackReason: string | null;
+}
+
+function describeFallback(stage: string, err: unknown): string {
+  const reason = err instanceof Error ? err.message : String(err);
+  console.warn(`[hockey-pic] ${stage} fell back to a pixel estimate: ${reason}`);
+  return reason || "unknown error";
 }
 
 const SIGLIP_CANDIDATE_LABELS = {
@@ -713,7 +721,7 @@ function computeDeterministicPoseFallback(
 
 function computeDeterministicSiglipFallback(
   rawImage: RawImage | null,
-): SiglipZeroShotScores {
+): Omit<SiglipZeroShotScores, "siglipFallbackReason"> {
   if (!rawImage || rawImage.width < 8 || rawImage.height < 8) {
     return {
       siglipActionScore: 50,
@@ -1036,7 +1044,10 @@ export async function runPoseInference(
   return serializeInference(async () => {
     const rawImage = await decodeImageSafely(imageBlob);
     if (!rawImage) {
-      return evaluatePoseAndFraming([], 1000, 1000);
+      return {
+        ...evaluatePoseAndFraming([], 1000, 1000),
+        fallbackReason: describeFallback("Pose", "the preview image could not be decoded"),
+      };
     }
 
     const rgbaData = new Uint8ClampedArray(rawImage.clone().rgba().data);
@@ -1137,8 +1148,11 @@ export async function runPoseInference(
         disposeTensors(inputs);
         disposeTensors(outputs);
       }
-    } catch {
-      return computeDeterministicPoseFallback(rawImage);
+    } catch (err) {
+      return {
+        ...computeDeterministicPoseFallback(rawImage),
+        fallbackReason: describeFallback("Pose", err),
+      };
     }
   });
 }
@@ -1176,7 +1190,13 @@ export async function runSiglipZeroShot(
   return serializeInference(async () => {
     const rawImage = await decodeImageSafely(imageBlob);
     if (!rawImage) {
-      return computeDeterministicSiglipFallback(null);
+      return {
+        ...computeDeterministicSiglipFallback(null),
+        siglipFallbackReason: describeFallback(
+          "SigLIP",
+          "the preview image could not be decoded",
+        ),
+      };
     }
 
     try {
@@ -1219,9 +1239,13 @@ export async function runSiglipZeroShot(
           ],
           SIGLIP_CANDIDATE_LABELS.framingNeg,
         ),
+        siglipFallbackReason: null,
       };
-    } catch {
-      return computeDeterministicSiglipFallback(rawImage);
+    } catch (err) {
+      return {
+        ...computeDeterministicSiglipFallback(rawImage),
+        siglipFallbackReason: describeFallback("SigLIP", err),
+      };
     }
   });
 }

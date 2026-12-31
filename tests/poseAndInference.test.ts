@@ -1353,11 +1353,13 @@ describe("Inference stack environment & worker protocol", () => {
     const invalidBlob = new Blob([new Uint8Array([0, 1, 2, 3])]);
     const fallbackPose = await runPoseInference(invalidBlob, "Xenova/yolov8n-pose");
     expect(fallbackPose.framingType).toBe("no_subject");
+    expect(fallbackPose.fallbackReason).toMatch(/could not be decoded/);
     const fallbackSiglip = await runSiglipZeroShot(
       invalidBlob,
       "onnx-community/siglip2-base-patch16-256-ONNX",
     );
     expect(fallbackSiglip.siglipActionScore).toBe(50);
+    expect(fallbackSiglip.siglipFallbackReason).toMatch(/could not be decoded/);
   });
 
   it("does not mark weak/ear-dominated profile poses or blurry eye planes as Eyes visible", () => {
@@ -1531,6 +1533,7 @@ describe("Inference stack environment & worker protocol", () => {
         const res = await runPoseInference(blob, "Xenova/yolov8n-pose-broken");
         // Silhouette fallback must never fabricate visible eyes
         expect(res.eyesVisible).toBe(false);
+        expect(res.fallbackReason).toContain("404 Not Found");
       }
       expect(procSpy).toHaveBeenCalledTimes(1);
 

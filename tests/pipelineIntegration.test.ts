@@ -500,6 +500,67 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(lastMessage).toContain("GPU buffer mismatch");
   });
 
+  it("reports pose and action models that fell back to pixel estimates", async () => {
+    const files = Array.from(
+      { length: 4 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "fallback-session");
+    const messages: string[] = [];
+    await runLayeredPipeline({
+      sessionId: "fallback-session",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4 },
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      onProgress: (progress) => {
+        messages.push(progress.message);
+      },
+      onRankedSnapshot: () => {},
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14"]);
+          const fake: WorkerLike = {
+            ...worker,
+            postMessage(raw) {
+              worker.onmessage = (event) => {
+                const data = (event as MessageEvent).data as Record<string, unknown>;
+                if (data.type === "layer2_pose_result") {
+                  const analysis = data.analysis as Record<string, unknown>;
+                  data.analysis = { ...analysis, fallbackReason: "pose weights 404" };
+                }
+                if (data.type === "layer3_siglip_result") {
+                  data.siglipFallbackReason = "Invalid array length";
+                }
+                fake.onmessage?.({ data } as MessageEvent);
+              };
+              worker.postMessage(raw);
+            },
+          };
+          return fake;
+        },
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+    const last = messages[messages.length - 1];
+    expect(last).toMatch(/Pose model failed on \d+ photos? \(pixel estimate used\): pose weights 404/);
+    expect(last).toMatch(
+      /Action scoring model failed on \d+ photos? \(pixel estimate used\): Invalid array length/,
+    );
+    expect(messages.some((m) => m.startsWith("Scoring action and portraits") && m.includes("Invalid array length"))).toBe(true);
+  });
+
   it("cancels immediately while paused during Layer 3 VLM without waiting for unload_models", async () => {
     const files = Array.from(
       { length: 6 },

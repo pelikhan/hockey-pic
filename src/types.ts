@@ -208,6 +208,8 @@ export interface Layer2PoseAnalysis {
   playerFocusQuality?: PlayerFocusQuality;
   /** True once the secondary Player Sharp phase has evaluated sharpness on the detected pose. */
   playerSharpnessChecked?: boolean;
+  /** Set when the pose model could not run and this is a pixel silhouette estimate instead. */
+  fallbackReason?: string;
 }
 
 export interface DetectedJerseyPlayer {
@@ -308,6 +310,8 @@ export interface Layer3SemanticAnalysis {
   siglipActionScore: number | null;    // 0..100 zero-shot hockey action/movement
   siglipPortraitScore: number | null;  // 0..100 zero-shot close-up eye/portrait aesthetic
   siglipFramingScore: number | null;   // 0..100 zero-shot whole-body/clean framing
+  /** Set when the SigLIP model could not run and the three scores are a pixel estimate. */
+  siglipFallbackReason?: string | null;
   vlmAnalyzed: boolean;
   detectedPlayers: DetectedJerseyPlayer[];
   actions: HockeyAction[];
@@ -748,6 +752,7 @@ export type InferenceWorkerResponse =
       siglipActionScore: number;
       siglipPortraitScore: number;
       siglipFramingScore: number;
+      siglipFallbackReason: string | null;
     }
   | {
       type: "layer3_vlm_result";

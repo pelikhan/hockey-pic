@@ -449,6 +449,7 @@ export class InferenceWorkerClient {
     siglipActionScore: number;
     siglipPortraitScore: number;
     siglipFramingScore: number;
+    siglipFallbackReason: string | null;
   }> {
     const res = await this.send<
       Extract<InferenceWorkerResponse, { type: "layer3_siglip_result" }>
@@ -466,6 +467,7 @@ export class InferenceWorkerClient {
       siglipActionScore: res.siglipActionScore,
       siglipPortraitScore: res.siglipPortraitScore,
       siglipFramingScore: res.siglipFramingScore,
+      siglipFallbackReason: res.siglipFallbackReason ?? null,
     };
   }
 
