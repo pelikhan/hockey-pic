@@ -65,6 +65,8 @@ export function buildRepoIndexedDbName(
   return `${ns}:idb:${cleanKey}`;
 }
 
+export const MODEL_DB_NAME = buildRepoIndexedDbName("models-v1");
+
 export function buildRepoLocalStorageKey(
   key: string,
   loc?: LocationHint | null,

@@ -12,6 +12,8 @@ Hosted statically on **GitHub Pages** and executed locally inside **Google Chrom
   - **`InferenceWorker`** (serialized WebGPU Web Worker + `OffscreenCanvas`): `Xenova/RTMO-l` + WebGPU `onnx-community/vitpose-plus-base-ONNX` two-stage pose estimation, SigLIP-2 zero-shot scoring, and Qwen3-VL-2B in-browser WebGPU VLM inference.
   - **`ComputeWorker`** (Dedicated Web Worker): 14,000+ file SD card directory scanning, burst deduplication, live portfolio scoring/re-ranking (with latest-wins coalescing while dragging sliders), saving XMP metadata into the original JPEGs, and optional enhanced JPEG export.
 - **GitHub Pages Shared-Origin Storage Safety**: Because all repositories published under `https://<owner>.github.io/<repo>/` share one browser origin, every IndexedDB database name and `localStorage` key is prefixed with the repository namespace (e.g., `pelikhan__hockey-pic:idb:...` on GitHub Pages, `hockey-pic:idb:...` locally) so studio checkpoints never collide with other sites on the same GitHub Pages account.
+- **Model downloads**: The studio tries to save Hugging Face weights and configuration files in IndexedDB for reuse across runs and reloads. If browser storage is full, unavailable or evicted, models may download again.
+- **Clear all databases**: Sync pending learning changes first. Open **System check** in the header, choose **Clear all databases**, and confirm. This removes this deployment’s cached models, sessions, selections, previews, folder handles, saved studio settings, roster edits and local learning library, then reloads the page. Photos and libraries on disk are untouched.
 - **Real Canon `EOS_DIGITAL` Card Compatibility**: Empirically calibrated against multi-game Canon EOS 7D Mark II SD cards (`14,112` frames spanning `DCIM/100EOS7D`..`102EOS7D` at 10 fps, `f/2.8`, `1/1000s`, `ISO 2000–2500`, `70–200mm`): automatic multi-game session splitting across camera `9999 → 0001` rollovers, `minSharpnessGate = 36`, `burstHashSplitDistance = 28`, empty dasher-board/QR-code suppression, and automatic skipping of macOS AppleDouble (`._*`) resource forks and `EOSMISC/*.CTG` catalogs.
 
 ## Why a Layered Browser Pipeline?
@@ -30,7 +32,7 @@ flowchart LR
   L4 -.-> E["Enhance picks (optional)\nCorrected JPEG copies\nin a separate folder"]
 ```
 
-For proposed improvements to shot, save, puck and referee detection, see the [photo ranking research](docs/hockey-photo-ranking.md) and [evaluation and rollout plan](docs/hockey-ranking-plan.md). These experiments are not part of the current pipeline.
+For proposed improvements, see the [photo ranking research](docs/hockey-photo-ranking.md), [evaluation and rollout plan](docs/hockey-ranking-plan.md) and [Distinct burst selection spec](docs/distinct-bursts.md). These experiments are not part of the current pipeline.
 
 ### Layer Breakdown
 
