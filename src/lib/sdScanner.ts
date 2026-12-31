@@ -10,7 +10,7 @@ import {
   type BurstSelectionOptions,
 } from "./burstSelection.ts";
 import { hammingDistanceHex } from "./imageMetrics.ts";
-import { hasPreview, isPhotoBlurry } from "./photoAnalysis.ts";
+import { hasPreview, isPhotoBlurry, measuredPlayerSharpness } from "./photoAnalysis.ts";
 import { hasTargetTeamPanoramicAnchor, isActivePanoramicPhoto } from "./panoramicDetection.ts";
 
 const SKIPPED_NAMES_UPPER = new Set([
@@ -381,7 +381,87 @@ export function applyBurstSelectionToGroup(
     policy,
     options,
   );
-  const keptSet = new Set(decision.keptIndices);
+  const keptIndices = [...decision.keptIndices];
+
+  // When keeping >= 2 survivors from a sub-burst of >= 3 sharp frames under active policies,
+  // preserve a qualifying multi-subject group upgrade in the final non-pinned survivor slot
+  // if the hockey-aesthetic selector did not already include one.
+  if (
+    policy !== "control" &&
+    policy !== "shadow" &&
+    kSurvivors >= 2 &&
+    eligibleIndices.length >= 3 &&
+    decision.leaderIndex !== null &&
+    keptIndices.length >= 2
+  ) {
+    const leaderFrame = group[decision.leaderIndex]!;
+    const keptSetSoFar = new Set(keptIndices);
+    const hasQualifyingGroup = (frame: PhotoRecord): boolean => {
+      const gi = frame.layer2?.groupInteraction;
+      return Boolean(
+        gi &&
+          gi.subjects.length >= 2 &&
+          gi.primaryCategory !== "incidental_group" &&
+          gi.primaryCategory !== "unknown",
+      );
+    };
+    const alreadyKeptGroup = keptIndices.some((idx) => hasQualifyingGroup(group[idx]!));
+    const replaceSlotPos = keptIndices.length - 1;
+    const replaceIdx = keptIndices[replaceSlotPos]!;
+    const replaceFrame = group[replaceIdx]!;
+    const replaceFocus = measuredPlayerSharpness(replaceFrame);
+
+    if (
+      !alreadyKeptGroup &&
+      replaceFrame.operatorDecision !== "pick" &&
+      replaceFocus !== null
+    ) {
+      const s1Group = leaderFrame.layer2?.groupInteraction ?? null;
+      const s1Subjects = s1Group?.subjects.length ?? 1;
+      const s1SharpFaces =
+        s1Group?.sharpness.sharpVisibleFaceCount ?? (leaderFrame.layer2?.eyesVisible ? 1 : 0);
+      const s1Embrace = s1Group?.geometry.contactEmbraceScore ?? 0;
+
+      let bestGroupIdx = -1;
+      let bestGroupScore = -1;
+      for (const candIdx of eligibleIndices) {
+        if (keptSetSoFar.has(candIdx)) continue;
+        const cand = group[candIdx]!;
+        if (!hasQualifyingGroup(cand)) continue;
+        const gi = cand.layer2!.groupInteraction!;
+        const primarySharp = measuredPlayerSharpness(cand);
+        const geoBest = gi.categories[0]?.geometricScore ?? 0;
+        const weightedSharp = gi.sharpness.weightedSharpness ?? primarySharp ?? 0;
+        if (
+          primarySharp === null ||
+          primarySharp < replaceFocus - 6 ||
+          geoBest < 55 ||
+          weightedSharp < 52
+        ) {
+          continue;
+        }
+        const upgradesComposition =
+          gi.subjects.length > s1Subjects ||
+          gi.sharpness.sharpVisibleFaceCount > s1SharpFaces ||
+          gi.geometry.contactEmbraceScore >= s1Embrace + 15 ||
+          !s1Group ||
+          s1Group.primaryCategory === "incidental_group" ||
+          s1Group.primaryCategory === "unknown";
+        if (!upgradesComposition) continue;
+
+        if (gi.groupInteractionScore > bestGroupScore) {
+          bestGroupScore = gi.groupInteractionScore;
+          bestGroupIdx = candIdx;
+        }
+      }
+
+      if (bestGroupIdx >= 0) {
+        keptIndices[replaceSlotPos] = bestGroupIdx;
+      }
+    }
+  }
+
+  const keptSet = new Set(keptIndices);
   if (decision.leaderIndex !== null) {
     group[decision.leaderIndex]!.isBurstLeader = true;
   }

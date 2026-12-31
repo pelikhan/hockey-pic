@@ -339,7 +339,15 @@ describe("FocusOutputChunker", () => {
     expect(chunks.add([photos[1]!])).toEqual([photos.slice(0, 2)]);
     expect(chunks.add([photos[4]!])).toEqual([]);
     expect(chunks.add([photos[5]!])).toEqual([photos.slice(2, 5)]);
-    expect(chunks.flush()).toEqual([photos[5]]);
+    expect(chunks.flush()).toEqual([[photos[5]]]);
+  });
+
+  it("drains cached windows blocked by unread photos when Capture pauses", () => {
+    const photos = [1, 2, 11, 21].map((i) => makePhoto(`p${i}`));
+    const chunks = new FocusOutputChunker(photos, 450);
+    expect(chunks.add([photos[0]!, photos[2]!, photos[3]!])).toEqual([]);
+    chunks.excludeDeferred(new Set([photos[1]!.id]));
+    expect(chunks.flush()).toEqual([[photos[0]], [photos[2]], [photos[3]]]);
   });
 });
 

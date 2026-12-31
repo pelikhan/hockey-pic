@@ -17,6 +17,8 @@ import type {
   BoundingBoxNormalized,
   CandidatePlayerPose,
   EnhanceCropMode,
+  GroupInteractionCategory,
+  GroupSubjectRecord,
   HockeyAction,
   Keypoint2D,
   Layer2PoseAnalysis,
@@ -43,6 +45,10 @@ export type CropShotProfile =
   | "goalie_save"
   | "celebration"
   | "multi_player"
+  | "group_portrait"
+  | "group_celebration"
+  | "two_player_interaction"
+  | "three_player_interaction"
   | "panoramic_action";
 
 export type CropSkipReason =
@@ -255,12 +261,49 @@ function findInteractingPeers(
   });
 }
 
+function getActiveGroupSubjects(
+  layer2: Layer2PoseAnalysis,
+  disableGroupAutoCrop?: boolean,
+  manualGroupCategory?: GroupInteractionCategory | null,
+  manualExcludedSubjectIds?: string[],
+): GroupSubjectRecord[] {
+  if (disableGroupAutoCrop) return [];
+  const gi = layer2.groupInteraction;
+  if (!gi) return [];
+  const activeCategory = manualGroupCategory ?? gi.primaryCategory;
+  if (activeCategory === "incidental_group" || activeCategory === "unknown") {
+    return [];
+  }
+  const excluded = new Set(manualExcludedSubjectIds ?? []);
+  const active =
+    excluded.size > 0
+      ? gi.subjects.filter((s) => !excluded.has(s.subjectId))
+      : gi.subjects;
+  if (active.length < 2 || active.length > 3) {
+    return [];
+  }
+  return active;
+}
+
 function classifyShotProfile(
   layer2: Layer2PoseAnalysis,
   actions: HockeyAction[] | undefined,
   kps: Keypoint2D[] | null,
   interactingPeers: SecondaryPlayerBox[],
+  groupSubjects: GroupSubjectRecord[],
+  manualGroupCategory?: GroupInteractionCategory | null,
 ): CropShotProfile {
+  if (groupSubjects.length >= 2) {
+    const cat = manualGroupCategory ?? layer2.groupInteraction?.primaryCategory;
+    if (cat === "shared_portrait") return "group_portrait";
+    if (cat === "group_celebration" || cat === "group_reaction") {
+      return "group_celebration";
+    }
+    return groupSubjects.length >= 3
+      ? "three_player_interaction"
+      : "two_player_interaction";
+  }
+
   const arch = layer2.poseArchetype;
   const lAnkle = visKp(kps, KP_LEFT_ANKLE, 0.35);
   const rAnkle = visKp(kps, KP_RIGHT_ANKLE, 0.35);
@@ -310,6 +353,50 @@ function classifyShotProfile(
 
 function getProfileTargets(profile: CropShotProfile, hasUnclippedAnkle: boolean): ProfileTargets {
   switch (profile) {
+    case "group_portrait":
+      return {
+        targetFillH: 0.78,
+        minFillH: 0.64,
+        maxFillH: 0.90,
+        targetEyeY: 0.31,
+        headroomRatio: 0.10,
+        footroomRatio: hasUnclippedAnkle ? 0.08 : 0.04,
+        minTrailingRatio: 0.08,
+        preferLandscape: false,
+      };
+    case "group_celebration":
+      return {
+        targetFillH: 0.70,
+        minFillH: 0.56,
+        maxFillH: 0.85,
+        targetEyeY: 0.27,
+        headroomRatio: 0.12,
+        footroomRatio: hasUnclippedAnkle ? 0.08 : 0.04,
+        minTrailingRatio: 0.08,
+        preferLandscape: true,
+      };
+    case "two_player_interaction":
+      return {
+        targetFillH: 0.68,
+        minFillH: 0.55,
+        maxFillH: 0.84,
+        targetEyeY: 0.26,
+        headroomRatio: 0.10,
+        footroomRatio: hasUnclippedAnkle ? 0.09 : 0.04,
+        minTrailingRatio: 0.08,
+        preferLandscape: true,
+      };
+    case "three_player_interaction":
+      return {
+        targetFillH: 0.65,
+        minFillH: 0.52,
+        maxFillH: 0.82,
+        targetEyeY: 0.25,
+        headroomRatio: 0.10,
+        footroomRatio: hasUnclippedAnkle ? 0.09 : 0.04,
+        minTrailingRatio: 0.09,
+        preferLandscape: true,
+      };
     case "portrait":
       return {
         targetFillH: 0.84,
@@ -513,6 +600,7 @@ function buildSafetyGeometry(
   interactingPeers: SecondaryPlayerBox[],
   imageAspect: number,
   foregroundObstructionRatio?: number,
+  groupSubjects: GroupSubjectRecord[] = [],
 ): SafetyGeometry {
   const pBox = layer2.primarySubjectBox!;
   const boxW = boxWidth(pBox);
@@ -678,10 +766,74 @@ function buildSafetyGeometry(
     hull.y2 = Math.max(hull.y2, pBox.y2);
   }
 
-  // 6. Multi-player battle / celebration interacting peer union
+  // 6. Multi-player battle / celebration / group interaction participant union
   const clusterBoxes: BoundingBoxNormalized[] = [pBox];
   const clusterSet = new Set<SecondaryPlayerBox>();
-  if (
+  let anyParticipantUnclippedAnkle = hasUnclippedAnkle;
+
+  if (groupSubjects.length >= 2) {
+    for (const subj of groupSubjects) {
+      const sBox = subj.box;
+      const sW = boxWidth(sBox);
+      const sH = boxHeight(sBox);
+      if (boxIoU(sBox, pBox) < 0.5) {
+        clusterBoxes.push(sBox);
+      }
+      // Subject box + helmet crown & horizontal shoulder cushion
+      let sHull: BoundingBoxNormalized = {
+        x1: clamp01(sBox.x1 - 0.03 * sW),
+        y1: clamp01(sBox.y1 - 0.04 * sH),
+        x2: clamp01(sBox.x2 + 0.03 * sW),
+        y2: clamp01(sBox.y2 + 0.03 * sH),
+      };
+      if (subj.eyeFocusBox) {
+        sHull = unionBox(sHull, {
+          x1: subj.eyeFocusBox.x1,
+          y1: clamp01(subj.eyeFocusBox.y1 - 0.02 * sH),
+          x2: subj.eyeFocusBox.x2,
+          y2: subj.eyeFocusBox.y2,
+        });
+      }
+      if (subj.keypoints) {
+        for (const kp of subj.keypoints) {
+          if (kp.score >= KP_CONF) {
+            sHull = expandToPoint(sHull, kp.x, kp.y);
+          }
+        }
+        const slAnkle = visKp(subj.keypoints, KP_LEFT_ANKLE, 0.35);
+        const srAnkle = visKp(subj.keypoints, KP_RIGHT_ANKLE, 0.35);
+        const slKnee = visKp(subj.keypoints, KP_LEFT_KNEE, 0.30);
+        const srKnee = visKp(subj.keypoints, KP_RIGHT_KNEE, 0.30);
+        const sUnclipped = [slAnkle, srAnkle].filter(
+          (a): a is Keypoint2D => a !== null && a.y < 0.985,
+        );
+        if (sUnclipped.length > 0) {
+          anyParticipantUnclippedAnkle = true;
+          const sMaxAnkle = Math.max(...sUnclipped.map((a) => a.y));
+          const sShins: number[] = [];
+          if (slAnkle && slKnee) sShins.push(Math.abs(slAnkle.y - slKnee.y));
+          if (srAnkle && srKnee) sShins.push(Math.abs(srAnkle.y - srKnee.y));
+          const sShinLen = sShins.length > 0 ? Math.max(...sShins) : 0.22 * sH;
+          sHull.y2 = clamp01(Math.max(sHull.y2, sBox.y2 + 0.03 * sH, sMaxAnkle + 0.38 * sShinLen));
+        }
+        if (profile === "group_celebration") {
+          const slWr = visKp(subj.keypoints, KP_LEFT_WRIST, 0.30);
+          const srWr = visKp(subj.keypoints, KP_RIGHT_WRIST, 0.30);
+          const sSh = midpoint(
+            visKp(subj.keypoints, KP_LEFT_SHOULDER, 0.30),
+            visKp(subj.keypoints, KP_RIGHT_SHOULDER, 0.30),
+          );
+          const raised = [slWr, srWr].filter(
+            (w): w is Keypoint2D => w !== null && w.y < (sSh?.y ?? sBox.y1 + 0.25 * sH),
+          );
+          if (raised.length > 0) {
+            sHull.y1 = clamp01(Math.min(sHull.y1, Math.min(...raised.map((w) => w.y)) - 0.08 * sH));
+          }
+        }
+      }
+      hull = unionBox(hull, sHull);
+    }
+  } else if (
     profile === "multi_player" ||
     profile === "celebration" ||
     interactingPeers.length > 0
@@ -711,7 +863,9 @@ function buildSafetyGeometry(
   }
 
   const bystanderBoxes = (layer2.otherPlayerBoxes ?? []).filter(
-    (other) => !clusterSet.has(other),
+    (other) =>
+      !clusterSet.has(other) &&
+      !groupSubjects.some((subj) => boxIoU(subj.box, other.box) >= 0.5),
   );
 
   // 7. Forbidden vertical bottom-edge bands (anti-amputation joint zones)
@@ -762,6 +916,41 @@ function buildSafetyGeometry(
     addBand(rWr.y, 0.16 * armSeg, "right_wrist");
   }
 
+  // Collective anti-amputation forbidden bands for participating group subjects P2/P3
+  if (groupSubjects.length >= 2) {
+    for (const subj of groupSubjects) {
+      if (boxIoU(subj.box, pBox) >= 0.5 || !subj.keypoints) continue;
+      const skps = subj.keypoints;
+      const sH = boxHeight(subj.box);
+      const sSh = midpoint(visKp(skps, KP_LEFT_SHOULDER, 0.30), visKp(skps, KP_RIGHT_SHOULDER, 0.30));
+      const sHip = midpoint(visKp(skps, KP_LEFT_HIP, 0.30), visKp(skps, KP_RIGHT_HIP, 0.30));
+      const sLKnee = visKp(skps, KP_LEFT_KNEE, 0.30);
+      const sRKnee = visKp(skps, KP_RIGHT_KNEE, 0.30);
+      const sLAnkle = visKp(skps, KP_LEFT_ANKLE, 0.35);
+      const sRAnkle = visKp(skps, KP_RIGHT_ANKLE, 0.35);
+      const sEye = midpoint(visKp(skps, KP_LEFT_EYE, 0.30), visKp(skps, KP_RIGHT_EYE, 0.30)) ?? visKp(skps, KP_NOSE, 0.30);
+      const sTorso = sSh && sHip ? Math.max(Math.abs(sHip.y - sSh.y), sH * 0.18) : sH * 0.32;
+      if (sSh && sEye) {
+        addBand((sEye.y + sSh.y) * 0.5, 0.25 * Math.max(sSh.y - sEye.y, sH * 0.08), `${subj.subjectId}_neck`);
+      }
+      const sFemur = sHip && midpoint(sLKnee, sRKnee)
+        ? Math.max(Math.abs(midpoint(sLKnee, sRKnee)!.y - sHip.y), 0.05)
+        : sTorso * 0.7;
+      if (sLKnee) addBand(sLKnee.y, 0.18 * sFemur, `${subj.subjectId}_left_knee`);
+      if (sRKnee) addBand(sRKnee.y, 0.18 * sFemur, `${subj.subjectId}_right_knee`);
+      const sUnclipped = [sLAnkle, sRAnkle].filter((a): a is Keypoint2D => a !== null && a.y < 0.985);
+      if (sUnclipped.length > 0) {
+        const sMinA = Math.min(...sUnclipped.map((a) => a.y));
+        const sMaxA = Math.max(...sUnclipped.map((a) => a.y));
+        forbiddenBands.push({
+          yMin: clamp01(sMinA - 0.03),
+          yMax: clamp01(Math.max(subj.box.y2 + 0.03 * sH, sMaxA + 0.08 * sH)),
+          label: `${subj.subjectId}_ankles_blades`,
+        });
+      }
+    }
+  }
+
   // 8. Safe vertical bottom-edge planes
   const safeBottomPlanes: number[] = [];
   if (bladeBottomY !== null) {
@@ -783,7 +972,7 @@ function buildSafetyGeometry(
     helmetTopY,
     eyeAnchorY,
     bladeBottomY,
-    hasUnclippedAnkle,
+    hasUnclippedAnkle: anyParticipantUnclippedAnkle,
     torsoLenY,
     forbiddenBands,
     safeBottomPlanes,
@@ -831,6 +1020,7 @@ function getAllowedAspectRatios(
   hull: BoundingBoxNormalized,
   interactingPeers: SecondaryPlayerBox[],
   layer2: Layer2PoseAnalysis,
+  groupSubjectCount = 0,
 ): number[] {
   if (mode === "original") return [nativeAspect];
 
@@ -843,9 +1033,12 @@ function getAllowedAspectRatios(
 
   const hullPixelAspect = (boxWidth(hull) * nativeAspect) / Math.max(boxHeight(hull), 1e-4);
 
-  // Instagram-optimized 4:5 portrait candidate for solo subjects whose safety hull fits vertically
-  // without sprawling horizontally (keeps goalie crease saves, battles, and dives in landscape).
-  const canUseInstagramPortrait =
+  // Instagram-optimized 4:5 portrait candidate:
+  // - solo subjects whose safety hull fits vertically without sprawling horizontally
+  // - tight 2-player shared portraits or embraces when hullPixelAspect < 0.90
+  // Keeps 3-player interactions, duels/battles, goalie saves, and dives in landscape.
+  const canUseSoloPortrait =
+    groupSubjectCount < 2 &&
     interactingPeers.length === 0 &&
     profile !== "goalie_save" &&
     profile !== "multi_player" &&
@@ -853,13 +1046,18 @@ function getAllowedAspectRatios(
     layer2.poseArchetype !== "falling" &&
     hullPixelAspect < 0.95;
 
-  if (canUseInstagramPortrait) {
+  const canUseTightTwoPlayerPortrait =
+    groupSubjectCount === 2 &&
+    (profile === "group_portrait" || profile === "group_celebration") &&
+    hullPixelAspect < 0.90;
+
+  if (canUseSoloPortrait || canUseTightTwoPlayerPortrait) {
     pushUnique(INSTAGRAM_PORTRAIT_ASPECT);
   }
 
   // Tight Instagram-friendly 4:3 landscape for wide 3:2 action or wide horizontal subjects in portrait frames
   if (
-    (nativeAspect > 1.42 && profile !== "portrait") ||
+    (nativeAspect > 1.42 && profile !== "portrait" && profile !== "group_portrait") ||
     (nativeAspect < 0.95 && hullPixelAspect >= 1.1)
   ) {
     pushUnique(4 / 3);
@@ -1702,26 +1900,59 @@ export function computeSmartCrop(
     return skipDecision("low_keypoint_confidence", imageWidth, imageHeight);
   }
 
-  // Wide-group guard (non-panoramic wide shots)
-  if (layer2.playerCount >= 4) {
-    const others = layer2.otherPlayerBoxes ?? [];
-    if (others.length >= 3) {
-      let allSpan = layer2.primarySubjectBox;
-      for (const o of others) {
-        if (!o.isReferee && o.score >= 0.35) allSpan = unionBox(allSpan, o.box);
-      }
-      if (boxWidth(allSpan) > 0.65) {
+  const groupSubjects = getActiveGroupSubjects(
+    layer2,
+    input.disableGroupAutoCrop,
+    input.manualGroupCategory,
+    input.manualExcludedSubjectIds,
+  );
+
+  // Team / wide-group guard (non-panoramic wide shots; true 2-3 subject interactions bypass only when compact <= 0.85 width)
+  if (groupSubjects.length >= 2) {
+    let groupSpan = groupSubjects[0]!.box;
+    for (let i = 1; i < groupSubjects.length; i++) {
+      groupSpan = unionBox(groupSpan, groupSubjects[i]!.box);
+    }
+    if (boxWidth(groupSpan) > 0.85) {
+      return skipDecision("team_or_wide_group", imageWidth, imageHeight);
+    }
+  } else {
+    if (hasAnyAction(input.actions, ["team"])) {
+      return skipDecision("team_or_wide_group", imageWidth, imageHeight);
+    }
+    if (layer2.playerCount >= 4) {
+      const others = layer2.otherPlayerBoxes ?? [];
+      if (others.length >= 3) {
+        let allSpan = layer2.primarySubjectBox;
+        for (const o of others) {
+          if (!o.isReferee && o.score >= 0.35) allSpan = unionBox(allSpan, o.box);
+        }
+        if (boxWidth(allSpan) > 0.65) {
+          return skipDecision("team_or_wide_group", imageWidth, imageHeight);
+        }
+      } else if (layer2.playerCount >= 5) {
         return skipDecision("team_or_wide_group", imageWidth, imageHeight);
       }
-    } else if (layer2.playerCount >= 5) {
-      return skipDecision("team_or_wide_group", imageWidth, imageHeight);
     }
   }
 
   const nativeAspect = imageWidth / imageHeight;
   const pBox = layer2.primarySubjectBox;
-  const interactingPeers = findInteractingPeers(pBox, layer2.otherPlayerBoxes);
-  const profile = classifyShotProfile(layer2, input.actions, kps, interactingPeers);
+  const suppressPeerUnion =
+    groupSubjects.length >= 2 ||
+    Boolean(input.disableGroupAutoCrop) ||
+    input.manualGroupCategory === "incidental_group";
+  const interactingPeers = suppressPeerUnion
+    ? []
+    : findInteractingPeers(pBox, layer2.otherPlayerBoxes);
+  const profile = classifyShotProfile(
+    layer2,
+    input.actions,
+    kps,
+    interactingPeers,
+    groupSubjects,
+    input.manualGroupCategory,
+  );
   const leadDirection = computeLeadDirection(layer2, kps, profile, nativeAspect);
 
   const geom = buildSafetyGeometry(
@@ -1732,6 +1963,7 @@ export function computeSmartCrop(
     interactingPeers,
     nativeAspect,
     input.foregroundObstructionRatio,
+    groupSubjects,
   );
   const targets = getProfileTargets(profile, geom.hasUnclippedAnkle);
   const missingMultiBoxes =
@@ -1747,6 +1979,7 @@ export function computeSmartCrop(
     geom.hull,
     interactingPeers,
     layer2,
+    groupSubjects.length,
   );
 
   const anchorBottomToFrame =
@@ -1932,6 +2165,10 @@ export const CROP_PROFILE_LABELS: Record<CropShotProfile, string> = {
   goalie_save: "Goalie save",
   celebration: "Celebration",
   multi_player: "Battle / multi-player",
+  group_portrait: "Group portrait",
+  group_celebration: "Group celebration",
+  two_player_interaction: "Two-player interaction",
+  three_player_interaction: "Three-player interaction",
   panoramic_action: "Panoramic action",
 };
 
@@ -2001,7 +2238,15 @@ export function resolveOrientedFullDimensions(
 export function computePhotoAutoCrop(
   photo: Pick<
     PhotoRecord,
-    "exif" | "layer1" | "layer2" | "layer3" | "panoramicAction" | "panoramicOverride"
+    | "exif"
+    | "layer1"
+    | "layer2"
+    | "layer3"
+    | "disableGroupAutoCrop"
+    | "manualGroupCategory"
+    | "manualExcludedSubjectIds"
+    | "panoramicAction"
+    | "panoramicOverride"
   >,
   mode: EnhanceCropMode = "original",
 ): AutoCropResult {
@@ -2013,6 +2258,9 @@ export function computePhotoAutoCrop(
       actions: photo.layer3?.actions,
       iso: photo.exif.iso,
       foregroundObstructionRatio: photo.layer1?.foregroundObstructionRatio,
+      disableGroupAutoCrop: photo.disableGroupAutoCrop,
+      manualGroupCategory: photo.manualGroupCategory,
+      manualExcludedSubjectIds: photo.manualExcludedSubjectIds,
       panoramicAction: photo.panoramicAction,
       panoramicOverride: photo.panoramicOverride,
     },

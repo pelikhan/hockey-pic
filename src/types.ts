@@ -129,6 +129,12 @@ export interface SmartCropInput {
   actions?: HockeyAction[];
   iso?: number | null;
   foregroundObstructionRatio?: number;
+  /** Operator opt-out of group-aware cropping (reverts to single-subject crop). */
+  disableGroupAutoCrop?: boolean;
+  /** Operator group category override for immediate crop recomputation before rerank. */
+  manualGroupCategory?: GroupInteractionCategory | null;
+  /** Operator-excluded subject IDs for immediate crop recomputation before rerank. */
+  manualExcludedSubjectIds?: string[];
   panoramicAction?: PanoramicActionAnalysis | null;
   panoramicOverride?: PanoramicOperatorOverride | null;
 }
@@ -227,6 +233,192 @@ export type PlayerFocusQuality =
   | "soft"
   | "back_focused"
   | "blurry";
+
+export type GroupSubjectRole = "primary" | "secondary" | "tertiary";
+
+export type TeamAffiliation = "target" | "opponent" | "unknown";
+
+export type TeamAffiliationSource =
+  | "jersey_color_provisional"
+  | "vlm_confirmed"
+  | "roster_confirmed"
+  | "operator_override"
+  | "none";
+
+export type GroupConfirmationState = "provisional" | "confirmed" | "operator_override";
+
+export type GroupInteractionCategory =
+  | "group_celebration"
+  | "shared_portrait"
+  | "player_connection"
+  | "duel"
+  | "coordinated_play"
+  | "goal_mouth_action"
+  | "group_reaction"
+  | "incidental_group"
+  | "unknown";
+
+export const GROUP_INTERACTION_CATEGORIES: readonly GroupInteractionCategory[] = [
+  "group_celebration",
+  "shared_portrait",
+  "player_connection",
+  "duel",
+  "coordinated_play",
+  "goal_mouth_action",
+  "group_reaction",
+  "incidental_group",
+  "unknown",
+] as const;
+
+export interface SubjectTeamAffiliation {
+  affiliation: TeamAffiliation;
+  confidence: number; // 0..1
+  source: TeamAffiliationSource;
+  jerseyColor?: JerseyColor | null;
+  jerseyNumber?: string | null;
+  playerName?: string | null;
+}
+
+export interface SubjectSharpnessMetrics {
+  playerSharpnessScore: number | null;       // 0..100
+  headSharpnessScore: number | null;         // 0..100
+  eyeDetailScore: number | null;             // 0..100
+  torsoSharpnessScore: number | null;        // 0..100
+  subjectSharpnessScore: number | null;      // 0..100
+  subjectFocusRatio: number | null;          // >1 sharper than background
+  subjectBackgroundBlurRatio: number | null;
+  playerFocusQuality: PlayerFocusQuality | null;
+  sharpnessChecked: boolean;
+}
+
+export interface SubjectVisibilityMetrics {
+  faceEyeScore: number; // 0..100
+  eyesVisible: boolean;
+  faceOrientation: Layer2PoseAnalysis["faceOrientation"];
+  framingType: FramingType;
+  poseArchetype: HockeyPoseArchetype;
+  poseMovementScore: number; // 0..100
+  poseAestheticScore: number; // 0..100
+  playerExposureScore: number | null; // 0..100
+  keypointVisibilityRatio: number; // 0..1
+}
+
+export interface SubjectProminenceMetrics {
+  areaFraction: number;          // (x2-x1)*(y2-y1)
+  heightFraction: number;        // y2-y1
+  relativeScaleToPrimary: number; // boxHeight / primaryBoxHeight
+  centralityScore: number;       // 0..100
+  detectionScore: number;        // 0..1
+  isOccludedForeground: boolean;
+}
+
+export interface SubjectInteractionParticipation {
+  participationScore: number; // 0..100
+  facingPeerScore: number;    // 0..100
+  facingCameraScore: number;  // 0..100
+  raisedArmsScore: number;    // 0..100
+  embraceContactScore: number; // 0..100
+  sharedAttentionScore: number; // 0..100
+}
+
+export interface GroupSubjectRecord {
+  subjectId: string; // "p1" | "p2" | "p3"
+  role: GroupSubjectRole;
+  detectionIndex: number;
+  box: BoundingBoxNormalized;
+  eyeFocusBox: BoundingBoxNormalized | null;
+  jerseyCropBox: BoundingBoxNormalized | null;
+  keypoints: Keypoint2D[];
+  refinedWithVitPose: boolean;
+  sharpness: SubjectSharpnessMetrics;
+  visibility: SubjectVisibilityMetrics;
+  prominence: SubjectProminenceMetrics;
+  team: SubjectTeamAffiliation;
+  participation: SubjectInteractionParticipation;
+}
+
+export interface GroupCategoryEvidence {
+  category: GroupInteractionCategory;
+  geometricScore: number;        // 0..100
+  semanticScore: number | null;  // 0..100 from SigLIP-2 v3 + VLM when available
+  fusedScore: number;            // 0..100
+  confidence: number;            // 0..1
+}
+
+export interface GroupGeometrySummary {
+  pairCount: number;
+  minCenterDistNorm: number;
+  meanCenterDistNorm: number;
+  headLevelDiffNorm: number;
+  meanScaleRatio: number;
+  mutualFacingScore: number;        // 0..100
+  coFacingCameraScore: number;      // 0..100
+  divergentOrientationScore: number; // 0..100
+  contactEmbraceScore: number;      // 0..100
+  armReachScore: number;            // 0..100
+  raisedArmsGroupScore: number;     // 0..100
+  sharedAttentionScore: number;     // 0..100
+  overlappingNonOccludingScore: number; // 0..100
+  groupCompactnessScore: number;    // 0..100
+}
+
+export interface GroupSharpnessSummary {
+  weightedSharpness: number | null;
+  minSubjectSharpness: number | null;
+  harmonicMeanSharpness: number | null;
+  sharpnessVariance: number | null;
+  sharpSubjectCount: number;
+  sharpVisibleFaceCount: number;
+  measuredSubjectCount: number;
+}
+
+export interface GroupModelFeatureSummary {
+  subjectCount: number;
+  compactness: number;
+  meanScaleRatio: number;
+  mutualFacing: number;
+  contactEmbrace: number;
+  weightedSharpness: number | null;
+  minSubjectSharpness: number | null;
+  sharpVisibleFaceRatio: number;
+  groupInteractionScore: number;
+  sameTeamByColor: number | null;
+  mixedTeamsByColor: number | null;
+}
+
+export interface GroupInteractionAnalysis {
+  schemaVersion: 1;
+  confirmationState: GroupConfirmationState;
+  subjects: GroupSubjectRecord[]; // 1..3 ordered primary -> secondary -> tertiary
+  /** Subjects removed via operator exclusion, retained so Restore / Undo remain lossless. */
+  excludedSubjects?: GroupSubjectRecord[];
+  /** Pure pre-override model metrics preserved when operator overrides exist so learning features never leak edits. */
+  modelFeatureSummary?: GroupModelFeatureSummary;
+  candidateCount: number;
+  refereeCount: number;
+  primaryCategory: GroupInteractionCategory;
+  categories: GroupCategoryEvidence[];
+  interactionConfidence: number; // 0..1
+  geometry: GroupGeometrySummary;
+  sharpness: GroupSharpnessSummary;
+  sameTeamConfirmedCount: number;
+  opponentCount: number;
+  unknownTeamCount: number;
+  groupInteractionScore: number; // 0..100
+  appliedRankingBonus: number;   // 0..6.0 after guardrails & anti-double-counting
+  explanationTags: string[];
+}
+
+export interface SiglipGroupScores {
+  /** Teammates celebrating / hugging / raising sticks vs normal play / stoppage (0..100). */
+  celebrationGroupScore: number;
+  /** Posed / candid shared portrait looking toward camera vs crowded mid-action (0..100). */
+  sharedPortraitScore: number;
+  /** Warm teammate connection (fist bump, arm around shoulder) vs unrelated bystanders (0..100). */
+  connectionGroupScore: number;
+  /** Intense 1v1 puck battle / body check / crease duel vs separated players (0..100). */
+  duelGroupScore: number;
+}
 
 export type PanoramicActionType =
   | "shot_on_goal"
@@ -368,6 +560,8 @@ export interface Layer2PoseAnalysis {
   primaryKeypoints: Keypoint2D[] | null;
   /** Up to 6 non-primary person detections (including officials) for battle union cropping & edge cleanliness. */
   otherPlayerBoxes?: SecondaryPlayerBox[];
+  /** Multi-subject interaction analysis for 2–3 interacting skaters (null for solo frames). */
+  groupInteraction?: GroupInteractionAnalysis | null;
   /** Up to 8 non-referee candidate poses retained for Panoramic Action and multi-player analysis. */
   candidatePoses?: CandidatePlayerPose[];
   /** 0..100 sharpness measured directly on the detected player pose region (null when pixel data is unavailable or no player is found). */
@@ -516,6 +710,8 @@ export interface Layer3SemanticAnalysis {
   siglipFramingScore: number | null;   // 0..100 zero-shot whole-body/clean framing
   /** Hockey-specific SigLIP contrast axes captured in the same full-frame pass. */
   siglipMoments?: SiglipMomentScores;
+  /** Group interaction SigLIP-2 v3 semantic contrast axes captured in the same full-frame pass. */
+  siglipGroup?: SiglipGroupScores;
   /** Version marker for SigLIP prompt sets so cached runs remain distinguishable. */
   siglipPromptVersion?: number;
   /** Set when the SigLIP model could not run and the three scores are a pixel estimate. */
@@ -586,6 +782,16 @@ export interface PhotoRecord {
   operatorBlurry?: boolean;
   /** Operator opt-out: keep full frame in previews and Enhance export for this photo. */
   disableAutoCrop?: boolean;
+  /** Operator opt-out: keep single-subject auto-crop instead of group-aware crop. */
+  disableGroupAutoCrop?: boolean;
+  /** Operator group category override (null = no override; "incidental_group" = not a meaningful group). */
+  manualGroupCategory?: GroupInteractionCategory | null;
+  /** Operator-excluded subject IDs (e.g., ["p3"]) removed from group interaction & cropping. */
+  manualExcludedSubjectIds?: string[];
+  /** Operator-promoted primary subject ID (e.g., "p2"). */
+  manualPrimarySubjectId?: string | null;
+  /** Operator bookmark for exceptional group celebration / shared portrait moments. */
+  exceptionalGroup?: boolean;
   starRating: number; // 0..5
 
   // Computed by Layer 4 Ranker
@@ -755,6 +961,8 @@ export interface PipelineProgress {
     | "error";
   message: string;
   totalDiscovered: number;
+  /** Capture stopped early; the remaining stages only see this run's subset. */
+  capturePaused?: boolean;
   layer1Completed: number;
   layer2Completed: number;
   layer2Total: number;
@@ -875,6 +1083,20 @@ export interface MetricsWorkerAnalyzeRequest {
   analysisMaxDim?: number;  // Default 768
 }
 
+export interface GroupSubjectSharpnessInput {
+  subjectId: string;
+  box: BoundingBoxNormalized;
+  eyeFocusBox: BoundingBoxNormalized | null;
+  keypoints: Keypoint2D[];
+  eyesVisible: boolean;
+  framingType: FramingType;
+}
+
+export interface GroupSubjectSharpnessOutput {
+  subjectId: string;
+  sharpness: SubjectSharpnessMetrics;
+}
+
 export interface MetricsWorkerPlayerSharpRequest {
   type: "measure_player_sharpness";
   requestId: string;
@@ -885,6 +1107,8 @@ export interface MetricsWorkerPlayerSharpRequest {
   primaryKeypoints: Keypoint2D[];
   eyesVisible: boolean;
   framingType: FramingType;
+  /** Optional 1..3 selected group subjects to measure on the same single decoded RGBA buffer. */
+  groupSubjects?: GroupSubjectSharpnessInput[];
   maxDim?: number; // Default 1024
 }
 
@@ -943,6 +1167,7 @@ export interface MetricsWorkerPlayerSharpSuccess {
   torsoSharpnessScore?: number;
   subjectFocusRatio?: number;
   playerFocusQuality?: PlayerFocusQuality;
+  groupSubjectSharpness?: GroupSubjectSharpnessOutput[];
 }
 
 export interface MetricsWorkerPlayerSharpError {
@@ -1073,6 +1298,7 @@ export type InferenceWorkerResponse =
       siglipPortraitScore: number;
       siglipFramingScore: number;
       siglipMoments?: SiglipMomentScores;
+      siglipGroup?: SiglipGroupScores;
       siglipPromptVersion?: number;
       siglipFallbackReason: string | null;
     }

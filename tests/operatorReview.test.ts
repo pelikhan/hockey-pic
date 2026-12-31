@@ -331,6 +331,23 @@ describe("filter funnel", () => {
     expect(playerBlurryList.map((p) => p.id)).toEqual(["playerBlurry"]);
   });
 
+  it("counts just the captured subset while the remaining stages run or pause", () => {
+    const progress = {
+      ...createInitialProgress(9999),
+      capturePaused: true,
+      layer1Completed: 930,
+      layer2Total: 125,
+      layer2Completed: 123,
+      distinctCompleted: 420,
+    };
+    for (const phase of ["layer2_pose", "paused"] as const) {
+      const steps = summarizeFunnel([], { ...progress, phase });
+      expect(steps[0]).toMatchObject({ kept: 930, status: "done", done: null });
+      expect(steps[1]).toMatchObject({ status: "current", done: 123, total: 125 });
+      expect(steps[3]).toMatchObject({ status: "current", done: 420, total: 930 });
+    }
+  });
+
   it("reports overlapping capture, pose, player focus and Distinct progress", () => {
     const steps = summarizeFunnel([], {
       ...createInitialProgress(100),

@@ -375,6 +375,12 @@ export class CaptureOutputChunker {
     return results;
   }
 
+  /** No more reads are in flight. Flush partial windows and any later cached previews. */
+  finishCapture(syncOperatorEdits?: (photos: PhotoRecord[]) => void): CaptureWindowGroupingResult[] {
+    this.windowRemaining.fill(0, this.nextWindowToFinalize);
+    return this.drainReadyWindows(syncOperatorEdits);
+  }
+
   /**
    * Records a completed Capture result in its window and returns any windows that are
    * now ready to finalize in ascending window order.
@@ -516,13 +522,18 @@ export class PoseOutputChunker {
 /** Reorder parallel completions before advancing the capture-time window. */
 export class FocusOutputChunker {
   private readonly ready = new Set<PhotoRecord>();
-  private readonly ordered: PhotoRecord[];
+  private ordered: PhotoRecord[];
   private start = 0;
   private cursor = 0;
   private lastGap = 0;
 
   constructor(photos: readonly PhotoRecord[], private readonly burstGapMs: number) {
     this.ordered = [...photos].sort((a, b) => getEffectiveTimestampMs(a) - getEffectiveTimestampMs(b));
+  }
+
+  /** Unread jobs cannot have advanced the cursor, but can precede cached results. */
+  excludeDeferred(ids: ReadonlySet<string>): void {
+    this.ordered = this.ordered.filter((photo) => !ids.has(photo.id));
   }
 
   add(photos: readonly PhotoRecord[]): PhotoRecord[][] {
@@ -549,11 +560,13 @@ export class FocusOutputChunker {
     return chunks;
   }
 
-  flush(): PhotoRecord[] {
+  flush(): PhotoRecord[][] {
+    // Pausing Capture can unblock cached results without another focus completion.
+    const chunks = this.add([]);
     if (this.cursor !== this.ordered.length) throw new Error("Incomplete Player Sharp output");
-    const tail = this.ordered.slice(this.start);
+    if (this.start < this.cursor) chunks.push(this.ordered.slice(this.start));
     this.start = this.cursor;
-    return tail;
+    return chunks;
   }
 }
 

@@ -1,3 +1,4 @@
+import { groupCategoryLabel } from "../lib/groupInteraction";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
 import { isActivePanoramicPhoto } from "../lib/panoramicDetection";
 import { isConfirmedMatch } from "../lib/roster";
@@ -5,6 +6,7 @@ import { captureTime, droppedAt, keptAt, type DroppableStepId, type TimeRange } 
 import type {
   ExifMetadata,
   FramingType,
+  GroupInteractionCategory,
   HockeyPoseArchetype,
   PanoramicActionType,
   PanoramicNarrativePerspective,
@@ -45,7 +47,16 @@ export type GallerySort =
   | "face_eyes"
   | "movement"
   | "framing"
+  | "group_interaction"
   | "file_name";
+
+export type GroupFilter =
+  | "all"
+  | "groups_only"
+  | "celebrations"
+  | "portraits"
+  | "teammates"
+  | "duels";
 
 export const PANORAMIC_TYPE_LABELS: Record<PanoramicActionType, string> = {
   shot_on_goal: "Shot on Goal",
@@ -85,6 +96,8 @@ export interface GalleryView {
   player: PlayerFilter;
   /** Set by choosing a slot on the game timeline. */
   time: TimeRange | null;
+  /** Optional multi-player group interaction filter. */
+  group?: GroupFilter;
 }
 
 export const DEFAULT_GALLERY_VIEW: GalleryView = {
@@ -93,6 +106,7 @@ export const DEFAULT_GALLERY_VIEW: GalleryView = {
   query: "",
   player: "all",
   time: null,
+  group: "all",
 };
 
 /** Thumbnails for cards and strips, analysis previews for fast Loupe navigation. */
@@ -221,6 +235,64 @@ export function photoMatchesPlayer(photo: PhotoRecord, filter: PlayerFilter): bo
   return photo.matchedPlayers.some((p) => p.isTargetTeam && playerKey(p) === filter);
 }
 
+const SHORT_GROUP_LABELS: Partial<Record<GroupInteractionCategory, string>> = {
+  group_celebration: "Celebration",
+  shared_portrait: "Portrait",
+  player_connection: "Connection",
+  duel: "Duel",
+  coordinated_play: "Team play",
+  goal_mouth_action: "Crease",
+  group_reaction: "Reaction",
+};
+
+function activeGroupSubjectCount(photo: PhotoRecord): number {
+  const gi = photo.layer2?.groupInteraction;
+  if (!gi) return 0;
+  const excluded = new Set(photo.manualExcludedSubjectIds ?? []);
+  if (excluded.size === 0) return gi.subjects.length;
+  return gi.subjects.filter((s) => !excluded.has(s.subjectId)).length;
+}
+
+/** Compact gallery badge text (e.g. "2P · Celebration") for genuine multi-subject interactions. */
+export function formatGroupBadge(photo: PhotoRecord): string | null {
+  const gi = photo.layer2?.groupInteraction;
+  const count = activeGroupSubjectCount(photo);
+  if (!gi || count < 2) return null;
+  const cat = photo.manualGroupCategory ?? gi.primaryCategory;
+  if (cat === "incidental_group" || cat === "unknown") return null;
+  const short = SHORT_GROUP_LABELS[cat] ?? groupCategoryLabel(cat);
+  return `${count}P · ${short}`;
+}
+
+export function photoMatchesGroupFilter(
+  photo: PhotoRecord,
+  groupFilter: GroupFilter = "all",
+): boolean {
+  if (groupFilter === "all") return true;
+  const gi = photo.layer2?.groupInteraction;
+  if (!gi || activeGroupSubjectCount(photo) < 2) return false;
+  const cat = photo.manualGroupCategory ?? gi.primaryCategory;
+  if (cat === "incidental_group" || cat === "unknown") return false;
+  switch (groupFilter) {
+    case "groups_only":
+      return true;
+    case "celebrations":
+      return cat === "group_celebration" || cat === "group_reaction";
+    case "portraits":
+      return cat === "shared_portrait";
+    case "teammates":
+      return (
+        cat === "player_connection" ||
+        cat === "group_celebration" ||
+        cat === "shared_portrait" ||
+        cat === "coordinated_play" ||
+        cat === "group_reaction"
+      );
+    case "duels":
+      return cat === "duel" || cat === "goal_mouth_action";
+  }
+}
+
 export function isRejected(photo: PhotoRecord): boolean {
   if (photo.operatorDecision === "pick") return false;
   return (
@@ -294,15 +366,20 @@ export function filterAndSortPhotos(
   view: GalleryView,
 ): PhotoRecord[] {
   const terms = view.query.toLowerCase().split(/\s+/).filter(Boolean);
+  const groupFilter = view.group ?? "all";
   const visible = photos.filter((photo) => {
     if (
       !matchesFilter(photo, view.filter) ||
       !photoMatchesPlayer(photo, view.player) ||
+      !photoMatchesGroupFilter(photo, groupFilter) ||
       !isInRange(photo, view.time)
     ) {
       return false;
     }
     if (terms.length === 0) return true;
+    const gi = photo.layer2?.groupInteraction;
+    const activeGroupCount = activeGroupSubjectCount(photo);
+    const groupCat = photo.manualGroupCategory ?? gi?.primaryCategory;
     const haystack = [
       photo.relativePath,
       photo.fileName,
@@ -314,6 +391,9 @@ export function filterAndSortPhotos(
         : "",
       photo.layer2?.playerFocusQuality
         ? `${photo.layer2.playerFocusQuality} ${formatPlayerFocus(photo.layer2)}`
+        : "",
+      gi && activeGroupCount >= 2 && groupCat && groupCat !== "incidental_group" && groupCat !== "unknown"
+        ? `group ${activeGroupCount} players ${activeGroupCount}p ${groupCat} ${groupCategoryLabel(groupCat)}`
         : "",
       ...(photo.layer3?.actions ?? []),
       photo.layer3?.caption ?? "",
@@ -340,6 +420,9 @@ export function filterAndSortPhotos(
     face_eyes: (a, b) => b.faceEyeSubScore - a.faceEyeSubScore,
     movement: (a, b) => b.movementSubScore - a.movementSubScore,
     framing: (a, b) => b.framingSubScore - a.framingSubScore,
+    group_interaction: (a, b) =>
+      (b.layer2?.groupInteraction?.groupInteractionScore ?? -1) -
+      (a.layer2?.groupInteraction?.groupInteractionScore ?? -1),
     file_name: (a, b) =>
       a.relativePath.localeCompare(b.relativePath, "en", { numeric: true }),
   };

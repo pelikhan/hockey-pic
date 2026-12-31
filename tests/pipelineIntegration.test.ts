@@ -18,7 +18,7 @@ import { exportPhotosToFinder } from "../src/lib/exporter";
 import { withSavedFile } from "../src/lib/photoAnalysis";
 import { evaluatePoseAndFraming } from "../src/lib/poseScoring";
 import { assignBursts } from "../src/lib/sdScanner";
-import { loadSessionPhotos } from "../src/lib/storage";
+import { loadSessionMeta, loadSessionPhotos } from "../src/lib/storage";
 import { DEFAULT_14UAA_ROSTER_CSV, parseRosterCsv } from "../src/lib/roster";
 import {
   createPauseController,
@@ -711,6 +711,104 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       p.id, p.burstId, p.burstIndex, p.burstSize, p.isBurstLeader, p.stageStatus === "burst_duplicate",
     ]).sort();
     expect(metadata(result.photos)).toEqual(metadata(expected));
+  });
+
+  it("reselects an earlier burst when a panoramic confirmation changes its saved shot", async () => {
+    const params = await syntheticRun(18);
+    const cached = await runLayeredPipeline(params);
+    const photos = cached.photos.map((p) => ({ ...p, layer3: null }));
+    const [first, confirmed, leader] = params.photos.slice(0, 3)
+      .map((p) => photos.find((photo) => photo.id === p.id)!);
+    leader.layer2 = { ...leader.layer2!, playerSharpnessScore: 99 };
+    for (const shot of [first, confirmed]) {
+      shot.panoramicAction = {
+        version: 1, isCandidate: true, type: "shot_on_goal", confidence: 0.3,
+        phase: "release", phaseConfidence: 0.8, perspective: "offensive",
+        geomScore: shot === first ? 0.7 : 0.65, hiResVerified: false,
+        shooter: null, goalie: null, goalStructure: null, puck: null, corridor: null,
+      };
+    }
+    let edited = false;
+    const result = await runLayeredPipeline({
+      ...params, photos,
+      pipelineConfig: { ...params.pipelineConfig, maxSurvivorsPerSubBurst: 1 },
+      onProgress: (p) => {
+        if (p.distinctCompleted > 0 && p.distinctCompleted < photos.length) edited = true;
+      },
+      getOperatorFields: (id) => id === confirmed.id && edited
+        ? { ...confirmed, panoramicOverride: { status: "confirmed" } }
+        : undefined,
+    });
+    expect(result.photos.find((p) => p.id === confirmed.id)?.layer3?.siglipActionScore).toBeDefined();
+    expect(result.photos.find((p) => p.id === first.id)?.stageStatus).toBe("burst_duplicate");
+  });
+
+  it("pauses only Capture, ranks a partial window and resumes unread files from the saved session", async () => {
+    const params = await syntheticRun(36);
+    const sessionId = "partial-capture";
+    const pause = createPauseController();
+    const progress: PipelineProgress[] = [];
+    const reads: string[] = [];
+    const photos = params.photos.map((photo) => ({ ...photo, sessionId }));
+    const latePick = photos.at(-1)!;
+    latePick.operatorDecision = "pick";
+    const hooks = {
+      ...params.hooks,
+      persistToIndexedDb: true,
+      createMetricsWorker: () => intercept(createFakeMetricsWorker(), (req, send) => {
+        if (req.type === "analyze_file") reads.push(req.fileName);
+        send();
+      }),
+    };
+    const subset = await runLayeredPipeline({
+      ...params, sessionId, photos, hooks,
+      pauseController: pause.controller,
+      onProgress: (p) => {
+        progress.push(p);
+        if (p.layer1Completed === 1) pause.pauseCapture();
+      },
+    });
+    const count = reads.length;
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBeLessThan(12);
+    expect(subset.photos).toHaveLength(count);
+    expect(subset.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
+    expect(subset.selectedPhotos.length).toBeGreaterThan(0);
+    expect(subset.photos.some((p) => p.layer3)).toBe(true);
+    expect(progress.some((p) => p.phase === "paused")).toBe(false);
+    expect(progress.at(-1)).toMatchObject({
+      phase: "complete", capturePaused: true, totalDiscovered: 36, layer1Completed: count,
+      layer2Completed: count, layer2Total: count, playerSharpCompleted: count, playerSharpTotal: count,
+      distinctCompleted: count,
+    });
+
+    const saved = await loadSessionPhotos(sessionId);
+    expect(await loadSessionMeta(sessionId)).toMatchObject({ totalPhotos: 36, capturePaused: true });
+    expect(saved.filter((p) => p.stageStatus === "discovered")).toHaveLength(36 - count);
+    const resumed = await runLayeredPipeline({ ...params, sessionId, photos: saved, hooks });
+    expect(reads.sort()).toEqual(photos.map((p) => p.fileName).sort());
+    expect(resumed.photos).toHaveLength(36);
+    expect(resumed.selectedPhotos.map((p) => p.id)).toContain(latePick.id);
+    expect((await loadSessionMeta(sessionId))?.capturePaused).toBeFalsy();
+  });
+
+  it("keeps later cached previews in a capture subset and drains them through focus", async () => {
+    const params = await syntheticRun(36);
+    const last = params.photos.at(-1)!;
+    const cached = await runLayeredPipeline({ ...params, photos: [last] });
+    last.layer1 = cached.photos[0]!.layer1;
+    last.stageStatus = "layer1_passed";
+    const pause = createPauseController();
+    const ranked = await runLayeredPipeline({
+      ...params,
+      pauseController: pause.controller,
+      onProgress: (p) => {
+        if (p.layer1Completed === 14) pause.pauseCapture();
+      },
+    });
+    expect(ranked.photos.length).toBeLessThan(36);
+    expect(ranked.photos.find((p) => p.id === last.id)?.layer2?.playerSharpnessChecked).toBe(true);
+    expect(ranked.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
   });
 
   it("checks every player in a burst before advancing only the sharpest to action scoring", async () => {

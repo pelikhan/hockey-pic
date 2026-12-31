@@ -78,7 +78,7 @@ export function currentStepIndex(p: PipelineProgress): number {
       return 4;
     default:
       if (p.layer3Total > 0) return 4;
-      if (p.totalDiscovered > 0 && p.layer1Completed < p.totalDiscovered) return 0;
+      if (!p.capturePaused && p.layer1Completed < p.totalDiscovered) return 0;
       if (p.layer2Completed < p.layer2Total) return 1;
       if (p.playerSharpTotal > 0) return 2;
       return p.layer2Total > 0 ? 1 : 0;
@@ -96,7 +96,7 @@ export function summarizeFunnel(
     for (let i = 0; i <= depth; i += 1) reached[i]! += 1;
   }
   const current = currentStepIndex(p);
-  const captured = Math.max(p.totalDiscovered, photos.length);
+  const captured = p.capturePaused ? p.layer1Completed : Math.max(p.totalDiscovered, photos.length);
   // The first ranked snapshot arrives after grouping. Until then, the gallery
   // may still contain only the original, unprocessed photo records.
   if (p.phase === "layer2_player_sharp" || p.phase === "grouping_bursts") {
@@ -120,7 +120,7 @@ export function summarizeFunnel(
     }
     const base = { id, status, done: null, total: null } as const;
     if (id === "captured") {
-      const reading = p.phase === "scanning" || p.phase === "paused";
+      const reading = !p.capturePaused && (p.phase === "scanning" || p.phase === "paused");
       return { ...base, kept: captured, dropped: null, done: reading ? p.layer1Completed : null, total: captured };
     }
     if (id === "distinct" && status === "current" && p.distinctCompleted > 0) {

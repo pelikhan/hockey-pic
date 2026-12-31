@@ -2,6 +2,7 @@ import type {
   BoundingBoxNormalized,
   FramingType,
   GameJersey,
+  GroupSubjectSharpnessInput,
   InferenceWorkerRequest,
   InferenceWorkerResponse,
   Keypoint2D,
@@ -16,6 +17,7 @@ import type {
   RosterPlayer,
   SiglipEmbeddingRequest,
   SiglipEmbeddingResult,
+  SiglipGroupScores,
   SiglipMomentScores,
   WebGpuCapabilityReport,
 } from "../types";
@@ -252,6 +254,7 @@ export class MetricsWorkerPool {
     primaryKeypoints: Keypoint2D[];
     eyesVisible: boolean;
     framingType: FramingType;
+    groupSubjects?: GroupSubjectSharpnessInput[];
     maxDim?: number;
     signal?: AbortSignal;
   }): Promise<MetricsWorkerPlayerSharpSuccess> {
@@ -527,6 +530,7 @@ export class InferenceWorkerClient {
     siglipPortraitScore: number;
     siglipFramingScore: number;
     siglipMoments?: SiglipMomentScores;
+    siglipGroup?: SiglipGroupScores;
     siglipPromptVersion?: number;
     siglipFallbackReason: string | null;
   }> {
@@ -547,6 +551,7 @@ export class InferenceWorkerClient {
       siglipPortraitScore: res.siglipPortraitScore,
       siglipFramingScore: res.siglipFramingScore,
       ...(res.siglipMoments ? { siglipMoments: res.siglipMoments } : {}),
+      ...(res.siglipGroup ? { siglipGroup: res.siglipGroup } : {}),
       ...(res.siglipPromptVersion !== undefined
         ? { siglipPromptVersion: res.siglipPromptVersion }
         : {}),
