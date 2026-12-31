@@ -154,7 +154,9 @@ Return `applied: false` when:
 ### 6.2 Resolution Floor & ISO-Aware Max Zoom
 Evaluate against the **actual decoded `canvas.width × canvas.height`** (important because RAW-only picks use embedded preview JPEGs, which may be smaller than `exif.width × exif.height`):
 
-- **Hard Pixel Floor (never upscale):** `cropShortEdge >= 1200 px` and `cropLongEdge >= 1600 px`.
+- **Hard Pixel Floor (never upscale):**
+  - Portrait crops (`aspect < 0.95`, Instagram 4:5): `cropShortEdge >= 1080 px` and `cropLongEdge >= 1350 px`.
+  - Landscape crops (`aspect >= 0.95`): `cropShortEdge >= 1200 px` and `cropLongEdge >= 1600 px`.
 - **ISO- & Sharpness-Scaled Max Linear Zoom (`min(origW / cropW, origH / cropH)`):**
   - `iso <= 1600` (or null): `2.0×`
   - `1600 < iso <= 4000`: `1.75×`
@@ -178,5 +180,23 @@ Evaluate against the **actual decoded `canvas.width × canvas.height`** (importa
 1. Decode and orient the full image via `inspectPhotoContainer()` + `drawOrientedImage()`.
 2. **Measure rink white balance (`measureRinkWhiteBalance()`) on the full oriented frame** while ample ice surface is present, so tight dark-jersey crops never lose neutral rink reference.
 3. Run `computeSmartCrop(source.crop, canvas.width, canvas.height)` against the decoded dimensions.
-4. If `decision.applied`: slice exact integer pixels `(sx, sy, sw, sh)` onto a cropped canvas (`createCanvasSurface(sw, sh)`), apply `rebalancePixels(cropped.data, fullFrameWhiteBalance)`, and encode JPEG at quality `0.95`.
-5. Otherwise: rebalance the full frame and encode JPEG at quality `0.95`.
+4. If `decision.applied`: slice exact integer pixels `(sx, sy, sw, sh)` onto a cropped canvas (`createCanvasSurface(sw, sh)`), apply `rebalancePixels(cropped.data, fullFrameWhiteBalance)`, encode JPEG at quality `0.95`, and inject upright EXIF APP1 (`Orientation = 1`, `ImageWidth = sw`, `ImageLength = sh`).
+5. Otherwise: rebalance the full frame, encode JPEG at quality `0.95`, and inject upright EXIF APP1 for the full oriented dimensions.
+
+---
+
+## 8. Evaluation Suite & Quantitative Benchmarks
+
+A reproducible offline evaluation benchmark lives in `scripts/eval-auto-crop.ts` and validates all core design invariants across 14 synthetic hockey scenarios without private photos or network access:
+
+```sh
+npx tsx scripts/eval-auto-crop.ts
+npx tsx scripts/eval-auto-crop.ts --json
+```
+
+**Invariants verified per run:**
+1. **Anatomical & equipment safety:** Helmet top clearance (`rect.y1 <= safetyHull.y1`), skate-blade preservation (`rect.y2 >= safetyHull.y2`), and zero forbidden joint cuts (knees/ankles on three-quarter framing).
+2. **Directional lead room:** Skaters and shooters facing right/left receive larger lead margins ahead of gaze/stick direction than trailing margins.
+3. **Instagram-optimized adaptive ratio selection:** Upright solo skaters and celebrations select `4:5` portrait (`aspect = 0.8`, `sw >= 1080`, `sh >= 1350`) on both full-res `6000×4000` frames and `2400×1600` previews, while goalie butterfly saves and two-player battles stay landscape (`3:2` / `4:3`).
+4. **Edge cleanliness & guardrails:** Secondary bystanders are not bisected at frame edges, high-ISO (`12800`) enforces `<= 1.30×` zoom, already-well-framed shots no-op, and low-resolution sources (`1600×1067`) refuse over-cropping.
+5. **EXIF orientation & dimension metadata:** EXIF `Orientation = 6` rotates source dimensions to portrait (`4000×6000`), and `injectOrientedExifApp1()` round-trips through `inspectPhotoContainer()` with `Orientation = 1` and exact cropped `sw × sh` pixel dimensions.
