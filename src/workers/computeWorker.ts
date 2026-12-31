@@ -1,6 +1,7 @@
 import type { ComputeWorkerRequest, ComputeWorkerResponse } from "../types";
 import { assignBursts, scanDirectoryHandle } from "../lib/sdScanner";
 import { scoreAndRankAllPhotos } from "../lib/portfolioRanker";
+import { runPoseLearningAndInference } from "../lib/poseIdentity";
 import { saveMetadataToOriginals } from "../lib/metadataSave";
 
 const activeSaves = new Map<string, AbortController>();
@@ -69,6 +70,24 @@ export async function handleComputeWorkerRequest(
           requestId: request.requestId,
           ok: true,
           ranked,
+        });
+        return;
+      }
+
+      case "learn_and_infer_poses": {
+        const result = runPoseLearningAndInference(
+          request.photos,
+          request.targetTeamName,
+          request.roster,
+        );
+        emit({
+          type: "learn_and_infer_poses_result",
+          requestId: request.requestId,
+          ok: true,
+          photos: result.photos,
+          updatedPhotoIds: result.updatedPhotoIds,
+          corpus: result.corpus,
+          inferredCount: result.inferredCount,
         });
         return;
       }

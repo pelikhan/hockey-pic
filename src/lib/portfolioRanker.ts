@@ -294,18 +294,42 @@ function syncMatchedPlayers(
   roster: RosterPlayer[],
   targetTeamName: string,
 ): MatchedPlayer[] {
-  const detectedFromL3 = photo.layer3?.detectedPlayers ?? [];
-  if (detectedFromL3.length > 0) {
-    return resolvePhotoPlayers(
-      detectedFromL3,
-      roster,
-      targetTeamName,
-      photo.manualJerseyNumber,
-      photo.manualPlayerName,
-    );
+  const existingSourceByKey = new Map<string, MatchedPlayer["source"]>();
+  for (const mp of photo.matchedPlayers) {
+    if (mp.source) {
+      const normNum = normalizeJerseyNumber(mp.jerseyNumber);
+      existingSourceByKey.set(`${mp.isTargetTeam ? "T" : "O"}:${normNum}`, mp.source);
+    }
   }
 
-  if (photo.matchedPlayers.length > 0) {
+  const preserveSource = (matches: MatchedPlayer[]): MatchedPlayer[] => {
+    const hasManual = Boolean(
+      photo.manualJerseyNumber?.trim() || photo.manualPlayerName?.trim(),
+    );
+    return matches.map((mp, idx) => {
+      if (hasManual && idx === 0 && mp.isPrimary) {
+        return { ...mp, source: "manual" as const };
+      }
+      const normNum = normalizeJerseyNumber(mp.jerseyNumber);
+      const prev = existingSourceByKey.get(`${mp.isTargetTeam ? "T" : "O"}:${normNum}`);
+      return prev ? { ...mp, source: prev } : mp;
+    });
+  };
+
+  const detectedFromL3 = photo.layer3?.detectedPlayers ?? [];
+  let resolved: MatchedPlayer[] = [];
+
+  if (detectedFromL3.length > 0) {
+    resolved = preserveSource(
+      resolvePhotoPlayers(
+        detectedFromL3,
+        roster,
+        targetTeamName,
+        photo.manualJerseyNumber,
+        photo.manualPlayerName,
+      ),
+    );
+  } else if (photo.matchedPlayers.length > 0) {
     const syntheticDetected: DetectedJerseyPlayer[] = photo.matchedPlayers.map(
       (mp) => ({
         team: mp.team,
@@ -314,26 +338,56 @@ function syncMatchedPlayers(
         isPrimary: mp.isPrimary,
       }),
     );
-    return resolvePhotoPlayers(
-      syntheticDetected,
-      roster,
-      targetTeamName,
-      photo.manualJerseyNumber,
-      photo.manualPlayerName,
+    resolved = preserveSource(
+      resolvePhotoPlayers(
+        syntheticDetected,
+        roster,
+        targetTeamName,
+        photo.manualJerseyNumber,
+        photo.manualPlayerName,
+      ),
+    );
+  } else if (photo.manualJerseyNumber || photo.manualPlayerName) {
+    resolved = preserveSource(
+      resolvePhotoPlayers(
+        [],
+        roster,
+        targetTeamName,
+        photo.manualJerseyNumber,
+        photo.manualPlayerName,
+      ),
     );
   }
 
-  if (photo.manualJerseyNumber || photo.manualPlayerName) {
-    return resolvePhotoPlayers(
-      [],
+  // Keep pose-inferred player match when no manual override or confirmed target-team read exists
+  const hasManual = Boolean(
+    photo.manualJerseyNumber?.trim() || photo.manualPlayerName?.trim(),
+  );
+  const hasTargetMatch = resolved.some(
+    (mp) => mp.isTargetTeam && Boolean(normalizeJerseyNumber(mp.jerseyNumber)),
+  );
+  if (!hasManual && !hasTargetMatch && photo.poseInference) {
+    const poseResolved = resolvePhotoPlayers(
+      [
+        {
+          team: photo.poseInference.team,
+          jerseyNumber: photo.poseInference.jerseyNumber,
+          confidence: photo.poseInference.confidence,
+          isPrimary: true,
+        },
+      ],
       roster,
       targetTeamName,
-      photo.manualJerseyNumber,
-      photo.manualPlayerName,
-    );
+    ).map((mp) => ({ ...mp, source: "pose_inference" as const }));
+    if (poseResolved.length > 0) {
+      return [
+        ...poseResolved,
+        ...resolved.map((mp) => ({ ...mp, isPrimary: false })),
+      ];
+    }
   }
 
-  return [];
+  return resolved;
 }
 
 function comparePhotosDeterministic(a: PhotoRecord, b: PhotoRecord): number {
@@ -663,8 +717,20 @@ export function selectGamePortfolio(
     return ka.localeCompare(kb, undefined, { numeric: true });
   });
 
+  const isConfirmedPlayerMatch = (
+    photo: PhotoRecord,
+    playerKey: string,
+  ): boolean =>
+    photo.matchedPlayers.some(
+      (mp) =>
+        mp.isTargetTeam &&
+        mp.source !== "pose_inference" &&
+        normalizeJerseyNumber(mp.jerseyNumber) === playerKey,
+    );
+
   // Pass 1: portrait and whole-body minimums. It works in rounds, so that every player
-  // gets a photo before anyone gets a second one.
+  // gets a photo before anyone gets a second one. Confirmed jersey reads strictly
+  // outrank pose-inferred estimates when filling player quotas.
   const missingOf = (playerKey: string, framing: RequiredFraming): number =>
     missingFramedPhotos(
       playerSelectedPhotos.get(playerKey) ?? [],
@@ -682,7 +748,11 @@ export function selectGamePortfolio(
     );
     const hasEnough = (playerSelectedPhotos.get(playerKey)?.length ?? 0) >= hardMin;
     // Without the right kind of photo, another photo of the player is better than none.
-    const pool = matching.length > 0 || hasEnough ? matching : available;
+    const rawPool = matching.length > 0 || hasEnough ? matching : available;
+    const confirmedPool = rawPool.filter((c) =>
+      isConfirmedPlayerMatch(c, playerKey),
+    );
+    const pool = confirmedPool.length > 0 ? confirmedPool : rawPool;
     const usedBursts = playerSelectedBursts.get(playerKey)!;
     return pool.find((c) => !usedBursts.has(c.burstId || c.id)) ?? pool[0];
   };
@@ -705,10 +775,15 @@ export function selectGamePortfolio(
         (playerSelectedPhotos.get(playerKey)?.length ?? 0) < preferredMin &&
         selectedIds.size < targetCount
       ) {
-        const remaining = candidates.filter((c) => !selectedIds.has(c.id));
-        if (remaining.length === 0) {
+        const remainingAll = candidates.filter((c) => !selectedIds.has(c.id));
+        if (remainingAll.length === 0) {
           break;
         }
+        const confirmedRemaining = remainingAll.filter((c) =>
+          isConfirmedPlayerMatch(c, playerKey),
+        );
+        const remaining =
+          confirmedRemaining.length > 0 ? confirmedRemaining : remainingAll;
 
         const usedBursts = playerSelectedBursts.get(playerKey)!;
         const existingFramings = playerSelectedFramings.get(playerKey)!;

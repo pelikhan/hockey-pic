@@ -167,6 +167,13 @@ export interface DetectedJerseyPlayer {
   isPrimary: boolean;
 }
 
+export type PlayerMatchSource =
+  | "manual"
+  | "vlm"
+  | "burst_propagation"
+  | "goalie_backfill"
+  | "pose_inference";
+
 export interface MatchedPlayer {
   team: string;
   jerseyNumber: string;
@@ -175,6 +182,74 @@ export interface MatchedPlayer {
   confidence: number;
   isTargetTeam: boolean;
   isPrimary: boolean;
+  source?: PlayerMatchSource;
+}
+
+export interface PoseFeatureVector {
+  /** Aspect-ratio-corrected, scale-free pose cues (null when underlying keypoints are occluded). */
+  statureHelmetUnits: number | null;
+  legToTorso: number | null;
+  thighToTorso: number | null;
+  armToTorso: number | null;
+  neckToTorso: number | null;
+  /** Signed (leftWrist.y - rightWrist.y) / torso; positive = left-shot grip, negative = right-shot grip. */
+  wristDyNorm: number | null;
+  /** Confidence of both wrists + shoulders for handedness voting (0..1). */
+  handednessConfidence: number;
+  /** Covariates used for pose cleanliness filtering. */
+  yawProxy: number;
+  crouchProxy: number;
+  torsoLean: number;
+  visibleBodyCount: number;
+  observedDims: number;
+}
+
+export interface PlayerPosePrototype {
+  jerseyNumber: string;
+  playerName: string | null;
+  team: string;
+  sampleCount: number;
+  /** Median values for the 5 anthropometric pose dimensions (null if unavailable). */
+  medians: {
+    statureHelmetUnits: number | null;
+    legToTorso: number | null;
+    thighToTorso: number | null;
+    armToTorso: number | null;
+    neckToTorso: number | null;
+  };
+  /** Learned shooting handedness from two-hand wrist height offset across confirmed frames. */
+  handedness: "L" | "R" | "unknown";
+  handednessConfidence: number;
+  leftGripVotes: number;
+  rightGripVotes: number;
+  /** Capture timestamps (ms) of confirmed appearances for on-ice shift proximity tie-breaking. */
+  seenTimestampsMs: number[];
+}
+
+export interface PlayerPoseCorpus {
+  version: number;
+  targetTeamName: string;
+  prototypes: PlayerPosePrototype[];
+  /** Pooled within-player variance per anthropometric dimension (with shrinkage floor). */
+  pooledVariance: {
+    statureHelmetUnits: number;
+    legToTorso: number;
+    thighToTorso: number;
+    armToTorso: number;
+    neckToTorso: number;
+  };
+  totalSamplesUsed: number;
+}
+
+export interface PosePlayerInference {
+  jerseyNumber: string;
+  playerName: string | null;
+  team: string;
+  confidence: number; // 0..1 calibrated similarity score (always below confirmed VLM/manual)
+  distance: number; // Normalized diagonal Mahalanobis distance
+  runnerUpGap: number; // Margin over 2nd-best prototype (0 when only 1 prototype)
+  handednessMatch: boolean | null;
+  sampleCount: number; // Number of confirmed frames that built the matched player's pose model
 }
 
 export interface Layer3SemanticAnalysis {
@@ -216,6 +291,8 @@ export interface PhotoRecord {
   layer3: Layer3SemanticAnalysis | null;
 
   matchedPlayers: MatchedPlayer[];
+  /** Non-face pose-based player estimate when jersey number is unreadable (null = evaluated/abstained, undefined = not yet evaluated). */
+  poseInference?: PosePlayerInference | null;
   manualJerseyNumber: string | null;
   manualPlayerName: string | null;
   operatorDecision: OperatorDecision;
@@ -621,6 +698,13 @@ export type ComputeWorkerRequest =
       targetTeamName: string;
     }
   | {
+      type: "learn_and_infer_poses";
+      requestId: string;
+      photos: PhotoRecord[];
+      targetTeamName: string;
+      roster: RosterPlayer[];
+    }
+  | {
       type: "save_metadata";
       requestId: string;
       photos: PhotoRecord[];
@@ -655,6 +739,15 @@ export type ComputeWorkerResponse =
       requestId: string;
       ok: true;
       ranked: RankedGameOutput;
+    }
+  | {
+      type: "learn_and_infer_poses_result";
+      requestId: string;
+      ok: true;
+      photos: PhotoRecord[];
+      updatedPhotoIds: string[];
+      corpus: PlayerPoseCorpus;
+      inferredCount: number;
     }
   | {
       type: "save_progress";

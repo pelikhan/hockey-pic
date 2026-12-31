@@ -11,6 +11,7 @@ import {
   teamsFuzzyMatch,
 } from "../lib/roster";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
+import { poseConsistencyCompatible } from "../lib/poseIdentity";
 import type { PhotoRecord, PipelineConfig, RosterPlayer } from "../types";
 import { computePreSemanticPriority } from "./recoveryPlanner";
 
@@ -359,9 +360,13 @@ export function propagateCrossFrameHockeyIdentities(
   const updated = new Map<string, PhotoRecord>();
 
   // Index skater reads by burst and chronologically for fast lookup
-  const readsByBurst = new Map<string, Array<{ photoId: string; read: BurstSiblingJerseyRead }>>();
+  const readsByBurst = new Map<
+    string,
+    Array<{ photoId: string; photo: PhotoRecord; read: BurstSiblingJerseyRead }>
+  >();
   const timedSkaterReads: Array<{
     photoId: string;
+    photo: PhotoRecord;
     timestampMs: number;
     read: BurstSiblingJerseyRead;
   }> = [];
@@ -379,19 +384,24 @@ export function propagateCrossFrameHockeyIdentities(
       readsByBurst.set(burstKey, burstList);
     }
     for (const read of reads) {
-      burstList.push({ photoId: photo.id, read });
-      timedSkaterReads.push({ photoId: photo.id, timestampMs: ts, read });
+      burstList.push({ photoId: photo.id, photo, read });
+      timedSkaterReads.push({ photoId: photo.id, photo, timestampMs: ts, read });
     }
   }
 
   // Pass 1: Propagate unanimous burst/temporal skater reads to forward-facing frames
+  // (with non-face pose consistency veto for opposite handedness or sudden scale+pan jumps)
   for (const photo of photos) {
     if (!isUnresolvedTargetSkater(photo, targetTeam) || !photo.layer3) {
       continue;
     }
     const burstKey = photo.burstId || photo.id;
     const sameBurstReads = (readsByBurst.get(burstKey) ?? [])
-      .filter((entry) => entry.photoId !== photo.id)
+      .filter(
+        (entry) =>
+          entry.photoId !== photo.id &&
+          poseConsistencyCompatible(entry.photo, photo),
+      )
       .map((entry) => entry.read);
 
     let siblingReads = sameBurstReads;
@@ -401,7 +411,8 @@ export function propagateCrossFrameHockeyIdentities(
         .filter(
           (entry) =>
             entry.photoId !== photo.id &&
-            Math.abs(entry.timestampMs - ts) <= TEMPORAL_SIBLING_WINDOW_MS,
+            Math.abs(entry.timestampMs - ts) <= TEMPORAL_SIBLING_WINDOW_MS &&
+            poseConsistencyCompatible(entry.photo, photo),
         )
         .map((entry) => entry.read);
     }
@@ -430,7 +441,7 @@ export function propagateCrossFrameHockeyIdentities(
         config.targetTeamName,
         photo.manualJerseyNumber,
         photo.manualPlayerName,
-      );
+      ).map((mp) => (mp.isPrimary ? { ...mp, source: "burst_propagation" as const } : mp));
       updated.set(photo.id, photo);
     }
   }
@@ -470,7 +481,7 @@ export function propagateCrossFrameHockeyIdentities(
         config.targetTeamName,
         photo.manualJerseyNumber,
         photo.manualPlayerName,
-      );
+      ).map((mp) => (mp.isPrimary ? { ...mp, source: "goalie_backfill" as const } : mp));
       updated.set(photo.id, photo);
     }
   }

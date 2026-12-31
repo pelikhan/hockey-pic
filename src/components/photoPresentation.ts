@@ -74,6 +74,7 @@ export interface DisplayPlayer {
   jerseyNumber: string;
   playerName: string | null;
   isManual: boolean;
+  isPoseInferred?: boolean;
 }
 
 /** The player shown for a photo. A manual assignment wins over detection. */
@@ -83,6 +84,7 @@ export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
       jerseyNumber: photo.manualJerseyNumber,
       playerName: photo.manualPlayerName,
       isManual: true,
+      isPoseInferred: false,
     };
   }
   const targets = photo.matchedPlayers.filter((p) => p.isTargetTeam);
@@ -90,7 +92,12 @@ export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
     targets.find((p) => p.isPrimary) ??
     [...targets].sort((a, b) => b.confidence - a.confidence)[0];
   return match
-    ? { jerseyNumber: match.jerseyNumber, playerName: match.playerName, isManual: false }
+    ? {
+        jerseyNumber: match.jerseyNumber,
+        playerName: match.playerName,
+        isManual: false,
+        isPoseInferred: match.source === "pose_inference",
+      }
     : null;
 }
 

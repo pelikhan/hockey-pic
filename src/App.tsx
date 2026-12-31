@@ -73,6 +73,10 @@ import {
   withLatestAnalysis,
   withSavedFile,
 } from "./lib/photoAnalysis";
+import {
+  needsPoseLearningAndInference,
+  POSE_IDENTITY_VERSION,
+} from "./lib/poseIdentity";
 import { resolvePhotoPlayers } from "./lib/roster";
 import {
   findTeamRoster,
@@ -242,6 +246,13 @@ export function App() {
     thumbnails: new Map<string, Blob>(),
     previews: new Map<string, Blob>(),
   });
+  const [settingsReady, setSettingsReady] = useState(false);
+  const [poseCorpusMeta, setPoseCorpusMeta] = useState<{
+    poseCorpusVersion?: number;
+    learnedPosePlayers?: number;
+    poseInferredCount?: number;
+  }>({});
+  const poseRefilterInFlightRef = useRef(false);
 
   useKeyboardGuard();
 
@@ -270,6 +281,11 @@ export function App() {
         if (!active || cachedPhotos.length === 0) return;
         setSessionId(latestMeta.id);
         setSourceName(latestMeta.sourceFolderName || latestMeta.name);
+        setPoseCorpusMeta({
+          poseCorpusVersion: latestMeta.poseCorpusVersion,
+          learnedPosePlayers: latestMeta.learnedPosePlayers,
+          poseInferredCount: latestMeta.poseInferredCount,
+        });
         loadPhotos(cachedPhotos);
         setProgress({
           ...progressFromResults(cachedPhotos),
@@ -278,6 +294,8 @@ export function App() {
         });
       } catch {
         // Ignore restore errors
+      } finally {
+        if (active) setSettingsReady(true);
       }
     })();
     return () => {
@@ -294,6 +312,109 @@ export function App() {
     if (!game) return allPhotos;
     return allPhotos.filter((p) => game.photoIds.has(p.id));
   }, [allPhotos, detectedGames, selectedGameId]);
+
+  // Automatic off-main-thread pose learning & re-filtering when a session ran
+  // without learned player poses (e.g. restored from cache, reopened folder, or
+  // team switch / newly tagged players).
+  useEffect(() => {
+    if (!settingsReady || activeGamePhotos.length === 0 || poseRefilterInFlightRef.current) {
+      return;
+    }
+    const isPipelineIdle = progress.phase === "idle" || progress.phase === "complete";
+    if (!isPipelineIdle) {
+      return;
+    }
+    if (
+      !needsPoseLearningAndInference(
+        activeGamePhotos,
+        poseCorpusMeta,
+        pipelineConfig.targetTeamName,
+        roster,
+      )
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    poseRefilterInFlightRef.current = true;
+    const previousPhase = progress.phase;
+    setProgress((prev) => ({
+      ...prev,
+      phase: "layer4_ranking",
+      message: "Learning player poses and re-filtering unnumbered photos...",
+    }));
+
+    void getSharedComputeWorkerClient()
+      .learnAndInferPoses({
+        photos: activeGamePhotos,
+        targetTeamName: pipelineConfig.targetTeamName,
+        roster,
+      })
+      .then(async (result) => {
+        if (cancelled) return;
+        const learnedPlayers = result.corpus.prototypes.length;
+        const inferredCount = result.inferredCount;
+        const nextPoseMeta = {
+          poseCorpusVersion: POSE_IDENTITY_VERSION,
+          learnedPosePlayers: learnedPlayers,
+          poseInferredCount: inferredCount,
+        };
+        setPoseCorpusMeta(nextPoseMeta);
+
+        const updatedById = new Map(result.photos.map((p) => [p.id, p]));
+        const merged = allPhotosRef.current.map((photo) => {
+          const updated = updatedById.get(photo.id);
+          return updated ? { ...updated, ...operatorFields(photo) } : photo;
+        });
+        updatePhotos(merged);
+
+        const updatedIdSet = new Set(result.updatedPhotoIds);
+        const changedBatch = merged.filter((p) => updatedIdSet.has(p.id));
+        if (changedBatch.length > 0) {
+          await savePhotosBatch(changedBatch).catch(() => {});
+        }
+        const existingMeta = await loadSessionMeta(sessionId).catch(() => null);
+        if (existingMeta) {
+          await saveSessionMeta({
+            ...existingMeta,
+            ...nextPoseMeta,
+            updatedAtMs: Date.now(),
+          }).catch(() => {});
+        }
+
+        const summaryMessage =
+          inferredCount > 0
+            ? `Re-filtered ${activeGamePhotos.length.toLocaleString()} photos · Learned poses for ${learnedPlayers} players and inferred ${inferredCount} unnumbered photos`
+            : `Re-filtered ${activeGamePhotos.length.toLocaleString()} photos · Learned poses for ${learnedPlayers} players`;
+        setProgress((prev) => ({
+          ...prev,
+          phase: previousPhase,
+          message: summaryMessage,
+        }));
+        setPoliteAnnouncement(summaryMessage);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProgress((prev) => ({ ...prev, phase: previousPhase }));
+        }
+      })
+      .finally(() => {
+        poseRefilterInFlightRef.current = false;
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeGamePhotos,
+    pipelineConfig.targetTeamName,
+    poseCorpusMeta,
+    progress.phase,
+    roster,
+    sessionId,
+    settingsReady,
+    updatePhotos,
+  ]);
 
   // Off-main-thread Layer 4 re-ranking via ComputeWorker with latest-wins coalescing
   const [rankedOutput, setRankedOutput] = useState<RankedGameOutput>(EMPTY_RANKED_OUTPUT);
@@ -416,14 +537,24 @@ export function App() {
         new Map(known.map((p) => [p.id, p])),
       );
       // The same card or folder opened again continues its session.
-      if (matchPhotoFiles(known, discovered.assetMap).size === 0) {
+      const isNewSession = matchPhotoFiles(known, discovered.assetMap).size === 0;
+      if (isNewSession) {
         const nextSessionId = `card_${dirHandle.name}_${Date.now()}`;
         setSessionId(nextSessionId);
+        setPoseCorpusMeta({});
         for (const photo of discovered.initialPhotos) photo.sessionId = nextSessionId;
       }
       const reused = discovered.initialPhotos.filter(isProcessed).length;
+      const effectivePoseMeta = isNewSession ? {} : poseCorpusMeta;
       const isFinished =
-        progress.phase === "complete" && reused === discovered.initialPhotos.length;
+        progress.phase === "complete" &&
+        reused === discovered.initialPhotos.length &&
+        !needsPoseLearningAndInference(
+          discovered.initialPhotos,
+          effectivePoseMeta,
+          pipelineConfig.targetTeamName,
+          roster,
+        );
 
       setAssetMap(discovered.assetMap);
       setDetectedGames(discovered.games);
@@ -457,7 +588,15 @@ export function App() {
       }));
       setAssertiveAnnouncement(`Failed to open folder: ${message}`);
     }
-  }, [loadPhotos, platformReport, progress.phase, sessionId]);
+  }, [
+    loadPhotos,
+    pipelineConfig.targetTeamName,
+    platformReport,
+    poseCorpusMeta,
+    progress.phase,
+    roster,
+    sessionId,
+  ]);
 
   /**
    * Finds the original files of the given photos. After a page reload the app has only
@@ -602,6 +741,12 @@ export function App() {
           memoryBlobs: memoryBlobsRef.current,
         },
       });
+      const updatedMeta = await loadSessionMeta(sessionId).catch(() => null);
+      setPoseCorpusMeta({
+        poseCorpusVersion: updatedMeta?.poseCorpusVersion ?? POSE_IDENTITY_VERSION,
+        learnedPosePlayers: updatedMeta?.learnedPosePlayers,
+        poseInferredCount: updatedMeta?.poseInferredCount,
+      });
       setPoliteAnnouncement(
         `Ranking complete. Selected ${ranked.selectedPhotos.length} of ${ranked.photos.length} photos.`,
       );
@@ -694,6 +839,7 @@ export function App() {
       const ids = new Set(activeGamePhotos.map((p) => p.id).filter((id) => files.has(id)));
       const photos = allPhotosRef.current.map((p) => (ids.has(p.id) ? clearAnalysis(p) : p));
       updatePhotos(photos);
+      setPoseCorpusMeta({});
       setRecentPhotos([]);
       setGalleryView(DEFAULT_GALLERY_VIEW);
       const missing = activeGamePhotos.length - ids.size;
@@ -708,7 +854,16 @@ export function App() {
       try {
         await savePhotosBatch(photos.filter((p) => ids.has(p.id)));
         const meta = await loadSessionMeta(sessionId);
-        if (meta) await saveSessionMeta({ ...meta, phase: "idle", selectedCount: 0 });
+        if (meta) {
+          await saveSessionMeta({
+            ...meta,
+            phase: "idle",
+            selectedCount: 0,
+            poseCorpusVersion: undefined,
+            learnedPosePlayers: undefined,
+            poseInferredCount: undefined,
+          });
+        }
       } catch {
         setAssertiveAnnouncement("Could not save the reset in this browser.");
       }
@@ -742,6 +897,7 @@ export function App() {
       if (!next) return;
       const nextConfig = { ...pipelineConfig, targetTeamName: next.teamName };
       setPipelineConfig(nextConfig);
+      setPoseCorpusMeta({});
       // The player filter names a player of the previous team.
       setGalleryView((prev) => ({ ...prev, player: DEFAULT_GALLERY_VIEW.player }));
       void saveUserSettings({ pipelineConfig: nextConfig }).catch(() => {});

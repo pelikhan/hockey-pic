@@ -598,6 +598,11 @@ const PhotoCard = memo(function PhotoCard({
         <span className="card__details">
           <span className="card__chips">
             {(isPhotoBlurry(photo) || verdict === "blurry") && <span className="chip chip--fail">Blurry</span>}
+            {player?.isPoseInferred && (
+              <span className="chip" title="Player inferred from learned pose">
+                Pose ID
+              </span>
+            )}
             {photo.layer2 && (
               <span className="chip">{FRAMING_LABELS[photo.layer2.framingType]}</span>
             )}

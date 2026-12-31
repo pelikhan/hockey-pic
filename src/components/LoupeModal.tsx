@@ -653,8 +653,16 @@ export function LoupeModal({
               ))}
             </select>
           </div>
-          {layer3?.needsJerseyReview && !player?.isManual && (
-            <p className="hint hint--warn">The jersey number is uncertain. Check it.</p>
+          {player?.isPoseInferred && photo.poseInference ? (
+            <p className="hint hint--warn">
+              Inferred from learned pose ({Math.round(photo.poseInference.confidence * 100)}% match,
+              from {photo.poseInference.sampleCount} confirmed photos). Check or assign above.
+            </p>
+          ) : (
+            layer3?.needsJerseyReview &&
+            !player?.isManual && (
+              <p className="hint hint--warn">The jersey number is uncertain. Check it.</p>
+            )
           )}
         </section>
 

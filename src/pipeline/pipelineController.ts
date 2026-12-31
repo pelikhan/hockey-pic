@@ -18,6 +18,7 @@ import {
 } from "../lib/computeWorkerClient";
 import { operatorFields, type OperatorFields } from "../lib/operatorEdits";
 import { isPhotoBlurry, isSameFile } from "../lib/photoAnalysis";
+import { POSE_IDENTITY_VERSION } from "../lib/poseIdentity";
 import { scanFileList } from "../lib/sdScanner";
 import { resolvePhotoPlayers } from "../lib/roster";
 import {
@@ -390,6 +391,9 @@ export async function runLayeredPipeline(
 
   const speedMeter = new SpeedMeter();
   const createdAtMs = Date.now();
+  let poseCorpusVersion: number | undefined;
+  let learnedPosePlayers: number | undefined;
+  let poseInferredCount: number | undefined;
   const persistCheckpoint = async (batch: PhotoRecord[], phase = progress.phase) => {
     if (!persistToIdb || batch.length === 0) return;
     syncOperatorEdits(batch);
@@ -401,6 +405,9 @@ export async function runLayeredPipeline(
       totalPhotos: workingPhotos.length,
       selectedCount: workingPhotos.filter((p) => p.selectedForGame).length,
       phase,
+      poseCorpusVersion,
+      learnedPosePlayers,
+      poseInferredCount,
       createdAtMs,
       updatedAtMs: Date.now(),
     }).catch(() => {});
@@ -844,6 +851,38 @@ export async function runLayeredPipeline(
     }
 
     // -------------------------------------------------------------------------
+    // POSE IDENTITY LEARNING & INFERENCE PASS (Non-face, runs in ComputeWorker)
+    // -------------------------------------------------------------------------
+    emitProgress({
+      phase: "layer4_ranking",
+      message: "Learning player poses and inferring unnumbered players...",
+    });
+    syncOperatorEdits(workingPhotos);
+    const poseResult = await computeClient.learnAndInferPoses({
+      photos: workingPhotos,
+      targetTeamName: pipelineConfig.targetTeamName,
+      roster,
+    });
+    poseCorpusVersion = POSE_IDENTITY_VERSION;
+    learnedPosePlayers = poseResult.corpus.prototypes.length;
+    poseInferredCount = poseResult.inferredCount;
+
+    if (poseResult.updatedPhotoIds.length > 0) {
+      const updatedIdSet = new Set(poseResult.updatedPhotoIds);
+      const changedBatch: PhotoRecord[] = [];
+      for (const updated of poseResult.photos) {
+        const existing = photoById.get(updated.id);
+        if (existing && updatedIdSet.has(updated.id)) {
+          Object.assign(existing, updated);
+          changedBatch.push(existing);
+        }
+      }
+      if (changedBatch.length > 0) {
+        await persistCheckpoint(changedBatch);
+      }
+    }
+
+    // -------------------------------------------------------------------------
     // LAYER 4: Final Portfolio Ranking + Guaranteed Per-Player Quotas
     // -------------------------------------------------------------------------
     emitProgress({
@@ -865,6 +904,10 @@ export async function runLayeredPipeline(
       vlmError && unread > 0
         ? `. Jersey numbers were not read on ${unread.toLocaleString()} photos: ${vlmError}`
         : "";
+    const poseSummary =
+      learnedPosePlayers > 0 && poseInferredCount > 0
+        ? ` · Pose ID inferred ${poseInferredCount} (${learnedPosePlayers} players learned)`
+        : "";
 
     emitProgress({
       phase: "complete",
@@ -873,8 +916,8 @@ export async function runLayeredPipeline(
       activeModelLabel: null,
       message:
         totalRoster > 0
-          ? `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected ${finalRanked.selectedPhotos.length} (${metCount}/${totalRoster} players have enough photos)${jerseyProblem}`
-          : `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected top ${finalRanked.selectedPhotos.length}${jerseyProblem}`,
+          ? `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected ${finalRanked.selectedPhotos.length} (${metCount}/${totalRoster} players have enough photos)${poseSummary}${jerseyProblem}`
+          : `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected top ${finalRanked.selectedPhotos.length}${poseSummary}${jerseyProblem}`,
     });
 
     return finalRanked;

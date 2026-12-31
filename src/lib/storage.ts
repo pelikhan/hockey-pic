@@ -141,6 +141,12 @@ export interface SessionMeta {
   totalPhotos: number;
   selectedCount: number;
   phase: PipelineProgress["phase"];
+  /** Version of pose-based player learning & inference last applied to this session. */
+  poseCorpusVersion?: number;
+  /** Number of target-team players with learned pose prototypes in the latest pass. */
+  learnedPosePlayers?: number;
+  /** Number of unnumbered photos currently inferred via learned player poses. */
+  poseInferredCount?: number;
   createdAtMs: number;
   updatedAtMs: number;
 }
