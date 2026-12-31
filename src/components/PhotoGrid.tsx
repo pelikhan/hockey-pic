@@ -38,6 +38,7 @@ import { HistoryControls, type OperatorHistoryControls } from "./HistoryControls
 import {
   countByFilter,
   formatGroupBadge,
+  formatScoreboardSecondsBefore,
   formatTimeRange,
   displayRank,
   filterAndSortPhotos,
@@ -53,6 +54,7 @@ import {
   POSE_ARCHETYPE_LABELS,
   primaryAction,
   resolvePhotoPlayer,
+  SCOREBOARD_EVENT_LABELS,
   type GalleryFilter,
   type GallerySort,
   type GalleryTab,
@@ -865,6 +867,22 @@ const PhotoCard = memo(function PhotoCard({
             {player?.isPoseInferred && (
               <span className="chip" title="Player inferred from learned pose">
                 Pose ID
+              </span>
+            )}
+            {photo.scoreboardAnchor && (
+              <span
+                className="chip chip--scoreboard"
+                title={`Scoreboard bookmark (${photo.scoreboardAnchor.source}, ${Math.round(photo.scoreboardAnchor.confidence)}%) · backtracked ${photo.scoreboardAnchor.linkedPhotoCount} ${photo.scoreboardAnchor.linkedPhotoCount === 1 ? "frame" : "frames"}`}
+              >
+                Scoreboard
+              </span>
+            )}
+            {photo.scoreboardBacktrack && (
+              <span
+                className="chip chip--event"
+                title={`${SCOREBOARD_EVENT_LABELS[photo.scoreboardBacktrack.eventKind]} (${Math.round(photo.scoreboardBacktrack.confidence)}%)${photo.scoreboardBacktrack.secondsBeforeScoreboard !== null ? ` · ${formatScoreboardSecondsBefore(photo.scoreboardBacktrack.secondsBeforeScoreboard * 1000)} before ${photo.scoreboardBacktrack.anchorFileName}` : ` · before ${photo.scoreboardBacktrack.anchorFileName}`}${photo.scoreboardBacktrack.rankingBonus > 0 ? ` · +${photo.scoreboardBacktrack.rankingBonus.toFixed(1)}` : ""}`}
+              >
+                {SCOREBOARD_EVENT_LABELS[photo.scoreboardBacktrack.eventKind]}
               </span>
             )}
             {isPanoramic && effectivePano && (

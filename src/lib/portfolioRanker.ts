@@ -38,6 +38,7 @@ import {
   fuseGroupSemanticsAndTeam,
   withAppliedGroupRankingBonus,
 } from "./groupInteraction";
+import { analyzeScoreboardBacktracking } from "./scoreboardBacktrack";
 
 const HIGH_INTENSITY_ACTIONS = new Set<HockeyAction>([
   "goal",
@@ -896,6 +897,7 @@ export function selectGamePortfolio(
 
   const timelineBuckets = assignTimelineBuckets(workingPhotos);
   const bucketSelectedCounts = new Array<number>(TIMELINE_BUCKET_COUNT).fill(0);
+  const selectedScoreboardEvents = new Map<string, number>();
 
   const markSelected = (
     photo: PhotoRecord,
@@ -910,6 +912,11 @@ export function selectGamePortfolio(
 
     const burstKey = photo.burstId || photo.id;
     burstSelectedCount.set(burstKey, (burstSelectedCount.get(burstKey) ?? 0) + 1);
+
+    if (photo.scoreboardBacktrack) {
+      const evId = photo.scoreboardBacktrack.eventId;
+      selectedScoreboardEvents.set(evId, (selectedScoreboardEvents.get(evId) ?? 0) + 1);
+    }
 
     const poseArchetype = photo.layer2?.poseArchetype;
     if (poseArchetype && poseArchetype !== "unknown") {
@@ -975,6 +982,14 @@ export function selectGamePortfolio(
     if (blurry) {
       photo.selectedForGame = false;
       photo.selectionReason = "excluded_blurry";
+      continue;
+    }
+
+    // Scoreboard reference bookmarks are used to backtrack into the action stream and
+    // should not displace game action photos in the curated selection unless favorited.
+    if (photo.scoreboardAnchor) {
+      photo.selectedForGame = false;
+      photo.selectionReason = "not_selected";
       continue;
     }
 
@@ -1209,12 +1224,25 @@ export function selectGamePortfolio(
       }
     }
 
+    let scoreboardEventAdjustment = 0;
+    if (
+      cand.scoreboardBacktrack &&
+      cand.scoreboardBacktrack.rankingBonus > 0 &&
+      !(blurryIds?.has(cand.id) ?? false)
+    ) {
+      const eventUses = selectedScoreboardEvents.get(cand.scoreboardBacktrack.eventId) ?? 0;
+      if (eventUses < 2) {
+        scoreboardEventAdjustment = eventUses === 0 ? 4.0 : 2.0;
+      }
+    }
+
     return (
       baseCompetitionScore -
       playerPenalty +
       timelineAdjustment +
       poseDiversityAdjustment +
-      panoramicAdjustment -
+      panoramicAdjustment +
+      scoreboardEventAdjustment -
       relaxedBurstPenalty
     );
   };
@@ -1319,6 +1347,15 @@ export function selectGamePortfolio(
             const groupGain = altGroup.groupInteractionScore - bestGroupScore;
             if (groupGain >= 14 && (momentGain === null || groupGain > momentGain)) {
               momentGain = groupGain;
+            }
+          }
+
+          // Allow a significantly stronger pre-scoreboard event frame to win its burst slot
+          if (alt.scoreboardBacktrack && alt.scoreboardBacktrack.rankingBonus > 0) {
+            const bestSbConf = bestCand.scoreboardBacktrack?.confidence ?? 0;
+            const sbGain = alt.scoreboardBacktrack.confidence - bestSbConf;
+            if (sbGain >= 14 && (momentGain === null || sbGain > momentGain)) {
+              momentGain = sbGain;
             }
           }
 
@@ -1483,17 +1520,36 @@ export function scoreAndRankAllPhotos(
     };
   });
 
-  scored.sort(comparePhotosDeterministic);
-  for (let i = 0; i < scored.length; i += 1) {
-    scored[i].globalRank = i + 1;
-  }
-
   const effectiveTargetTeam =
     targetTeamName.trim() ||
     (roster.length > 0 &&
     roster.every((r) => teamsFuzzyMatch(r.team, roster[0].team))
       ? roster[0].team
       : targetTeamName);
+
+  // Chronological scoreboard backtracking: when the operator photographs the arena scoreboard
+  // after a goal or penalty, backtrack in the photo stream to locate and boost preceding
+  // goal-scoring shots, goal celebrations, and penalty plays.
+  const scoreboardAnalysis = analyzeScoreboardBacktracking(scored, {
+    portfolioConfig,
+    targetTeamName: effectiveTargetTeam,
+    blurryIds,
+  });
+  for (let i = 0; i < scored.length; i += 1) {
+    const p = scored[i]!;
+    const anchor = scoreboardAnalysis.anchorsById.get(p.id) ?? null;
+    const backtrack = scoreboardAnalysis.backtracksById.get(p.id) ?? null;
+    p.scoreboardAnchor = anchor;
+    p.scoreboardBacktrack = backtrack;
+    if (backtrack && backtrack.rankingBonus > 0 && !blurryIds.has(p.id)) {
+      p.finalScore = round2(clamp100(p.finalScore + backtrack.rankingBonus));
+    }
+  }
+
+  scored.sort(comparePhotosDeterministic);
+  for (let i = 0; i < scored.length; i += 1) {
+    scored[i].globalRank = i + 1;
+  }
 
   const select = (rows: PhotoRecord[]) =>
     selectGamePortfolio(rows, roster, portfolioConfig, effectiveTargetTeam, blurryIds);
