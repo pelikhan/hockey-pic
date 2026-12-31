@@ -849,6 +849,12 @@ button.platform-pill:hover {
   color: var(--accent-strong);
 }
 
+.funnel__capture-actions .text-button:disabled {
+  color: inherit;
+  cursor: default;
+  text-decoration: none;
+}
+
 .funnel__note .text-button[aria-pressed="true"] {
   color: var(--accent-strong);
   text-decoration-color: currentcolor;
