@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { droppedAt, funnelDepth } from "../src/components/filterFunnel";
 import { isRejected } from "../src/components/photoPresentation";
+import { assignBursts } from "../src/lib/sdScanner";
 import {
   computePreSemanticPriority,
   selectLayer2Candidates,
@@ -15,7 +16,6 @@ function makePhoto(
   id: string,
   opts: Partial<{
     sharpness: number;
-    isBlurry: boolean;
     burstGroupId: string;
     captureTimeMs: number;
     eyesVisible: boolean;
@@ -56,15 +56,11 @@ function makePhoto(
     layer1: {
       width: 5472,
       height: 3648,
-      sharpnessScore: sharpness,
-      globalSharpnessScore: sharpness - 6,
-      backgroundBlurRatio: 1.4,
       opticalMotionScore: 72,
       exposureScore: 84,
       technicalQuality: sharpness,
       dHashHex: "0123456789abcdef",
       dominantSwatchHex: "#1b365d",
-      isBlurry: opts.isBlurry ?? false,
     },
     layer2: {
       playerCount: 2,
@@ -157,17 +153,17 @@ describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
     expect(revoked).toHaveLength(4);
   });
 
-  it("caps per-burst duplicates in Layer 2/3 candidate selection and prioritizes eyes + framing", () => {
+  it("ignores prior burst groups for pose, then spreads semantic checks across bursts", () => {
     const burstShots = [
       makePhoto("b1", { burstGroupId: "burst_A", sharpness: 92 }),
       makePhoto("b2", { burstGroupId: "burst_A", sharpness: 90 }),
       makePhoto("b3", { burstGroupId: "burst_A", sharpness: 89 }),
       makePhoto("c1", { burstGroupId: "burst_B", sharpness: 75 }),
-      makePhoto("blurry1", { burstGroupId: "burst_C", sharpness: 14, isBlurry: true }),
     ];
 
-    const l2 = selectLayer2Candidates(burstShots, 3, 2);
-    expect(l2.map((p) => p.id)).toEqual(["b1", "b2", "c1"]);
+    const l2 = selectLayer2Candidates(burstShots, 3);
+    expect(l2.map((p) => p.id)).toEqual(["b1", "b2", "b3"]);
+    expect(selectLayer3VlmCandidates(burstShots, 3, 2).map((p) => p.id)).toEqual(["b1", "b2", "c1"]);
 
     const eyeVsBack = [
       makePhoto("backShot", {
@@ -184,10 +180,9 @@ describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
     const l3 = selectLayer3VlmCandidates(eyeVsBack, 1, 1);
     expect(l3[0].id).toBe("frontPortrait");
 
-    // A frame that passed Layer 1 sharpness (sharp background) but failed Layer 2 player
-    // sharpness (stageStatus = "rejected_blur") must be skipped by Layer 3 & funnel views.
+    // A back-focused player must be skipped by Layer 3 and dropped before Distinct.
     const backFocusedL2: PhotoRecord = {
-      ...makePhoto("backFocused", { sharpness: 92, isBlurry: false }),
+      ...makePhoto("backFocused", { sharpness: 92 }),
       stageStatus: "rejected_blur",
       layer2: {
         ...makePhoto("backFocused").layer2!,
@@ -197,9 +192,9 @@ describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
     };
     const l3Filtered = selectLayer3VlmCandidates([backFocusedL2, ...eyeVsBack], 3, 2);
     expect(l3Filtered.map((p) => p.id)).not.toContain("backFocused");
-    expect(funnelDepth(backFocusedL2)).toBe(3);
+    expect(funnelDepth(backFocusedL2)).toBe(1);
     expect(droppedAt(backFocusedL2, "player_sharp")).toBe(true);
-    expect(droppedAt(backFocusedL2, "sharp")).toBe(false);
+    expect(droppedAt(backFocusedL2, "distinct")).toBe(false);
     expect(isRejected(backFocusedL2)).toBe(true);
   });
 
@@ -223,22 +218,22 @@ describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
     expect(selectRecoveryCandidates(photos, [], 8)).toEqual([]);
   });
 
-  it("spaces burst candidates temporally in Layer 2, prioritizes player sharpness, and reserves 10% action-cue slots for SigLIP", () => {
-    // 1. Temporal burst spacing: frame 0 (92) and distant frame 5 (88, within 5 pts of frame 1's 91) beat adjacent frame 1
-    const burst = Array.from({ length: 6 }, (_, i) => ({
+  it("spaces burst survivors temporally in assignBursts, prioritizes player sharpness, and reserves 10% action-cue slots for SigLIP", () => {
+    // 1. Temporal burst spacing: frame 0 (92) and distant frame 5 (88, within 5 focus pts of frame 1's 91) survive over adjacent frame 1
+    const focuses = [92, 91, 84, 83, 82, 88];
+    const burst = focuses.map((focus, i) => ({
       ...makePhoto(`t${i}`, {
-        burstGroupId: "burst_spread",
         captureTimeMs: 1_700_000_000_000 + i * 100,
-        sharpness: [92, 91, 84, 83, 82, 88][i],
+        sharpness: focus,
       }),
-      burstIndex: i,
-      burstSize: 6,
-      layer1: {
-        ...makePhoto(`t${i}`).layer1!,
-        technicalQuality: [92, 91, 84, 83, 82, 88][i],
+      layer2: {
+        ...makePhoto(`t${i}`).layer2!,
+        playerSharpnessScore: focus,
       },
     }));
-    expect(selectLayer2Candidates(burst, 2, 2).map((p) => p.id)).toEqual(["t0", "t5"]);
+    const bursted = assignBursts(burst, 450, 14, 2);
+    expect(bursted.filter((p) => p.stageStatus !== "burst_duplicate").map((p) => p.id)).toEqual(["t0", "t5"]);
+    expect(bursted.find((p) => p.id === "t0")?.isBurstLeader).toBe(true);
 
     // 2. Pre-semantic priority ranks a tack-sharp skater above a soft/blurry portrait
     const sharpSkater: PhotoRecord = {

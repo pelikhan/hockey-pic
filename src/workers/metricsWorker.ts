@@ -73,7 +73,6 @@ export async function handleMetricsWorkerRequest(
       inspection.previewBlob,
       inspection.exif,
       applyOuterOrientation,
-      request.minSharpnessGate,
       request.thumbnailMaxDim ?? 320,
       request.analysisMaxDim ?? 768,
     );

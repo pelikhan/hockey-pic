@@ -32,6 +32,7 @@
     "typescript": "^5.9.2",
     "typescript-eslint": "^8.77.1-alpha.6",
     "vite": "^7.1.4",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4",
+    "yauzl": "3.4.0"
   }
 }

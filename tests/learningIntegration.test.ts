@@ -18,9 +18,9 @@ function frame(i: number): PhotoRecord {
     }, "game"),
     learningKey: `temporary-${i}`, learningId: `image-${i}`, stageStatus: "burst_duplicate",
     burstId: `burst-${i >> 1}`, burstSize: 2, isBurstLeader: i % 2 === 0,
-    layer1: { width: 640, height: 480, sharpnessScore: i, globalSharpnessScore: i,
-      backgroundBlurRatio: 1, opticalMotionScore: 20, exposureScore: 60, technicalQuality: i,
-      dHashHex: "", dominantSwatchHex: "", isBlurry: false },
+    layer1: { width: 640, height: 480,
+      opticalMotionScore: 20, exposureScore: 60, technicalQuality: i,
+      dHashHex: "", dominantSwatchHex: "" },
   };
 }
 

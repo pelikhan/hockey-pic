@@ -6,6 +6,7 @@ import type {
   PhotoRecord,
 } from "../types";
 import { inspectPhotoContainer } from "./canonContainer";
+import { measuredPlayerSharpness } from "./photoAnalysis";
 import { normalizeJerseyNumber } from "./roster";
 
 const XMP_APP1_HEADER_ASCII = "http://ns.adobe.com/xap/1.0/\0";
@@ -192,7 +193,7 @@ function buildXmpWithCaptionLimit(
 
   const scoreBreakdown = [
     `Final: ${photo.finalScore.toFixed(1)}`,
-    `Sharpness: ${photo.sharpnessSubScore.toFixed(0)}`,
+    `Player sharpness: ${measuredPlayerSharpness(photo)?.toFixed(0) ?? "not measured"}`,
     `Face/Eyes: ${photo.faceEyeSubScore.toFixed(0)}`,
     `Movement: ${photo.movementSubScore.toFixed(0)}`,
     `Framing: ${photo.framingSubScore.toFixed(0)}`,
@@ -1049,7 +1050,7 @@ export function generateResultsCsv(photos: PhotoRecord[]): string {
       p.rawFileName ?? "",
       p.relativePath,
       p.finalScore.toFixed(2),
-      p.sharpnessSubScore.toFixed(2),
+      measuredPlayerSharpness(p)?.toFixed(2) ?? "",
       p.faceEyeSubScore.toFixed(2),
       p.movementSubScore.toFixed(2),
       p.framingSubScore.toFixed(2),

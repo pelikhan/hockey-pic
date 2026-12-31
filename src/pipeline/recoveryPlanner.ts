@@ -1,13 +1,10 @@
 import type { PhotoRecord, RosterCoverageSummary } from "../types";
-import { effectiveExposureScore, effectivePlayerSharpness, isPhotoBlurry } from "../lib/photoAnalysis";
+import { effectiveExposureScore, hasPreview, measuredPlayerSharpness, isPhotoBlurry } from "../lib/photoAnalysis";
 import { isConfirmedMatch } from "../lib/roster";
 import { isMainPlayerOpponentByJersey } from "../lib/teamJersey";
 
 /** Larger than any quality difference, so the slow model checks our own team first. */
 const OPPONENT_JERSEY_PENALTY = 200;
-
-/** Max Layer 1 technical-quality trade-off when spacing burst slot 2 away from slot 1. */
-const BURST_TEMPORAL_SPACING_MAX_TECH_DELTA = 5;
 
 /** Minimum pose archetype cue score (0..100) to qualify for the pre-SigLIP action reserve. */
 const ACTION_CUE_RESERVE_MIN_SCORE = 45;
@@ -15,127 +12,27 @@ const ACTION_CUE_RESERVE_MIN_SCORE = 45;
 /** Default share of non-pinned pre-SigLIP capacity reserved for rare action-cue poses. */
 const DEFAULT_ACTION_CUE_RESERVE_RATIO = 0.1;
 
-function layer2PriorityScore(photo: PhotoRecord): number {
-  return (
-    (photo.layer1?.technicalQuality ?? 0) * 0.75 +
-    (photo.layer1?.opticalMotionScore ?? 0) * 0.25
-  );
-}
-
-/**
- * Stage 1 -> Stage 2 funnel selector:
- * Excludes blurry frames and operator-excluded frames, picks up to `maxPerBurst`
- * highest-technical-quality frames from each burst cluster first for full-game
- * temporal coverage (preferring a non-adjacent second frame within 5 tech points
- * when a burst has >= 3 sharp frames), then fills remaining capacity up to `candidateCap`.
- */
+/** Allocate the pose budget without consulting burst membership from earlier runs. */
 export function selectLayer2Candidates(
   photos: readonly PhotoRecord[],
   candidateCap: number,
-  maxPerBurst = 2,
 ): PhotoRecord[] {
-  const sharp = photos.filter(
-    (p) =>
-      p.operatorDecision !== "reject" &&
-      p.layer1 != null &&
-      (!p.layer1.isBlurry || p.operatorDecision === "pick"),
-  );
+  const eligible = photos.filter((p) => p.operatorDecision !== "reject" && hasPreview(p));
 
-  const sorted = [...sharp].sort((a, b) => {
+  const sorted = eligible.sort((a, b) => {
     const pinDiff =
       (b.operatorDecision === "pick" ? 1 : 0) -
       (a.operatorDecision === "pick" ? 1 : 0);
     if (pinDiff !== 0) return pinDiff;
-    return layer2PriorityScore(b) - layer2PriorityScore(a);
+    const scoreA =
+      (a.layer1?.technicalQuality ?? 0) * 0.75 +
+      (a.layer1?.opticalMotionScore ?? 0) * 0.25;
+    const scoreB =
+      (b.layer1?.technicalQuality ?? 0) * 0.75 +
+      (b.layer1?.opticalMotionScore ?? 0) * 0.25;
+    return scoreB - scoreA || a.id.localeCompare(b.id);
   });
-
-  // Group non-pinned frames by burst while preserving sorted priority order
-  const burstBuckets = new Map<string, PhotoRecord[]>();
-  const burstFirstPos = new Map<string, number>();
-  const pinned: PhotoRecord[] = [];
-
-  for (const photo of sorted) {
-    if (photo.operatorDecision === "pick") {
-      pinned.push(photo);
-      continue;
-    }
-    const key = photo.burstId || photo.id;
-    let bucket = burstBuckets.get(key);
-    if (!bucket) {
-      bucket = [];
-      burstBuckets.set(key, bucket);
-      burstFirstPos.set(key, sorted.indexOf(photo));
-    }
-    bucket.push(photo);
-  }
-
-  // Within each burst, keep slot 1 as the top priority frame; if slot 2 is adjacent
-  // (|burstIndex2 - burstIndex1| <= 1), promote the best non-adjacent sharp frame
-  // within BURST_TEMPORAL_SPACING_MAX_TECH_DELTA technical-quality points.
-  const promotedSlot2 = new Set<string>();
-  const demotedSlot2 = new Set<string>();
-  if (maxPerBurst >= 2) {
-    for (const bucket of burstBuckets.values()) {
-      if (bucket.length < 3) continue;
-      const slot1 = bucket[0];
-      const slot2 = bucket[1];
-      if (
-        slot1.burstIndex === undefined ||
-        slot2.burstIndex === undefined ||
-        Math.abs(slot2.burstIndex - slot1.burstIndex) > 1
-      ) {
-        continue;
-      }
-      const slot2Tech = slot2.layer1?.technicalQuality ?? 0;
-      const minTech = slot2Tech - BURST_TEMPORAL_SPACING_MAX_TECH_DELTA;
-      const alt = bucket.slice(2).find(
-        (cand) =>
-          cand.burstIndex !== undefined &&
-          Math.abs(cand.burstIndex - slot1.burstIndex!) >= 2 &&
-          (cand.layer1?.technicalQuality ?? 0) >= minTech,
-      );
-      if (alt) {
-        promotedSlot2.add(alt.id);
-        demotedSlot2.add(slot2.id);
-      }
-    }
-  }
-
-  const burstCounts = new Map<string, number>();
-  const primaryPass: PhotoRecord[] = [...pinned];
-  const overflowPass: PhotoRecord[] = [];
-  const handled = new Set<string>(pinned.map((p) => p.id));
-
-  for (const photo of sorted) {
-    if (handled.has(photo.id)) continue;
-    const key = photo.burstId || photo.id;
-    const used = burstCounts.get(key) ?? 0;
-
-    if (demotedSlot2.has(photo.id)) {
-      // Substitute the promoted non-adjacent frame in this exact priority slot
-      const bucket = burstBuckets.get(key);
-      const promoted = bucket?.find((cand) => promotedSlot2.has(cand.id));
-      if (promoted && !handled.has(promoted.id) && used < maxPerBurst) {
-        burstCounts.set(key, used + 1);
-        primaryPass.push(promoted);
-        handled.add(promoted.id);
-      }
-      overflowPass.push(photo);
-      handled.add(photo.id);
-      continue;
-    }
-
-    if (used < maxPerBurst) {
-      burstCounts.set(key, used + 1);
-      primaryPass.push(photo);
-    } else {
-      overflowPass.push(photo);
-    }
-    handled.add(photo.id);
-  }
-
-  const combined = [...primaryPass, ...overflowPass];
-  return combined.slice(0, Math.max(0, candidateCap));
+  return sorted.slice(0, Math.max(0, candidateCap));
 }
 
 /**
@@ -157,7 +54,7 @@ export function computePreSemanticPriority(photo: PhotoRecord): number {
       ? 4
       : 0;
 
-  const playerSharpness = effectivePlayerSharpness(photo) ?? l1.sharpnessScore;
+  const playerSharpness = measuredPlayerSharpness(photo) ?? 0;
   const exposure = effectiveExposureScore(photo) ?? l1.exposureScore;
   const softPlayerPenalty =
     playerSharpness < 64

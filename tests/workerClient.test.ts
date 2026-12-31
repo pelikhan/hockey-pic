@@ -30,7 +30,7 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
       return worker;
     }, 1, 100);
     const analyze = (fileName: string) => pool.analyzeFile({
-      file: new Blob(["image"]), fileName, relativePath: fileName, lastModified: 1, minSharpnessGate: 26,
+      file: new Blob(["image"]), fileName, relativePath: fileName, lastModified: 1,
     });
     vi.useFakeTimers();
     try {
@@ -105,15 +105,11 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
                 layer1: {
                   width: 1600,
                   height: 1067,
-                  sharpnessScore: 82,
-                  globalSharpnessScore: 70,
-                  backgroundBlurRatio: 1.6,
                   opticalMotionScore: 68,
                   exposureScore: 88,
                   technicalQuality: 84,
                   dHashHex: "0123456789abcdef",
                   dominantSwatchHex: "#1e3a8a",
-                  isBlurry: false,
                 },
                 thumbnailBlob: new Blob(["thumb"], { type: "image/jpeg" }),
                 analysisBlob: new Blob(["analysis"], { type: "image/jpeg" }),
@@ -132,7 +128,6 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
         fileName: `IMG_000${idx}.CR3`,
         relativePath: `100CANON/IMG_000${idx}.CR3`,
         lastModified: 1700000000000 + idx * 100,
-        minSharpnessGate: 26,
       }),
     );
 
@@ -316,7 +311,6 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
       fileName: "A.JPG",
       relativePath: "A.JPG",
       lastModified: 1,
-      minSharpnessGate: 26,
       signal: abortController.signal,
     });
     const queued = pool.analyzeFile({
@@ -324,7 +318,6 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
       fileName: "B.JPG",
       relativePath: "B.JPG",
       lastModified: 2,
-      minSharpnessGate: 26,
       signal: abortController.signal,
     });
 

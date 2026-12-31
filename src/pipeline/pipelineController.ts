@@ -19,7 +19,7 @@ import {
 import { inspectPhotoContainer } from "../lib/canonContainer";
 import { orientEmbeddedJpeg } from "../lib/imageMetrics";
 import { livePhotoFields, type OperatorFields } from "../lib/operatorEdits";
-import { isPhotoBlurry, isPlayerBlurry, isSameFile } from "../lib/photoAnalysis";
+import { hasPreview, isPhotoBlurry, isSameFile } from "../lib/photoAnalysis";
 import { POSE_IDENTITY_VERSION } from "../lib/poseIdentity";
 import { coverageNotice, isConfirmedMatch, normalizeJerseyNumber } from "../lib/roster";
 import { scanFileList } from "../lib/sdScanner";
@@ -255,8 +255,6 @@ export function createInitialProgress(totalDiscovered = 0): PipelineProgress {
     message: totalDiscovered > 0 ? `Ready to rank ${totalDiscovered.toLocaleString()} photos` : "Open a Canon SD card or folder to begin",
     totalDiscovered,
     layer1Completed: 0,
-    layer1Survivors: 0,
-    burstDistinctCount: 0,
     layer2Completed: 0,
     layer2Total: 0,
     playerSharpCompleted: 0,
@@ -361,8 +359,8 @@ export async function runLayeredPipeline(
 
   let progress: PipelineProgress = {
     ...createInitialProgress(workingPhotos.length),
-    phase: "layer1_metrics",
-    message: "Layer 1: measuring Canon EXIF, sharpness, and rink exposure...",
+    phase: "scanning",
+    message: "Reading photos...",
     startedAtMs,
   };
 
@@ -555,18 +553,17 @@ export async function runLayeredPipeline(
     }
 
     // -------------------------------------------------------------------------
-    // LAYER 1: Fast Parallel Technical Metrics + Burst Deduplication
+    // Read previews and capture metadata without filtering on focus or bursts.
     // -------------------------------------------------------------------------
     emitProgress({
-      phase: "layer1_metrics",
-      message: `Layer 1: analyzing ${workingPhotos.length.toLocaleString()} frames across worker pool...`,
+      phase: "scanning",
+      message: `Reading ${workingPhotos.length.toLocaleString()} photos...`,
     });
 
     let layer1Done = workingPhotos.filter((p) => p.layer1 !== null).length;
     speedMeter.reset();
     speedMeter.add(layer1Done);
     const pendingLayer1 = workingPhotos.filter((p) => p.layer1 === null);
-    let survivors = workingPhotos.filter((p) => p.layer1 !== null && !isPhotoBlurry(p)).length;
 
     // Keep at most one extra file per worker in read/cache I/O. A slow frame
     // no longer holds up the next checkpoint's worth of work.
@@ -583,7 +580,6 @@ export async function runLayeredPipeline(
           fileName: asset.fileName,
           relativePath: asset.relativePath,
           lastModified: photo.cameraLastModified ?? asset.lastModified,
-          minSharpnessGate: portfolioConfig.minSharpnessGate,
           signal,
         });
         throwIfAborted(signal);
@@ -594,7 +590,7 @@ export async function runLayeredPipeline(
         }
         photo.exif = res.exif;
         photo.layer1 = res.layer1;
-        photo.stageStatus = res.layer1.isBlurry ? "rejected_blur" : "layer1_passed";
+        photo.stageStatus = "layer1_passed";
         unflushedById.set(photo.id, photo);
         await Promise.all([
           saveThumbnail(photo.id, res.thumbnailBlob),
@@ -607,54 +603,15 @@ export async function runLayeredPipeline(
       }
       throwIfAborted(signal);
       layer1Done += 1;
-      if (photo.layer1 && !isPhotoBlurry(photo)) survivors += 1;
       onPhotoProcessed?.(photo);
       if (resuming) return;
       emitProgress(
         {
           layer1Completed: layer1Done,
-          layer1Survivors: survivors,
-          message: `Layer 1: ${layer1Done.toLocaleString()} / ${workingPhotos.length.toLocaleString()} frames analyzed (${survivors.toLocaleString()} sharp)`,
+          message: `Read ${layer1Done.toLocaleString()} / ${workingPhotos.length.toLocaleString()} photos`,
         },
         speedMeter.add(layer1Done),
       );
-    });
-
-    // Assign Canon continuous-burst clusters & select sub-burst leaders off the main thread
-    throwIfAborted(signal);
-    const withBursts = await computeClient.assignBursts({
-      photos: workingPhotos,
-      burstGapMs: pipelineConfig.burstGapMs,
-      burstHashSplitDistance: pipelineConfig.burstHashSplitDistance,
-      maxSurvivorsPerSubBurst: pipelineConfig.maxSurvivorsPerSubBurst,
-    });
-    throwIfAborted(signal);
-    for (let i = 0; i < withBursts.length; i += 1) {
-      workingPhotos[i] = withBursts[i];
-      photoById.set(withBursts[i].id, withBursts[i]);
-    }
-
-    const burstDistinctCount = workingPhotos.filter(
-      (p) => p.isBurstLeader && p.layer1 !== null && !isPhotoBlurry(p),
-    ).length;
-    const layer1Survivors = workingPhotos.filter(
-      (p) => p.layer1 !== null && !isPhotoBlurry(p),
-    ).length;
-
-    const afterL1 = await rankWorkingPhotos();
-    throwIfAborted(signal);
-    for (let i = 0; i < afterL1.photos.length; i += 1) {
-      workingPhotos[i] = afterL1.photos[i];
-      photoById.set(afterL1.photos[i].id, afterL1.photos[i]);
-    }
-    onRankedSnapshot(afterL1);
-
-    emitProgress({
-      layer1Completed: workingPhotos.length,
-      layer1Survivors,
-      burstDistinctCount,
-      selectedCount: afterL1.selectedPhotos.length,
-      message: `Layer 1 complete: ${layer1Survivors.toLocaleString()} sharp frames across ${burstDistinctCount.toLocaleString()} bursts`,
     });
 
     // Models fall back to pixel estimates instead of failing a photo, so record every
@@ -688,30 +645,33 @@ export async function runLayeredPipeline(
     // LAYER 2: WebGPU YOLOv8n-Pose (Frontal Face/Eyes + Skating Motion + Framing)
     // -------------------------------------------------------------------------
     const layer2Cap = layer2Limit(workingPhotos.length, pipelineConfig, portfolioConfig);
-    const layer2Candidates = selectLayer2Candidates(
-      workingPhotos,
-      layer2Cap,
-      pipelineConfig.maxSurvivorsPerSubBurst,
-    );
+    syncOperatorEdits(workingPhotos);
+    const layer2Candidates = selectLayer2Candidates(workingPhotos, layer2Cap);
     const pendingLayer2 = layer2Candidates.filter((p) => p.layer2 === null);
 
     // Resumed runs can have unchecked poses even outside the current pose budget.
-    const needsFocus = (p: PhotoRecord) => p.layer1 !== null && !p.layer1.isBlurry;
-    const cachedPoses = workingPhotos.filter((p) => needsFocus(p) && p.layer2 !== null);
+    const cachedPoses = workingPhotos.filter((p) => hasPreview(p) && p.layer2 !== null);
     const pendingFocus = cachedPoses.filter((p) => !p.layer2?.playerSharpnessChecked);
-    let playerSharpTotal = cachedPoses.length + pendingLayer2.filter(needsFocus).length;
+    const applyPlayerGate = (photo: PhotoRecord) => {
+      const blurry = isPhotoBlurry(photo, portfolioConfig.minSharpnessGate);
+      photo.stageStatus = blurry ? "rejected_blur" : photo.layer3 ? "layer3_scored" : "layer2_scored";
+      return !blurry;
+    };
+    let playerSharpTotal = cachedPoses.length + pendingLayer2.length;
     let playerSharpCompleted = cachedPoses.length - pendingFocus.length;
-    let playerSharpSurvivors = cachedPoses.filter(
-      (p) => p.layer2?.playerSharpnessChecked && !isPlayerBlurry(p, portfolioConfig.minSharpnessGate),
-    ).length;
+    let playerSharpSurvivors = 0;
+    for (const photo of cachedPoses) {
+      if (photo.layer2?.playerSharpnessChecked && applyPlayerGate(photo)) playerSharpSurvivors += 1;
+    }
     const focusCounts = () => ({ playerSharpTotal, playerSharpCompleted, playerSharpSurvivors });
     let layer2Done = layer2Candidates.length - pendingLayer2.length;
     emitProgress({
       phase: "layer2_pose",
+      layer1Completed: workingPhotos.length,
       layer2Total: layer2Candidates.length,
       layer2Completed: layer2Done,
       ...focusCounts(),
-      message: `Layer 2: running WebGPU pose, eyes & framing on ${layer2Candidates.length.toLocaleString()} sharp candidates...`,
+      message: `Layer 2: running WebGPU pose, eyes & framing on ${layer2Candidates.length.toLocaleString()} candidates...`,
     });
 
     const applyLayer2PoseResult = (
@@ -724,15 +684,14 @@ export async function runLayeredPipeline(
       }
     };
 
-    const evaluateAndGatePlayerSharpness = async (
+    const evaluatePlayerSharpness = async (
       photo: PhotoRecord,
       previewBlob: Blob | null,
-    ): Promise<boolean> => {
+    ): Promise<void> => {
       const l2 = photo.layer2;
-      if (!l2) return false;
+      if (!l2 || l2.playerSharpnessChecked) return;
 
       if (
-        !l2.playerSharpnessChecked &&
         l2.playerCount > 0 &&
         l2.primarySubjectBox &&
         l2.primaryKeypoints &&
@@ -767,19 +726,9 @@ export async function runLayeredPipeline(
           if (signal.aborted) throw err;
           photo.layer2 = { ...l2, playerSharpnessChecked: true };
         }
-      } else if (!l2.playerSharpnessChecked) {
+      } else {
         photo.layer2 = { ...l2, playerSharpnessChecked: true };
       }
-
-      const playerBlurry = isPlayerBlurry(photo, portfolioConfig.minSharpnessGate);
-      if (playerBlurry) {
-        photo.stageStatus = "rejected_blur";
-        return false;
-      }
-      if (photo.stageStatus !== "layer3_scored") {
-        photo.stageStatus = "layer2_scored";
-      }
-      return true;
     };
 
     speedMeter.reset();
@@ -823,7 +772,7 @@ export async function runLayeredPipeline(
       throwIfAborted(signal);
       if (resuming) await resuming;
       layer2Done += 1;
-      if (!photo.layer2 && needsFocus(photo)) playerSharpTotal -= 1;
+      if (!photo.layer2) playerSharpTotal -= 1;
       emitProgress(
         {
           layer2Completed: layer2Done,
@@ -858,42 +807,57 @@ export async function runLayeredPipeline(
           await poseTail;
         }
         const blob = await preview;
-        if (photo.layer2 && needsFocus(photo)) {
-          if (photo.layer2.playerSharpnessChecked) {
-            if (!isPlayerBlurry(photo, portfolioConfig.minSharpnessGate)) playerSharpSurvivors += 1;
-          } else {
-            await waitToDispatch();
-            const sharp = await evaluateAndGatePlayerSharpness(photo, blob);
-            throwIfAborted(signal);
-            if (sharp) playerSharpSurvivors += 1;
-            unflushedById.set(photo.id, photo);
-            onPhotoProcessed?.(photo);
-          }
+        if (photo.layer2) {
+          await waitToDispatch();
+          await evaluatePlayerSharpness(photo, blob);
+          throwIfAborted(signal);
+          if (applyPlayerGate(photo)) playerSharpSurvivors += 1;
+          unflushedById.set(photo.id, photo);
+          onPhotoProcessed?.(photo);
           playerSharpCompleted += 1;
           reportFocus();
         }
       },
     );
 
-    // Rank once after both stages drain, never on a timing-dependent subset of focus results.
-    const afterPlayerSharp = await rankWorkingPhotos();
-    throwIfAborted(signal);
-    for (let i = 0; i < afterPlayerSharp.photos.length; i += 1) {
-      workingPhotos[i] = afterPlayerSharp.photos[i];
-      photoById.set(afterPlayerSharp.photos[i].id, afterPlayerSharp.photos[i]);
-    }
-    onRankedSnapshot(afterPlayerSharp);
+    // Wait for every focus lane before comparing players within a burst.
     emitProgress({
+      phase: "grouping_bursts",
       ...focusCounts(),
-      selectedCount: afterPlayerSharp.selectedPhotos.length,
-      message: `Player sharp complete: ${playerSharpSurvivors.toLocaleString()} / ${playerSharpTotal.toLocaleString()} photos kept`,
+      message: "Choosing distinct photos from each burst...",
+    });
+    syncOperatorEdits(workingPhotos);
+    const withBursts = await computeClient.assignBursts({
+      photos: workingPhotos,
+      burstGapMs: pipelineConfig.burstGapMs,
+      burstHashSplitDistance: pipelineConfig.burstHashSplitDistance,
+      maxSurvivorsPerSubBurst: pipelineConfig.maxSurvivorsPerSubBurst,
+    });
+    throwIfAborted(signal);
+    for (let i = 0; i < withBursts.length; i += 1) {
+      workingPhotos[i] = withBursts[i];
+      photoById.set(withBursts[i].id, withBursts[i]);
+    }
+
+    const afterBursts = await rankWorkingPhotos();
+    throwIfAborted(signal);
+    for (let i = 0; i < afterBursts.photos.length; i += 1) {
+      workingPhotos[i] = afterBursts.photos[i];
+      photoById.set(afterBursts.photos[i].id, afterBursts.photos[i]);
+    }
+    onRankedSnapshot(afterBursts);
+    emitProgress({
+      selectedCount: afterBursts.selectedPhotos.length,
+      message: `Found ${workingPhotos.filter((p) => p.isBurstLeader).length.toLocaleString()} bursts`,
     });
 
     // -------------------------------------------------------------------------
     // LAYER 3: Score action before choosing which jerseys to read.
     // -------------------------------------------------------------------------
     const layer3Candidates = selectPreSiglipCandidates(
-      workingPhotos,
+      workingPhotos.filter((p) =>
+        p.operatorDecision === "pick" || (p.layer2 && p.stageStatus !== "burst_duplicate"),
+      ),
       pipelineConfig.maxVlmCandidates,
       pipelineConfig.maxSurvivorsPerSubBurst,
       { minSharpnessGate: portfolioConfig.minSharpnessGate },

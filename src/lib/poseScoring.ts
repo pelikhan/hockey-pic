@@ -8,7 +8,6 @@ import type {
   PoseArchetypeScores,
   PoseDetection,
 } from "../types";
-import { mapRawSharpnessToScore } from "./imageMetrics";
 import { measurePlayerExposure } from "./playerExposure";
 import { hasRefereeStripes, measureJerseyColor } from "./teamJersey";
 
@@ -1810,9 +1809,15 @@ function measureRectSharpness(
   return { lapRms, tenRms, rawSharp, isIceLike, gradCount };
 }
 
+function mapRawSharpnessToScore(rawSharp: number): number {
+  if (rawSharp <= 0) return 0;
+  const num = Math.pow(rawSharp, 1.65);
+  const den = num + Math.pow(17.5, 1.65);
+  return clamp(106 * (num / den), 0, 100);
+}
+
 /**
- * Measures sharpness directly on the detected player pose region (using the same
- * Sobel + Laplacian scale as Layer 1 so `minSharpnessGate` applies apples-to-apples)
+ * Measures Sobel + Laplacian sharpness directly on the detected player pose region
  * while masking out empty bounding-box corners where sharp rink boards or spectators
  * can leak in. Also computes the player-to-background sharpness ratio.
  */
