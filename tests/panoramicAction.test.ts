@@ -5,13 +5,18 @@ import {
   detectRedGoalStructureNearAnchor,
   evaluatePanoramicAction,
   isActivePanoramicPhoto,
+  resolveEffectivePanoramicAction,
   selectPanoramicVitPosePriorityIndices,
+  selectPanoramicVlmAnchor,
   selectPanoramicVlmAnchorBox,
 } from "../src/lib/panoramicDetection";
 import { computePhotoAutoCrop } from "../src/lib/smartCrop";
 import { assignBursts } from "../src/lib/sdScanner";
-import { isMainPlayerOpponentByJersey } from "../src/lib/teamJersey";
+import { isMainPlayerOpponentByJersey, playersByJersey } from "../src/lib/teamJersey";
 import { scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
+import { clearAnalysis } from "../src/lib/photoAnalysis";
+import { galleryHash, parseGalleryLink } from "../src/components/galleryLink";
+import { TEAM_ROSTERS } from "../src/lib/teamRosters";
 import {
   panoramicOverrideEdit,
   recordEdits,
@@ -464,5 +469,84 @@ describe("Panoramic Action detection, cropping, pipeline & learning", () => {
     const labeled = applyLabels([sample], events);
     expect(labeled[0]!.editorial).toBe(1);
     expect(labeled[0]!.technical).toBe(1);
+  });
+
+  it("preserves target-team goalie jersey on defensive panoramic plays and scales panoGeomScore in [0,1]", () => {
+    const defPhoto = makePanoramicPhoto("def-jersey", {
+      shooterColor: "white",
+      goalieColor: "color",
+      teamJersey: "color",
+    });
+    defPhoto.panoramicAction = evaluatePanoramicAction(defPhoto);
+    const vlmAnchor = selectPanoramicVlmAnchor(defPhoto);
+    expect(vlmAnchor?.jerseyColor).toBe("color");
+
+    // Primary subject is the white opponent shooter, but VLM read our colored goalie
+    defPhoto.layer3 = {
+      ...defPhoto.layer3!,
+      detectedPlayers: [
+        {
+          jerseyNumber: "31",
+          confidence: 0.9,
+          team: "My Team",
+          isPrimary: true,
+        },
+      ],
+    };
+    const players = playersByJersey(defPhoto, "My Team");
+    expect(players[0]!.team).not.toBe("Opponent");
+
+    // panoGeomScore must not be double-divided by 100
+    const feats = numericalFeatures(defPhoto);
+    const geomIdx = NUMERICAL_FEATURE_NAMES.indexOf("panoGeomScore");
+    expect(geomIdx).toBeGreaterThan(-1);
+    expect(feats.numericalFeatures[geomIdx]).toBeGreaterThan(0.4);
+  });
+
+  it("keeps photo.panoramicAction objective across reject/undo and honors operator confirm + aspect preset", () => {
+    const photo = makePanoramicPhoto("obj-preserve");
+    const objective = evaluatePanoramicAction(photo)!;
+    photo.panoramicAction = { ...objective, hiResVerified: true };
+
+    const rejected: PhotoRecord = {
+      ...photo,
+      panoramicOverride: { status: "rejected" },
+    };
+    // Objective re-evaluation preserves hiResVerified and hockey-3 features
+    const reEval = evaluatePanoramicAction(rejected);
+    expect(reEval?.hiResVerified).toBe(true);
+    expect(isActivePanoramicPhoto(rejected)).toBe(false);
+    expect(resolveEffectivePanoramicAction(rejected)).toBeNull();
+    expect(numericalFeatures(rejected)).toEqual(numericalFeatures(photo));
+
+    // Confirming a 2-player non-candidate frame activates panoramic mode and honors 48:9 preset
+    const falseNeg = makePanoramicPhoto("false-neg-confirm");
+    falseNeg.layer2!.candidatePoses![0]!.box = { x1: 0.36, y1: 0.42, x2: 0.46, y2: 0.64 };
+    falseNeg.layer2!.candidatePoses![1]!.box = { x1: 0.54, y1: 0.42, x2: 0.64, y2: 0.64 };
+    falseNeg.panoramicAction = evaluatePanoramicAction(falseNeg);
+    expect(falseNeg.panoramicAction?.isCandidate).toBe(false);
+
+    const confirmed: PhotoRecord = {
+      ...falseNeg,
+      panoramicOverride: { status: "confirmed", preferredAspect: 48 / 9 },
+    };
+    expect(isActivePanoramicPhoto(confirmed)).toBe(true);
+    const effective = resolveEffectivePanoramicAction(confirmed);
+    expect(effective?.isCandidate).toBe(true);
+    const crop = computePhotoAutoCrop(confirmed, "adaptive");
+    expect(crop?.applied).toBe(true);
+    expect(crop?.profile).toBe("panoramic_action");
+
+    // galleryLink supports panoramic filter/sort and clearAnalysis clears panoramicAction
+    const link = {
+      team: TEAM_ROSTERS[0]!.id,
+      game: null,
+      filter: "panoramic" as const,
+      sort: "panoramic" as const,
+      photo: null,
+    };
+    const hash = galleryHash(link);
+    expect(parseGalleryLink(hash)).toEqual(link);
+    expect(clearAnalysis(photo).panoramicAction).toBeNull();
   });
 });

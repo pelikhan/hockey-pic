@@ -97,7 +97,7 @@ function measurements(source: FeatureSource) {
     vlmCoolness: scale(vlm?.vlmCoolnessScore),
     vlmEyesVisible: indicator(vlm?.vlmFaceEyesVisible),
     // Panoramic Action (hockey-3) — strictly objective image/pipeline features, never operator overrides.
-    panoGeomScore: scale(pano?.geomScore),
+    panoGeomScore: scale(pano?.geomScore, 1),
     panoScore: scale(panoScore?.panoramicScore),
     panoShooterSharpness: scale(shooterSharp),
     panoGoalieSharpness: scale(goalieSharp),

@@ -66,8 +66,8 @@ function buildCropFixtures() {
       height: 4000,
       iso: 1600,
       candidates: [
-        makePose(0.18, 0.56, 0.24, 1, "red", 88, 16),
-        makePose(0.82, 0.57, 0.22, -1, "blue", 18, 88),
+        makePose(0.18, 0.56, 0.24, 1, "color", 88, 16),
+        makePose(0.82, 0.57, 0.22, -1, "white", 18, 88),
       ],
     },
     {
@@ -77,7 +77,7 @@ function buildCropFixtures() {
       height: 4000,
       iso: 1250,
       candidates: [
-        makePose(0.15, 0.58, 0.20, 1, "red", 90, 12),
+        makePose(0.15, 0.58, 0.20, 1, "color", 90, 12),
         makePose(0.84, 0.59, 0.19, -1, "white", 16, 90),
       ],
     },
@@ -88,8 +88,8 @@ function buildCropFixtures() {
       height: 4000,
       iso: 2000,
       candidates: [
-        makePose(0.22, 0.56, 0.36, 1, "blue", 84, 18),
-        makePose(0.76, 0.56, 0.34, -1, "red", 18, 88),
+        makePose(0.22, 0.56, 0.36, 1, "white", 84, 18),
+        makePose(0.76, 0.56, 0.34, -1, "color", 18, 88),
       ],
     },
     {
@@ -99,8 +99,8 @@ function buildCropFixtures() {
       height: 4000,
       iso: 10000,
       candidates: [
-        makePose(0.20, 0.56, 0.24, 1, "red", 86, 14),
-        makePose(0.80, 0.56, 0.23, -1, "blue", 16, 86),
+        makePose(0.20, 0.56, 0.24, 1, "color", 86, 14),
+        makePose(0.80, 0.56, 0.23, -1, "white", 16, 86),
       ],
     },
     {
@@ -110,9 +110,9 @@ function buildCropFixtures() {
       height: 4000,
       iso: 2500,
       candidates: [
-        makePose(0.17, 0.56, 0.23, 1, "red", 88, 16),
-        makePose(0.81, 0.57, 0.22, -1, "blue", 18, 86),
-        makePose(0.49, 0.55, 0.22, -1, "blue", 30, 20),
+        makePose(0.17, 0.56, 0.23, 1, "color", 88, 16),
+        makePose(0.81, 0.57, 0.22, -1, "white", 18, 86),
+        makePose(0.49, 0.55, 0.22, -1, "white", 30, 20),
         makePose(0.95, 0.54, 0.24, 0, "white", 10, 10),
       ],
     },
@@ -123,8 +123,8 @@ function buildCropFixtures() {
       height: 1600,
       iso: 1600,
       candidates: [
-        makePose(0.18, 0.56, 0.23, 1, "red", 86, 16),
-        makePose(0.82, 0.56, 0.22, -1, "blue", 18, 86),
+        makePose(0.18, 0.56, 0.23, 1, "color", 86, 16),
+        makePose(0.82, 0.56, 0.22, -1, "white", 18, 86),
       ],
     },
   ];
@@ -173,6 +173,12 @@ async function main() {
     printUsage();
     process.exit(0);
   }
+  if (args.dir && !args.synthetic) {
+    console.error(
+      "Offline image decoding for --dir is not implemented in this script; run with --synthetic to evaluate panoramic crop invariants.",
+    );
+    process.exit(1);
+  }
 
   registerSrcTsHooks();
   const [panoMod, cropMod] = await Promise.all([
@@ -202,47 +208,43 @@ async function main() {
       poseMovementScore: 84,
       framingType: "whole_body",
       framingScore: 76,
-      poseArchetype: "shot_follow_through",
+      poseArchetype: "shooting_reach",
       playerSharpnessScore: 84,
       jerseyColor: candidatePoses[0].jerseyColor,
     };
 
-    const pano = panoMod.evaluatePanoramicAction(
-      {
-        exif: {
-          width: fx.width,
-          height: fx.height,
-          iso: fx.iso,
-          shutterSpeed: null,
-          aperture: null,
-          focalLength: null,
-          capturedAt: null,
-          orientation: 1,
-        },
-        layer1: {
-          width: fx.width,
-          height: fx.height,
-          sharpnessScore: 84,
-          subjectSharpnessScore: 84,
-          exposureScore: 85,
-          noiseScore: 82,
-          contrastScore: 80,
-          motionBlurRisk: 10,
-          highlightClipPct: 1,
-          shadowClipPct: 1,
-          layer1Score: 84,
-        },
-        layer2,
-        actions: ["shooting", "save"],
+    const pano = panoMod.evaluatePanoramicAction({
+      exif: {
+        width: fx.width,
+        height: fx.height,
+        iso: fx.iso,
+        exposureTimeSec: null,
+        shutterLabel: null,
+        fNumber: null,
+        focalLengthMm: null,
+        captureTimeMs: null,
+        cameraModel: null,
+        orientation: 1,
       },
-      { targetJerseyColor: "red" },
-    );
+      layer1: {
+        width: fx.width,
+        height: fx.height,
+        opticalMotionScore: 80,
+        exposureScore: 85,
+        technicalQuality: 84,
+        dHashHex: "0000000000000000",
+        dominantSwatchHex: "#cc2222",
+      },
+      layer2,
+      layer3: { actions: ["shooting", "goalie_save"] },
+      teamJersey: "color",
+    });
 
     const decision = cropMod.computeSmartCrop(
       {
         mode: "adaptive",
         layer2,
-        actions: ["shooting", "save"],
+        actions: ["shooting", "goalie_save"],
         iso: fx.iso,
         panoramicAction: pano,
       },

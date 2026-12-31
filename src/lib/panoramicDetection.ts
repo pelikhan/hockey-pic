@@ -1045,6 +1045,12 @@ export function evaluatePanoramicAction(
     "exif" | "layer1" | "layer2" | "layer3" | "teamJersey" | "matchedPlayers" | "panoramicAction" | "panoramicOverride"
   >,
   options: PanoramicScoreOptions & {
+    /**
+     * When false (default), produces strictly objective pipeline analysis ignoring operator
+     * confirm/reject overrides so Reject→Undo never drops hi-res verification and `hockey-3`
+     * learning features never leak operator labels. Set true only in read-time override resolvers.
+     */
+    applyOverrides?: boolean;
     burstContext?: {
       hasSubsequentCelebration?: boolean;
       shooterWristDeltaTowardGoal?: number;
@@ -1052,24 +1058,10 @@ export function evaluatePanoramicAction(
     };
   } = {},
 ): PanoramicActionAnalysis | null {
-  const override = photo.panoramicOverride;
+  const applyOverrides = options.applyOverrides === true;
+  const override = applyOverrides ? photo.panoramicOverride : undefined;
   if (override?.status === "rejected") {
-    return {
-      version: PANORAMIC_ANALYSIS_VERSION,
-      isCandidate: false,
-      geomScore: 0,
-      type: "unknown",
-      confidence: 0,
-      phase: "unknown",
-      phaseConfidence: 0,
-      perspective: "neutral",
-      shooter: null,
-      goalie: null,
-      goalStructure: null,
-      puck: null,
-      corridor: null,
-      hiResVerified: false,
-    };
+    return null;
   }
 
   const layer2 = photo.layer2;
@@ -1154,8 +1146,26 @@ export function evaluatePanoramicAction(
   const autoPair = findBestPanoramicPair(candidates, imgW, imgH);
   const prior = photo.panoramicAction;
 
-  const chosenShooterCand = manualShooterCand ?? autoPair?.shooter ?? null;
-  const chosenGoalieCand = manualGoalieCand ?? autoPair?.goalie ?? null;
+  // When an operator explicitly confirms panoramic on a false-negative frame whose players
+  // missed Stage-A thresholds, fall back to the widest-separated non-referee candidate pair.
+  let confirmedFallbackPair: { shooter: CandidatePlayerPose; goalie: CandidatePlayerPose } | null = null;
+  if (override?.status === "confirmed" && !autoPair && !manualShooterCand && !manualGoalieCand) {
+    const valid = candidates.filter((c) => !c.isReferee);
+    if (valid.length >= 2) {
+      const sorted = [...valid].sort((a, b) => boxCenter(a.box).x - boxCenter(b.box).x);
+      const left = sorted[0]!;
+      const right = sorted[sorted.length - 1]!;
+      const leftGoalieBias = (left.goalieSaveScore ?? 0) - (left.shootingReachScore ?? 0);
+      const rightGoalieBias = (right.goalieSaveScore ?? 0) - (right.shootingReachScore ?? 0);
+      confirmedFallbackPair =
+        leftGoalieBias > rightGoalieBias
+          ? { shooter: right, goalie: left }
+          : { shooter: left, goalie: right };
+    }
+  }
+
+  const chosenShooterCand = manualShooterCand ?? autoPair?.shooter ?? confirmedFallbackPair?.shooter ?? null;
+  const chosenGoalieCand = manualGoalieCand ?? autoPair?.goalie ?? confirmedFallbackPair?.goalie ?? null;
 
   if (override?.shooterBox) {
     shooterAnchor = {
@@ -1375,20 +1385,111 @@ export function evaluatePanoramicAction(
  * (either operator-confirmed or exceeding `PANO_ACTIVE_CONFIDENCE_THRESHOLD`).
  */
 export function isActivePanoramicPhoto(photo: {
+  layer2?: Layer2PoseAnalysis | null;
   panoramicAction?: PanoramicActionAnalysis | null;
   panoramicOverride?: PanoramicOperatorOverride;
 }): boolean {
   if (photo.panoramicOverride?.status === "rejected") return false;
   const pano = photo.panoramicAction;
+  if (photo.panoramicOverride?.status === "confirmed") {
+    if (pano?.shooter && pano?.goalie) return true;
+    if (photo.panoramicOverride.shooterBox && photo.panoramicOverride.goalieBox) return true;
+    const validPlayers =
+      photo.layer2?.candidatePoses?.filter((c) => !c.isReferee).length ??
+      photo.layer2?.playerCount ??
+      0;
+    return validPlayers >= 2 || Boolean(pano?.isCandidate);
+  }
   if (!pano || !pano.isCandidate) return false;
-  if (photo.panoramicOverride?.status === "confirmed") return true;
   return pano.confidence >= PANO_ACTIVE_CONFIDENCE_THRESHOLD;
 }
 
 /**
- * Returns the preferred jersey-reading crop box for Layer 3B Qwen3-VL on a panoramic photo:
- * targets the target-team anchor (shooter on offensive plays, goalie on defensive plays)
- * rather than blindly cropping whichever player happened to be largest.
+ * Read-time resolver combining objective `photo.panoramicAction` with operator overrides
+ * (`confirmed`, `rejected`, manual boxes/indices) without mutating `photo.panoramicAction`.
+ */
+export function resolveEffectivePanoramicAction(
+  photo: {
+    exif?: PhotoRecord["exif"];
+    layer1?: PhotoRecord["layer1"];
+    layer2?: Layer2PoseAnalysis | null;
+    layer3?: PhotoRecord["layer3"];
+    teamJersey?: JerseyColor;
+    matchedPlayers?: PhotoRecord["matchedPlayers"];
+    panoramicAction?: PanoramicActionAnalysis | null;
+    panoramicOverride?: PanoramicOperatorOverride | null;
+  },
+): PanoramicActionAnalysis | null {
+  const override = photo.panoramicOverride ?? undefined;
+  if (override?.status === "rejected") return null;
+  const pano = photo.panoramicAction ?? null;
+  const hasAnchorOverride = Boolean(
+    override?.shooterBox ||
+      override?.goalieBox ||
+      override?.shooterDetectionIndex != null ||
+      override?.goalieDetectionIndex != null,
+  );
+  if (
+    hasAnchorOverride ||
+    (override?.status === "confirmed" && (!pano || !pano.shooter || !pano.goalie))
+  ) {
+    return evaluatePanoramicAction(
+      {
+        exif: photo.exif ?? {
+          captureTimeMs: null,
+          exposureTimeSec: null,
+          shutterLabel: null,
+          fNumber: null,
+          iso: null,
+          focalLengthMm: null,
+          orientation: 1,
+          cameraModel: null,
+          width: null,
+          height: null,
+        },
+        layer1: photo.layer1 ?? null,
+        layer2: photo.layer2 ?? null,
+        layer3: photo.layer3 ?? null,
+        teamJersey: photo.teamJersey,
+        matchedPlayers: photo.matchedPlayers ?? [],
+        panoramicAction: pano,
+        panoramicOverride: override,
+      },
+      { applyOverrides: true },
+    );
+  }
+  if (override?.status === "confirmed" && pano && !pano.isCandidate) {
+    return { ...pano, isCandidate: true, confidence: Math.max(pano.confidence, 0.9) };
+  }
+  return pano;
+}
+
+/**
+ * Returns the preferred jersey-reading anchor (crop box + measured jersey color) for
+ * Layer 3B Qwen3-VL and jersey matching on a panoramic photo: targets the target-team
+ * anchor (shooter on offensive plays, goalie on defensive plays) rather than blindly
+ * assuming `layer2.primarySubjectBox`.
+ */
+export function selectPanoramicVlmAnchor(photo: {
+  teamJersey?: JerseyColor;
+  layer2?: Layer2PoseAnalysis | null;
+  panoramicAction?: PanoramicActionAnalysis | null;
+  panoramicOverride?: PanoramicOperatorOverride;
+}): { box: BoundingBoxNormalized; jerseyColor: JerseyColor | null } | null {
+  if (!isActivePanoramicPhoto(photo)) return null;
+  const pano = photo.panoramicAction;
+  if (!pano) return null;
+  if (pano.perspective === "defensive" && pano.goalie) {
+    return { box: pano.goalie.box, jerseyColor: pano.goalie.jerseyColor ?? null };
+  }
+  if (pano.perspective === "offensive" && pano.shooter) {
+    return { box: pano.shooter.box, jerseyColor: pano.shooter.jerseyColor ?? null };
+  }
+  return null;
+}
+
+/**
+ * Returns the preferred jersey-reading crop box for Layer 3B Qwen3-VL on a panoramic photo.
  */
 export function selectPanoramicVlmAnchorBox(photo: {
   teamJersey?: JerseyColor;
@@ -1396,21 +1497,12 @@ export function selectPanoramicVlmAnchorBox(photo: {
   panoramicAction?: PanoramicActionAnalysis | null;
   panoramicOverride?: PanoramicOperatorOverride;
 }): BoundingBoxNormalized | null {
-  if (!isActivePanoramicPhoto(photo)) return null;
-  const pano = photo.panoramicAction;
-  if (!pano) return null;
-  if (pano.perspective === "defensive" && pano.goalie) {
-    return pano.goalie.box;
-  }
-  if (pano.perspective === "offensive" && pano.shooter) {
-    return pano.shooter.box;
-  }
-  return null;
+  return selectPanoramicVlmAnchor(photo)?.box ?? null;
 }
 
 /**
- * Applies a partial operator override cleanly and recomputes the panoramic analysis
- * immediately with zero GPU re-inference.
+ * Applies a partial operator override cleanly while keeping objective `photo.panoramicAction`
+ * intact (so Reject->Undo never drops hi-res verification and learning features stay leak-free).
  */
 export function applyPanoramicOperatorOverride(
   photo: PhotoRecord,
@@ -1424,6 +1516,6 @@ export function applyPanoramicOperatorOverride(
     ...photo,
     panoramicOverride: merged,
   };
-  const panoramicAction = evaluatePanoramicAction(updatedPhoto);
+  const panoramicAction = resolveEffectivePanoramicAction(updatedPhoto);
   return { panoramicOverride: merged, panoramicAction };
 }

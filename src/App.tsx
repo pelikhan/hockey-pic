@@ -1132,7 +1132,10 @@ export function App() {
       );
       const photos = patched.map((photo) => {
         if (!changedIds.has(photo.id) || !photo.layer2) return photo;
-        const panoramicAction = evaluatePanoramicAction(photo);
+        // Preserve objective photo.panoramicAction so Reject->Undo never drops hi-res
+        // verification and hockey-3 learning features never leak operator overrides.
+        const panoramicAction =
+          photo.panoramicAction === undefined ? evaluatePanoramicAction(photo) : photo.panoramicAction;
         const nextPhoto: PhotoRecord = { ...photo, panoramicAction };
         return {
           ...nextPhoto,

@@ -33,7 +33,10 @@ import {
   type OperatorEdit,
   type OperatorVerdict,
 } from "../lib/operatorEdits";
-import { isActivePanoramicPhoto } from "../lib/panoramicDetection";
+import {
+  isActivePanoramicPhoto,
+  resolveEffectivePanoramicAction,
+} from "../lib/panoramicDetection";
 import { measuredPlayerSharpness } from "../lib/photoAnalysis";
 import {
   cropProfileLabel,
@@ -548,18 +551,21 @@ export function LoupeModal({
               cropDisabled={Boolean(photo.disableAutoCrop)}
               viewportBox={showCropped && activeCrop ? activeCrop.rect : null}
               hideScrim={zoomed && eyeBox !== null}
-              panoramicAction={photo.panoramicAction}
+              panoramicAction={resolveEffectivePanoramicAction(photo)}
             />
           )}
         </div>
         <div className="loupe__badges">
           {original === null && natural && <p>Preview only</p>}
-          {isActivePanoramicPhoto(photo) && photo.panoramicAction && (
-            <p className="chip--panoramic">
-              Panoramic · {PANORAMIC_TYPE_LABELS[photo.panoramicAction.type]} ·{" "}
-              {PANORAMIC_PHASE_LABELS[photo.panoramicAction.phase]}
-            </p>
-          )}
+          {(() => {
+            const effectivePano = resolveEffectivePanoramicAction(photo);
+            return isActivePanoramicPhoto(photo) && effectivePano ? (
+              <p className="chip--panoramic">
+                Panoramic · {PANORAMIC_TYPE_LABELS[effectivePano.type]} ·{" "}
+                {PANORAMIC_PHASE_LABELS[effectivePano.phase]}
+              </p>
+            ) : null;
+          })()}
           {showCropped && activeCrop && (
             <p>
               Auto-crop · {cropProfileLabel(activeCrop.profile)} ·{" "}
@@ -915,45 +921,57 @@ export function LoupeModal({
           )}
         </section>
 
-        {(photo.panoramicAction || layer2) && (
+        {(photo.panoramicAction || layer2) && (() => {
+          const effectivePano = resolveEffectivePanoramicAction(photo);
+          const panoDisplay = effectivePano ?? photo.panoramicAction ?? null;
+          const activePano = isActivePanoramicPhoto(photo);
+          const validPlayerCount =
+            layer2?.candidatePoses?.filter((c) => !c.isReferee).length ?? layer2?.playerCount ?? 0;
+          const canConfirmPanoramic = Boolean(
+            panoDisplay?.isCandidate ||
+              (panoDisplay?.shooter && panoDisplay?.goalie) ||
+              (photo.panoramicOverride?.shooterBox && photo.panoramicOverride?.goalieBox) ||
+              validPlayerCount >= 2,
+          );
+          return (
           <section aria-labelledby={`${id}-panoramic`}>
             <h3 id={`${id}-panoramic`}>Panoramic action</h3>
-            {photo.panoramicAction && (
+            {panoDisplay && (
               <>
-                {(photo.panoramicAction.isCandidate || isActivePanoramicPhoto(photo)) && (
+                {(panoDisplay.isCandidate || activePano) && (
                   <Meter
                     label="Panoramic score"
-                    value={photo.panoramicAction.scoreBreakdown?.panoramicScore ?? null}
-                    strong={isActivePanoramicPhoto(photo)}
+                    value={panoDisplay.scoreBreakdown?.panoramicScore ?? null}
+                    strong={activePano}
                   />
                 )}
                 <dl className="facts">
                   <dt>Status</dt>
                   <dd>
-                    {isActivePanoramicPhoto(photo)
+                    {activePano
                       ? "Active panoramic"
                       : photo.panoramicOverride?.status === "rejected"
                         ? "Dismissed by operator"
-                        : photo.panoramicAction.isCandidate
+                        : panoDisplay.isCandidate
                           ? "Candidate"
                           : "Standard frame"}
                   </dd>
-                  {(photo.panoramicAction.isCandidate || isActivePanoramicPhoto(photo)) && (
+                  {(panoDisplay.isCandidate || activePano) && (
                     <>
                       <dt>Play</dt>
-                      <dd>{PANORAMIC_TYPE_LABELS[photo.panoramicAction.type]}</dd>
+                      <dd>{PANORAMIC_TYPE_LABELS[panoDisplay.type]}</dd>
                       <dt>Phase</dt>
-                      <dd>{PANORAMIC_PHASE_LABELS[photo.panoramicAction.phase]}</dd>
+                      <dd>{PANORAMIC_PHASE_LABELS[panoDisplay.phase]}</dd>
                       <dt>Perspective</dt>
-                      <dd>{PANORAMIC_PERSPECTIVE_LABELS[photo.panoramicAction.perspective]}</dd>
+                      <dd>{PANORAMIC_PERSPECTIVE_LABELS[panoDisplay.perspective]}</dd>
                     </>
                   )}
-                  {photo.panoramicAction.scoreBreakdown?.jointSharpness != null && (
+                  {panoDisplay.scoreBreakdown?.jointSharpness != null && (
                     <>
                       <dt>Joint focus</dt>
                       <dd className="num">
-                        {Math.round(photo.panoramicAction.scoreBreakdown.jointSharpness)}
-                        {photo.panoramicAction.hiResVerified ? " (hi-res)" : ""}
+                        {Math.round(panoDisplay.scoreBreakdown.jointSharpness)}
+                        {panoDisplay.hiResVerified ? " (hi-res)" : ""}
                       </dd>
                     </>
                   )}
@@ -976,6 +994,12 @@ export function LoupeModal({
                 </button>
                 <button
                   type="button"
+                  disabled={!canConfirmPanoramic}
+                  title={
+                    canConfirmPanoramic
+                      ? "Promote this frame to active panoramic action"
+                      : "Needs at least 2 detected players to frame a panoramic play."
+                  }
                   aria-pressed={photo.panoramicOverride?.status === "confirmed"}
                   onClick={() => {
                     onEdit(`Confirmed panoramic on ${photo.fileName}`, [
@@ -999,7 +1023,7 @@ export function LoupeModal({
                   Not panoramic
                 </button>
               </div>
-              {isActivePanoramicPhoto(photo) && (
+              {activePano && (
                 <>
                   <div className="pano-presets" role="group" aria-label="Panoramic aspect ratio">
                     {(
@@ -1092,7 +1116,8 @@ export function LoupeModal({
               )}
             </div>
           </section>
-        )}
+          );
+        })()}
 
         {(autoCrop || photo.disableAutoCrop) && (
           <section aria-labelledby={`${id}-crop`}>

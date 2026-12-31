@@ -7,7 +7,7 @@ import type {
   RosterPlayer,
 } from "../types";
 import { resolvePhotoPlayers } from "./roster";
-import { hasTargetTeamPanoramicAnchor } from "./panoramicDetection";
+import { hasTargetTeamPanoramicAnchor, selectPanoramicVlmAnchor } from "./panoramicDetection";
 
 export const OPPONENT = "Opponent";
 const LEFT_SHOULDER = 5;
@@ -254,10 +254,11 @@ export function playersByJersey(
 ): DetectedJerseyPlayer[] {
   const detected = photo.layer3?.detectedPlayers ?? [];
   if (detected.length > 0) {
+    const panoAnchorColor = selectPanoramicVlmAnchor(photo)?.jerseyColor ?? null;
     return applyTeamJersey(
       detected,
       photo.teamJersey,
-      photo.layer2?.jerseyColor,
+      panoAnchorColor ?? photo.layer2?.jerseyColor,
       targetTeamName,
     );
   }

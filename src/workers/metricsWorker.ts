@@ -20,12 +20,16 @@ export async function handleMetricsWorkerRequest(
   if (request.type === "verify_panoramic_focus") {
     try {
       let previewBlob = request.imageBlob ?? null;
+      let outerOrientation = 1;
       if (!previewBlob && request.file) {
         const inspection = await inspectPhotoContainer(
           request.file,
           request.fileName ?? "panoramic.jpg",
         );
         previewBlob = inspection.previewBlob;
+        if (!inspection.previewHasOwnOrientation && inspection.exif.orientation > 1) {
+          outerOrientation = inspection.exif.orientation;
+        }
       }
       if (!previewBlob) {
         throw new Error("Missing image source for panoramic focus verification");
@@ -33,6 +37,7 @@ export async function handleMetricsWorkerRequest(
       const { rgba, width, height } = await decodeBlobToRgba(
         previewBlob,
         request.maxDim ?? 2048,
+        outerOrientation,
       );
       const shooterEval = request.shooterBox
         ? evaluatePlayerSharpnessOnRgba(

@@ -21,7 +21,10 @@ import {
   type OperatorVerdict,
 } from "../lib/operatorEdits";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
-import { isActivePanoramicPhoto } from "../lib/panoramicDetection";
+import {
+  isActivePanoramicPhoto,
+  resolveEffectivePanoramicAction,
+} from "../lib/panoramicDetection";
 import {
   cropProfileLabel,
   effectivePhotoAutoCrop,
@@ -371,25 +374,56 @@ export function PhotoGrid({
   }, []);
   const firstUndecided = visible.find((p) => p.operatorDecision === "auto") ?? visible[0];
 
+  const findVerticalTarget = (rowDelta: number): number | null => {
+    const items = layout.items;
+    const current = items[activeIndex];
+    if (!current) return null;
+    const rows: PlacedCard[][] = [];
+    for (const item of items) {
+      const prevRow = rows[rows.length - 1];
+      if (!prevRow || Math.abs(prevRow[0]!.y - item.y) > 2) {
+        rows.push([item]);
+      } else {
+        prevRow.push(item);
+      }
+    }
+    const curRowIdx = rows.findIndex((row) => row.some((item) => item.index === activeIndex));
+    if (curRowIdx < 0) return null;
+    if (rowDelta < 0 && curRowIdx === 0) return null;
+    const targetRowIdx = Math.max(0, Math.min(rows.length - 1, curRowIdx + rowDelta));
+    const targetRow = rows[targetRowIdx]!;
+    const currentCx = current.x + current.width * 0.5;
+    let best = targetRow[0]!;
+    let bestDist = Math.abs(best.x + best.width * 0.5 - currentCx);
+    for (let i = 1; i < targetRow.length; i += 1) {
+      const cand = targetRow[i]!;
+      const dist = Math.abs(cand.x + cand.width * 0.5 - currentCx);
+      if (dist < bestDist) {
+        best = cand;
+        bestDist = dist;
+      }
+    }
+    return best.index;
+  };
+
   const handleKeyDown = (event: KeyboardEvent) => {
     if (blocksButtonKey(event)) return event.preventDefault();
     if (event.metaKey || event.ctrlKey || event.altKey || !metrics || activeIndex < 0) return;
     const pageRows = Math.max(1, Math.floor(metrics.viewportHeight / stride));
-    const moves: Record<string, number> = {
-      ArrowLeft: activeIndex - 1,
-      ArrowRight: activeIndex + 1,
-      ArrowUp: activeIndex - metrics.columns,
-      ArrowDown: activeIndex + metrics.columns,
-      PageUp: activeIndex - pageRows * metrics.columns,
-      PageDown: activeIndex + pageRows * metrics.columns,
-      Home: 0,
-      End: visible.length - 1,
-    };
-    const target = moves[event.key];
+    let target: number | null | undefined;
+    if (event.key === "ArrowLeft") target = activeIndex - 1;
+    else if (event.key === "ArrowRight") target = activeIndex + 1;
+    else if (event.key === "ArrowUp") target = findVerticalTarget(-1);
+    else if (event.key === "ArrowDown") target = findVerticalTarget(1);
+    else if (event.key === "PageUp") target = findVerticalTarget(-pageRows) ?? 0;
+    else if (event.key === "PageDown") target = findVerticalTarget(pageRows) ?? visible.length - 1;
+    else if (event.key === "Home") target = 0;
+    else if (event.key === "End") target = visible.length - 1;
+
     if (target !== undefined) {
       event.preventDefault();
       pendingReveal.current = null;
-      if (event.key === "ArrowUp" && target < 0) return;
+      if (target === null) return;
       moveTo(target);
       return;
     }
@@ -709,6 +743,7 @@ const PhotoCard = memo(function PhotoCard({
   const verdict = operatorVerdict(photo);
   const activeCrop = effectivePhotoAutoCrop(photo);
   const isPanoramic = isActivePanoramicPhoto(photo);
+  const effectivePano = isPanoramic ? resolveEffectivePanoramicAction(photo) : null;
   const canToggleAutoCrop = Boolean(photo.autoCrop?.applied || photo.disableAutoCrop);
   // Only the active card is in the tab order; arrow keys move between cards.
   const tabIndex = isActive ? 0 : -1;
@@ -778,12 +813,12 @@ const PhotoCard = memo(function PhotoCard({
                 Pose ID
               </span>
             )}
-            {isPanoramic && photo.panoramicAction && (
+            {isPanoramic && effectivePano && (
               <span
                 className="chip chip--panoramic"
-                title={`Panoramic Action · ${PANORAMIC_TYPE_LABELS[photo.panoramicAction.type]} (${PANORAMIC_PHASE_LABELS[photo.panoramicAction.phase]}) · Score ${Math.round(photo.panoramicAction.scoreBreakdown?.panoramicScore ?? 0)}`}
+                title={`Panoramic Action · ${PANORAMIC_TYPE_LABELS[effectivePano.type]} (${PANORAMIC_PHASE_LABELS[effectivePano.phase]}) · Score ${Math.round(effectivePano.scoreBreakdown?.panoramicScore ?? 0)}`}
               >
-                Pano · {PANORAMIC_PHASE_LABELS[photo.panoramicAction.phase]}
+                Pano · {PANORAMIC_PHASE_LABELS[effectivePano.phase]}
                 {activeCrop?.profile === "panoramic_action"
                   ? ` · ${formatCropAspectLabel(activeCrop.aspectRatio)}`
                   : ""}

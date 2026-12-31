@@ -29,7 +29,7 @@ import { matchPhotoPlayers } from "../lib/teamJersey";
 import {
   evaluatePanoramicAction,
   isActivePanoramicPhoto,
-  selectPanoramicVlmAnchorBox,
+  selectPanoramicVlmAnchor,
 } from "../lib/panoramicDetection";
 import {
   loadAnalysisPreview,
@@ -912,14 +912,17 @@ export async function runLayeredPipeline(
           }
           layer3 = { ...layer3, ...scores };
         } else {
-          const vlmAnchorBox = selectPanoramicVlmAnchorBox(photo);
+          const vlmAnchor = selectPanoramicVlmAnchor(photo);
           const semantic = await inferenceClient.runLayer3Vlm(
             {
               photoId: photo.id,
               imageBlob: previewBlob,
-              jerseyCropBox: vlmAnchorBox ?? photo.layer2?.jerseyCropBox ?? null,
+              jerseyCropBox: vlmAnchor?.box ?? photo.layer2?.jerseyCropBox ?? null,
               gameJersey: photo.teamJersey
-                ? { team: photo.teamJersey, mainPlayer: photo.layer2?.jerseyColor ?? null }
+                ? {
+                    team: photo.teamJersey,
+                    mainPlayer: vlmAnchor?.jerseyColor ?? photo.layer2?.jerseyColor ?? null,
+                  }
                 : null,
               config: pipelineConfig,
               rosterHint: roster,
@@ -942,12 +945,12 @@ export async function runLayeredPipeline(
       }
 
       photo.layer3 = layer3;
+      if (model === "vlm") {
+        photo.matchedPlayers = matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName);
+      }
       if (photo.layer2) {
         photo.panoramicAction = evaluatePanoramicAction(photo);
         photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
-      }
-      if (model === "vlm") {
-        photo.matchedPlayers = matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName);
       }
       photo.stageStatus = "layer3_scored";
       unflushedById.set(photo.id, photo);

@@ -28,12 +28,14 @@ const VALID_PHASES = new Set([
   "windup",
   "release",
   "puck_in_flight",
+  "deflection",
+  "goalie_reaction",
   "save",
-  "rebound",
   "goal",
+  "aftermath",
   "unknown",
 ]);
-const VALID_PERSPECTIVES = new Set(["offensive", "defensive", "neutral"]);
+const VALID_PERSPECTIVES = new Set(["offensive", "defensive", "neutral", "opponent_only"]);
 
 function printUsage() {
   console.log(`Usage:
@@ -44,7 +46,7 @@ Options:
   --dir <path>           Root directory of local hockey photos
   --annotations <path>   Private JSONL file with ground-truth panoramic labels
   --variant <V0..V5|all> Variant(s) to evaluate (default: all)
-  --target-jersey <col>  Optional target team jersey color (e.g. red, blue, white)
+  --target-jersey <col>  Optional target team jersey color ("color" or "white", default: "color")
   --synthetic            Run on built-in synthetic panoramic evaluation fixtures
   --json <path>          Write aggregate-only JSON metrics report
   --help                 Show this help text
@@ -214,12 +216,12 @@ function buildSyntheticFixtures() {
         poseMovementScore: 84,
         framingType: "whole_body",
         framingScore: 76,
-        poseArchetype: extra.poseArchetype ?? "shot_follow_through",
+        poseArchetype: extra.poseArchetype ?? "shooting_reach",
         playerSharpnessScore: extra.layer1Sharp ?? 84,
         jerseyColor: candidates[0]?.jerseyColor ?? null,
       },
       layer3: {
-        actions: extra.actions ?? ["shooting", "save"],
+        actions: extra.actions ?? ["shooting", "goalie_save"],
         siglipMoments: extra.siglipMoment ?? undefined,
       },
     },
@@ -235,8 +237,8 @@ function buildSyntheticFixtures() {
       "offensive",
       5,
       [
-        makePose(0.18, 0.56, 0.24, 1, "red", 88, 15, 86),
-        makePose(0.82, 0.57, 0.22, -1, "blue", 18, 88, 84),
+        makePose(0.18, 0.56, 0.24, 1, "color", 88, 15, 86),
+        makePose(0.82, 0.57, 0.22, -1, "white", 18, 88, 84),
       ],
       {
         siglipMoment: {
@@ -259,8 +261,8 @@ function buildSyntheticFixtures() {
       "defensive",
       5,
       [
-        makePose(0.20, 0.56, 0.23, 1, "blue", 84, 18, 82),
-        makePose(0.80, 0.58, 0.24, -1, "red", 20, 92, 88),
+        makePose(0.20, 0.56, 0.23, 1, "white", 84, 18, 82),
+        makePose(0.80, 0.58, 0.24, -1, "color", 20, 92, 88),
       ],
       {
         poseArchetype: "goalie_save",
@@ -284,11 +286,11 @@ function buildSyntheticFixtures() {
       "offensive",
       4,
       [
-        makePose(0.22, 0.55, 0.25, 1, "red", 82, 16, 80),
+        makePose(0.22, 0.55, 0.25, 1, "color", 82, 16, 80),
         makePose(0.79, 0.56, 0.22, -1, "white", 14, 78, 79),
       ],
       {
-        poseArchetype: "shot_windup",
+        poseArchetype: "shooting_reach",
         siglipMoment: {
           actionIntensity: 78,
           momentPeakScore: 74,
@@ -308,8 +310,8 @@ function buildSyntheticFixtures() {
       "neutral",
       2,
       [
-        makePose(0.18, 0.56, 0.24, 1, "red", 84, 15, 78),
-        makePose(0.82, 0.56, 0.22, -1, "blue", 18, 86, 82),
+        makePose(0.18, 0.56, 0.24, 1, "color", 84, 15, 78),
+        makePose(0.82, 0.56, 0.22, -1, "white", 18, 86, 82),
       ],
       {
         siglipMoment: {
@@ -331,12 +333,12 @@ function buildSyntheticFixtures() {
       "neutral",
       1,
       [
-        makePose(0.46, 0.56, 0.28, 1, "red", 24, 18, 84),
-        makePose(0.54, 0.56, 0.28, -1, "blue", 24, 18, 84),
+        makePose(0.46, 0.56, 0.28, 1, "color", 24, 18, 84),
+        makePose(0.54, 0.56, 0.28, -1, "white", 24, 18, 84),
       ],
       {
         actions: ["faceoff"],
-        poseArchetype: "faceoff_crouch",
+        poseArchetype: "gliding_upright",
         siglipMoment: {
           actionIntensity: 50,
           momentPeakScore: 48,
@@ -355,8 +357,8 @@ function buildSyntheticFixtures() {
       "neutral",
       1,
       [
-        makePose(0.22, 0.56, 0.24, -1, "red", 30, 12, 82),
-        makePose(0.78, 0.56, 0.24, 1, "blue", 30, 12, 82),
+        makePose(0.22, 0.56, 0.24, -1, "color", 30, 12, 82),
+        makePose(0.78, 0.56, 0.24, 1, "white", 30, 12, 82),
       ],
       {
         actions: ["skating"],
@@ -379,14 +381,14 @@ function buildSyntheticFixtures() {
       "neutral",
       1,
       [
-        makePose(0.18, 0.56, 0.26, 0, "red", 15, 15, 86),
-        makePose(0.38, 0.56, 0.26, 0, "red", 15, 15, 86),
-        makePose(0.60, 0.56, 0.26, 0, "red", 15, 15, 86),
-        makePose(0.82, 0.56, 0.26, 0, "red", 15, 15, 86),
+        makePose(0.18, 0.56, 0.26, 0, "color", 15, 15, 86),
+        makePose(0.38, 0.56, 0.26, 0, "color", 15, 15, 86),
+        makePose(0.60, 0.56, 0.26, 0, "color", 15, 15, 86),
+        makePose(0.82, 0.56, 0.26, 0, "color", 15, 15, 86),
       ],
       {
         actions: ["team"],
-        poseArchetype: "standing_upright",
+        poseArchetype: "gliding_upright",
         siglipMoment: {
           actionIntensity: 20,
           momentPeakScore: 20,
@@ -458,6 +460,7 @@ function evaluateVariant(variant, fixtures, targetJersey, panoMod) {
     const isSoftRejected =
       useHiRes &&
       analysis?.scoreBreakdown != null &&
+      analysis.scoreBreakdown.jointSharpness != null &&
       analysis.scoreBreakdown.jointSharpness < 55;
     const predicted =
       !isSoftRejected &&
@@ -512,7 +515,7 @@ function evaluateVariant(variant, fixtures, targetJersey, panoMod) {
 async function main() {
   const args = parseCliArgs(process.argv.slice(2), {
     variant: "all",
-    "target-jersey": "red",
+    "target-jersey": "color",
     synthetic: false,
   });
 
@@ -545,13 +548,20 @@ async function main() {
       process.exit(1);
     }
     sourceKind = "local_annotations";
+    const missingPhotos = rows.filter((row) => !row.photo);
+    if (missingPhotos.length > 0) {
+      console.error(
+        `Annotation error: ${missingPhotos.length} row(s) are missing embedded \`photo\` analysis records required for offline evaluation.`,
+      );
+      process.exit(1);
+    }
     fixtures = rows.map((row, idx) => ({
       id: `row-${idx + 1}`,
       label: row.is_panoramic,
       phase: row.phase ?? "unknown",
       perspective: row.perspective ?? "neutral",
       quality: row.quality_rating ?? null,
-      photo: row.photo ?? buildSyntheticFixtures()[0].photo,
+      photo: row.photo,
       hiResSharpness: row.hiResSharpness ?? null,
       burstMotion: row.burstMotion ?? null,
     }));

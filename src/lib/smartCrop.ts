@@ -32,6 +32,7 @@ import {
   PANORAMIC_MIN_ASPECT,
   PANORAMIC_PREFERRED_MAX_ASPECT,
   PANORAMIC_PREFERRED_MIN_ASPECT,
+  resolveEffectivePanoramicAction,
 } from "./panoramicDetection";
 
 export type CropShotProfile =
@@ -1567,7 +1568,23 @@ function computePanoramicCropDecision(
   }
 
   if (!bestRect) {
-    return skipDecision("no_valid_crop", imageWidth, imageHeight, "panoramic_action", hull, leadDirection);
+    if (operatorAspect) {
+      // Honor explicit operator aspect preset instead of silently disabling cropping
+      // when the preset is tighter than the strict hull or preview-res height floor.
+      const fallbackW = 1.0;
+      const fallbackH = clamp((fallbackW * nativeAspect) / operatorAspect, 0.12, 1.0);
+      const hullCy = (hull.y1 + hull.y2) * 0.5;
+      const fallbackY1 = clamp(hullCy - fallbackH * 0.5, 0, 1 - fallbackH);
+      bestRect = {
+        x1: 0,
+        y1: clamp01(fallbackY1),
+        x2: 1,
+        y2: clamp01(fallbackY1 + fallbackH),
+      };
+      bestAspect = (fallbackW * imageWidth) / Math.max(1, fallbackH * imageHeight);
+    } else {
+      return skipDecision("no_valid_crop", imageWidth, imageHeight, "panoramic_action", hull, leadDirection);
+    }
   }
 
   let finalRect = bestRect;
@@ -1636,23 +1653,30 @@ export function computeSmartCrop(
   // Dispatch active Panoramic Action photos BEFORE the `team_or_wide_group` skip guard
   // and BEFORE standard 1200px short-edge / 4:5 Instagram constraints.
   if (
-    input.panoramicAction &&
     isActivePanoramicPhoto({
+      layer2,
       panoramicAction: input.panoramicAction,
       panoramicOverride: input.panoramicOverride ?? undefined,
     })
   ) {
-    if (!Number.isFinite(imageWidth) || !Number.isFinite(imageHeight) || imageWidth < 320 || imageHeight < 240) {
-      return skipDecision("below_resolution_floor", imageWidth, imageHeight, "panoramic_action");
-    }
-    return computePanoramicCropDecision(
-      input.panoramicAction,
-      input.panoramicOverride,
+    const effectivePano = resolveEffectivePanoramicAction({
       layer2,
-      input.iso,
-      imageWidth,
-      imageHeight,
-    );
+      panoramicAction: input.panoramicAction,
+      panoramicOverride: input.panoramicOverride ?? undefined,
+    });
+    if (effectivePano) {
+      if (!Number.isFinite(imageWidth) || !Number.isFinite(imageHeight) || imageWidth < 320 || imageHeight < 240) {
+        return skipDecision("below_resolution_floor", imageWidth, imageHeight, "panoramic_action");
+      }
+      return computePanoramicCropDecision(
+        effectivePano,
+        input.panoramicOverride,
+        layer2,
+        input.iso,
+        imageWidth,
+        imageHeight,
+      );
+    }
   }
 
   // Resolution floor check on actual decoded pixels
