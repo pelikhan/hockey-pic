@@ -138,6 +138,119 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
     pool.terminate();
   });
 
+  it("prioritizes Player Sharp requests ahead of queued Capture reads while keeping FIFO per type", async () => {
+    const dispatched: string[] = [];
+    const pendingResponders: Array<() => void> = [];
+
+    const createControlledWorker = (): WorkerLike => {
+      const worker: WorkerLike = {
+        onmessage: null,
+        onerror: null,
+        terminate: () => {},
+        postMessage(raw) {
+          const req = raw as MetricsWorkerRequest;
+          if (req.type === "analyze_file") {
+            dispatched.push(`analyze:${req.fileName}`);
+            pendingResponders.push(() => {
+              worker.onmessage?.({
+                data: {
+                  type: "analyze_result",
+                  requestId: req.requestId,
+                  ok: true,
+                  fingerprint: `fp_${req.fileName}`,
+                  exif: {
+                    captureTimeMs: req.lastModified,
+                    exposureTimeSec: 1 / 1000,
+                    shutterLabel: "1/1000",
+                    iso: 800,
+                    fNumber: 2.8,
+                    focalLengthMm: 200,
+                    cameraModel: "Canon EOS R6",
+                    width: 2400,
+                    height: 1600,
+                    orientation: 1,
+                  },
+                  layer1: {
+                    width: 2400,
+                    height: 1600,
+                    exposureScore: 80,
+                    opticalMotionScore: 50,
+                    dHashHex: "0123456789abcdef",
+                    dominantSwatchHex: "#1d4ed8",
+                    technicalQuality: 82,
+                  },
+                  thumbnailBlob: new Blob(["t"]),
+                  analysisBlob: new Blob(["a"]),
+                },
+              });
+            });
+          } else if (req.type === "measure_player_sharpness") {
+            dispatched.push(`focus:${req.photoId}`);
+            pendingResponders.push(() => {
+              worker.onmessage?.({
+                data: {
+                  type: "player_sharpness_result",
+                  requestId: req.requestId,
+                  photoId: req.photoId,
+                  ok: true,
+                  subjectSharpnessScore: 88,
+                  subjectBackgroundBlurRatio: 1.8,
+                  playerSharpnessScore: 89,
+                  headSharpnessScore: 90,
+                  eyeDetailScore: 88,
+                  torsoSharpnessScore: 84,
+                  subjectFocusRatio: 1.9,
+                  playerFocusQuality: "sharp",
+                },
+              });
+            });
+          }
+        },
+      };
+      return worker;
+    };
+
+    const pool = new MetricsWorkerPool(createControlledWorker, 1);
+    const a1 = pool.analyzeFile({
+      file: new Blob(["1"]),
+      fileName: "A1.JPG",
+      relativePath: "A1.JPG",
+      lastModified: 1,
+    });
+    const a2 = pool.analyzeFile({
+      file: new Blob(["2"]),
+      fileName: "A2.JPG",
+      relativePath: "A2.JPG",
+      lastModified: 2,
+    });
+    const f1 = pool.measurePlayerSharpness({
+      photoId: "F1",
+      imageBlob: new Blob(["f1"]),
+      primarySubjectBox: { x1: 0.2, y1: 0.2, x2: 0.6, y2: 0.8 },
+      eyeFocusBox: null,
+      primaryKeypoints: [{ x: 0.4, y: 0.3, score: 0.9 }],
+      eyesVisible: true,
+      framingType: "whole_body",
+    });
+    const f2 = pool.measurePlayerSharpness({
+      photoId: "F2",
+      imageBlob: new Blob(["f2"]),
+      primarySubjectBox: { x1: 0.2, y1: 0.2, x2: 0.6, y2: 0.8 },
+      eyeFocusBox: null,
+      primaryKeypoints: [{ x: 0.4, y: 0.3, score: 0.9 }],
+      eyesVisible: true,
+      framingType: "whole_body",
+    });
+
+    while (pendingResponders.length > 0) {
+      pendingResponders.shift()!();
+    }
+    await Promise.all([a1, a2, f1, f2]);
+    // A1 was already running; F1 and F2 jump ahead of queued A2 in FIFO order.
+    expect(dispatched).toEqual(["analyze:A1.JPG", "focus:F1", "focus:F2", "analyze:A2.JPG"]);
+    pool.terminate();
+  });
+
   it("routes WebGPU model download progress and resolves pose/VLM calls", async () => {
     const progressEvents: Array<{ modelId: string; percent: number }> = [];
 

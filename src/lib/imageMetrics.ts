@@ -793,14 +793,23 @@ export async function decodeAndMeasureBlob(
 export async function decodeBlobToRgba(
   imageBlob: Blob,
   maxDim = 1024,
+  outerOrientation = 1,
 ): Promise<{ rgba: Uint8ClampedArray; width: number; height: number }> {
   if (typeof createImageBitmap !== "function") {
     throw new Error("createImageBitmap is not available in this runtime");
   }
 
+  const effectiveOrientation =
+    outerOrientation >= 1 && outerOrientation <= 8 ? outerOrientation : 1;
+
   let bitmap: ImageBitmap;
   try {
-    bitmap = await createImageBitmap(imageBlob, { imageOrientation: "from-image" });
+    bitmap = await createImageBitmap(
+      imageBlob,
+      effectiveOrientation > 1
+        ? { imageOrientation: "none" }
+        : { imageOrientation: "from-image" },
+    );
   } catch {
     bitmap = await createImageBitmap(imageBlob);
   }
@@ -809,10 +818,15 @@ export async function decodeBlobToRgba(
     const srcW = Math.max(1, bitmap.width);
     const srcH = Math.max(1, bitmap.height);
     const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
-    const width = Math.max(1, Math.round(srcW * scale));
-    const height = Math.max(1, Math.round(srcH * scale));
+    const drawW = Math.max(1, Math.round(srcW * scale));
+    const drawH = Math.max(1, Math.round(srcH * scale));
+    const swapAxes = effectiveOrientation >= 5 && effectiveOrientation <= 8;
+    const width = swapAxes ? drawH : drawW;
+    const height = swapAxes ? drawW : drawH;
     const surface = createCanvasSurface(width, height);
-    surface.ctx.drawImage(bitmap, 0, 0, width, height);
+    applyExifOrientationTransform(surface.ctx, effectiveOrientation, drawW, drawH);
+    surface.ctx.drawImage(bitmap, 0, 0, drawW, drawH);
+    surface.ctx.setTransform(1, 0, 0, 1, 0, 0);
     const imageData = surface.ctx.getImageData(0, 0, width, height);
     return {
       rgba: imageData.data,

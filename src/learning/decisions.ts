@@ -131,7 +131,13 @@ export function applyLabels(
     const id = key(gameId, photoId);
     const row = byId.get(id);
     if (!row) continue;
-    if (GROUP_METADATA_ACTIONS.has(action)) {
+    if (
+      GROUP_METADATA_ACTIONS.has(action) ||
+      action === "confirm_panoramic" ||
+      action === "reject_panoramic" ||
+      action === "disable_panoramic_crop" ||
+      action === "adjust_panoramic_crop"
+    ) {
       continue;
     } else if (action === "group_exceptional") {
       if (!verdicts.has(id)) {

@@ -78,6 +78,7 @@ export function currentStepIndex(p: PipelineProgress): number {
       return 4;
     default:
       if (p.layer3Total > 0) return 4;
+      if (p.totalDiscovered > 0 && p.layer1Completed < p.totalDiscovered) return 0;
       if (p.layer2Completed < p.layer2Total) return 1;
       if (p.playerSharpTotal > 0) return 2;
       return p.layer2Total > 0 ? 1 : 0;
@@ -105,7 +106,17 @@ export function summarizeFunnel(
   }
 
   return FUNNEL_STEPS.map((id, i) => {
-    const status = i < current ? "done" : i === current ? "current" : "upcoming";
+    let status: "done" | "current" | "upcoming" =
+      i < current ? "done" : i === current ? "current" : "upcoming";
+    // Capture, Pose & Eyes, and Player Sharp run concurrently via chunks before Distinct.
+    // Show Pose and Player Sharp as active as soon as they have processed at least one photo.
+    if (status === "upcoming" && current <= 1) {
+      if (id === "pose" && p.layer2Total > 0 && p.layer2Completed > 0) {
+        status = "current";
+      } else if (id === "player_sharp" && p.playerSharpTotal > 0 && p.playerSharpCompleted > 0) {
+        status = "current";
+      }
+    }
     const base = { id, status, done: null, total: null } as const;
     if (id === "captured") {
       const reading = p.phase === "scanning" || p.phase === "paused";

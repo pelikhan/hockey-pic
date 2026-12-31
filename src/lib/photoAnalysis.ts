@@ -61,6 +61,7 @@ export function clearAnalysis(photo: PhotoRecord): PhotoRecord {
     layer1: null,
     layer2: null,
     layer3: null,
+    panoramicAction: null,
     autoCrop: null,
     matchedPlayers: [],
     poseInference: undefined,

@@ -11,6 +11,7 @@ import {
 } from "./burstSelection.ts";
 import { hammingDistanceHex } from "./imageMetrics.ts";
 import { hasPreview, isPhotoBlurry, measuredPlayerSharpness } from "./photoAnalysis.ts";
+import { hasTargetTeamPanoramicAnchor, isActivePanoramicPhoto } from "./panoramicDetection.ts";
 
 const SKIPPED_NAMES_UPPER = new Set([
   "MISC",
@@ -467,6 +468,61 @@ export function applyBurstSelectionToGroup(
       frame.stageStatus = "burst_duplicate";
     }
   }
+
+  // Panoramic phase-preserving survival (`specs/panoramic-action.md` §9):
+  // Within a shot-on-goal burst, preserve at most 1 best shooter-phase frame
+  // (`windup`/`release`/`puck_in_flight`/`deflection`) and 1 best goalie-phase frame
+  // (`save`/`goalie_reaction`/`goal`/`aftermath`) when they would otherwise be hidden as `burst_duplicate`.
+  const survivorSet = new Set<number>(
+    eligibleIndices.filter((idx) => keptSet.has(idx) || group[idx]!.operatorDecision === "pick"),
+  );
+  const hasPhaseSurvived = (groupTag: "shot" | "save") =>
+    [...survivorSet].some((idx) => {
+      const p = group[idx]!.panoramicAction;
+      if (!p || !p.isCandidate) return false;
+      return groupTag === "shot"
+        ? p.phase === "windup" || p.phase === "release" || p.phase === "puck_in_flight" || p.phase === "deflection"
+        : p.phase === "save" || p.phase === "goalie_reaction" || p.phase === "goal" || p.phase === "aftermath";
+    });
+
+  const rescueBestPanoPhase = (groupTag: "shot" | "save") => {
+    if (hasPhaseSurvived(groupTag)) return;
+    let bestIdx = -1;
+    let bestScore = -1;
+    for (const idx of eligibleIndices) {
+      if (survivorSet.has(idx)) continue;
+      const cand = group[idx]!;
+      const p = cand.panoramicAction;
+      if (!p || !p.isCandidate) continue;
+      if (cand.teamJersey && !hasTargetTeamPanoramicAnchor(cand) && p.perspective === "opponent_only") {
+        continue;
+      }
+      const matchesGroup =
+        groupTag === "shot"
+          ? p.phase === "windup" || p.phase === "release" || p.phase === "puck_in_flight" || p.phase === "approach" || p.phase === "deflection"
+          : p.phase === "save" || p.phase === "goalie_reaction" || p.phase === "goal" || p.phase === "aftermath";
+      if (!matchesGroup) continue;
+      const s =
+        (p.scoreBreakdown?.panoramicScore ?? (p.geomScore ?? 0) * 100) +
+        (isActivePanoramicPhoto(cand) ? 10 : 0);
+      if (s > bestScore) {
+        bestScore = s;
+        bestIdx = idx;
+      }
+    }
+    if (bestIdx >= 0) {
+      const rescued = group[bestIdx]!;
+      rescued.stageStatus = rescued.layer3
+        ? "layer3_scored"
+        : rescued.layer2
+          ? "layer2_scored"
+          : "layer1_passed";
+      survivorSet.add(bestIdx);
+    }
+  };
+
+  rescueBestPanoPhase("shot");
+  rescueBestPanoPhase("save");
 }
 
 /**

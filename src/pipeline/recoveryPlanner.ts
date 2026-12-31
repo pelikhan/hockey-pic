@@ -2,6 +2,7 @@ import type { PhotoRecord, RosterCoverageSummary } from "../types";
 import { effectiveExposureScore, hasPreview, measuredPlayerSharpness, isPhotoBlurry } from "../lib/photoAnalysis";
 import { isConfirmedMatch } from "../lib/roster";
 import { isMainPlayerOpponentByJersey } from "../lib/teamJersey";
+import { isActivePanoramicPhoto } from "../lib/panoramicDetection";
 
 /** Larger than any quality difference, so the slow model checks our own team first. */
 const OPPONENT_JERSEY_PENALTY = 200;
@@ -61,6 +62,17 @@ export function computePreSemanticPriority(photo: PhotoRecord): number {
       ? Math.pow((64 - playerSharpness) / 20, 1.5) * 12
       : 0;
 
+  // Stage-A panoramic candidates (wide shooter+goalie compositions) would otherwise
+  // be starved by portrait/face-size priority before SigLIP-2 can confirm them.
+  const pano = photo.panoramicAction;
+  const panoGeom = pano?.geomScore ?? 0;
+  const panoramicPriorityBonus =
+    pano?.isCandidate &&
+    photo.panoramicOverride?.status !== "rejected" &&
+    (isActivePanoramicPhoto(photo) || panoGeom >= 0.45)
+      ? 10 * Math.min(1, panoGeom)
+      : 0;
+
   return (
     playerSharpness * 0.36 +
     l2.faceEyeScore * 0.26 +
@@ -68,7 +80,8 @@ export function computePreSemanticPriority(photo: PhotoRecord): number {
     l2.framingScore * 0.14 +
     (0.7 * exposure + 0.3 * l1.opticalMotionScore) * 0.08 +
     eyeBonus +
-    framingBonus -
+    framingBonus +
+    panoramicPriorityBonus -
     softPlayerPenalty -
     (isMainPlayerOpponentByJersey(photo) ? OPPONENT_JERSEY_PENALTY : 0)
   );

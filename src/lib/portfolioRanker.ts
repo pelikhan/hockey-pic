@@ -26,6 +26,11 @@ import {
   teamsFuzzyMatch,
 } from "./roster";
 import { isMainPlayerOpponentByJersey, matchPhotoPlayers } from "./teamJersey";
+import {
+  evaluatePanoramicAction,
+  hasTargetTeamPanoramicAnchor,
+  isActivePanoramicPhoto,
+} from "./panoramicDetection";
 import { adjustedScore } from "../learning/ranking";
 import {
   computeGroupRankingBonus,
@@ -291,7 +296,10 @@ export function computePhotoScores(
       case "three_quarter":
         break;
       case "distant_wide":
-        frameBase -= 10;
+        // Active panoramic shooter+goalie compositions are intentionally wide
+        if (!isActivePanoramicPhoto(photo)) {
+          frameBase -= 10;
+        }
         break;
       case "awkward_crop":
         frameBase -= 18;
@@ -1073,6 +1081,21 @@ export function selectGamePortfolio(
 
   // Pass 3: Greedy fill up to targetCount with burst cap, per-player diminishing returns, and timeline diversity
   const idealPerBucket = Math.max(1, targetCount / TIMELINE_BUCKET_COUNT);
+  const selectedPanoramicFrames: Array<{ captureMs: number; phaseGroup: "shot" | "save" | "other" }> = [];
+  const panoPhaseGroup = (cand: PhotoRecord): "shot" | "save" | "other" => {
+    const ph = cand.panoramicAction?.phase;
+    if (ph === "windup" || ph === "release" || ph === "puck_in_flight" || ph === "approach" || ph === "deflection") return "shot";
+    if (ph === "save" || ph === "goalie_reaction" || ph === "goal" || ph === "aftermath") return "save";
+    return "other";
+  };
+  for (const p of workingPhotos) {
+    if (selectedIds.has(p.id) && isActivePanoramicPhoto(p)) {
+      selectedPanoramicFrames.push({
+        captureMs: p.exif.captureTimeMs ?? p.lastModified,
+        phaseGroup: panoPhaseGroup(p),
+      });
+    }
+  }
 
   const computePass3EffectiveScore = (
     cand: PhotoRecord,
@@ -1100,7 +1123,9 @@ export function selectGamePortfolio(
       // Unnumbered photos compete purely on photographic quality (jersey numbers
       // govern minimum player representation, not quality). Only gently deprioritize
       // frames explicitly confirmed to feature opponent-only players.
-      const hasAnyTargetTeam = cand.matchedPlayers.some((mp) => mp.isTargetTeam);
+      const hasAnyTargetTeam =
+        cand.matchedPlayers.some((mp) => mp.isTargetTeam) ||
+        hasTargetTeamPanoramicAnchor(cand);
       const isConfirmedOpponentOnly =
         cand.matchedPlayers.length > 0 && !hasAnyTargetTeam;
       if (isConfirmedOpponentOnly && targetRosterByJersey.size > 0) {
@@ -1125,11 +1150,41 @@ export function selectGamePortfolio(
     const relaxedBurstPenalty =
       currentBurstUses >= maxPerBurst ? currentBurstUses * 8 : 0;
 
+    // Unified competition for active panoramic action compositions (`specs/panoramic-action.md` §10):
+    // Keep `finalScore` untouched, but allow strong panoramic compositions to compete using
+    // `max(finalScore, panoramicScore)` with soft diversity bonus and play-level deduplication.
+    let baseCompetitionScore = cand.finalScore;
+    let panoramicAdjustment = 0;
+    if (isActivePanoramicPhoto(cand) && !(blurryIds?.has(cand.id) ?? false)) {
+      const panoScore = cand.panoramicAction?.scoreBreakdown?.panoramicScore ?? 0;
+      if (panoScore > baseCompetitionScore) {
+        baseCompetitionScore = panoScore;
+      }
+      const softTargetPano = Math.max(3, Math.min(12, Math.round(targetCount * 0.06)));
+      const maxSoftPano = Math.max(softTargetPano + 2, Math.round(targetCount * 0.15));
+      if (selectedPanoramicFrames.length < softTargetPano && panoScore >= 70) {
+        panoramicAdjustment += 3.5;
+      } else if (selectedPanoramicFrames.length >= maxSoftPano) {
+        panoramicAdjustment -= 4.0;
+      }
+      const candMs = cand.exif.captureTimeMs ?? cand.lastModified;
+      const candPhase = panoPhaseGroup(cand);
+      const samePlayDuplicate = selectedPanoramicFrames.some(
+        (prev) =>
+          Math.abs(prev.captureMs - candMs) <= 3000 &&
+          prev.phaseGroup === candPhase,
+      );
+      if (samePlayDuplicate) {
+        panoramicAdjustment -= 12.0;
+      }
+    }
+
     return (
-      cand.finalScore -
+      baseCompetitionScore -
       playerPenalty +
       timelineAdjustment +
-      poseDiversityAdjustment -
+      poseDiversityAdjustment +
+      panoramicAdjustment -
       relaxedBurstPenalty
     );
   };
@@ -1250,6 +1305,12 @@ export function selectGamePortfolio(
         }
       }
       markSelected(chosen, "top_ranked");
+      if (isActivePanoramicPhoto(chosen)) {
+        selectedPanoramicFrames.push({
+          captureMs: chosen.exif.captureTimeMs ?? chosen.lastModified,
+          phaseGroup: panoPhaseGroup(chosen),
+        });
+      }
     } else if (anyUnselectedLeft) {
       // All distinct bursts up to allowedBurstCap are exhausted; relax cap by 1
       allowedBurstCap += 1;
@@ -1362,20 +1423,27 @@ export function scoreAndRankAllPhotos(
             },
           }
         : withMatched;
-    const sub = computePhotoScores(withGroup, weights, portfolioConfig);
-    if (sub.isBlurry) {
-      blurryIds.add(withGroup.id);
-    }
-    const syncedGroup = withGroup.layer2?.groupInteraction
-      ? withAppliedGroupRankingBonus(withGroup.layer2.groupInteraction, sub.groupRankingBonus)
-      : withGroup.layer2?.groupInteraction;
-    const finalLayer2 =
-      withGroup.layer2 && syncedGroup !== withGroup.layer2.groupInteraction
-        ? { ...withGroup.layer2, groupInteraction: syncedGroup }
-        : withGroup.layer2;
-    return {
+    const panoramicAction = withGroup.layer2
+      ? evaluatePanoramicAction(withGroup)
+      : withGroup.panoramicAction ?? null;
+    const enrichedPhoto: PhotoRecord = {
       ...withGroup,
-      ...(finalLayer2 !== withGroup.layer2 ? { layer2: finalLayer2 } : {}),
+      panoramicAction,
+    };
+    const sub = computePhotoScores(enrichedPhoto, weights, portfolioConfig);
+    if (sub.isBlurry) {
+      blurryIds.add(enrichedPhoto.id);
+    }
+    const syncedGroup = enrichedPhoto.layer2?.groupInteraction
+      ? withAppliedGroupRankingBonus(enrichedPhoto.layer2.groupInteraction, sub.groupRankingBonus)
+      : enrichedPhoto.layer2?.groupInteraction;
+    const finalLayer2 =
+      enrichedPhoto.layer2 && syncedGroup !== enrichedPhoto.layer2.groupInteraction
+        ? { ...enrichedPhoto.layer2, groupInteraction: syncedGroup }
+        : enrichedPhoto.layer2;
+    return {
+      ...enrichedPhoto,
+      ...(finalLayer2 !== enrichedPhoto.layer2 ? { layer2: finalLayer2 } : {}),
       sharpnessSubScore: sub.sharpnessSubScore,
       faceEyeSubScore: sub.faceEyeSubScore,
       movementSubScore: sub.movementSubScore,

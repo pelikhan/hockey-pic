@@ -1,5 +1,10 @@
 import type { CullingDecision } from "../learning/contracts";
-import type { GroupInteractionCategory, OperatorDecision, PhotoRecord } from "../types";
+import type {
+  GroupInteractionCategory,
+  OperatorDecision,
+  PanoramicOperatorOverride,
+  PhotoRecord,
+} from "../types";
 import { savedFileFields } from "./photoAnalysis";
 
 /** The fields the operator controls. Everything else comes from the pipeline. */
@@ -9,6 +14,7 @@ export type OperatorFields = Pick<
   | "operatorBlurry"
   | "disableAutoCrop"
   | "disableGroupAutoCrop"
+  | "panoramicOverride"
   | "starRating"
   | "manualJerseyNumber"
   | "manualPlayerName"
@@ -80,6 +86,7 @@ export const operatorFields = (photo: OperatorFields): OperatorFields => ({
   operatorBlurry: photo.operatorBlurry,
   disableAutoCrop: photo.disableAutoCrop,
   disableGroupAutoCrop: photo.disableGroupAutoCrop,
+  panoramicOverride: photo.panoramicOverride,
   starRating: photo.starRating,
   manualJerseyNumber: photo.manualJerseyNumber,
   manualPlayerName: photo.manualPlayerName,
@@ -170,6 +177,26 @@ export function groupExceptionalEdit(
   };
 }
 
+export function panoramicOverrideEdit(
+  photo: PhotoRecord,
+  overridePatch: Partial<PanoramicOperatorOverride> | null,
+  action?: "confirm_panoramic" | "reject_panoramic" | "disable_panoramic_crop" | "adjust_panoramic_crop",
+  surface: CullingDecision["context"]["surface"] = "loupe",
+): OperatorEdit {
+  const nextOverride: PanoramicOperatorOverride | undefined =
+    overridePatch === null
+      ? undefined
+      : {
+          ...(photo.panoramicOverride ?? {}),
+          ...overridePatch,
+        };
+  return {
+    photoId: photo.id,
+    patch: { panoramicOverride: nextOverride },
+    intents: action ? [{ surface, action }] : undefined,
+  };
+}
+
 /** Preserve edits and JPEG writes made since the worker received its copy. */
 export function livePhotoFields(analysis: PhotoRecord, current: PhotoRecord | OperatorFields) {
   const edits = operatorFields(current);
@@ -253,6 +280,11 @@ const sameIdList = (a?: readonly string[], b?: readonly string[]) => {
   return aa.length === bb.length && aa.every((v, i) => v === bb[i]);
 };
 
+const samePanoramicOverride = (
+  a?: PanoramicOperatorOverride,
+  b?: PanoramicOperatorOverride,
+) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
 const isSame = (a: OperatorFields, b: OperatorFields) =>
   a.operatorDecision === b.operatorDecision &&
   Boolean(a.operatorBlurry) === Boolean(b.operatorBlurry) &&
@@ -261,6 +293,7 @@ const isSame = (a: OperatorFields, b: OperatorFields) =>
   a.manualPlayerName === b.manualPlayerName &&
   Boolean(a.disableAutoCrop) === Boolean(b.disableAutoCrop) &&
   Boolean(a.disableGroupAutoCrop) === Boolean(b.disableGroupAutoCrop) &&
+  samePanoramicOverride(a.panoramicOverride, b.panoramicOverride) &&
   a.manualGroupCategory === b.manualGroupCategory &&
   sameIdList(a.manualExcludedSubjectIds, b.manualExcludedSubjectIds) &&
   a.manualPrimarySubjectId === b.manualPrimarySubjectId &&

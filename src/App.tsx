@@ -55,6 +55,7 @@ import { LearningWorkspace, LearningDetails } from "./components/LearningWorkspa
 import { LearningSession } from "./learning/session";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
 import { computePhotoAutoCrop } from "./lib/smartCrop";
+import { evaluatePanoramicAction } from "./lib/panoramicDetection";
 import { photosToSave } from "./lib/metadataSave";
 import { downloadPhotosImport } from "./lib/applePhotos";
 import {
@@ -1126,29 +1127,21 @@ export function App() {
       learning.capture(step, direction, photoByIdMap, allPhotosRef.current);
       updateHistory(step.history);
       const changedIds = new Set(step.edits.map((e) => e.photoId));
-      const groupEditIds = new Set(
-        step.edits
-          .filter(
-            (e) =>
-              "disableGroupAutoCrop" in e.patch ||
-              "manualGroupCategory" in e.patch ||
-              "manualExcludedSubjectIds" in e.patch ||
-              "manualPrimarySubjectId" in e.patch ||
-              "exceptionalGroup" in e.patch,
-          )
-          .map((e) => e.photoId),
-      );
-      const edited = applyEdits(allPhotosRef.current, step.edits, (photo) =>
+      const patched = applyEdits(allPhotosRef.current, step.edits, (photo) =>
         matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName),
       );
-      const photos =
-        groupEditIds.size > 0
-          ? edited.map((photo) =>
-              groupEditIds.has(photo.id) && photo.layer2
-                ? { ...photo, autoCrop: computePhotoAutoCrop(photo, enhanceCropMode) }
-                : photo,
-            )
-          : edited;
+      const photos = patched.map((photo) => {
+        if (!changedIds.has(photo.id) || !photo.layer2) return photo;
+        // Preserve objective photo.panoramicAction so Reject->Undo never drops hi-res
+        // verification and hockey-3 learning features never leak operator overrides.
+        const panoramicAction =
+          photo.panoramicAction === undefined ? evaluatePanoramicAction(photo) : photo.panoramicAction;
+        const nextPhoto: PhotoRecord = { ...photo, panoramicAction };
+        return {
+          ...nextPhoto,
+          autoCrop: computePhotoAutoCrop(nextPhoto, enhanceCropMode),
+        };
+      });
       updatePhotos(photos);
       void savePhotosBatch(photos.filter((p) => changedIds.has(p.id))).catch(() => {
         setAssertiveAnnouncement("Could not save the last decision in this browser.");

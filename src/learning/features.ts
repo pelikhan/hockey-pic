@@ -20,13 +20,21 @@ function realSubject(pose?: Layer2PoseAnalysis | null) {
 }
 
 type FeatureSource = Partial<Pick<PhotoRecord,
-  "id" | "layer1" | "layer2" | "layer3" | "exif" | "burstSize" | "burstIndex"
+  "id" | "layer1" | "layer2" | "layer3" | "exif" | "burstSize" | "burstIndex" | "panoramicAction"
 >>;
 
 // This order is the persisted numerical schema. Never derive inputs from the
 // operator's edits, roster, selection, ranks or the model being trained.
 function measurements(source: FeatureSource) {
-  const { layer1: frame, layer2: analysis, layer3: semantic, exif, burstSize, burstIndex } = source;
+  const {
+    layer1: frame,
+    layer2: analysis,
+    layer3: semantic,
+    exif,
+    burstSize,
+    burstIndex,
+    panoramicAction,
+  } = source;
   const pose = realSubject(analysis);
   const box = pose?.primarySubjectBox;
   const points = pose?.primaryKeypoints;
@@ -34,6 +42,11 @@ function measurements(source: FeatureSource) {
   const orientation = pose?.faceOrientation === "unknown" ? undefined : pose?.faceOrientation;
   const siglip = semantic?.siglipFallbackReason ? undefined : semantic;
   const vlm = semantic?.vlmAnalyzed ? semantic : undefined;
+  const pano = analysis?.fallbackReason ? undefined : panoramicAction;
+  const panoScore = pano?.scoreBreakdown;
+  const corridor = pano?.corridor;
+  const shooterSharp = pano?.shooter?.sharpnessHiRes ?? pano?.shooter?.sharpnessPreview;
+  const goalieSharp = pano?.goalie?.sharpnessHiRes ?? pano?.goalie?.sharpnessPreview;
   const group = pose?.groupInteraction ?? undefined;
   const groupModel = group?.modelFeatureSummary;
   const groupJerseyColors = group
@@ -91,7 +104,22 @@ function measurements(source: FeatureSource) {
     siglipFraming: scale(siglip?.siglipFramingScore),
     vlmCoolness: scale(vlm?.vlmCoolnessScore),
     vlmEyesVisible: indicator(vlm?.vlmFaceEyesVisible),
-    // hockey-3 multi-subject group interaction features (pure model measurements; zero operator-edit or roster leakage)
+    // Panoramic Action (hockey-3) — strictly objective image/pipeline features, never operator overrides.
+    panoGeomScore: scale(pano?.geomScore, 1),
+    panoScore: scale(panoScore?.panoramicScore),
+    panoShooterSharpness: scale(shooterSharp),
+    panoGoalieSharpness: scale(goalieSharp),
+    panoJointSharpness: scale(panoScore?.jointSharpness),
+    panoShootingPosture: scale(panoScore?.shootingPosture),
+    panoGoalieReaction: scale(panoScore?.goalieReaction),
+    panoCorridorSpan: corridor?.horizontalSpan,
+    panoCorridorSlope: corridor?.slopeRatio,
+    panoCorridorQuality: scale(corridor?.corridorQualityScore),
+    panoDefenderCount: corridor ? scale(corridor.defenderIndices.length, 6) : undefined,
+    panoHasGoalStructure: pano ? indicator(Boolean(pano.goalStructure)) : undefined,
+    panoSiglipShotOnGoal: scale(siglip ? pano?.siglip?.panoShotOnGoalScore : undefined),
+    panoSiglipActionStory: scale(siglip ? pano?.siglip?.panoActionStoryScore : undefined),
+    // Multi-subject group interaction (hockey-3) — pure model measurements; zero operator-edit or roster leakage.
     groupSubjectCount: group
       ? scale(groupModel?.subjectCount ?? group.subjects.length, 3)
       : undefined,
@@ -136,13 +164,19 @@ function measurements(source: FeatureSource) {
 export const NUMERICAL_FEATURE_NAMES = Object.freeze(Object.keys(measurements({})));
 
 /**
- * Backward-compatibly align a persisted `hockey-2` feature record to `hockey-3` by
- * marking appended multi-subject group columns as missing (`missingFeatures[i] = 1`).
+ * Backward-compatibly align a persisted `hockey-2` (or shorter `hockey-3`) feature record to
+ * the current `hockey-3` schema by marking newly appended columns as missing (`missingFeatures[i] = 1`).
  */
 export function migratePhotoFeatures(features: PhotoFeatures): PhotoFeatures {
-  if (features.featureVersion === FEATURE_VERSION) return features;
   if (
-    features.featureVersion !== LEGACY_FEATURE_VERSION ||
+    features.featureVersion === FEATURE_VERSION &&
+    features.numericalFeatures.length === NUMERICAL_FEATURE_NAMES.length
+  ) {
+    return features;
+  }
+  if (
+    (features.featureVersion !== LEGACY_FEATURE_VERSION &&
+      features.featureVersion !== FEATURE_VERSION) ||
     features.numericalFeatures.length >= NUMERICAL_FEATURE_NAMES.length
   ) {
     return features;

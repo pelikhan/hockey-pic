@@ -16,12 +16,12 @@ export interface GalleryLink extends Pick<GalleryView, "filter" | "sort"> {
 }
 
 const filters: readonly GalleryFilter[] = [
-  "selected", "all", "favorites", "rejected",
+  "selected", "panoramic", "all", "favorites", "rejected",
   ...FUNNEL_STEPS.filter((step) => step !== "captured" && step !== "selected"),
   ...FUNNEL_STEPS.filter((step) => step !== "captured").map((step) => `dropped:${step}` as const),
 ];
 const sorts: readonly GallerySort[] = [
-  "rank", "capture_time", "sharpness", "face_eyes", "movement", "framing", "file_name",
+  "rank", "panoramic", "capture_time", "sharpness", "face_eyes", "movement", "framing", "file_name",
 ];
 // Before Layer 1, the fingerprint is a relative path, size and timestamp, not a digest.
 const digest = /^[a-f0-9]{32}$/;
