@@ -15,6 +15,7 @@ import type {
   PoseArchetypeScores,
   RosterCoverageSummary,
   RosterPlayer,
+  ScoreboardBacktrackEventKind,
   ShotOnGoalPhase,
 } from "../types";
 
@@ -88,6 +89,20 @@ export const PANORAMIC_PERSPECTIVE_LABELS: Record<PanoramicNarrativePerspective,
   neutral: "Neutral",
   opponent_only: "Opponent Play",
 };
+
+export const SCOREBOARD_EVENT_LABELS: Record<ScoreboardBacktrackEventKind, string> = {
+  goal_shot: "Goal Shot",
+  goal_celebration: "Goal Celebration",
+  penalty: "Penalty",
+};
+
+export function formatScoreboardSecondsBefore(deltaMs: number): string {
+  const sec = Math.max(0, Math.round(deltaMs / 1000));
+  if (sec < 60) return `${sec}s`;
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return rem === 0 ? `${mins}m` : `${mins}m ${rem}s`;
+}
 
 export interface GalleryView {
   filter: GalleryFilter;
@@ -404,6 +419,10 @@ export function filterAndSortPhotos(
       photo.operatorWrongTeam ? "wrong team opponent" : "",
       isActivePanoramicPhoto(photo) && photo.panoramicAction
         ? `panoramic pano ${photo.panoramicAction.type} ${PANORAMIC_TYPE_LABELS[photo.panoramicAction.type]} ${photo.panoramicAction.phase} ${PANORAMIC_PHASE_LABELS[photo.panoramicAction.phase]} ${photo.panoramicAction.perspective}`
+        : "",
+      photo.scoreboardAnchor ? "scoreboard anchor bookmark" : "",
+      photo.scoreboardBacktrack
+        ? `scoreboard event ${photo.scoreboardBacktrack.eventKind} ${SCOREBOARD_EVENT_LABELS[photo.scoreboardBacktrack.eventKind]} ${photo.scoreboardBacktrack.anchorFileName}`
         : "",
     ]
       .join(" ")
