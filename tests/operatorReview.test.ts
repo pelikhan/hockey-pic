@@ -207,6 +207,66 @@ describe("operator history", () => {
         operatorBlurry: false,
       });
     }
+
+    const wrongTeam = decide(start, "wrong_team");
+    expect(wrongTeam[0]).toMatchObject({
+      operatorDecision: "reject",
+      operatorBlurry: false,
+      operatorWrongTeam: true,
+      starRating: 0,
+    });
+    expect(operatorVerdict(wrongTeam[0]!)).toBe("wrong_team");
+    expect(decide(wrongTeam, "blurry")[0]).toMatchObject({
+      operatorDecision: "reject",
+      operatorBlurry: true,
+      operatorWrongTeam: false,
+    });
+    expect(
+      filterAndSortPhotos(wrongTeam, {
+        ...DEFAULT_GALLERY_VIEW,
+        filter: "all",
+        query: "wrong team",
+      }).map((p) => p.id),
+    ).toEqual(["a"]);
+  });
+
+  it("requires confirmation to reverse between favorite and wrong team", () => {
+    const guard = createDecisionGuard();
+    guard.photoShown("a", 0);
+    const toWrongTeam = guard.check({
+      photoId: "a",
+      current: "pick",
+      next: "wrong_team",
+      repeat: false,
+      now: MIN_VIEW_MS,
+    });
+    expect(toWrongTeam).toMatchObject({
+      accepted: false,
+      reason: "confirm",
+      message: "This photo is a favorite. Press T again to flag it as wrong team.",
+    });
+    expect(
+      guard.check({
+        photoId: "a",
+        current: "pick",
+        next: "wrong_team",
+        repeat: false,
+        now: MIN_VIEW_MS + 100,
+      }),
+    ).toEqual({ accepted: true });
+
+    const toFavorite = guard.check({
+      photoId: "a",
+      current: "wrong_team",
+      next: "pick",
+      repeat: false,
+      now: MIN_VIEW_MS * 2 + 100,
+    });
+    expect(toFavorite).toMatchObject({
+      accepted: false,
+      reason: "confirm",
+      message: "You flagged this photo as wrong team. Press F again to make it a favorite.",
+    });
   });
 
   it("undoes and redoes a swap as one action, restoring the stars", () => {

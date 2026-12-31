@@ -155,10 +155,12 @@ function makePhotoRecord(overrides: Partial<PhotoRecord> & { id: string }): Phot
             modelUsed: "Qwen2-VL-2B-Instruct",
           },
     matchedPlayers: overrides.matchedPlayers ?? [],
+    teamJersey: overrides.teamJersey,
     manualJerseyNumber: overrides.manualJerseyNumber ?? null,
     manualPlayerName: overrides.manualPlayerName ?? null,
     operatorDecision: overrides.operatorDecision ?? "auto",
     operatorBlurry: overrides.operatorBlurry,
+    operatorWrongTeam: overrides.operatorWrongTeam,
     disableAutoCrop: overrides.disableAutoCrop,
     autoCrop: overrides.autoCrop,
     starRating: overrides.starRating ?? 0,
@@ -2081,6 +2083,91 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(
       teamsFuzzyMatch("Sno-King Jr. Thunderbirds 18UC", "Seattle Jr. Kraken"),
     ).toBe(false);
+  });
+
+  it("ranks opponent-dominant and wrong-team photos low while preserving operator overrides", () => {
+    const team = "Sno-King Jr. Thunderbirds 14UAA";
+    const roster = parseRosterCsv(
+      `team,jersey_number,player_name,position\n${team},14,Claire Tremblay,F\n`,
+    );
+    const makeSkater = (id: string, over: Partial<PhotoRecord> = {}) =>
+      makePhotoRecord({
+        id,
+        burstId: `b-${id}`,
+        teamJersey: "white",
+        layer1: {
+          width: 4000,
+          height: 2667,
+          opticalMotionScore: 76,
+          exposureScore: 86,
+          technicalQuality: 85,
+          dHashHex: "1122334455667788",
+          dominantSwatchHex: "#162850",
+        },
+        layer2: {
+          playerCount: 1,
+          eyesVisible: true,
+          faceOrientation: "frontal",
+          framingType: "whole_body",
+          faceEyeScore: 85,
+          poseMovementScore: 82,
+          framingScore: 84,
+          playerSharpnessScore: 88,
+          playerSharpnessChecked: true,
+          playerFocusQuality: "sharp",
+          jerseyColor: "white",
+          primarySubjectBox: { x1: 0.3, y1: 0.2, x2: 0.65, y2: 0.8 },
+          jerseyCropBox: { x1: 0.38, y1: 0.32, x2: 0.56, y2: 0.56 },
+          eyeFocusBox: { x1: 0.43, y1: 0.24, x2: 0.51, y2: 0.3 },
+          primaryKeypoints: null,
+        },
+        layer3: {
+          vlmAnalyzed: true,
+          detectedPlayers: [],
+          actions: ["skating"],
+          siglipActionScore: 80,
+          siglipPortraitScore: 74,
+          siglipFramingScore: 80,
+          vlmCoolnessScore: 82,
+          vlmFaceEyesVisible: true,
+          caption: "Skater on ice",
+          modelUsed: "test",
+          needsJerseyReview: false,
+        },
+        ...over,
+      });
+
+    const teammate = makeSkater("teammate");
+    const opponent = makeSkater("opponent", {
+      layer2: { ...makeSkater("tmp").layer2!, jerseyColor: "color" },
+    });
+    const wrongTeamFlagged = makeSkater("wrong-team", {
+      operatorDecision: "reject",
+      operatorWrongTeam: true,
+    });
+    const overriddenOpponent = makeSkater("override", {
+      operatorDecision: "pick",
+      layer2: { ...makeSkater("tmp2").layer2!, jerseyColor: "color" },
+    });
+
+    const out = scoreAndRankAllPhotos(
+      [teammate, opponent, wrongTeamFlagged, overriddenOpponent],
+      DEFAULT_SCORING_WEIGHTS,
+      roster,
+      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 2 },
+      team,
+    );
+
+    const byId = new Map(out.photos.map((p) => [p.id, p]));
+    expect(byId.get("teammate")!.finalScore).toBeGreaterThan(70);
+    expect(byId.get("opponent")!.finalScore).toBeGreaterThanOrEqual(25);
+    expect(byId.get("opponent")!.finalScore).toBeLessThanOrEqual(45);
+    expect(byId.get("wrong-team")!.finalScore).toBeLessThanOrEqual(45);
+    expect(byId.get("wrong-team")!.selectionReason).toBe("excluded_wrong_team");
+    expect(byId.get("wrong-team")!.selectedForGame).toBe(false);
+    expect(byId.get("override")!.finalScore).toBeGreaterThan(70);
+    expect(byId.get("override")!.selectedForGame).toBe(true);
+    expect(out.selectedPhotos.map((p) => p.id)).toEqual(["override", "teammate"]);
   });
 
   it("ranks unnumbered great photos purely on photographic quality without penalty once minimum quotas are satisfied", () => {

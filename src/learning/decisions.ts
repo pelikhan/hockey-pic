@@ -86,6 +86,7 @@ export const DEFAULT_LABEL_STRENGTHS = {
   confirm: 0.75,
   reject: 1,
   reject_blurry: 1,
+  reject_wrong_team: 1,
   replace: 1,
   prefer: 1,
   tie: 0.5,
@@ -178,6 +179,9 @@ export function applyLabels(
     } else if (action === "reject") {
       row.editorial = 0;
       row.weight = weights.reject;
+    } else if (action === "reject_wrong_team") {
+      row.editorial = 0;
+      row.weight = weights.reject_wrong_team;
     } else if (action === "reject_blurry") {
       row.technical = 0;
       row.weight = weights.reject_blurry;

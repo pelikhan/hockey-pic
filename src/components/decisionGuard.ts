@@ -21,7 +21,8 @@ export interface GuardRequest {
   now: number;
 }
 
-const excludes = (verdict: OperatorVerdict) => verdict === "reject" || verdict === "blurry";
+const excludes = (verdict: OperatorVerdict) =>
+  verdict === "reject" || verdict === "blurry" || verdict === "wrong_team";
 
 /**
  * Decides whether a key press was meant. It rejects held keys, presses made before the
@@ -92,10 +93,18 @@ export function createDecisionGuard() {
             reason: "confirm",
             message:
               next === "pick"
-                ? `You ${current === "blurry" ? "flagged this photo as blurry" : "excluded this photo"}. Press F again to make it a favorite.`
+                ? `You ${
+                    current === "blurry"
+                      ? "flagged this photo as blurry"
+                      : current === "wrong_team"
+                        ? "flagged this photo as wrong team"
+                        : "excluded this photo"
+                  }. Press F again to make it a favorite.`
                 : next === "blurry"
                   ? "This photo is a favorite. Press B again to flag it as blurry."
-                  : "This photo is a favorite. Press X again to exclude it.",
+                  : next === "wrong_team"
+                    ? "This photo is a favorite. Press T again to flag it as wrong team."
+                    : "This photo is a favorite. Press X again to exclude it.",
           };
         }
       }

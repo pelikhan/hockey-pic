@@ -74,6 +74,7 @@ export type SelectionReason =
   | "top_ranked"
   | "not_selected"
   | "excluded_blurry"
+  | "excluded_wrong_team"
   | "excluded_manual";
 
 export interface ExifMetadata {
@@ -780,6 +781,8 @@ export interface PhotoRecord {
   operatorDecision: OperatorDecision;
   /** The operator excluded this photo because it is blurry. Used only with "reject". */
   operatorBlurry?: boolean;
+  /** The operator excluded this photo because the main player is on the wrong team. Used only with "reject". */
+  operatorWrongTeam?: boolean;
   /** Operator opt-out: keep full frame in previews and Enhance export for this photo. */
   disableAutoCrop?: boolean;
   /** Operator opt-out: keep single-subject auto-crop instead of group-aware crop. */

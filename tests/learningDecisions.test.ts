@@ -104,6 +104,11 @@ describe("operator learning decisions", () => {
     expect(result[0].technical).toBe(0);
     expect(result[0].editorial).toBeUndefined();
     expect(result[0].weight).toBe(2);
+    const wrongTeam = capture(decisionEdit(b, "wrong_team"));
+    const wrongTeamResult = applyLabels(rows, wrongTeam, { reject_wrong_team: 1.5 });
+    expect(wrongTeamResult[1].editorial).toBe(0);
+    expect(wrongTeamResult[1].technical).toBeUndefined();
+    expect(wrongTeamResult[1].weight).toBe(1.5);
     const confirm = capture({
       photoId: c.id, patch: {}, intents: [{ surface: "gallery", action: "confirm" }],
     });

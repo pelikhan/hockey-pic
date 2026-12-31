@@ -417,18 +417,35 @@ export function computePhotoScores(
 
   // Empty rink / dasher-board ad / QR-code shots detected with zero players by Layer 2
   // should never outrank real player photos (unless manually picked or player-tagged).
+  const hasManualTargetOverride =
+    photo.operatorDecision === "pick" ||
+    Boolean(photo.manualJerseyNumber?.trim() || photo.manualPlayerName?.trim());
   const isEmptyNoSubject =
     layer2 !== null &&
     (layer2.playerCount === 0 || layer2.framingType === "no_subject") &&
-    photo.operatorDecision !== "pick" &&
-    !photo.manualJerseyNumber &&
-    !photo.manualPlayerName;
+    !hasManualTargetOverride;
+
+  // Photos dominated by an opponent player (or flagged by the operator as wrong team)
+  // should rank low unless the operator overrode them or a confirmed target roster
+  // player is identified in the frame.
+  const hasConfirmedTargetRosterPlayer = photo.matchedPlayers.some(
+    (mp) => mp.isTargetTeam && Boolean(mp.jerseyNumber) && isConfirmedMatch(photo, mp),
+  );
+  const isConfirmedOpponentOnly =
+    photo.matchedPlayers.length > 0 &&
+    !photo.matchedPlayers.some((mp) => mp.isTargetTeam) &&
+    !hasTargetTeamPanoramicAnchor(photo);
+  const isOpponentDominant =
+    !hasManualTargetOverride &&
+    (Boolean(photo.operatorWrongTeam) ||
+      (isMainPlayerOpponentByJersey(photo) && !hasConfirmedTargetRosterPlayer) ||
+      (Boolean(photo.teamJersey) && isConfirmedOpponentOnly));
 
   // Bounded multi-subject group interaction bonus (0..6.0) with anti-double-counting & 8 guardrails
   const alreadyCreditedBoost =
     shotWeights.movement * moveActionBoost + shotWeights.framing * portraitActionBoost;
   const groupRankingBonus =
-    !isBlurry && !isEmptyNoSubject
+    !isBlurry && !isEmptyNoSubject && !isOpponentDominant
       ? computeGroupRankingBonus(
           photo,
           layer2?.groupInteraction,
@@ -445,6 +462,10 @@ export function computePhotoScores(
     finalScore = Math.min(24.9, round2((blurryOrderMetric / 100) * 24.9));
   } else if (isEmptyNoSubject) {
     finalScore = Math.min(24.5, round2((adjustedComposite / 100) * 24.5));
+  } else if (isOpponentDominant) {
+    // Keep opponent-dominant sharp shots above blurry/empty frames (25.0..44.9)
+    // while ranking them well below sharp target-team photos.
+    finalScore = round2(25 + (adjustedComposite / 100) * 19.9);
   } else if (adjustedComposite < 35) {
     // Strictly map crisp low-feature frames into 25.0..35.0 so they always outrank blurry (<= 24.9)
     finalScore = round2(clamp100(25 + (adjustedComposite / 35) * 10 + groupRankingBonus));
@@ -933,7 +954,11 @@ export function selectGamePortfolio(
 
     if (photo.operatorDecision === "reject") {
       photo.selectedForGame = false;
-      photo.selectionReason = photo.operatorBlurry ? "excluded_blurry" : "excluded_manual";
+      photo.selectionReason = photo.operatorBlurry
+        ? "excluded_blurry"
+        : photo.operatorWrongTeam
+          ? "excluded_wrong_team"
+          : "excluded_manual";
       continue;
     }
 

@@ -18,6 +18,7 @@ import {
   Heart,
   Maximize2,
   ScanEye,
+  Shirt,
   SkipForward,
   SquareDashed,
   Star,
@@ -416,6 +417,8 @@ export function LoupeModal({
       guarded(event, "reject", () => decide("reject"));
     } else if (key === "b") {
       guarded(event, "blurry", () => decide("blurry"));
+    } else if (key === "t") {
+      guarded(event, "wrong_team", () => decide("wrong_team"));
     } else if (key === "u") {
       guarded(event, "auto", () => decide("auto"));
     } else if (key === "s") {
@@ -678,6 +681,16 @@ export function LoupeModal({
               onClick={() => decide(verdict === "blurry" ? "auto" : "blurry")}
             >
               Blurry
+            </ActionButton>
+            <ActionButton
+              icon={<Shirt size={16} />}
+              shortcut="T"
+              aria-keyshortcuts="T"
+              title="Flag incorrect team or opponent-dominant photo"
+              aria-pressed={verdict === "wrong_team"}
+              onClick={() => decide(verdict === "wrong_team" ? "auto" : "wrong_team")}
+            >
+              Wrong team
             </ActionButton>
             <ActionButton
               icon={<Eraser size={16} />}
@@ -1515,6 +1528,19 @@ export function LoupeModal({
                 )}
                 <dt>Players</dt>
                 <dd className="num">{layer2.playerCount}</dd>
+                {layer2.jerseyColor && (
+                  <>
+                    <dt>Jersey</dt>
+                    <dd>
+                      {layer2.jerseyColor === "white" ? "White" : "Dark / color"}
+                      {photo.teamJersey
+                        ? layer2.jerseyColor === photo.teamJersey
+                          ? " (ours)"
+                          : " (opponent)"
+                        : ""}
+                    </dd>
+                  </>
+                )}
               </dl>
               {layer2.poseScores &&
                 POSE_SCORE_ENTRIES.filter(
@@ -1559,7 +1585,14 @@ export function LoupeModal({
 }
 
 function VerdictIcon({ verdict, size }: { verdict: OperatorVerdict; size: number }) {
-  const Icon = verdict === "pick" ? Heart : verdict === "blurry" ? Droplet : Ban;
+  const Icon =
+    verdict === "pick"
+      ? Heart
+      : verdict === "blurry"
+        ? Droplet
+        : verdict === "wrong_team"
+          ? Shirt
+          : Ban;
   return <Icon size={size} />;
 }
 
