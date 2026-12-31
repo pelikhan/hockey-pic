@@ -34,6 +34,7 @@ import {
 
 export interface FunnelTelemetryProps {
   progress: PipelineProgress;
+  onPauseCapture: () => void;
   targetCount: number;
   /** Measured rate of the current layer. */
   photosPerSecond?: number | null;
@@ -105,6 +106,7 @@ function stepSeconds(step: FunnelStepId, forecast: TimeForecast | null): number 
 
 export function FunnelTelemetry({
   progress: p,
+  onPauseCapture,
   targetCount,
   photosPerSecond,
   forecast,
@@ -121,6 +123,8 @@ export function FunnelTelemetry({
   const isPaused = p.phase === "paused";
   const isRunning = !isPaused && !["idle", "complete", "error"].includes(p.phase);
   const steps = useMemo(() => summarizeFunnel(photos, p), [photos, p]);
+  const canPauseCapture = p.phase === "scanning" && !p.capturePaused &&
+    p.layer1Completed > 0 && p.layer1Completed < p.totalDiscovered;
 
   // Open during a run and closed after it, unless the operator chose otherwise.
   const [choice, setChoice] = useState<boolean | null>(null);
@@ -202,6 +206,8 @@ export function FunnelTelemetry({
             step={step}
             secondsLeft={stepSeconds(step.id, forecast)}
             captured={steps[0]!.kept ?? 0}
+            remaining={step.id === "captured" && p.capturePaused ? p.totalDiscovered - p.layer1Completed : 0}
+            onPauseCapture={step.id === "captured" && canPauseCapture ? onPauseCapture : undefined}
             targetCount={targetCount}
             isRunning={isRunning}
             isPaused={isPaused}
@@ -251,10 +257,30 @@ export function FunnelTelemetry({
   );
 }
 
+function PauseCaptureButton({ onPause }: { onPause: () => void }) {
+  const [requested, setRequested] = useState(false);
+  return (
+    <button
+      type="button"
+      className="text-button"
+      disabled={requested}
+      title="Finish active reads and rank the photos captured so far. Run again to read the rest."
+      onClick={() => {
+        setRequested(true);
+        onPause();
+      }}
+    >
+      {requested ? "Finishing reads…" : "Pause capture"}
+    </button>
+  );
+}
+
 function Step({
   step,
   secondsLeft,
   captured,
+  remaining,
+  onPauseCapture,
   targetCount,
   isRunning,
   isPaused,
@@ -265,6 +291,8 @@ function Step({
   step: FunnelStep;
   secondsLeft: number;
   captured: number;
+  remaining: number;
+  onPauseCapture?: () => void;
   targetCount: number;
   isRunning: boolean;
   isPaused: boolean;
@@ -278,17 +306,19 @@ function Step({
   const canFilter = captured > 0 && (id === "captured" || step.status === "done");
   const isCurrent = step.status === "current" && captured > 0;
   const [Icon, state] =
-    step.status === "done"
-      ? ([CircleCheck, "Done"] as const)
-      : !isCurrent
-        ? ([CircleDashed, "Waiting"] as const)
-        : isError
-          ? ([CircleAlert, "Stopped"] as const)
-          : isPaused
-            ? ([PauseCircle, "Paused"] as const)
-            : isRunning
-              ? ([LoaderCircle, "In progress"] as const)
-              : ([CircleDashed, "Not finished"] as const);
+    remaining > 0
+      ? ([PauseCircle, "Capture paused"] as const)
+      : step.status === "done"
+        ? ([CircleCheck, "Done"] as const)
+        : !isCurrent
+          ? ([CircleDashed, "Waiting"] as const)
+          : isError
+            ? ([CircleAlert, "Stopped"] as const)
+            : isPaused
+              ? ([PauseCircle, "Paused"] as const)
+              : isRunning
+                ? ([LoaderCircle, "In progress"] as const)
+                : ([CircleDashed, "Not finished"] as const);
   const showsWork = isCurrent && step.total !== null && step.done !== null;
   const share = step.kept !== null && captured > 0 ? (step.kept / captured) * 100 : 0;
   const work = showsWork && step.total! > 0 ? (step.done! / step.total!) * 100 : 0;
@@ -296,7 +326,7 @@ function Step({
   return (
     <li
       className="funnel__stage"
-      data-state={isCurrent ? "current" : step.status}
+      data-state={remaining > 0 ? "paused" : step.status}
       aria-current={isCurrent ? "step" : undefined}
     >
       <button
@@ -319,7 +349,12 @@ function Step({
       </button>
       <span className="funnel__note num">
         {id === "captured" ? (
-          !showsWork && "in this game"
+          remaining > 0 ? (
+            <>
+              Paused · {fmt(remaining)} left
+              <span className="funnel__time">Run again to read the rest</span>
+            </>
+          ) : !showsWork && "in this game"
         ) : step.dropped !== null && step.dropped > 0 && step.status === "done" ? (
           <button
             type="button"
@@ -339,7 +374,12 @@ function Step({
           " "
         )}
         {showsWork && ` ${fmt(step.done!)} of ${fmt(step.total!)} checked`}
-        {secondsLeft > 0 && (
+        {onPauseCapture ? (
+          <span className="funnel__capture-actions">
+            {secondsLeft > 0 && `${formatForecast(secondsLeft)} left`}
+            <PauseCaptureButton onPause={onPauseCapture} />
+          </span>
+        ) : secondsLeft > 0 && (
           <span className="funnel__time">
             {showsWork ? `${formatForecast(secondsLeft)} left` : `needs ${formatForecast(secondsLeft)}`}
           </span>

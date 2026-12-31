@@ -802,6 +802,18 @@ button.platform-pill:hover {
   cursor: pointer;
 }
 
+.funnel__capture-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: 8px;
+}
+
+.funnel__stage[data-state="paused"] .funnel__label,
+.funnel__capture-actions .text-button {
+  color: var(--accent-strong);
+}
+
 .funnel__note .text-button[aria-pressed="true"] {
   color: var(--accent-strong);
   text-decoration-color: currentcolor;
