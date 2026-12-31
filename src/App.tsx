@@ -162,7 +162,7 @@ function progressFromResults(photos: readonly PhotoRecord[]): PipelineProgress {
 
 export function App() {
   const [learning] = useState(() => new LearningSession());
-  const { settings: learningSettings, results, corpus, writing } = useSyncExternalStore(
+  const { settings: learningSettings, results, corpus, writing, progress: learningProgress } = useSyncExternalStore(
     learning.subscribe, learning.snapshot,
   );
   useEffect(() => {
@@ -1598,6 +1598,7 @@ export function App() {
           isChecking={isCheckingPlatform}
           onRecheck={recheck}
           diagnosticsOpen={diagnosticsOpen}
+          storageBusy={!settingsReady || busy || saveReserved || !!writing || !!learningProgress}
           onCloseDiagnostics={() => setDiagnosticsOpen(false)}
         />
       ) : null}

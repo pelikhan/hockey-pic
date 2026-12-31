@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { deleteDB } from "idb";
 import {
   AlertTriangle,
   CheckCircle2,
   Copy,
+  DatabaseZap,
   LoaderCircle,
   RefreshCw,
   XCircle,
@@ -12,6 +14,9 @@ import type {
   PlatformCheckStatus,
   PlatformGateReport,
 } from "../lib/platformGate";
+import { deleteLearningDatabase } from "../learning/library";
+import { deleteStudioDatabase } from "../lib/storage";
+import { MODEL_DB_NAME } from "../pipeline/storageNamespace";
 import { ActionButton } from "./ActionButton";
 import { ModalDialog } from "./ModalDialog";
 
@@ -35,6 +40,7 @@ export interface PlatformGateModalProps {
   /** Shows the same checklist as a dismissible sheet, opened from `PlatformStatusBar`. */
   diagnosticsOpen?: boolean;
   onCloseDiagnostics?: () => void;
+  storageBusy?: boolean;
 }
 
 export function PlatformGateModal({
@@ -43,6 +49,7 @@ export function PlatformGateModal({
   onRecheck,
   diagnosticsOpen = false,
   onCloseDiagnostics,
+  storageBusy = false,
 }: PlatformGateModalProps) {
   if (!report) return null;
   const isBlocking = !report.allRequiredPassed;
@@ -68,6 +75,7 @@ export function PlatformGateModal({
       statusMessage={isChecking ? "Checking this browser." : summary}
       footer={
         <>
+          {!isBlocking && <ClearDatabasesButton busy={storageBusy || isChecking} />}
           <ActionButton
             variant="primary"
             icon={
@@ -92,6 +100,59 @@ export function PlatformGateModal({
         ))}
       </ul>
     </ModalDialog>
+  );
+}
+
+function ClearDatabasesButton({ busy }: { busy: boolean }) {
+  const [state, setState] = useState<"idle" | "confirm" | "clearing" | "blocked" | "failed">("idle");
+  const disabledReason = busy ? "Wait for processing, saving and learning to finish." : null;
+
+  async function clear() {
+    setState("clearing");
+    const blocked = () => setState("blocked");
+    try {
+      await deleteStudioDatabase(blocked);
+      await deleteLearningDatabase(blocked);
+      await deleteDB(MODEL_DB_NAME, { blocked });
+      window.location.reload();
+    } catch (error) {
+      console.error("[hockey-pic] Could not clear all databases.", error);
+      setState("failed");
+    }
+  }
+
+  const cancel = () => setState("idle");
+  return (
+    <>
+      <ActionButton icon={<DatabaseZap size={16} />} aria-haspopup="dialog"
+        disabledReason={disabledReason} onClick={() => setState("confirm")}>
+        Clear all databases
+      </ActionButton>
+      {state === "confirm" && (
+        <ModalDialog title="Clear all databases?" onClose={cancel}
+          description="This permanently deletes Hockey Pic Studio’s databases in this browser and reloads the page."
+          footer={<>
+            <ActionButton onClick={cancel}>Cancel</ActionButton>
+            <ActionButton variant="danger" disabledReason={disabledReason} onClick={clear}>
+              Clear all databases
+            </ActionButton>
+          </>}>
+          <p>Saved sessions, selections, previews, folder access, settings, roster edits and
+            local learning data will be lost. Sync any pending learning changes first.</p>
+          <p>Hugging Face models will download again when needed. Photos and libraries on disk stay unchanged.</p>
+        </ModalDialog>
+      )}
+      {state !== "idle" && state !== "confirm" && (
+        <ModalDialog title={state === "failed" ? "Could not clear all databases" : "Clearing databases…"}
+          footer={state === "failed" && <ActionButton onClick={() => window.location.reload()}>Reload</ActionButton>}>
+          <p role="status">
+            {state === "failed" ? "Some data may already be cleared. Reload and try again."
+              : state === "blocked" ? "Close other Hockey Pic Studio tabs to finish clearing databases."
+                : "The page will reload when finished."}
+          </p>
+        </ModalDialog>
+      )}
+    </>
   );
 }
 
@@ -203,7 +264,7 @@ export function PlatformStatusBar({
       aria-busy={isChecking || undefined}
       onClick={onOpenDiagnostics}
     >
-      <span className="sr-only">System check: </span>
+      <span>System check:</span>
       {items.map(({ label, status }) => (
         <span key={label} className="platform-pill__item">
           <StatusIcon status={status} size={13} />

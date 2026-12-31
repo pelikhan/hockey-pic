@@ -1,4 +1,4 @@
-import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import { deleteDB, openDB, type DBSchema, type IDBPDatabase } from "idb";
 import {
   DEFAULT_EXPORT_OPTIONS,
   DEFAULT_PIPELINE_CONFIG,
@@ -251,10 +251,20 @@ export function getStudioDb(
           db.createObjectStore("settings");
         }
       },
+    }).catch((error) => {
+      dbPromises.delete(dbName);
+      throw error;
     });
     dbPromises.set(dbName, existing);
   }
   return existing;
+}
+
+export async function deleteStudioDatabase(blocked: () => void) {
+  const db = await dbPromises.get(STUDIO_DB_NAME);
+  db?.close();
+  dbPromises.delete(STUDIO_DB_NAME);
+  await deleteDB(STUDIO_DB_NAME, { blocked });
 }
 
 export function createDefaultUserSettings(): UserSettingsRecord {

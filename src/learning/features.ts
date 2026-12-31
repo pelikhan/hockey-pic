@@ -123,10 +123,7 @@ export class FeatureExtractor {
     if (!Number.isFinite(this.padding) || this.padding < 0 || this.padding > 1) {
       throw new RangeError("Player padding must be between 0 and 1.");
     }
-    this.client = new InferenceWorkerClient(options.createWorker ?? (() =>
-      new Worker(new URL("../workers/inferenceWorker.ts", import.meta.url), {
-        type: "module",
-      }) as unknown as WorkerLike));
+    this.client = new InferenceWorkerClient(options.createWorker);
   }
 
   /** Both historical and live inputs are oriented analysis previews, never original RAW files. */
