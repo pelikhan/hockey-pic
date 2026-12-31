@@ -87,6 +87,9 @@ export function SaveStatus({ progress, summary, error, onStop, onDismiss }: Save
           <p key={note}>{note}</p>
         ))}
         {showHelper && <p>No Finder tags added. Open Finder Tags to set up the Mac helper, then save again.</p>}
+        {summary && summary.saved + summary.unchanged > 0 ? (
+          <p>In Finder, search the source folder for the Selected-Top-200 keyword. Sort by Date Modified to see recently saved files, not rank.</p>
+        ) : null}
       </div>
       <ActionButton icon={<X size={16} />} onClick={onDismiss}>
         Close

@@ -1,6 +1,5 @@
 import { useEffect, useId } from "react";
 import {
-  CloudUpload,
   FileDown,
   HardDrive,
   Pause,
@@ -52,7 +51,6 @@ export interface PipelineHeaderProps {
   onOpenReset: () => void;
   onOpenRoster: () => void;
   onSave: () => void;
-  onOpenOneDriveUpload?: () => void;
   onOpenDiagnostics: () => void;
 }
 
@@ -85,13 +83,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
     saving ??
     (phase === "scanning"
       ? "Wait for the folder to open."
-      : selectedCount === 0
-        ? "No photos are selected yet."
-        : null);
-  const oneDriveReason =
-    saving ??
-    (isActive && !isPaused
-      ? "Wait for the run to finish, or pause it."
       : selectedCount === 0
         ? "No photos are selected yet."
         : null);
@@ -253,7 +244,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         </ActionButton>
       </div>
 
-      <div className="app-header__actions" role="group" aria-label="Roster and export">
+      <div className="app-header__actions" role="group" aria-label="Roster and save">
         <ActionButton
           icon={<Users size={16} />}
           shortcut="⌘R"
@@ -294,16 +285,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
               <ActionButton popoverTarget={finderId} popoverTargetAction="hide">Close</ActionButton>
             </section>
           </>
-        )}
-        {props.onOpenOneDriveUpload && (
-          <ActionButton
-            icon={<CloudUpload size={16} />}
-            aria-haspopup="dialog"
-            disabledReason={oneDriveReason}
-            onClick={props.onOpenOneDriveUpload}
-          >
-            OneDrive
-          </ActionButton>
         )}
       </div>
 

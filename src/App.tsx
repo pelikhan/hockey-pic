@@ -29,7 +29,6 @@ import {
   FunnelTelemetry,
   LiveAnnouncer,
   LoupeModal,
-  OneDriveUploadModal,
   PhotoGrid,
   PipelineHeader,
   PlatformGateModal,
@@ -49,13 +48,6 @@ import {
 } from "./components";
 import { linkedPhoto } from "./components/galleryLink";
 import { useGalleryLink } from "./components/useGalleryLink";
-import {
-  OneDriveUploadError,
-  uploadPhotosToOneDrive,
-  type OneDriveUploadOptions,
-  type OneDriveUploadProgress,
-  type OneDriveUploadSummary,
-} from "./lib/onedriveUpload";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
 import { photosToSave } from "./lib/metadataSave";
 import {
@@ -248,14 +240,6 @@ export function App() {
   const [saveSummary, setSaveSummary] = useState<SaveSummary | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const saveAbortRef = useRef<AbortController | null>(null);
-  const [oneDriveModalOpen, setOneDriveModalOpen] = useState(false);
-  const [oneDriveProgress, setOneDriveProgress] =
-    useState<OneDriveUploadProgress | null>(null);
-  const [oneDriveSummary, setOneDriveSummary] =
-    useState<OneDriveUploadSummary | null>(null);
-  const [oneDriveError, setOneDriveError] = useState<string | null>(null);
-  const [oneDriveErrorCode, setOneDriveErrorCode] = useState<string | null>(null);
-  const oneDriveAbortRef = useRef<AbortController | null>(null);
   const [politeAnnouncement, setPoliteAnnouncement] = useState("");
   const [assertiveAnnouncement, setAssertiveAnnouncement] = useState("");
 
@@ -346,7 +330,7 @@ export function App() {
   const keepLinkedView = useRef(false);
   const busy =
     !["idle", "complete", "error"].includes(progress.phase) ||
-    !!saveProgress || rosterModalOpen || resetModalOpen || oneDriveModalOpen;
+    !!saveProgress || rosterModalOpen || resetModalOpen;
   useGalleryLink(
     {
       team: team.id,
@@ -1283,85 +1267,6 @@ export function App() {
     setGalleryView((prev) => ({ ...prev, player: playerFilter }));
   }, []);
 
-  const handleOpenOneDriveUpload = useCallback(() => {
-    setOneDriveError(null);
-    setOneDriveErrorCode(null);
-    setOneDriveSummary(null);
-    setOneDriveModalOpen(true);
-  }, []);
-
-  const handleCancelOneDriveUpload = useCallback(() => {
-    oneDriveAbortRef.current?.abort();
-  }, []);
-
-  const handleOneDriveUpload = useCallback(
-    async (options: OneDriveUploadOptions) => {
-      setOneDriveError(null);
-      setOneDriveErrorCode(null);
-      setOneDriveSummary(null);
-      const controller = new AbortController();
-      oneDriveAbortRef.current = controller;
-
-      setOneDriveProgress({
-        phase: "authenticating",
-        completed: 0,
-        total:
-          options.exportScope === "selected_only"
-            ? rankedOutput.selectedPhotos.length
-            : rankedOutput.photos.length,
-        currentFile: "Connecting to OneDrive…",
-      });
-
-      try {
-        const summary = await uploadPhotosToOneDrive({
-          photos: rankedOutput.photos,
-          assetMap,
-          sourceDirHandle,
-          getFallbackPreviewBlob: async (photoId) => {
-            const photo = rankedOutput.photos.find((p) => p.id === photoId);
-            if (!photo) {
-              return null;
-            }
-            return resolvePhotoDisplayBlob(
-              photo,
-              "preview",
-              assetMap,
-              memoryBlobsRef.current,
-            );
-          },
-          options,
-          signal: controller.signal,
-          onProgress: (prog) => setOneDriveProgress(prog),
-        });
-        setOneDriveProgress(null);
-        setOneDriveSummary(summary);
-        setPoliteAnnouncement(
-          `Uploaded ${summary.uploadedPhotos} photos to OneDrive folder ${summary.folderName}.`,
-        );
-      } catch (err) {
-        setOneDriveProgress(null);
-        if (err instanceof OneDriveUploadError) {
-          if (err.code === "aborted") {
-            setPoliteAnnouncement("OneDrive upload cancelled.");
-            return;
-          }
-          setOneDriveError(err.message);
-          setOneDriveErrorCode(err.code);
-          setAssertiveAnnouncement(`OneDrive upload failed: ${err.message}`);
-          return;
-        }
-        const message = err instanceof Error ? err.message : String(err);
-        setOneDriveError(message);
-        setAssertiveAnnouncement(`OneDrive upload failed: ${message}`);
-      } finally {
-        if (oneDriveAbortRef.current === controller) {
-          oneDriveAbortRef.current = null;
-        }
-      }
-    },
-    [assetMap, rankedOutput, sourceDirHandle],
-  );
-
   const forecast = useMemo(
     () =>
       forecastRun({
@@ -1414,7 +1319,6 @@ export function App() {
         onSave={() => {
           void handleSave();
         }}
-        onOpenOneDriveUpload={handleOpenOneDriveUpload}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
       />
 
@@ -1562,27 +1466,6 @@ export function App() {
           team={team}
           onSave={handleSaveRoster}
           onClose={() => setRosterModalOpen(false)}
-        />
-      ) : null}
-
-      {oneDriveModalOpen ? (
-        <OneDriveUploadModal
-          selectedCount={rankedOutput.selectedPhotos.length}
-          rankedCount={
-            rankedOutput.photos.filter(
-              (p) => p.stageStatus !== "rejected_blur",
-            ).length
-          }
-          defaultFolderHint={selectedGame?.label ?? sourceName}
-          progress={oneDriveProgress}
-          summary={oneDriveSummary}
-          error={oneDriveError}
-          errorCode={oneDriveErrorCode}
-          onUpload={(opts) => {
-            void handleOneDriveUpload(opts);
-          }}
-          onCancelUpload={handleCancelOneDriveUpload}
-          onClose={() => setOneDriveModalOpen(false)}
         />
       ) : null}
 
