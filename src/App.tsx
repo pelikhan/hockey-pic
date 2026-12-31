@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -43,7 +42,8 @@ import {
   type GalleryView,
   type PlayerFilter,
 } from "./components";
-import { exportPhotosToFinder, formatFinderFileName } from "./lib/exporter";
+import { formatFinderFileName } from "./lib/exporter";
+import { getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
 import {
   applyEdits,
   EMPTY_OPERATOR_HISTORY,
@@ -55,7 +55,6 @@ import {
   type OperatorHistory,
   type OperatorHistoryStep,
 } from "./lib/operatorEdits";
-import { scoreAndRankAllPhotos } from "./lib/portfolioRanker";
 import {
   parseRosterCsv,
   resolvePhotoPlayers,
@@ -85,6 +84,13 @@ import {
   resolvePhotoDisplayBlob,
   runLayeredPipeline,
 } from "./pipeline/pipelineController";
+
+const EMPTY_RANKED_OUTPUT: RankedGameOutput = {
+  photos: [],
+  selectedPhotos: [],
+  rosterCoverage: [],
+  underrepresentedPlayers: [],
+};
 
 const ALL_GAMES_ID = "__all_games__";
 const RECENT_PHOTO_COUNT = 10;
@@ -267,27 +273,43 @@ export function App() {
     return allPhotos.filter((p) => game.photoIds.has(p.id));
   }, [allPhotos, detectedGames, selectedGameId]);
 
-  // Ranking thousands of photos takes several frames, so the key press is shown first.
-  const photosToRank = useDeferredValue(activeGamePhotos);
+  // Off-main-thread Layer 4 re-ranking via ComputeWorker with latest-wins coalescing
+  const [rankedOutput, setRankedOutput] = useState<RankedGameOutput>(EMPTY_RANKED_OUTPUT);
+  const rankRequestSeqRef = useRef(0);
 
-  // Instant Layer 4 re-ranking whenever sliders, roster, game filter, or operator picks change
-  const rankedOutput: RankedGameOutput = useMemo(
-    () =>
-      scoreAndRankAllPhotos(
-        photosToRank,
+  useEffect(() => {
+    const seq = ++rankRequestSeqRef.current;
+    if (activeGamePhotos.length === 0) {
+      setRankedOutput(EMPTY_RANKED_OUTPUT);
+      return;
+    }
+    let cancelled = false;
+    void getSharedComputeWorkerClient()
+      .scoreAndRankLatest({
+        photos: activeGamePhotos,
         weights,
         roster,
         portfolioConfig,
-        pipelineConfig.targetTeamName,
-      ),
-    [
-      photosToRank,
-      weights,
-      roster,
-      portfolioConfig,
-      pipelineConfig.targetTeamName,
-    ],
-  );
+        targetTeamName: pipelineConfig.targetTeamName,
+      })
+      .then((result) => {
+        if (!cancelled && seq === rankRequestSeqRef.current) {
+          setRankedOutput(result);
+        }
+      })
+      .catch(() => {
+        // Ignore superseded/terminated compute worker requests
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeGamePhotos,
+    weights,
+    roster,
+    portfolioConfig,
+    pipelineConfig.targetTeamName,
+  ]);
 
   const headerDetectedGames: DetectedGame[] = useMemo(() => {
     if (detectedGames.length <= 1) return [];
@@ -685,22 +707,11 @@ export function App() {
               : rankedOutput.photos.length,
         });
 
-        const summary = await exportPhotosToFinder({
+        const summary = await getSharedComputeWorkerClient().exportFinder({
           targetDirHandle,
           sourceDirHandle,
           photos: rankedOutput.photos,
-          assetMap,
-          getFallbackPreviewBlob: (photoId) => {
-            const photo = photoByIdMap.get(photoId);
-            return photo
-              ? resolvePhotoDisplayBlob(
-                  photo,
-                  "preview",
-                  assetMap,
-                  memoryBlobsRef.current,
-                )
-              : Promise.resolve(null);
-          },
+          assets: Array.from(assetMap.values()),
           options,
           onProgress: (completed, total, currentFile) => {
             setExportProgress({ completed, total, currentFile });
@@ -722,7 +733,7 @@ export function App() {
         setAssertiveAnnouncement(`Export failed: ${message}`);
       }
     },
-    [assetMap, photoByIdMap, platformReport, rankedOutput, sourceDirHandle],
+    [assetMap, platformReport, rankedOutput, sourceDirHandle],
   );
 
   const handlePlayerFilterChange = useCallback((playerFilter: PlayerFilter) => {

@@ -171,7 +171,7 @@ export function ExportModal({
   return (
     <ModalDialog
       className="sheet--export"
-      title="Write to Folder"
+      title="Save to Drive"
       description="Choose where the photos go and what is written with them."
       onClose={isWriting ? undefined : onClose}
       alertMessage={error ?? ""}

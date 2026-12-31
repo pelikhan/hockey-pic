@@ -23,11 +23,11 @@ import type {
   WebGpuCapabilityReport,
 } from "../types";
 import {
-  analyzeWithLoopbackVlm,
   buildHockeyVlmPrompt,
+  detectOpponentTorsoFromRgb,
+  isSnoKingTargetTeam,
   parseVlmJsonResponse,
-  validateLoopbackUrl,
-} from "./loopbackVlm";
+} from "./vlmPrompt";
 import {
   evaluatePoseAndFraming,
   postProcessYoloPoseOutput,
@@ -40,6 +40,9 @@ import {
  */
 export function configureTransformersEnv(): void {
   env.allowLocalModels = false;
+  if (typeof caches !== "undefined") {
+    env.useBrowserCache = true;
+  }
   if (!globalThis.crossOriginIsolated && env.backends?.onnx?.wasm) {
     env.backends.onnx.wasm.numThreads = 1;
   }
@@ -112,10 +115,36 @@ interface VlmModelSession {
   processor: Processor;
 }
 
+type ModelStage = "pose" | "siglip" | "vlm";
+
 let cachedCapabilities: WebGpuCapabilityReport | null = null;
 let poseSession: PoseModelSession | null = null;
 let siglipSession: SiglipModelSession | null = null;
 let vlmSession: VlmModelSession | null = null;
+const failedModelLoads = new Map<string, string>();
+
+function modelFailureKey(stage: ModelStage, modelId: string): string {
+  return `${stage}:${modelId}`;
+}
+
+function hasOtherResidentSessions(stage: ModelStage): boolean {
+  if (stage === "pose") return siglipSession !== null || vlmSession !== null;
+  if (stage === "siglip") return poseSession !== null || vlmSession !== null;
+  return poseSession !== null || siglipSession !== null;
+}
+
+function isLikelyNetworkOrNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? `${err.name} ${err.message}` : String(err);
+  return /(404|not found|failed to fetch|networkerror|enotfound|econnrefused|unauthorized|forbidden|modelfilenotfounderror)/i.test(
+    msg,
+  );
+}
+
+async function unloadOtherSessions(stage: ModelStage): Promise<void> {
+  if (stage !== "pose") await unloadPoseSession();
+  if (stage !== "siglip") await unloadSiglipSession();
+  if (stage !== "vlm") await unloadVlmSession();
+}
 
 // Serializes model residency transitions and GPU session execution
 let executionChain: Promise<unknown> = Promise.resolve();
@@ -158,7 +187,7 @@ function createProgressBridge(
         onProgress(
           modelId,
           Math.max(0, lastPercent),
-          `Downloading ${info.file ?? modelId}...`,
+          `Loading ${info.file ?? modelId}...`,
         );
       }
       return;
@@ -264,6 +293,7 @@ async function unloadVlmSession(): Promise<void> {
  */
 export async function unloadAllModels(): Promise<void> {
   await serializeInference(async () => {
+    failedModelLoads.clear();
     await Promise.all([
       unloadPoseSession(),
       unloadSiglipSession(),
@@ -478,29 +508,6 @@ function boundRawImageDimensions(
   return image;
 }
 
-async function rawImageToJpegBlob(image: RawImage): Promise<Blob | null> {
-  try {
-    const rgbaImg = image.clone().rgba();
-    if (typeof OffscreenCanvas !== "undefined") {
-      const canvas = new OffscreenCanvas(rgbaImg.width, rgbaImg.height);
-      const ctx = canvas.getContext("2d");
-      if (ctx) {
-        const imgData = new ImageData(
-          new Uint8ClampedArray(rgbaImg.data),
-          rgbaImg.width,
-          rgbaImg.height,
-        );
-        ctx.putImageData(imgData, 0, 0);
-        return await canvas.convertToBlob({ type: "image/jpeg", quality: 0.92 });
-      }
-    }
-    const blob = await image.toBlob("image/jpeg", 0.92);
-    return blob instanceof Blob ? blob : null;
-  } catch {
-    return null;
-  }
-}
-
 async function decodeImageSafely(imageBlob: Blob): Promise<RawImage | null> {
   try {
     return await RawImage.fromBlob(imageBlob);
@@ -600,11 +607,12 @@ function computeDeterministicPoseFallback(
     box: { x1, y1, x2, y2 },
     score: 0.55,
     keypoints: [
-      { x: cx, y: y1 + bh * 0.12, score: 0.48 }, // 0 nose
-      { x: cx - bw * 0.06, y: y1 + bh * 0.1, score: 0.44 }, // 1 left_eye
-      { x: cx + bw * 0.06, y: y1 + bh * 0.1, score: 0.38 }, // 2 right_eye
-      { x: cx - bw * 0.12, y: y1 + bh * 0.12, score: 0.4 }, // 3 left_ear
-      { x: cx + bw * 0.12, y: y1 + bh * 0.12, score: 0.4 }, // 4 right_ear
+      // Silhouette fallback cannot observe face/eyes; keep head scores at 0 so it never fabricates "Eyes ✓"
+      { x: cx, y: y1 + bh * 0.12, score: 0 }, // 0 nose
+      { x: cx - bw * 0.06, y: y1 + bh * 0.1, score: 0 }, // 1 left_eye
+      { x: cx + bw * 0.06, y: y1 + bh * 0.1, score: 0 }, // 2 right_eye
+      { x: cx - bw * 0.12, y: y1 + bh * 0.12, score: 0 }, // 3 left_ear
+      { x: cx + bw * 0.12, y: y1 + bh * 0.12, score: 0 }, // 4 right_ear
       { x: cx - bw * 0.24, y: y1 + bh * 0.25, score: 0.55 }, // 5 left_shoulder
       { x: cx + bw * 0.24, y: y1 + bh * 0.26, score: 0.55 }, // 6 right_shoulder
       { x: cx - bw * 0.32, y: y1 + bh * 0.42, score: 0.45 }, // 7 left_elbow
@@ -682,18 +690,10 @@ function computeDeterministicSiglipFallback(
   };
 }
 
-async function ensurePoseSession(
+async function loadPoseSessionOnce(
   modelId: string,
   onProgress?: ModelProgressCallback,
 ): Promise<PoseModelSession> {
-  if (poseSession && poseSession.modelId === modelId) {
-    return poseSession;
-  }
-
-  // Never keep Qwen3-VL-2B resident when returning to Stage 2
-  await unloadVlmSession();
-  await unloadPoseSession();
-
   const caps = await getCapabilities();
   const progress_callback = createProgressBridge(modelId, onProgress);
 
@@ -708,8 +708,7 @@ async function ensurePoseSession(
         dtype: caps.fp16Supported ? "fp16" : "fp32",
         progress_callback,
       });
-      poseSession = { modelId, device: "webgpu", model, processor };
-      return poseSession;
+      return { modelId, device: "webgpu", model, processor };
     } catch {
       // Fall through to WASM
     }
@@ -727,23 +726,55 @@ async function ensurePoseSession(
     }),
   );
 
-  poseSession = { modelId, device: "wasm", model, processor };
-  return poseSession;
+  return { modelId, device: "wasm", model, processor };
 }
 
-async function ensureSiglipSession(
+async function ensurePoseSession(
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<PoseModelSession> {
+  if (poseSession && poseSession.modelId === modelId) {
+    return poseSession;
+  }
+
+  const failKey = modelFailureKey("pose", modelId);
+  const priorError = failedModelLoads.get(failKey);
+  if (priorError !== undefined) {
+    throw new Error(priorError);
+  }
+
+  await unloadPoseSession();
+
+  try {
+    poseSession = await loadPoseSessionOnce(modelId, onProgress);
+    return poseSession;
+  } catch (err) {
+    if (
+      hasOtherResidentSessions("pose") &&
+      !isLikelyNetworkOrNotFoundError(err)
+    ) {
+      await unloadOtherSessions("pose");
+      try {
+        poseSession = await loadPoseSessionOnce(modelId, onProgress);
+        return poseSession;
+      } catch (retryErr) {
+        const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        failedModelLoads.set(failKey, msg);
+        onProgress?.(modelId, 100, "Unavailable — using fallback");
+        throw retryErr;
+      }
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    failedModelLoads.set(failKey, msg);
+    onProgress?.(modelId, 100, "Unavailable — using fallback");
+    throw err;
+  }
+}
+
+async function loadSiglipSessionOnce(
   modelId: string,
   onProgress?: ModelProgressCallback,
 ): Promise<SiglipModelSession> {
-  if (siglipSession && siglipSession.modelId === modelId) {
-    return siglipSession;
-  }
-
-  // Release Stage 3B VLM and Stage 2 Pose before allocating Stage 3A SigLIP2
-  await unloadVlmSession();
-  await unloadPoseSession();
-  await unloadSiglipSession();
-
   const caps = await getCapabilities();
   const progress_callback = createProgressBridge(modelId, onProgress);
 
@@ -758,8 +789,7 @@ async function ensureSiglipSession(
           progress_callback,
         },
       );
-      siglipSession = { modelId, device: "webgpu", classifier };
-      return siglipSession;
+      return { modelId, device: "webgpu", classifier };
     } catch {
       // Fall through to WASM
     }
@@ -781,23 +811,55 @@ async function ensureSiglipSession(
     }),
   );
 
-  siglipSession = { modelId, device: "wasm", classifier };
-  return siglipSession;
+  return { modelId, device: "wasm", classifier };
 }
 
-async function ensureVlmSession(
+async function ensureSiglipSession(
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<SiglipModelSession> {
+  if (siglipSession && siglipSession.modelId === modelId) {
+    return siglipSession;
+  }
+
+  const failKey = modelFailureKey("siglip", modelId);
+  const priorError = failedModelLoads.get(failKey);
+  if (priorError !== undefined) {
+    throw new Error(priorError);
+  }
+
+  await unloadSiglipSession();
+
+  try {
+    siglipSession = await loadSiglipSessionOnce(modelId, onProgress);
+    return siglipSession;
+  } catch (err) {
+    if (
+      hasOtherResidentSessions("siglip") &&
+      !isLikelyNetworkOrNotFoundError(err)
+    ) {
+      await unloadOtherSessions("siglip");
+      try {
+        siglipSession = await loadSiglipSessionOnce(modelId, onProgress);
+        return siglipSession;
+      } catch (retryErr) {
+        const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        failedModelLoads.set(failKey, msg);
+        onProgress?.(modelId, 100, "Unavailable — using fallback");
+        throw retryErr;
+      }
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    failedModelLoads.set(failKey, msg);
+    onProgress?.(modelId, 100, "Unavailable — using fallback");
+    throw err;
+  }
+}
+
+async function loadVlmSessionOnce(
   modelId: string,
   onProgress?: ModelProgressCallback,
 ): Promise<VlmModelSession> {
-  if (vlmSession && vlmSession.modelId === modelId) {
-    return vlmSession;
-  }
-
-  // Strictly unload Stage 2 (Pose) and Stage 3A (SigLIP2) before loading Stage 3B Qwen3-VL-2B
-  await unloadPoseSession();
-  await unloadSiglipSession();
-  await unloadVlmSession();
-
   const caps = await getCapabilities();
   const progress_callback = createProgressBridge(modelId, onProgress);
 
@@ -812,8 +874,49 @@ async function ensureVlmSession(
     dtype: caps.fp16Supported ? "q4f16" : "q4",
     progress_callback,
   });
-  vlmSession = { modelId, device: "webgpu", model, processor };
-  return vlmSession;
+  return { modelId, device: "webgpu", model, processor };
+}
+
+async function ensureVlmSession(
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<VlmModelSession> {
+  if (vlmSession && vlmSession.modelId === modelId) {
+    return vlmSession;
+  }
+
+  const failKey = modelFailureKey("vlm", modelId);
+  const priorError = failedModelLoads.get(failKey);
+  if (priorError !== undefined) {
+    throw new Error(priorError);
+  }
+
+  await unloadVlmSession();
+
+  try {
+    vlmSession = await loadVlmSessionOnce(modelId, onProgress);
+    return vlmSession;
+  } catch (err) {
+    if (
+      hasOtherResidentSessions("vlm") &&
+      !isLikelyNetworkOrNotFoundError(err)
+    ) {
+      await unloadOtherSessions("vlm");
+      try {
+        vlmSession = await loadVlmSessionOnce(modelId, onProgress);
+        return vlmSession;
+      } catch (retryErr) {
+        const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        failedModelLoads.set(failKey, msg);
+        onProgress?.(modelId, 100, "Unavailable — using fallback");
+        throw retryErr;
+      }
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    failedModelLoads.set(failKey, msg);
+    onProgress?.(modelId, 100, "Unavailable — using fallback");
+    throw err;
+  }
 }
 
 /**
@@ -1038,9 +1141,8 @@ export function stackRgbImages(top: RawImage, bottom: RawImage, gap = 12): RawIm
 }
 
 /**
- * Runs Stage 3B Generative VLM jersey/helmet/sleeve number reading & action semantics,
- * supporting both in-browser `"webgpu_full"` (`Qwen3-VL-2B-Instruct`) and
- * `"webgpu_plus_omlx"` (privacy-guarded local loopback OpenAI-compatible VLM).
+ * Runs Stage 3B in-browser WebGPU Generative VLM (`Qwen3-VL-2B-Instruct-ONNX`)
+ * for jersey/helmet/sleeve number reading & hockey action semantics.
  */
 export async function runVlmInference(
   imageBlob: Blob,
@@ -1067,27 +1169,6 @@ export async function runVlmInference(
       needsJerseyReview: true,
       modelUsed: null,
     };
-  }
-
-  if (config.inferenceMode === "webgpu_plus_omlx") {
-    // Validate loopback privacy BEFORE any catch block so remote hosts always reject
-    validateLoopbackUrl(config.loopbackBaseUrl);
-
-    return serializeInference(async () => {
-      let cropBlob: Blob | null = null;
-      if (jerseyCropBox) {
-        const rawImage = await decodeImageSafely(imageBlob);
-        if (rawImage) {
-          const cropped = cropRawImageNormalized(rawImage, jerseyCropBox);
-          if (cropped) {
-            const crispCrop = boundRawImageDimensions(cropped, 336, 768);
-            cropBlob = await rawImageToJpegBlob(crispCrop);
-          }
-        }
-      }
-
-      return analyzeWithLoopbackVlm(imageBlob, cropBlob, config, rosterHint);
-    });
   }
 
   // `"webgpu_full"` — Qwen3-VL-2B-Instruct with high-res helmet/sleeve/chest crop
@@ -1192,7 +1273,41 @@ export async function runVlmInference(
       });
 
       const responseText = Array.isArray(decoded) ? decoded[0] ?? "" : String(decoded);
-      return parseVlmJsonResponse(responseText, modelId);
+      const parsed = parseVlmJsonResponse(
+        responseText,
+        modelId,
+        config.targetTeamName,
+      );
+
+      // Deterministic pixel check on the primary player's torso crop prevents the 2B VLM
+      // from mislabeling contrasting opponent jerseys (red/orange/gold/purple/teal) as Sno-King.
+      if (
+        rawCrop &&
+        isSnoKingTargetTeam(config.targetTeamName) &&
+        detectOpponentTorsoFromRgb(
+          new Uint8ClampedArray(rawCrop.data),
+          rawCrop.width,
+          rawCrop.height,
+        )
+      ) {
+        let reclassified = false;
+        const correctedPlayers = parsed.detectedPlayers.map((player) => {
+          if (player.isPrimary && isSnoKingTargetTeam(player.team)) {
+            reclassified = true;
+            return { ...player, team: "Opponent" };
+          }
+          return player;
+        });
+        if (reclassified) {
+          return {
+            ...parsed,
+            detectedPlayers: correctedPlayers,
+            needsJerseyReview: true,
+          };
+        }
+      }
+
+      return parsed;
     } finally {
       disposeTensors(inputs);
       disposeTensors(generatedIds);

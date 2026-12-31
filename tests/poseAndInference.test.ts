@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { env } from "@huggingface/transformers";
+import {
+  AutoModel,
+  AutoModelForImageTextToText,
+  AutoProcessor,
+  RawImage,
+  env,
+} from "@huggingface/transformers";
 
 import {
   DEFAULT_PIPELINE_CONFIG,
@@ -14,11 +20,10 @@ import {
   transposeYoloOutput,
 } from "../src/lib/poseScoring";
 import {
-  analyzeWithLoopbackVlm,
   buildHockeyVlmPrompt,
+  detectOpponentTorsoFromRgb,
   parseVlmJsonResponse,
-  validateLoopbackUrl,
-} from "../src/lib/loopbackVlm";
+} from "../src/lib/vlmPrompt";
 import {
   configureTransformersEnv,
   probeWebGpuCapabilities,
@@ -464,46 +469,9 @@ describe("Athletic skating kinematics & framing classification", () => {
   });
 });
 
-describe("Loopback VLM privacy guard, JSON parser, and OCR fallback", () => {
+describe("In-browser VLM prompt, JSON parser, and Sno-King team/jersey guards", () => {
   afterEach(() => {
     vi.restoreAllMocks();
-  });
-
-  it("enforces strict loopback-only URLs and rejects remote, LAN, or spoofed hostnames", () => {
-    expect(validateLoopbackUrl("http://127.0.0.1:8000/v1/")).toBe(
-      "http://127.0.0.1:8000/v1",
-    );
-    expect(validateLoopbackUrl("http://127.0.0.1:11434/v1")).toBe(
-      "http://127.0.0.1:11434/v1",
-    );
-    expect(validateLoopbackUrl("http://localhost:8080/v1")).toBe(
-      "http://localhost:8080/v1",
-    );
-    expect(validateLoopbackUrl("http://[::1]:8000/v1")).toBe(
-      "http://[::1]:8000/v1",
-    );
-
-    expect(() => validateLoopbackUrl("https://api.openai.com/v1")).toThrow(
-      /Privacy guard blocked/i,
-    );
-    expect(() => validateLoopbackUrl("http://192.168.1.25:11434/v1")).toThrow(
-      /Privacy guard blocked/i,
-    );
-    expect(() => validateLoopbackUrl("http://0.0.0.0:8000/v1")).toThrow(
-      /Privacy guard blocked/i,
-    );
-    expect(() => validateLoopbackUrl("http://127.evil.com:8000/v1")).toThrow(
-      /Privacy guard blocked/i,
-    );
-    expect(() =>
-      validateLoopbackUrl("http://localhost.attacker.io:8000/v1"),
-    ).toThrow(/Privacy guard blocked/i);
-    expect(() =>
-      validateLoopbackUrl("http://user:secret@127.0.0.1:8000/v1"),
-    ).toThrow(/credentials/i);
-    expect(() => validateLoopbackUrl("ws://127.0.0.1:8000/v1")).toThrow(
-      /Unsupported protocol/i,
-    );
   });
 
   it("parses fenced JSON, filters invalid actions, clamps scores/confidences, and refuses obscured jersey guesses", () => {
@@ -539,9 +507,13 @@ describe("Loopback VLM privacy guard, JSON parser, and OCR fallback", () => {
 \`\`\`
 Hope this helps!`;
 
-    const parsed = parseVlmJsonResponse(rawFenced, "Qwen2-VL-2B-Instruct");
+    const parsed = parseVlmJsonResponse(
+      rawFenced,
+      "Qwen3-VL-2B-Instruct",
+      DEFAULT_PIPELINE_CONFIG.targetTeamName,
+    );
     expect(parsed.vlmAnalyzed).toBe(true);
-    expect(parsed.modelUsed).toBe("Qwen2-VL-2B-Instruct");
+    expect(parsed.modelUsed).toBe("Qwen3-VL-2B-Instruct");
     expect(parsed.actions).toEqual(["skating", "goalie_save", "shooting"]);
     expect(parsed.vlmCoolnessScore).toBe(100);
     expect(parsed.vlmFaceEyesVisible).toBe(true);
@@ -571,84 +543,73 @@ Hope this helps!`;
     expect(prompt).toMatch(/black wire helmet cage/i);
     expect(prompt).toMatch(/helmet number decals/i);
     expect(prompt).toMatch(/sleeve numbers/i);
+    expect(prompt).toMatch(/jerseyColors/i);
   });
 
-  it("invokes secondary loopbackOcrModel when primary VLM leaves jersey numbers unresolved", async () => {
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            choices: [
-              {
-                message: {
-                  content: JSON.stringify({
-                    detectedPlayers: [
-                      {
-                        team: "Sno-King Jr. Thunderbirds 14UAA",
-                        jerseyNumber: null,
-                        confidence: 0.3,
-                        isPrimary: true,
-                      },
-                    ],
-                    actions: ["shooting"],
-                    caption: "Player releases a wrist shot from the slot.",
-                    vlmCoolnessScore: 89,
-                    vlmFaceEyesVisible: true,
-                    needsJerseyReview: true,
-                  }),
-                },
-              },
-            ],
-          }),
-          { status: 200 },
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            choices: [
-              {
-                message: {
-                  content: JSON.stringify({
-                    detectedPlayers: [
-                      {
-                        team: "Sno-King Jr. Thunderbirds 14UAA",
-                        jerseyNumber: "27",
-                        confidence: 0.91,
-                        isPrimary: true,
-                      },
-                    ],
-                  }),
-                },
-              },
-            ],
-          }),
-          { status: 200 },
-        ),
-      );
+  it("rejects low-confidence or cut-off single-digit '1' guesses and overrides contrasting opponent jersey colors", () => {
+    const res = parseVlmJsonResponse(
+      JSON.stringify({
+        detectedPlayers: [
+          {
+            jerseyColors: "bright red and white",
+            team: "target",
+            jerseyNumber: "1",
+            numberComplete: false,
+            confidence: 0.78,
+            isPrimary: true,
+          },
+          {
+            jerseyColors: "navy and kelly green",
+            team: "target",
+            jerseyNumber: "1",
+            numberComplete: true,
+            confidence: 0.92,
+            isPrimary: false,
+          },
+        ],
+        actions: ["skating"],
+        caption: "Red skater drives down the wing.",
+        vlmCoolnessScore: 76,
+        vlmFaceEyesVisible: false,
+        needsJerseyReview: false,
+      }),
+      "onnx-community/Qwen3-VL-2B-Instruct-ONNX",
+      "Sno-King Jr. Thunderbirds 14UAA",
+    );
 
-    const cfg: PipelineConfig = {
-      ...DEFAULT_PIPELINE_CONFIG,
-      inferenceMode: "webgpu_plus_omlx",
-      loopbackBaseUrl: "http://127.0.0.1:8000/v1",
-      loopbackModel: "qwen2-vl-7b",
-      loopbackOcrModel: "qwen2-vl-ocr",
+    // Red jersey cannot be Sno-King -> reclassified to Opponent, and cut-off "1" rejected to null
+    expect(res.detectedPlayers[0]).toEqual({
+      team: "Opponent",
+      jerseyNumber: null,
+      confidence: 0,
+      isPrimary: true,
+    });
+    // High-confidence complete "1" in navy/green is preserved as target team
+    expect(res.detectedPlayers[1]).toEqual({
+      team: "Sno-King Jr. Thunderbirds 14UAA",
+      jerseyNumber: "1",
+      confidence: 0.92,
+      isPrimary: false,
+    });
+    expect(res.needsJerseyReview).toBe(true);
+  });
+
+  it("detects contrasting opponent torso colors (red/orange) vs Sno-King navy/green/white from RGB crop pixels", () => {
+    const makeSolidRgb = (r: number, g: number, b: number) => {
+      const data = new Uint8ClampedArray(40 * 40 * 3);
+      for (let i = 0; i < data.length; i += 3) {
+        data[i] = r;
+        data[i + 1] = g;
+        data[i + 2] = b;
+      }
+      return data;
     };
 
-    const dummyBlob = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], {
-      type: "image/jpeg",
-    });
-    const cropBlob = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], {
-      type: "image/jpeg",
-    });
-
-    const res = await analyzeWithLoopbackVlm(dummyBlob, cropBlob, cfg, []);
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
-    expect(res.detectedPlayers[0].jerseyNumber).toBe("27");
-    expect(res.detectedPlayers[0].confidence).toBeCloseTo(0.91, 2);
-    expect(res.needsJerseyReview).toBe(false);
-    expect(res.modelUsed).toBe("qwen2-vl-7b+qwen2-vl-ocr");
+    expect(detectOpponentTorsoFromRgb(makeSolidRgb(200, 32, 36), 40, 40)).toBe(true);
+    expect(detectOpponentTorsoFromRgb(makeSolidRgb(230, 120, 20), 40, 40)).toBe(true);
+    expect(detectOpponentTorsoFromRgb(makeSolidRgb(16, 36, 84), 40, 40)).toBe(false);
+    expect(detectOpponentTorsoFromRgb(makeSolidRgb(24, 148, 66), 40, 40)).toBe(false);
+    expect(detectOpponentTorsoFromRgb(makeSolidRgb(238, 240, 244), 40, 40)).toBe(false);
   });
 });
 
@@ -703,45 +664,6 @@ describe("Inference stack environment & worker protocol", () => {
       requestId: "req-unload",
       ok: true,
     });
-
-    // Rejects remote VLM URL in runVlmInference via worker_error
-    const errEmitted: unknown[] = [];
-    await handleInferenceWorkerRequest(
-      {
-        type: "run_layer3_vlm",
-        requestId: "req-bad-host",
-        photoId: "photo-2",
-        imageBlob: new Blob([new Uint8Array([1, 2, 3])]),
-        jerseyCropBox: null,
-        config: {
-          ...DEFAULT_PIPELINE_CONFIG,
-          inferenceMode: "webgpu_plus_omlx",
-          loopbackBaseUrl: "https://evil.example.com/v1",
-        },
-        rosterHint: [],
-      },
-      (msg) => errEmitted.push(msg),
-    );
-    expect(errEmitted).toHaveLength(1);
-    expect(errEmitted[0]).toMatchObject({
-      type: "worker_error",
-      requestId: "req-bad-host",
-      photoId: "photo-2",
-      ok: false,
-    });
-
-    await expect(
-      runVlmInference(
-        new Blob([new Uint8Array([1])]),
-        null,
-        {
-          ...DEFAULT_PIPELINE_CONFIG,
-          inferenceMode: "webgpu_plus_omlx",
-          loopbackBaseUrl: "https://remote.example.org/v1",
-        },
-        [],
-      ),
-    ).rejects.toThrow(/Privacy guard blocked/i);
 
     await unloadAllModels();
   });
@@ -824,5 +746,286 @@ describe("Inference stack environment & worker protocol", () => {
       "onnx-community/siglip2-base-patch16-256-ONNX",
     );
     expect(fallbackSiglip.siglipActionScore).toBe(50);
+  });
+
+  it("does not mark weak/ear-dominated profile poses or blurry eye planes as Eyes visible", () => {
+    // Weak noisy eye detections + dominant ear should NOT pass as three_quarter / eyesVisible
+    const weakProfile = evaluatePoseAndFraming(
+      [
+        {
+          box: { x1: 0.3, y1: 0.15, x2: 0.7, y2: 0.85 },
+          score: 0.88,
+          keypoints: makeKeypoints({
+            0: { x: 0.5, y: 0.24, score: 0.35 },
+            1: { x: 0.52, y: 0.22, score: 0.48 },
+            2: { x: 0.48, y: 0.22, score: 0.2 },
+            3: { x: 0.55, y: 0.23, score: 0.82 },
+            5: { x: 0.58, y: 0.33, score: 0.85 },
+            6: { x: 0.42, y: 0.33, score: 0.85 },
+          }),
+        },
+      ],
+      1200,
+      800,
+    );
+    expect(weakProfile.eyesVisible).toBe(false);
+    expect(weakProfile.faceOrientation).toBe("profile");
+
+    // Strong frontal keypoints over a completely flat/blurry RGBA eye region must clear eyesVisible
+    const flatGray = new Uint8ClampedArray(200 * 200 * 4).fill(140);
+    const blurryFrontal = evaluatePoseAndFraming(
+      [
+        {
+          box: { x1: 0.25, y1: 0.1, x2: 0.75, y2: 0.9 },
+          score: 0.92,
+          keypoints: createFullBodySkaterKeypoints({ orientation: "frontal" }),
+        },
+      ],
+      200,
+      200,
+      flatGray,
+    );
+    expect(blurryFrontal.eyesVisible).toBe(false);
+  });
+
+  it("keeps loaded pose and VLM sessions resident across interleaved photos without reloading per picture", async () => {
+    await unloadAllModels();
+    vi.stubGlobal("navigator", {
+      gpu: {
+        requestAdapter: vi.fn().mockResolvedValue({
+          features: new Set(["shader-f16"]),
+          limits: { maxBufferSize: 4 * 1024 ** 3 },
+        }),
+      },
+    });
+    await probeWebGpuCapabilities();
+
+    const fakeImg = new RawImage(
+      new Uint8ClampedArray(64 * 64 * 3).fill(120),
+      64,
+      64,
+      3,
+    );
+    vi.spyOn(RawImage, "fromBlob").mockResolvedValue(fakeImg);
+
+    const poseDispose = vi.fn().mockResolvedValue(undefined);
+    const vlmDispose = vi.fn().mockResolvedValue(undefined);
+
+    const fakePoseProcessor = vi.fn().mockResolvedValue({
+      pixel_values: { dims: [1, 3, 640, 640] },
+      reshaped_input_sizes: [[640, 640]],
+      original_sizes: [[64, 64]],
+    });
+    const fakeVlmProcessor = Object.assign(
+      vi.fn().mockResolvedValue({
+        input_ids: { dims: [1, 4] },
+      }),
+      {
+        apply_chat_template: vi.fn().mockReturnValue("<prompt>"),
+        batch_decode: vi.fn().mockReturnValue([
+          JSON.stringify({
+            detectedPlayers: [
+              { team: "target", jerseyNumber: "14", confidence: 0.9, isPrimary: true },
+            ],
+            actions: ["skating"],
+            caption: "Skater drives forward.",
+            vlmCoolnessScore: 84,
+            vlmFaceEyesVisible: true,
+            needsJerseyReview: false,
+          }),
+        ]),
+      },
+    );
+
+    const procSpy = vi
+      .spyOn(AutoProcessor, "from_pretrained")
+      .mockImplementation(async (modelId) => {
+        if (String(modelId).includes("yolo")) {
+          return fakePoseProcessor as never;
+        }
+        return fakeVlmProcessor as never;
+      });
+
+    const fakePoseModel = Object.assign(
+      vi.fn().mockResolvedValue({
+        output0: { dims: [1, 56, 1], data: new Float32Array(56) },
+      }),
+      { dispose: poseDispose, sessions: { model: { inputNames: ["images"] } } },
+    );
+    const poseModelSpy = vi
+      .spyOn(AutoModel, "from_pretrained")
+      .mockResolvedValue(fakePoseModel as never);
+
+    const fakeVlmModel = {
+      generate: vi.fn().mockResolvedValue({
+        dims: [1, 6],
+        slice: vi.fn().mockReturnValue({ dims: [1, 2] }),
+      }),
+      dispose: vlmDispose,
+    };
+    const vlmModelSpy = vi
+      .spyOn(AutoModelForImageTextToText, "from_pretrained")
+      .mockResolvedValue(fakeVlmModel as never);
+
+    const blob = new Blob([new Uint8Array([1, 2, 3])]);
+    const vlmCfg: PipelineConfig = {
+      ...DEFAULT_PIPELINE_CONFIG,
+      inferenceMode: "webgpu_full",
+    };
+
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        await runPoseInference(blob, "Xenova/yolov8n-pose");
+        const vlmRes = await runVlmInference(blob, null, vlmCfg, []);
+        expect(vlmRes.vlmAnalyzed).toBe(true);
+        expect(vlmRes.detectedPlayers[0]?.jerseyNumber).toBe("14");
+      }
+
+      // Each model & processor must load exactly ONCE across all 3 interleaved photos
+      expect(poseModelSpy).toHaveBeenCalledTimes(1);
+      expect(vlmModelSpy).toHaveBeenCalledTimes(1);
+      expect(procSpy).toHaveBeenCalledTimes(2);
+      expect(poseDispose).not.toHaveBeenCalled();
+      expect(vlmDispose).not.toHaveBeenCalled();
+
+      await unloadAllModels();
+      expect(poseDispose).toHaveBeenCalledTimes(1);
+      expect(vlmDispose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      await probeWebGpuCapabilities();
+      await unloadAllModels();
+    }
+  });
+
+  it("memoizes failed model loads so subsequent photos do not redownload on every picture, and retries after unloadAllModels", async () => {
+    await unloadAllModels();
+    const fakeImg = new RawImage(
+      new Uint8ClampedArray(64 * 64 * 3).fill(90),
+      64,
+      64,
+      3,
+    );
+    vi.spyOn(RawImage, "fromBlob").mockResolvedValue(fakeImg);
+
+    const procSpy = vi
+      .spyOn(AutoProcessor, "from_pretrained")
+      .mockRejectedValue(new Error("404 Not Found"));
+
+    const blob = new Blob([new Uint8Array([1, 2, 3])]);
+
+    try {
+      for (let i = 0; i < 4; i += 1) {
+        const res = await runPoseInference(blob, "Xenova/yolov8n-pose-broken");
+        // Silhouette fallback must never fabricate visible eyes
+        expect(res.eyesVisible).toBe(false);
+      }
+      expect(procSpy).toHaveBeenCalledTimes(1);
+
+      await unloadAllModels();
+      await runPoseInference(blob, "Xenova/yolov8n-pose-broken");
+      expect(procSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.restoreAllMocks();
+      await unloadAllModels();
+    }
+  });
+
+  it("evicts other resident models and retries once on memory/WebGPU allocation failure", async () => {
+    await unloadAllModels();
+    vi.stubGlobal("navigator", {
+      gpu: {
+        requestAdapter: vi.fn().mockResolvedValue({
+          features: new Set(["shader-f16"]),
+          limits: { maxBufferSize: 4 * 1024 ** 3 },
+        }),
+      },
+    });
+    await probeWebGpuCapabilities();
+
+    const fakeImg = new RawImage(
+      new Uint8ClampedArray(64 * 64 * 3).fill(100),
+      64,
+      64,
+      3,
+    );
+    vi.spyOn(RawImage, "fromBlob").mockResolvedValue(fakeImg);
+
+    const poseDispose = vi.fn().mockResolvedValue(undefined);
+    const vlmDispose = vi.fn().mockResolvedValue(undefined);
+
+    const fakePoseProcessor = vi.fn().mockResolvedValue({
+      pixel_values: { dims: [1, 3, 640, 640] },
+      reshaped_input_sizes: [[640, 640]],
+      original_sizes: [[64, 64]],
+    });
+    const fakeVlmProcessor = Object.assign(
+      vi.fn().mockResolvedValue({ input_ids: { dims: [1, 4] } }),
+      {
+        apply_chat_template: vi.fn().mockReturnValue("<prompt>"),
+        batch_decode: vi.fn().mockReturnValue([
+          JSON.stringify({
+            detectedPlayers: [],
+            actions: ["skating"],
+            caption: "Recovered after OOM eviction.",
+            vlmCoolnessScore: 72,
+            vlmFaceEyesVisible: true,
+            needsJerseyReview: true,
+          }),
+        ]),
+      },
+    );
+
+    vi.spyOn(AutoProcessor, "from_pretrained").mockImplementation(async (id) =>
+      String(id).includes("yolo")
+        ? (fakePoseProcessor as never)
+        : (fakeVlmProcessor as never),
+    );
+
+    vi.spyOn(AutoModel, "from_pretrained").mockResolvedValue(
+      Object.assign(
+        vi.fn().mockResolvedValue({
+          output0: { dims: [1, 56, 1], data: new Float32Array(56) },
+        }),
+        { dispose: poseDispose, sessions: { model: { inputNames: ["images"] } } },
+      ) as never,
+    );
+
+    let vlmAttempt = 0;
+    const vlmModelSpy = vi
+      .spyOn(AutoModelForImageTextToText, "from_pretrained")
+      .mockImplementation(async () => {
+        vlmAttempt += 1;
+        if (vlmAttempt === 1) {
+          throw new Error("WebGPU out of memory");
+        }
+        return {
+          generate: vi.fn().mockResolvedValue({
+            dims: [1, 6],
+            slice: vi.fn().mockReturnValue({ dims: [1, 2] }),
+          }),
+          dispose: vlmDispose,
+        } as never;
+      });
+
+    const blob = new Blob([new Uint8Array([1, 2, 3])]);
+    const vlmCfg: PipelineConfig = {
+      ...DEFAULT_PIPELINE_CONFIG,
+      inferenceMode: "webgpu_full",
+    };
+
+    try {
+      await runPoseInference(blob, "Xenova/yolov8n-pose");
+      const res = await runVlmInference(blob, null, vlmCfg, []);
+      expect(res.vlmAnalyzed).toBe(true);
+      expect(poseDispose).toHaveBeenCalledTimes(1);
+      expect(vlmModelSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      await probeWebGpuCapabilities();
+      await unloadAllModels();
+    }
   });
 });

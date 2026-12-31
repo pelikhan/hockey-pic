@@ -287,7 +287,7 @@ export function evaluatePlatformEnvironment(
       remediation: webgpu.fp16Supported
         ? null
         : webgpu.webgpuAvailable
-          ? "Use the fast WebGPU mode or a local vision model."
+          ? "Use the fast WebGPU mode."
           : null,
     },
     {

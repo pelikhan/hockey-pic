@@ -11,7 +11,6 @@ import {
 } from "../src/lib/platformGate";
 import { PlatformGateModal } from "../src/components/PlatformGateModal";
 import { filterAndSortPhotos, DEFAULT_GALLERY_VIEW } from "../src/components/photoPresentation";
-import { validateLoopbackUrl } from "../src/components/loopbackUrl";
 import { normalizeJerseyNumber, parseRosterCsv } from "../src/components/rosterCsv";
 import { updatePortfolio } from "../src/components/WeightControls";
 import { DEFAULT_PORTFOLIO_CONFIG, type PhotoRecord } from "../src/types";
@@ -212,20 +211,6 @@ describe("PlatformGateModal", () => {
 });
 
 describe("studio input rules", () => {
-  it("accepts only loopback VLM URLs", () => {
-    expect(validateLoopbackUrl("http://127.0.0.1:8000/v1")).toBeNull();
-    expect(validateLoopbackUrl("http://localhost:11434/v1")).toBeNull();
-    for (const url of [
-      "https://example.com/v1",
-      "http://localhost.example.com/v1",
-      "http://127.0.0.1@example.com/v1",
-      "file:///127.0.0.1",
-      "localhost:8000",
-    ]) {
-      expect(validateLoopbackUrl(url), url).not.toBeNull();
-    }
-  });
-
   it("parses quoted roster CSV and reports bad rows by line", () => {
     const result = parseRosterCsv(
       '\uFEFFteam,jersey_number,player_name\r\nStars,07,"Chen, Maya"\r\nStars,7,Ava\r\nStars,x,Zoe\r\n',

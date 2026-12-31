@@ -184,7 +184,7 @@ export class MetricsWorkerPool {
 
 /**
  * Dedicated single-worker WebGPU inference client for Layer 2 (YOLOv8n-pose)
- * and Layer 3 (SigLIP-2 + Qwen3-VL-2B / local loopback VLM), ensuring serialized
+ * and Layer 3 (SigLIP-2 + Qwen3-VL-2B in-browser WebGPU VLM), ensuring serialized
  * GPU command queue access within the M5 24 GB unified memory budget.
  */
 export class InferenceWorkerClient {

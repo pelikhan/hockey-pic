@@ -11,7 +11,6 @@ import {
 import type { InferenceBackendMode, PipelineConfig, PipelineProgress } from "../types";
 import type { PlatformGateReport } from "../lib/platformGate";
 import { ActionButton } from "./ActionButton";
-import { validateLoopbackUrl } from "./loopbackUrl";
 import { PlatformStatusBar } from "./PlatformGateModal";
 import { useLatestCallback } from "./useLatestCallback";
 
@@ -191,7 +190,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           disabledReason={exportReason}
           onClick={props.onOpenExport}
         >
-          Write to Folder
+          Save to Drive
         </ActionButton>
         <InferenceSettings
           config={props.pipelineConfig}
@@ -212,7 +211,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
 const INFERENCE_MODES: Array<{ value: InferenceBackendMode; label: string }> = [
   { value: "webgpu_full", label: "WebGPU, full (reads jerseys in the browser)" },
   { value: "webgpu_fast", label: "WebGPU, fast (no jersey reading)" },
-  { value: "webgpu_plus_omlx", label: "WebGPU + loopback VLM" },
 ];
 
 function InferenceSettings({
@@ -226,26 +224,14 @@ function InferenceSettings({
 }) {
   const id = useId();
   const popoverRef = useRef<HTMLDivElement>(null);
-  const urlRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState(config);
-  const [urlError, setUrlError] = useState<string | null>(null);
 
   const patch = (next: Partial<PipelineConfig>) => setDraft((prev) => ({ ...prev, ...next }));
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const error = validateLoopbackUrl(draft.loopbackBaseUrl);
-    setUrlError(error);
-    if (error) {
-      urlRef.current?.focus();
-      return;
-    }
     onApply({
       inferenceMode: draft.inferenceMode,
-      loopbackBaseUrl: draft.loopbackBaseUrl.trim(),
-      loopbackModel: draft.loopbackModel.trim(),
-      loopbackOcrModel: draft.loopbackOcrModel.trim(),
-      loopbackApiKey: draft.loopbackApiKey.trim(),
     });
     popoverRef.current?.hidePopover();
   };
@@ -254,7 +240,7 @@ function InferenceSettings({
     <>
       <button type="button" className="button button--default" popoverTarget={`${id}-panel`}>
         <Settings2 size={16} />
-        <span>Loopback VLM</span>
+        <span>WebGPU mode</span>
       </button>
       <div
         ref={popoverRef}
@@ -266,7 +252,6 @@ function InferenceSettings({
         onToggle={(event) => {
           if (event.newState !== "open") return;
           setDraft(config);
-          setUrlError(null);
         }}
       >
         <form onSubmit={submit} noValidate className="stack">
@@ -274,7 +259,7 @@ function InferenceSettings({
             Vision model
           </h2>
           <div className="field">
-            <label htmlFor={`${id}-mode`}>Inference stack</label>
+            <label htmlFor={`${id}-mode`}>In-browser inference</label>
             <select
               id={`${id}-mode`}
               autoFocus
@@ -289,58 +274,9 @@ function InferenceSettings({
                 </option>
               ))}
             </select>
-          </div>
-          <div className="field">
-            <label htmlFor={`${id}-url`}>Loopback URL</label>
-            <input
-              ref={urlRef}
-              id={`${id}-url`}
-              type="url"
-              className="mono"
-              spellCheck={false}
-              value={draft.loopbackBaseUrl}
-              aria-invalid={urlError ? true : undefined}
-              aria-describedby={`${id}-url-hint ${id}-url-error`}
-              onChange={(e) => patch({ loopbackBaseUrl: e.target.value })}
-            />
-            <p id={`${id}-url-hint`} className="hint">
-              Only 127.0.0.1 or localhost. The browser may ask to allow local network access.
+            <p className="hint">
+              Runs 100% locally in your browser with WebGPU. Photos never leave this device.
             </p>
-            <p id={`${id}-url-error`} className="field__error" role="alert">
-              {urlError}
-            </p>
-          </div>
-          <div className="field">
-            <label htmlFor={`${id}-model`}>Vision model name</label>
-            <input
-              id={`${id}-model`}
-              type="text"
-              className="mono"
-              spellCheck={false}
-              value={draft.loopbackModel}
-              onChange={(e) => patch({ loopbackModel: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor={`${id}-ocr`}>Jersey OCR model name</label>
-            <input
-              id={`${id}-ocr`}
-              type="text"
-              className="mono"
-              spellCheck={false}
-              value={draft.loopbackOcrModel}
-              onChange={(e) => patch({ loopbackOcrModel: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor={`${id}-key`}>API key (optional)</label>
-            <input
-              id={`${id}-key`}
-              type="password"
-              autoComplete="off"
-              value={draft.loopbackApiKey}
-              onChange={(e) => patch({ loopbackApiKey: e.target.value })}
-            />
           </div>
           <div className="button-row button-row--end">
             <button

@@ -65,9 +65,8 @@ export type SelectionReason =
   | "excluded_manual";
 
 export type InferenceBackendMode =
-  | "webgpu_full"      // YOLOv8n-pose + SigLIP2 + Qwen3-VL-2B all in-browser via WebGPU
-  | "webgpu_fast"      // YOLOv8n-pose + SigLIP2 in-browser via WebGPU (no generative VLM)
-  | "webgpu_plus_omlx"; // YOLOv8n-pose + SigLIP2 on WebGPU + local loopback oMLX/Ollama VLM
+  | "webgpu_full" // YOLOv8n-pose + SigLIP2 + Qwen3-VL-2B all in-browser via WebGPU
+  | "webgpu_fast"; // YOLOv8n-pose + SigLIP2 in-browser via WebGPU (no generative VLM)
 
 export interface ExifMetadata {
   captureTimeMs: number | null;
@@ -286,10 +285,6 @@ export interface PipelineConfig {
   poseModelId: string;
   siglipModelId: string;
   vlmModelId: string;
-  loopbackBaseUrl: string;
-  loopbackModel: string;
-  loopbackOcrModel: string;
-  loopbackApiKey: string;
 }
 
 export const SNOKING_14UAA_TEAM_INFO = {
@@ -341,10 +336,6 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   poseModelId: "Xenova/yolov8n-pose",
   siglipModelId: "onnx-community/siglip2-base-patch16-256-ONNX",
   vlmModelId: "onnx-community/Qwen3-VL-2B-Instruct-ONNX",
-  loopbackBaseUrl: "http://127.0.0.1:8000/v1",
-  loopbackModel: "hockey-vlm",
-  loopbackOcrModel: "hockey-ocr",
-  loopbackApiKey: "",
 };
 
 export interface RosterCoverageSummary {

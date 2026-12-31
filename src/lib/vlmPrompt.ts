@@ -14,15 +14,10 @@ export type VlmSemanticPayload = Omit<
 
 const ALLOWED_ACTION_SET = new Set<string>(ALLOWED_HOCKEY_ACTIONS);
 
-const LOOPBACK_IPV4_REGEX =
-  /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+const OPPONENT_ONLY_COLOR_REGEX =
+  /\b(?:red|crimson|scarlet|maroon|burgundy|orange|yellow|gold|amber|purple|violet|pink|magenta|teal|turquoise|cyan|aqua|ice[\s-]?blue|light[\s-]?blue|sky[\s-]?blue|baby[\s-]?blue)\b/i;
 
-const LOOPBACK_IPV6_SET = new Set<string>([
-  "[::1]",
-  "::1",
-  "[0:0:0:0:0:0:0:1]",
-  "0:0:0:0:0:0:0:1",
-]);
+const SNOKING_GREEN_CUE_REGEX = /\b(?:kelly|green|thunderbird|snoking|sno[\s-]?king)\b/i;
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) {
@@ -31,50 +26,9 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-/**
- * Validates that a base URL targets a strict local loopback interface
- * (`127.0.0.1` / `127.0.0.0/8`, `localhost`, or `[::1]`) over HTTP(S).
- * Throws an Error for any remote, LAN, wildcard, or malformed host so minor
- * player photographs never leave the local machine.
- */
-export function validateLoopbackUrl(url: string): string {
-  const trimmed = url.trim();
-  if (!trimmed) {
-    throw new Error("Loopback VLM URL must not be empty.");
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new Error(`Invalid loopback VLM URL: "${url}".`);
-  }
-
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(
-      `Unsupported protocol "${parsed.protocol}" in loopback URL. Only http: and https: are allowed.`,
-    );
-  }
-
-  if (parsed.username || parsed.password) {
-    throw new Error(
-      "Loopback VLM URL must not contain embedded userinfo credentials.",
-    );
-  }
-
-  const host = parsed.hostname.toLowerCase();
-  const isLoopback =
-    host === "localhost" ||
-    LOOPBACK_IPV4_REGEX.test(host) ||
-    LOOPBACK_IPV6_SET.has(host);
-
-  if (!isLoopback) {
-    throw new Error(
-      `Privacy guard blocked non-loopback VLM host "${parsed.hostname}". Photos of youth players may only be sent to localhost, 127.0.0.1, or [::1].`,
-    );
-  }
-
-  return parsed.toString().replace(/\/+$/, "");
+export function isSnoKingTargetTeam(targetTeamName?: string | null): boolean {
+  if (!targetTeamName) return false;
+  return /\b(?:sno[\s-]?king|thunderbirds?)\b/i.test(targetTeamName);
 }
 
 function extractFirstJsonObject(rawText: string): Record<string, unknown> {
@@ -159,7 +113,7 @@ function extractFirstJsonObject(rawText: string): Record<string, unknown> {
   throw new Error("VLM response did not contain a valid JSON object.");
 }
 
-function cleanTeamName(raw: unknown): string | null {
+function cleanTeamName(raw: unknown, targetTeamName?: string): string | null {
   if (raw === null || raw === undefined) {
     return null;
   }
@@ -177,6 +131,12 @@ function cleanTeamName(raw: unknown): string | null {
     lower === "unclear"
   ) {
     return null;
+  }
+  if (lower === "target" || lower === "target_team") {
+    return targetTeamName?.trim() || "Target Team";
+  }
+  if (lower === "opponent" || lower === "opponents" || lower === "visitor" || lower === "visitors") {
+    return lower === "visitors" ? "Visitors" : "Opponent";
   }
   return str.slice(0, 120);
 }
@@ -222,18 +182,34 @@ function cleanJerseyNumber(raw: unknown): {
     return { value: null, uncertain: true };
   }
 
-  // Strip benign `#` or `jersey #` prefix only; never strip `?` or letters attached to digits
   const stripped = trimmed.replace(/^(?:jersey\s*#?\s*|no\.?\s*|#\s*)/i, "").trim();
   if (/^\d{1,2}$/.test(stripped)) {
-    // Normalize single-zero-prefixed single digits like "07" -> "7" ONLY if desired?
-    // Keep exact 1-2 digit string so both "00" and "7" / "14" match roster strings accurately.
     return { value: stripped, uncertain: false };
   }
 
   return { value: null, uncertain: true };
 }
 
-function parseDetectedPlayers(data: Record<string, unknown>): {
+function parseOptionalBoolean(raw: unknown): boolean | null {
+  if (typeof raw === "boolean") {
+    return raw;
+  }
+  if (typeof raw === "string") {
+    const lower = raw.trim().toLowerCase();
+    if (lower === "true" || lower === "yes") {
+      return true;
+    }
+    if (lower === "false" || lower === "no") {
+      return false;
+    }
+  }
+  return null;
+}
+
+function parseDetectedPlayers(
+  data: Record<string, unknown>,
+  targetTeamName?: string,
+): {
   players: DetectedJerseyPlayer[];
   uncertain: boolean;
 } {
@@ -245,13 +221,14 @@ function parseDetectedPlayers(data: Record<string, unknown>): {
 
   let uncertain = false;
   const players: DetectedJerseyPlayer[] = [];
+  const checkSnoKingColors = isSnoKingTargetTeam(targetTeamName);
 
   for (const entry of rawList) {
     if (!entry || typeof entry !== "object") {
       continue;
     }
     const rec = entry as Record<string, unknown>;
-    const team = cleanTeamName(rec.team);
+    let team = cleanTeamName(rec.team, targetTeamName);
     const rawJersey = rec.jerseyNumber ?? rec.jersey_number ?? rec.number;
     const jersey = cleanJerseyNumber(rawJersey);
     if (jersey.uncertain) {
@@ -259,22 +236,63 @@ function parseDetectedPlayers(data: Record<string, unknown>): {
     }
 
     const rawConf = Number(rec.confidence);
-    const confidence = Number.isFinite(rawConf)
+    let confidence = Number.isFinite(rawConf)
       ? Math.round(clamp(rawConf, 0, 1) * 1000) / 1000
       : jersey.value
         ? 0.5
         : 0;
 
+    const numberComplete = parseOptionalBoolean(
+      rec.numberComplete ?? rec.number_complete,
+    );
+    let finalJersey = jersey.value;
+
+    // Discard explicitly incomplete/cut-off digits
+    if (numberComplete === false && finalJersey !== null) {
+      finalJersey = null;
+      confidence = 0;
+      uncertain = true;
+    }
+
+    // Small 2B VLMs often hallucinate cut-off vertical strokes (e.g. half of 47/14/21)
+    // as single-digit "1" around 0.75 confidence. Require high confidence for bare "1".
+    if (
+      finalJersey === "1" &&
+      (confidence < 0.85 || (numberComplete !== true && confidence < 0.88))
+    ) {
+      finalJersey = null;
+      confidence = 0;
+      uncertain = true;
+    }
+
+    // Guard against the VLM echoing Sno-King when its own observed jersey colors contradict it
+    const jerseyColors =
+      typeof rec.jerseyColors === "string"
+        ? rec.jerseyColors
+        : typeof rec.jersey_colors === "string"
+          ? rec.jersey_colors
+          : "";
+    if (
+      checkSnoKingColors &&
+      team &&
+      isSnoKingTargetTeam(team) &&
+      jerseyColors &&
+      OPPONENT_ONLY_COLOR_REGEX.test(jerseyColors) &&
+      !SNOKING_GREEN_CUE_REGEX.test(jerseyColors)
+    ) {
+      team = "Opponent";
+      uncertain = true;
+    }
+
     const isPrimary = Boolean(rec.isPrimary ?? rec.primary ?? false);
 
-    // Drop completely empty hallucinated placeholder objects
-    if (!team && !jersey.value && !isPrimary && confidence === 0) {
+    if (!team && !finalJersey && !isPrimary && confidence === 0) {
       continue;
     }
 
     players.push({
       team,
-      jerseyNumber: jersey.value,
+      jerseyNumber: finalJersey,
       confidence,
       isPrimary,
     });
@@ -343,32 +361,107 @@ function parseOptionalScore100(raw: unknown): number | null {
   return Math.round(clamp(num, 0, 100) * 10) / 10;
 }
 
-function parseOptionalBoolean(raw: unknown): boolean | null {
-  if (typeof raw === "boolean") {
-    return raw;
+/**
+ * Deterministic RGB/HSV torso-crop check for Sno-King Jr. Thunderbirds (navy, kelly green,
+ * white, silver/grey). Detects unmistakable opponent-only jersey hues (red/crimson/maroon,
+ * orange, yellow/gold, purple, or cyan/ice-blue teal) when kelly green is absent so a small
+ * 2B VLM cannot mislabel brightly colored opponent jerseys as Sno-King.
+ */
+export function detectOpponentTorsoFromRgb(
+  rgbData: Uint8ClampedArray,
+  width: number,
+  height: number,
+): boolean {
+  if (width < 12 || height < 12 || rgbData.length < width * height * 3) {
+    return false;
   }
-  if (typeof raw === "string") {
-    const lower = raw.trim().toLowerCase();
-    if (lower === "true" || lower === "yes") {
-      return true;
-    }
-    if (lower === "false" || lower === "no") {
-      return false;
+
+  const x0 = Math.floor(width * 0.2);
+  const x1 = Math.ceil(width * 0.8);
+  const y0 = Math.floor(height * 0.28);
+  const y1 = Math.ceil(height * 0.82);
+  const stepX = Math.max(1, Math.floor((x1 - x0) / 48));
+  const stepY = Math.max(1, Math.floor((y1 - y0) / 48));
+
+  let totalSamples = 0;
+  let saturatedSamples = 0;
+  let opponentHueSamples = 0;
+  let kellyGreenSamples = 0;
+
+  for (let y = y0; y < y1; y += stepY) {
+    for (let x = x0; x < x1; x += stepX) {
+      const idx = (y * width + x) * 3;
+      const r = rgbData[idx] / 255;
+      const g = rgbData[idx + 1] / 255;
+      const b = rgbData[idx + 2] / 255;
+      totalSamples++;
+
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const delta = maxC - minC;
+      if (maxC < 0.16 || delta < 0.08) continue;
+
+      const sat = delta / maxC;
+      if (sat < 0.36) continue;
+      saturatedSamples++;
+
+      let hue: number;
+      if (maxC === r) {
+        hue = 60 * (((g - b) / delta) % 6);
+      } else if (maxC === g) {
+        hue = 60 * ((b - r) / delta + 2);
+      } else {
+        hue = 60 * ((r - g) / delta + 4);
+      }
+      if (hue < 0) hue += 360;
+
+      // Kelly green (Sno-King signature trim: ~100..162 deg)
+      if (hue >= 100 && hue <= 162 && sat >= 0.36) {
+        kellyGreenSamples++;
+        continue;
+      }
+
+      // Unmistakable non-Sno-King jersey hues (avoiding warm pale skin tones by requiring high saturation):
+      // - Vivid red / crimson / maroon (hue <= 14 or >= 338, sat >= 0.50)
+      // - Vivid orange / gold / yellow (hue 20..65, sat >= 0.58)
+      // - Bright cyan / ice-blue / Kraken teal (hue 176..204, sat >= 0.44, maxC >= 0.35)
+      // - Vivid purple / magenta (hue 272..337, sat >= 0.44)
+      const isVividRed = (hue <= 14 || hue >= 338) && sat >= 0.5;
+      const isVividGoldOrange = hue >= 20 && hue <= 65 && sat >= 0.58;
+      const isIceTeal = hue >= 176 && hue <= 204 && sat >= 0.44 && maxC >= 0.35;
+      const isVividPurple = hue >= 272 && hue <= 337 && sat >= 0.44;
+
+      if (isVividRed || isVividGoldOrange || isIceTeal || isVividPurple) {
+        opponentHueSamples++;
+      }
     }
   }
-  return null;
+
+  if (totalSamples === 0 || saturatedSamples < 12) {
+    return false;
+  }
+
+  const oppShareOfTorso = opponentHueSamples / totalSamples;
+  const oppShareOfSat = opponentHueSamples / saturatedSamples;
+  const greenShareOfSat = kellyGreenSamples / saturatedSamples;
+
+  return oppShareOfTorso >= 0.06 && oppShareOfSat >= 0.28 && greenShareOfSat < 0.08;
 }
 
 /**
- * Parses a raw text or markdown-fenced JSON response from Qwen3-VL or a local
- * loopback VLM into a sanitized Layer 3 semantic payload.
+ * Parses a raw text or markdown-fenced JSON response from the in-browser WebGPU
+ * Qwen3-VL model into a sanitized Layer 3 semantic payload.
  */
 export function parseVlmJsonResponse(
   rawText: string,
   modelUsed: string | null = null,
+  targetTeamName?: string,
 ): VlmSemanticPayload {
   const data = extractFirstJsonObject(rawText);
-  const { players: detectedPlayers, uncertain } = parseDetectedPlayers(data);
+  const { players: detectedPlayers, uncertain } = parseDetectedPlayers(
+    data,
+    targetTeamName,
+  );
   const actions = parseHockeyActions(data.actions);
 
   const rawCaption = data.caption ?? data.description ?? "";
@@ -417,7 +510,7 @@ export function parseVlmJsonResponse(
 }
 
 /**
- * Builds the structured hockey VLM prompt shared by local loopback VLM and WebGPU Qwen3-VL.
+ * Builds the structured hockey VLM prompt for in-browser WebGPU Qwen3-VL.
  */
 export function buildHockeyVlmPrompt(
   config: PipelineConfig,
@@ -446,10 +539,10 @@ export function buildHockeyVlmPrompt(
   return `Analyze this youth ice hockey photograph (Sno-King 14UAA girls / 18UC boys). Return ONLY a single valid JSON object with no markdown commentary.
 ${cropNote}
 
-Target team: ${config.targetTeamName}
+Target team ("target"): ${config.targetTeamName}
 Team uniform descriptions:
 ${teamLines}
-${rosterNumbers ? `Valid roster jersey numbers for reference (DO NOT guess if obscured): ${rosterNumbers}` : ""}
+${rosterNumbers ? `Valid target-team roster numbers for reference ONLY (DO NOT guess if obscured): ${rosterNumbers}` : ""}
 
 Allowed actions: ${ALLOWED_HOCKEY_ACTIONS.join(", ")}
 
@@ -457,8 +550,10 @@ Required JSON schema:
 {
   "detectedPlayers": [
     {
-      "team": "exact team name or null",
-      "jerseyNumber": "exact 1-2 digit string if clearly readable on chest, back, sleeves, or front/side/back helmet decal, otherwise null",
+      "jerseyColors": "actual observed jersey primary and stripe colors, e.g. 'navy and kelly green', 'white and red', 'black and orange'",
+      "team": "target | opponent | null",
+      "jerseyNumber": "exact 1-2 digit string ONLY if the full number is clearly readable on chest, back, sleeves, or helmet decal, otherwise null",
+      "numberComplete": true,
       "confidence": 0.0,
       "isPrimary": true
     }
@@ -471,200 +566,9 @@ Required JSON schema:
 }
 
 Rules:
-1. Check chest numbers, back numbers, sleeve numbers, AND front/side/back helmet number decals. NEVER guess or infer partially obscured, blurred, or cut-off digits — set jerseyNumber to null and needsJerseyReview to true if uncertain.
-2. Mark at most one player with isPrimary: true (the main focal subject).
-3. Youth players wear mandatory black wire helmet cages (facemasks): treat eyes/face visible through the black wire cage bars as POSITIVE visible eyes (vlmFaceEyesVisible: true), while pure back-of-helmet / back-of-jersey shots facing away have vlmFaceEyesVisible: false and lower coolness.
-4. vlmCoolnessScore (0-100) rates peak hockey intensity, skating drive, puck interaction, visible eyes through the helmet cage, and visual impact (penalize static back-of-jersey shots or empty dasher-board/ice shots).`;
-}
-
-function uint8ToBase64(bytes: Uint8Array): string {
-  if (typeof Buffer !== "undefined") {
-    return Buffer.from(bytes).toString("base64");
-  }
-  const chunkSize = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...slice);
-  }
-  return btoa(binary);
-}
-
-async function blobToDataUrl(blob: Blob): Promise<string> {
-  const mime = blob.type && blob.type.startsWith("image/") ? blob.type : "image/jpeg";
-  const buffer = await blob.arrayBuffer();
-  const b64 = uint8ToBase64(new Uint8Array(buffer));
-  return `data:${mime};base64,${b64}`;
-}
-
-interface OpenAiChatResponse {
-  choices?: Array<{
-    message?: {
-      content?: string | Array<{ type?: string; text?: string }>;
-    };
-  }>;
-}
-
-function extractOpenAiMessageText(payload: OpenAiChatResponse): string {
-  const content = payload.choices?.[0]?.message?.content;
-  if (typeof content === "string") {
-    return content;
-  }
-  if (Array.isArray(content)) {
-    return content
-      .filter((part) => part && part.type === "text" && typeof part.text === "string")
-      .map((part) => part.text)
-      .join("");
-  }
-  throw new Error("Loopback VLM returned an unexpected OpenAI chat payload.");
-}
-
-async function postLoopbackChatCompletion(
-  baseUrl: string,
-  apiKey: string,
-  body: Record<string, unknown>,
-  timeoutMs = 45_000,
-): Promise<string> {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  if (apiKey.trim()) {
-    headers.Authorization = `Bearer ${apiKey.trim()}`;
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-
-    if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      throw new Error(
-        `Loopback VLM HTTP ${res.status}: ${detail.slice(0, 300) || res.statusText}`,
-      );
-    }
-
-    const json = (await res.json()) as OpenAiChatResponse;
-    return extractOpenAiMessageText(json);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * Analyzes an image (plus optional high-resolution jersey crop) via a privacy-guarded
- * local loopback OpenAI-compatible VLM (`oMLX` or `Ollama`), with optional OCR fallback
- * when jersey numbers remain unresolved.
- */
-export async function analyzeWithLoopbackVlm(
-  imageBlob: Blob,
-  cropBlob: Blob | null,
-  config: PipelineConfig,
-  rosterHint: RosterPlayer[],
-): Promise<VlmSemanticPayload> {
-  const baseUrl = validateLoopbackUrl(config.loopbackBaseUrl);
-  const modelName = config.loopbackModel.trim() || "hockey-vlm";
-
-  const fullDataUrl = await blobToDataUrl(imageBlob);
-  const cropDataUrl = cropBlob ? await blobToDataUrl(cropBlob) : null;
-
-  const prompt = buildHockeyVlmPrompt(config, rosterHint, cropDataUrl !== null);
-  const userContent: Array<Record<string, unknown>> = [
-    { type: "text", text: prompt },
-    { type: "image_url", image_url: { url: fullDataUrl } },
-  ];
-  if (cropDataUrl) {
-    userContent.push({ type: "image_url", image_url: { url: cropDataUrl } });
-  }
-
-  const rawPrimary = await postLoopbackChatCompletion(
-    baseUrl,
-    config.loopbackApiKey,
-    {
-      model: modelName,
-      temperature: 0.1,
-      max_tokens: 500,
-      messages: [{ role: "user", content: userContent }],
-    },
-  );
-
-  const primaryResult = parseVlmJsonResponse(rawPrimary, modelName);
-
-  const hasResolvedJersey = primaryResult.detectedPlayers.some(
-    (p) => p.jerseyNumber !== null && p.confidence >= 0.6,
-  );
-  const ocrModel = config.loopbackOcrModel.trim();
-
-  if (!hasResolvedJersey && ocrModel) {
-    try {
-      const teamContext =
-        config.teamDescriptions.length > 0
-          ? config.teamDescriptions.map((t) => `- ${t}`).join("\n")
-          : `- ${config.targetTeamName}`;
-
-      const ocrPrompt = `Read ONLY clearly visible 1-2 digit hockey player numbers on sleeve numbers, front helmet number decals, chest, or back.
-Known teams:
-${teamContext}
-
-Return JSON only:
-{"detectedPlayers":[{"team":"exact team or null","jerseyNumber":"1-2 digit string or null","confidence":0.0,"isPrimary":true}]}
-Never guess obscured digits; return an empty detectedPlayers array if unreadable.`;
-
-      const ocrImageUrl = cropDataUrl ?? fullDataUrl;
-      const rawOcr = await postLoopbackChatCompletion(
-        baseUrl,
-        config.loopbackApiKey,
-        {
-          model: ocrModel,
-          temperature: 0,
-          max_tokens: 250,
-          messages: [
-            {
-              role: "user",
-              content: [
-                { type: "text", text: ocrPrompt },
-                { type: "image_url", image_url: { url: ocrImageUrl } },
-              ],
-            },
-          ],
-        },
-        30_000,
-      );
-
-      const ocrParsed = parseVlmJsonResponse(rawOcr, ocrModel);
-      const readableOcrPlayers = ocrParsed.detectedPlayers.filter(
-        (p) => p.jerseyNumber !== null,
-      );
-
-      if (readableOcrPlayers.length > 0) {
-        const mergedPlayers = readableOcrPlayers.map((p, idx) => ({
-          ...p,
-          team:
-            p.team ??
-            primaryResult.detectedPlayers.find((orig) => orig.isPrimary)?.team ??
-            null,
-          isPrimary: idx === 0,
-        }));
-        const stillNeedsReview = mergedPlayers.some(
-          (p) => !p.jerseyNumber || !p.team || p.confidence < 0.65,
-        );
-
-        return {
-          ...primaryResult,
-          detectedPlayers: mergedPlayers,
-          needsJerseyReview: stillNeedsReview,
-          modelUsed: `${modelName}+${ocrModel}`,
-        };
-      }
-    } catch {
-      // Preserve primary VLM output if optional secondary OCR model is unavailable
-    }
-  }
-
-  return primaryResult;
+1. First observe jerseyColors honestly. Set "team" to "target" ONLY if the player clearly wears the target team uniform (navy/white with kelly green stripes or Thunderbirds crest). Set "team" to "opponent" for any contrasting jersey colors (red, orange, yellow/gold, purple, maroon, ice-blue/teal, etc.) or different crest. Set "team" to null if unclear. NEVER label opponents as "target".
+2. Check chest numbers, back numbers, sleeve numbers, AND front/side/back helmet number decals. Set numberComplete to true ONLY when clear fabric margin is visible on BOTH sides of the full number. NEVER guess partially obscured, folded, or cut-off digits — especially do NOT turn a partial digit, stick, or stripe into "1". Set jerseyNumber to null and needsJerseyReview to true whenever uncertain.
+3. Mark at most one player with isPrimary: true (the main focal subject).
+4. Youth players wear mandatory black wire helmet cages (facemasks): treat eyes/face visible through the black wire cage bars as POSITIVE visible eyes (vlmFaceEyesVisible: true), while pure back-of-helmet / back-of-jersey shots facing away have vlmFaceEyesVisible: false and lower coolness.
+5. vlmCoolnessScore (0-100) rates peak hockey intensity, skating drive, puck interaction, visible eyes through the helmet cage, and visual impact (penalize static back-of-jersey shots or empty dasher-board/ice shots).`;
 }

@@ -422,10 +422,17 @@ export async function loadUserSettings(): Promise<UserSettingsRecord> {
     return defaults;
   }
 
+  const storedInferenceMode = stored.pipelineConfig?.inferenceMode;
+  const sanitizedInferenceMode =
+    storedInferenceMode === "webgpu_fast" || storedInferenceMode === "webgpu_full"
+      ? storedInferenceMode
+      : defaults.pipelineConfig.inferenceMode;
+
   return {
     pipelineConfig: {
       ...defaults.pipelineConfig,
       ...(stored.pipelineConfig ?? {}),
+      inferenceMode: sanitizedInferenceMode,
       teamDescriptions: stored.pipelineConfig?.teamDescriptions
         ? [...stored.pipelineConfig.teamDescriptions]
         : defaults.pipelineConfig.teamDescriptions,

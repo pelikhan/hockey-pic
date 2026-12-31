@@ -12,9 +12,12 @@ import type {
   ScoringWeights,
 } from "../types";
 import { layer2Limit, MAX_RECOVERY_PHOTOS, SpeedMeter } from "../lib/timeForecast";
+import {
+  getSharedComputeWorkerClient,
+  type ComputeWorkerClient,
+} from "../lib/computeWorkerClient";
 import { operatorFields, type OperatorFields } from "../lib/operatorEdits";
-import { assignBursts, scanDirectoryHandle, scanFileList } from "../lib/sdScanner";
-import { scoreAndRankAllPhotos } from "../lib/portfolioRanker";
+import { scanFileList } from "../lib/sdScanner";
 import { resolvePhotoPlayers } from "../lib/roster";
 import {
   loadAnalysisPreview,
@@ -90,6 +93,7 @@ export function createPauseController(): {
 export interface PipelineRuntimeHooks {
   createMetricsWorker?: () => WorkerLike;
   createInferenceWorker?: () => WorkerLike;
+  computeClient?: ComputeWorkerClient;
   persistToIndexedDb?: boolean;
   /** Optional in-memory override for tests running without IndexedDB. */
   memoryBlobs?: {
@@ -197,8 +201,9 @@ export async function discoverAssetsFromDirectory(
   sessionId: string,
   onProgress?: (count: number) => void,
   existingById?: Map<string, PhotoRecord>,
+  computeClient: ComputeWorkerClient = getSharedComputeWorkerClient(),
 ): Promise<DiscoveryResult> {
-  const assets = await scanDirectoryHandle(dirHandle, onProgress);
+  const assets = await computeClient.scanDirectory(dirHandle, onProgress);
   return buildDiscoveryResult(assets, sessionId, existingById);
 }
 
@@ -364,15 +369,17 @@ export async function runLayeredPipeline(
     }
   };
 
-  const rankWorkingPhotos = () => {
+  const computeClient = hooks?.computeClient ?? getSharedComputeWorkerClient();
+
+  const rankWorkingPhotos = async (): Promise<RankedGameOutput> => {
     syncOperatorEdits(workingPhotos);
-    return scoreAndRankAllPhotos(
-      workingPhotos,
-      scoringWeights,
+    return computeClient.scoreAndRank({
+      photos: workingPhotos,
+      weights: scoringWeights,
       roster,
       portfolioConfig,
-      pipelineConfig.targetTeamName,
-    );
+      targetTeamName: pipelineConfig.targetTeamName,
+    });
   };
 
   const speedMeter = new SpeedMeter();
@@ -480,13 +487,13 @@ export async function runLayeredPipeline(
       );
     }
 
-    // Assign Canon continuous-burst clusters & select sub-burst leaders
-    const withBursts = assignBursts(
-      workingPhotos,
-      pipelineConfig.burstGapMs,
-      pipelineConfig.burstHashSplitDistance,
-      pipelineConfig.maxSurvivorsPerSubBurst,
-    );
+    // Assign Canon continuous-burst clusters & select sub-burst leaders off the main thread
+    const withBursts = await computeClient.assignBursts({
+      photos: workingPhotos,
+      burstGapMs: pipelineConfig.burstGapMs,
+      burstHashSplitDistance: pipelineConfig.burstHashSplitDistance,
+      maxSurvivorsPerSubBurst: pipelineConfig.maxSurvivorsPerSubBurst,
+    });
     for (let i = 0; i < withBursts.length; i += 1) {
       workingPhotos[i] = withBursts[i];
       photoById.set(withBursts[i].id, withBursts[i]);
@@ -499,7 +506,7 @@ export async function runLayeredPipeline(
       (p) => p.layer1 !== null && !p.layer1.isBlurry,
     ).length;
 
-    const afterL1 = rankWorkingPhotos();
+    const afterL1 = await rankWorkingPhotos();
     for (let i = 0; i < afterL1.photos.length; i += 1) {
       workingPhotos[i] = afterL1.photos[i];
       photoById.set(afterL1.photos[i].id, afterL1.photos[i]);
@@ -579,7 +586,7 @@ export async function runLayeredPipeline(
     }
     await persistCheckpoint(l2Batch);
 
-    const afterL2 = rankWorkingPhotos();
+    const afterL2 = await rankWorkingPhotos();
     for (let i = 0; i < afterL2.photos.length; i += 1) {
       workingPhotos[i] = afterL2.photos[i];
       photoById.set(afterL2.photos[i].id, afterL2.photos[i]);
@@ -773,7 +780,7 @@ export async function runLayeredPipeline(
       message: "Layer 4: optimizing top game portfolio with per-player quotas...",
     });
 
-    const finalRanked = rankWorkingPhotos();
+    const finalRanked = await rankWorkingPhotos();
 
     await persistCheckpoint(finalRanked.photos);
     onRankedSnapshot(finalRanked);
@@ -802,7 +809,7 @@ export async function runLayeredPipeline(
     return finalRanked;
   } catch (error) {
     // Hand over the finished work, so it can be reviewed and is not repeated next time.
-    if (signal.aborted) onRankedSnapshot(rankWorkingPhotos());
+    if (signal.aborted) onRankedSnapshot(await rankWorkingPhotos());
     throw error;
   } finally {
     metricsPool.terminate();

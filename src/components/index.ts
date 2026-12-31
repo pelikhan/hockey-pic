@@ -5,7 +5,6 @@ export * from "./filterFunnel";
 export * from "./FunnelTelemetry";
 export * from "./HistoryControls";
 export * from "./LiveAnnouncer";
-export * from "./loopbackUrl";
 export * from "./LoupeModal";
 export * from "./ModalDialog";
 export * from "./photoPresentation";

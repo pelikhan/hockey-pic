@@ -507,23 +507,27 @@ function evaluateFaceAndEyes(
   const leftShoulder = getKeypoint(keypoints, KP_LEFT_SHOULDER);
   const rightShoulder = getKeypoint(keypoints, KP_RIGHT_SHOULDER);
 
-  const bothEyesStrong = leftEye.score >= 0.42 && rightEye.score >= 0.42;
+  const eyeSpanX = Math.abs(leftEye.x - rightEye.x);
+  const bothEyesStrong =
+    leftEye.score >= 0.55 && rightEye.score >= 0.55 && eyeSpanX >= 0.004;
   const maxEyeScore = Math.max(leftEye.score, rightEye.score);
   const minEyeScore = Math.min(leftEye.score, rightEye.score);
   const maxEarScore = Math.max(leftEar.score, rightEar.score);
   const maxShoulderScore = Math.max(leftShoulder.score, rightShoulder.score);
 
-  const eyeSpanX = Math.abs(leftEye.x - rightEye.x);
   const eyeMidX = 0.5 * (leftEye.x + rightEye.x);
   const noseOffsetRatio =
     eyeSpanX > 1e-4 ? Math.abs(nose.x - eyeMidX) / (0.5 * eyeSpanX) : 2.0;
-  // On 14UAA skaters wearing black wire helmet cages, center cage bars can attenuate
+  // On 14UAA/18UC skaters wearing black wire helmet cages, center cage bars can attenuate
   // nose confidence even when both eyes are clearly detected symmetrically.
+  const noseBelowEyes = nose.y >= Math.min(leftEye.y, rightEye.y) - 0.015;
   const noseSymmetric =
-    nose.score >= 0.24
-      ? noseOffsetRatio <= 0.85 && eyeSpanX >= 0.0025
-      : eyeSpanX >= 0.003 &&
-        Math.abs(leftEar.score - rightEar.score) <= 0.4;
+    nose.score >= 0.3
+      ? noseOffsetRatio <= 0.85 && eyeSpanX >= 0.004 && noseBelowEyes
+      : leftEye.score >= 0.65 &&
+        rightEye.score >= 0.65 &&
+        eyeSpanX >= 0.005 &&
+        Math.abs(leftEar.score - rightEar.score) <= 0.35;
 
   let faceOrientation: Layer2PoseAnalysis["faceOrientation"];
   let eyesVisible: boolean;
@@ -532,42 +536,44 @@ function evaluateFaceAndEyes(
   if (bothEyesStrong && noseSymmetric) {
     faceOrientation = "frontal";
     eyesVisible = true;
-    const confNorm = clamp01((0.5 * (leftEye.score + rightEye.score) - 0.42) / 0.58);
-    const symNorm = nose.score >= 0.28 ? clamp01(1 - noseOffsetRatio / 0.85) : 0.65;
+    const confNorm = clamp01((0.5 * (leftEye.score + rightEye.score) - 0.55) / 0.45);
+    const symNorm = nose.score >= 0.3 ? clamp01(1 - noseOffsetRatio / 0.85) : 0.65;
     const eyeTiltNorm =
       eyeSpanX > 1e-4
         ? clamp01(1 - Math.abs(leftEye.y - rightEye.y) / (eyeSpanX * 1.25))
         : 0.7;
     score = 80 + 10.5 * confNorm + 4.0 * symNorm + 1.5 * eyeTiltNorm;
   } else if (
-    (maxEyeScore >= 0.45 && nose.score >= 0.25) ||
-    bothEyesStrong
+    (maxEyeScore >= 0.62 &&
+      nose.score >= 0.42 &&
+      maxEyeScore >= maxEarScore - 0.12) ||
+    (bothEyesStrong && nose.score >= 0.3)
   ) {
     faceOrientation = "three_quarter";
     eyesVisible = true;
-    const primaryEyeNorm = clamp01((maxEyeScore - 0.42) / 0.58);
-    const noseNorm = clamp01((nose.score - 0.22) / 0.78);
-    const secondaryEyeNorm = clamp01(minEyeScore / 0.42);
+    const primaryEyeNorm = clamp01((maxEyeScore - 0.55) / 0.45);
+    const noseNorm = clamp01((nose.score - 0.3) / 0.7);
+    const secondaryEyeNorm = clamp01(minEyeScore / 0.55);
     score = 55 + 15 * primaryEyeNorm + 7 * noseNorm + 5 * secondaryEyeNorm;
     score = clamp(score, 55, 82);
   } else if (
-    leftEye.score < 0.22 &&
-    rightEye.score < 0.22 &&
-    nose.score < 0.22 &&
+    leftEye.score < 0.28 &&
+    rightEye.score < 0.28 &&
+    nose.score < 0.28 &&
     (maxShoulderScore >= 0.22 || maxEarScore >= 0.22)
   ) {
     faceOrientation = "away";
     eyesVisible = false;
-    score = clamp(maxEyeScore * 45 + nose.score * 30, 0, 18);
+    score = clamp(maxEyeScore * 40 + nose.score * 25, 0, 18);
   } else if (
-    maxEyeScore < 0.45 &&
+    maxEyeScore < 0.62 &&
     (maxEarScore >= 0.22 || nose.score >= 0.2)
   ) {
     faceOrientation = "profile";
     eyesVisible = false;
     const earNorm = clamp01((maxEarScore - 0.2) / 0.8);
     const noseNorm = clamp01((nose.score - 0.15) / 0.65);
-    const eyeHintNorm = clamp01(maxEyeScore / 0.35);
+    const eyeHintNorm = clamp01(maxEyeScore / 0.5);
     score = clamp(25 + 11 * earNorm + 9 * noseNorm + 5 * eyeHintNorm, 25, 50);
   } else {
     faceOrientation = "unknown";
@@ -579,7 +585,7 @@ function evaluateFaceAndEyes(
   if (
     rgbaOptional &&
     eyeFocusBox &&
-    (eyesVisible || nose.score >= 0.28)
+    (eyesVisible || nose.score >= 0.3)
   ) {
     const localSharpness = computeLocalEyeSharpness(
       rgbaOptional,
@@ -595,6 +601,9 @@ function evaluateFaceAndEyes(
       // Penalize back-focused or motion-blurred faces
       const penalty = ((38 - localSharpness) / 38) * 28;
       score = clamp(score - penalty, 0, 100);
+      if (localSharpness < 26) {
+        eyesVisible = false;
+      }
     }
   }
 
