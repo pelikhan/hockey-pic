@@ -969,14 +969,30 @@ export interface PipelineProgress {
   layer1Completed: number;
   layer2Completed: number;
   layer2Total: number;
+  /** Whole-card expected Pose total used by full-run time forecasts while Capture is open. */
+  layer2PlannedTotal?: number;
+  /** Photos kept by Pose & Eyes so far (having preview + detected pose). */
+  poseSurvivors?: number;
+  /** Finalized captured photos dropped before or during Pose & Eyes (`not analyzed`). */
+  poseSkipped?: number;
   playerSharpCompleted: number;
   playerSharpTotal: number;
+  /** Whole-card expected Player Sharp total used by full-run time forecasts while Pose is open. */
+  playerSharpPlannedTotal?: number;
   playerSharpSurvivors: number;
   distinctCompleted: number;
+  /** Sharp posed candidates queued into Distinct so far (`<= playerSharpSurvivors`). */
+  distinctTotal?: number;
   distinctSurvivors: number;
   distinctDuplicates: number;
   layer3Completed: number;
   layer3Total: number;
+  /** Expected Action finalist budget for full-run time forecasts while Distinct is open. */
+  layer3PlannedTotal?: number;
+  /** Distinct survivors that have received Action / Jersey analysis (`layer3 !== null`). */
+  layer3Survivors?: number;
+  /** Finalized Distinct survivors skipped by the Action finalist cap (`not finalists`). */
+  layer3Dropped?: number;
   selectedCount: number;
   modelDownloadPercent: number | null;
   activeModelLabel: string | null;

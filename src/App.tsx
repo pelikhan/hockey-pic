@@ -73,6 +73,7 @@ import {
 import {
   assetAfterSave,
   clearAnalysis,
+  hasPreview,
   isPhotoBlurry,
   isProcessed,
   matchPhotoFiles,
@@ -142,22 +143,51 @@ function progressFromResults(photos: readonly PhotoRecord[]): PipelineProgress {
   const count = (has: (photo: PhotoRecord) => boolean) => photos.filter(has).length;
   const layer1Completed = count((p) => p.layer1 !== null);
   if (layer1Completed === 0) return createInitialProgress(photos.length);
-  const layer2Completed = count((p) => p.layer2 !== null);
+  const poseSurvivors = count((p) => hasPreview(p) && p.layer2 !== null);
+  const poseSkipped = count(
+    (p) => p.stageStatus !== "discovered" && (!hasPreview(p) || p.layer2 === null),
+  );
   const playerSharpCompleted = count((p) => p.layer2?.playerSharpnessChecked === true);
   const playerSharpSurvivors = count(
-    (p) => p.layer2?.playerSharpnessChecked === true && !isPhotoBlurry(p),
+    (p) => hasPreview(p) && p.layer2 !== null && !isPhotoBlurry(p),
   );
-  const layer3Completed = count((p) => p.layer3 !== null);
+  const distinctDuplicates = count(
+    (p) =>
+      hasPreview(p) &&
+      p.layer2 !== null &&
+      !isPhotoBlurry(p) &&
+      p.stageStatus === "burst_duplicate",
+  );
+  const distinctSurvivors = Math.max(0, playerSharpSurvivors - distinctDuplicates);
+  const distinctEvaluated = photos.some(
+    (p) => p.stageStatus === "burst_duplicate" || p.burstSize > 1 || p.layer3 !== null || p.selectedForGame,
+  );
+  const layer3Survivors = count(
+    (p) =>
+      hasPreview(p) &&
+      p.layer2 !== null &&
+      !isPhotoBlurry(p) &&
+      p.stageStatus !== "burst_duplicate" &&
+      p.layer3 !== null,
+  );
   return {
     ...createInitialProgress(photos.length),
     layer1Completed,
-    layer2Completed,
-    layer2Total: layer2Completed,
+    layer2Completed: poseSurvivors,
+    layer2Total: poseSurvivors,
+    poseSurvivors,
+    poseSkipped,
     playerSharpCompleted,
-    playerSharpTotal: playerSharpCompleted,
+    playerSharpTotal: poseSurvivors,
     playerSharpSurvivors,
-    layer3Completed,
-    layer3Total: layer3Completed,
+    distinctCompleted: distinctEvaluated ? playerSharpSurvivors : 0,
+    distinctTotal: playerSharpSurvivors,
+    distinctSurvivors: distinctEvaluated ? distinctSurvivors : 0,
+    distinctDuplicates: distinctEvaluated ? distinctDuplicates : 0,
+    layer3Completed: layer3Survivors,
+    layer3Total: layer3Survivors,
+    layer3Survivors,
+    layer3Dropped: layer3Survivors > 0 ? Math.max(0, distinctSurvivors - layer3Survivors) : undefined,
     selectedCount: count((p) => p.selectedForGame),
   };
 }
@@ -653,6 +683,8 @@ export function App() {
         const nextSessionId = `card_${dirHandle.name}_${Date.now()}`;
         setSessionId(nextSessionId);
         setPoseCorpusMeta({});
+        memoryBlobsRef.current.thumbnails.clear();
+        memoryBlobsRef.current.previews.clear();
         for (const photo of discovered.initialPhotos) photo.sessionId = nextSessionId;
       }
       const reused = discovered.initialPhotos.filter(isProcessed).length;
@@ -1057,6 +1089,10 @@ export function App() {
       void saveUserSettings({ pipelineConfig: config }).catch(() => {});
 
       const ids = new Set(activeGamePhotos.map((p) => p.id).filter((id) => files.has(id)));
+      for (const id of ids) {
+        memoryBlobsRef.current.thumbnails.delete(id);
+        memoryBlobsRef.current.previews.delete(id);
+      }
       const photos = allPhotosRef.current.map((p) => (ids.has(p.id) ? clearAnalysis(p) : p));
       updatePhotos(photos);
       setPoseCorpusMeta({});

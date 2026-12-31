@@ -718,6 +718,7 @@ export class DistinctOutputChunker {
   private readonly remainingNonPickBudget: number;
   private processedPhotos = 0;
   private assignedNonPicks = 0;
+  private skippedDistinctSurvivors = 0;
   private nextChunkIndex = 0;
   private scenesReleasedCount = 0;
   private readonly emittedIds = new Set<string>();
@@ -746,6 +747,11 @@ export class DistinctOutputChunker {
 
   get releasedNonPickCount(): number {
     return this.assignedNonPicks;
+  }
+
+  /** Distinct survivors in finalized scenes that did not advance to Action scoring. */
+  get skippedSurvivorCount(): number {
+    return this.skippedDistinctSurvivors;
   }
 
   get scenesReleased(): number {
@@ -819,6 +825,13 @@ export class DistinctOutputChunker {
         : this.remainingNonPickBudget;
     const nonPickBudget = Math.max(0, cumulativeTarget - this.assignedNonPicks);
 
+    const isUnscoredDistinctSurvivor = (photo: PhotoRecord) =>
+      hasPreview(photo) &&
+      photo.layer2 != null &&
+      !isPhotoBlurry(photo, this.portfolioConfig.minSharpnessGate) &&
+      photo.stageStatus !== "burst_duplicate" &&
+      photo.layer3 == null;
+
     const eligible = scene.filter(
       (photo) =>
         !this.emittedIds.has(photo.id) &&
@@ -826,11 +839,17 @@ export class DistinctOutputChunker {
         (photo.operatorDecision === "pick" ||
           (photo.layer2 != null && photo.stageStatus !== "burst_duplicate")),
     );
-    if (eligible.length === 0) return [];
+    if (eligible.length === 0) {
+      this.skippedDistinctSurvivors += scene.filter(isUnscoredDistinctSurvivor).length;
+      return [];
+    }
 
     const pickCount = eligible.filter((photo) => photo.operatorDecision === "pick").length;
     const sceneCap = pickCount + nonPickBudget;
-    if (sceneCap === 0) return [];
+    if (sceneCap === 0) {
+      this.skippedDistinctSurvivors += scene.filter(isUnscoredDistinctSurvivor).length;
+      return [];
+    }
 
     const selected = selectPreSiglipCandidates(
       eligible,
@@ -843,6 +862,10 @@ export class DistinctOutputChunker {
         (!isPhotoBlurry(photo, this.portfolioConfig.minSharpnessGate) ||
           photo.operatorDecision === "pick"),
     );
+    const selectedIds = new Set(selected.map((photo) => photo.id));
+    this.skippedDistinctSurvivors += scene.filter(
+      (photo) => isUnscoredDistinctSurvivor(photo) && !selectedIds.has(photo.id),
+    ).length;
     if (selected.length === 0) return [];
 
     for (const photo of selected) {
@@ -1003,3 +1026,36 @@ export function groupRecoveryOutputsForJersey(
 
   return partitionIntoChunks(recovery, chunkSize);
 }
+
+export {
+  type ChunkSource,
+  createAbortError,
+  createChunkPuller,
+  createPreviewStageNode,
+  extractDisplaySafeBlob,
+  MAX_MEMORY_PREVIEWS,
+  MAX_MEMORY_THUMBNAILS,
+  type MemoryBlobCache,
+  PhaseCoordinator,
+  type PhaseCoordinatorOptions,
+  PhaseCounter,
+  type PhaseCounterInit,
+  type PhaseCounterSnapshot,
+  type PhaseGraphNode,
+  type PhaseGraphOptions,
+  type PhaseGraphRunner,
+  type PhaseId,
+  type PhaseStageRuntime,
+  type PhaseStageSpec,
+  type PreviewPhaseStageSpec,
+  PreviewPipelineStore,
+  type PreviewPipelineStoreOptions,
+  readLruBlob,
+  resolveAssetBlob,
+  runPhaseGraph,
+  runPhaseStage,
+  runPreviewPhaseStage,
+  throwIfSignalAborted,
+  writeLruBlob,
+} from "./phasePipeline";
+

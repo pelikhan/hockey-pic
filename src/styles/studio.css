@@ -781,6 +781,7 @@ button.platform-pill:hover {
   font-size: 0.6875rem;
 }
 
+.funnel__checked,
 .funnel__time {
   display: block;
 }
