@@ -10,7 +10,7 @@ import { unloadAllModels } from "../src/lib/inferenceStack";
 import { evaluatePoseAndFraming } from "../src/lib/poseScoring";
 import { buildInitialPhotoRecord } from "../src/pipeline/pipelineController";
 import type { WorkerLike } from "../src/pipeline/workerClient";
-import type { InferenceWorkerRequest } from "../src/types";
+import { DEFAULT_PIPELINE_CONFIG, type InferenceWorkerRequest } from "../src/types";
 import { handleInferenceWorkerRequest } from "../src/workers/inferenceWorker";
 
 const pixels = new Uint8ClampedArray(100 * 80 * 4).fill(120);
@@ -47,7 +47,9 @@ function setup(padding?: number) {
     return processor(image);
   };
   vi.spyOn(AutoProcessor, "from_pretrained").mockImplementation(async id =>
-    (id.includes("yolo") ? () => ({ pixel_values: { dims: [1, 3, 80, 100] } }) : processImage) as never);
+    (id === DEFAULT_PIPELINE_CONFIG.poseModelId || id.includes("yolo")
+      ? () => ({ pixel_values: { dims: [1, 3, 80, 100] } })
+      : processImage) as never);
   const data = new Float32Array(768);
   data.set([3, -4]);
   const pooled = { dims: [1, 768], data, dispose: vi.fn() };

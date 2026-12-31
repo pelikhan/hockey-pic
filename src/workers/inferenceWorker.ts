@@ -46,6 +46,8 @@ export async function handleInferenceWorkerRequest(
           request.imageBlob,
           request.poseModelId,
           onProgress,
+          false,
+          request.poseRefinementModelId,
         );
         emit({
           type: "layer2_pose_result",
@@ -83,6 +85,10 @@ export async function handleInferenceWorkerRequest(
           siglipActionScore: scores.siglipActionScore,
           siglipPortraitScore: scores.siglipPortraitScore,
           siglipFramingScore: scores.siglipFramingScore,
+          ...(scores.siglipMoments ? { siglipMoments: scores.siglipMoments } : {}),
+          ...(scores.siglipPromptVersion !== undefined
+            ? { siglipPromptVersion: scores.siglipPromptVersion }
+            : {}),
           siglipFallbackReason: scores.siglipFallbackReason,
         });
         return;

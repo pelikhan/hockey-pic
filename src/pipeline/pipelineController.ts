@@ -45,6 +45,7 @@ import {
   needsJerseyRead,
   selectLayer2Candidates,
   selectLayer3VlmCandidates,
+  selectPreSiglipCandidates,
   selectRecoveryCandidates,
 } from "./recoveryPlanner";
 import {
@@ -750,6 +751,7 @@ export async function runLayeredPipeline(
             previewBlob,
             pipelineConfig.poseModelId,
             signal,
+            pipelineConfig.poseRefinementModelId,
           );
           throwIfAborted(signal);
           if (analysis.fallbackReason) noteModelProblem("pose", analysis.fallbackReason);
@@ -847,12 +849,13 @@ export async function runLayeredPipeline(
     // -------------------------------------------------------------------------
     // LAYER 3: Score action before choosing which jerseys to read.
     // -------------------------------------------------------------------------
-    const layer3Candidates = selectLayer3VlmCandidates(
+    const layer3Candidates = selectPreSiglipCandidates(
       workingPhotos.filter((p) =>
         p.operatorDecision === "pick" || (p.layer2 && p.stageStatus !== "burst_duplicate"),
       ),
       pipelineConfig.maxVlmCandidates,
       pipelineConfig.maxSurvivorsPerSubBurst,
+      { minSharpnessGate: portfolioConfig.minSharpnessGate },
     );
 
     // Only one large model fits in memory, and loading one evicts the other. Each
@@ -1049,6 +1052,7 @@ export async function runLayeredPipeline(
           selected.filter(needsRead),
           limit,
           pipelineConfig.maxSurvivorsPerSubBurst,
+          portfolioConfig.minSharpnessGate,
         )
       : [];
     const attempts = finalists.length

@@ -11,6 +11,7 @@ import {
   type RosterCoverageSummary,
   type RosterPlayer,
   type ScoringWeights,
+  type SiglipMomentScores,
 } from "../types";
 import {
   effectiveExposureScore,
@@ -103,6 +104,59 @@ function round2(value: number): number {
  * are capped strictly into 0..24.9 while crisp frames score >= 25.0, guaranteeing
  * blurry photos always rank below crisp photos in deterministic order.
  */
+/**
+ * Collapses SigLIP's hockey-specific moment contrast axes into a single
+ * non-additive peak-moment score (0..100). Using `Math.max` ensures an active
+ * shot, goalie save, net-front battle, or goal celebration each earn full credit
+ * without letting multiple moderate cues stack linearly on routine play.
+ */
+export function computePeakMomentScore(moments: SiglipMomentScores): number {
+  const shotMoment = clamp100(moments.effortScore * 1.25);
+  const goalieMoment = clamp100(moments.goalieSaveScore);
+  const netFrontMoment = clamp100(
+    0.65 * moments.netActionScore + 0.35 * Math.max(shotMoment, goalieMoment),
+  );
+  const reactionMoment = clamp100(moments.reactionScore);
+  return round2(Math.max(shotMoment, goalieMoment, netFrontMoment, reactionMoment));
+}
+
+function hasGenuinePoseMoments(photo: PhotoRecord): boolean {
+  const l2 = photo.layer2;
+  return (
+    l2 != null &&
+    l2.playerCount > 0 &&
+    !l2.fallbackReason &&
+    Array.isArray(l2.primaryKeypoints) &&
+    l2.primaryKeypoints.length > 0 &&
+    l2.poseScores != null
+  );
+}
+
+function computePoseMomentCue(photo: PhotoRecord): number {
+  const scores = photo.layer2?.poseScores;
+  if (!scores) return 0;
+  return Math.max(
+    scores.shootingReach,
+    scores.goalieSave,
+    scores.celebration,
+    scores.flying,
+    scores.collision,
+  );
+}
+
+function confirmedTargetIdentityKey(photo: PhotoRecord): string {
+  const jerseys = new Set<string>();
+  for (const player of photo.matchedPlayers) {
+    if (player.isTargetTeam && isConfirmedMatch(photo, player)) {
+      jerseys.add(normalizeJerseyNumber(player.jerseyNumber));
+    }
+  }
+  return [...jerseys].sort().join(",");
+}
+
+const PASS3_BURST_MOMENT_SCORE_BAND = 3.0;
+const PASS3_BURST_MOMENT_MIN_GAIN = 6.0;
+
 export function computePhotoScores(
   photo: PhotoRecord,
   weights: ScoringWeights,
@@ -113,9 +167,23 @@ export function computePhotoScores(
   // Keep the blur gate, softness penalty and sharpness sort independent of the sliders.
   const measured = measuredPlayerSharpness(photo);
   const playerSharpness = clamp100(measured ?? 0);
-  const sharpnessSubScore = round2(
-    layer2?.playerFocusQuality === "back_focused" ? Math.max(0, playerSharpness - 14) : playerSharpness,
-  );
+  let rawSharpness = playerSharpness;
+  if (measured !== null && layer2?.playerFocusQuality === "back_focused") {
+    const backFocusGate = Math.max(50, portfolioConfig.minSharpnessGate + 6);
+    if (playerSharpness < backFocusGate) {
+      rawSharpness = Math.min(
+        Math.max(0, playerSharpness - 14),
+        Math.max(0, portfolioConfig.minSharpnessGate - 2),
+      );
+    } else {
+      // Sharp player in a deep-DOF arena frame: penalize ranking without tripping blur gate.
+      rawSharpness = Math.max(
+        portfolioConfig.minSharpnessGate,
+        playerSharpness - 10,
+      );
+    }
+  }
+  const sharpnessSubScore = round2(clamp100(rawSharpness));
 
   // 2. Face & Eye visibility sub-score (0..100)
   let faceBase = 0;
@@ -166,7 +234,12 @@ export function computePhotoScores(
     moveWeightTotal += 0.35;
   }
   if (layer3 !== null && layer3.siglipActionScore !== null) {
-    moveWeightedSum += 0.35 * clamp100(layer3.siglipActionScore);
+    let siglipMoveSignal = clamp100(layer3.siglipActionScore);
+    if (layer3.siglipMoments && !layer3.siglipFallbackReason) {
+      const peakMoment = computePeakMomentScore(layer3.siglipMoments);
+      siglipMoveSignal = Math.max(siglipMoveSignal, peakMoment * 0.92);
+    }
+    moveWeightedSum += 0.35 * siglipMoveSignal;
     moveWeightTotal += 0.35;
   }
 
@@ -270,12 +343,34 @@ export function computePhotoScores(
           editorial: DEFAULT_SCORING_WEIGHTS.editorial / 100,
         };
 
+  // Shot-type-aware quality balance (only shifts between active faceEyes & movement
+  // dimensions so custom single-slider weights remain exact):
+  // - Face portraits emphasize face/eye sharpness and expression over skating stride.
+  // - Full-body poses emphasize whole-body focus and dynamic action over frontal eyes.
+  const shotWeights = { ...effWeights };
+  if (layer2 && shotWeights.faceEyes > 0 && shotWeights.movement > 0) {
+    if (layer2.framingType === "portrait_closeup") {
+      const toFace = shotWeights.movement * 0.45;
+      const toFocus = shotWeights.playerSharpness > 0 ? shotWeights.movement * 0.1 : 0;
+      shotWeights.movement -= toFace + toFocus;
+      shotWeights.faceEyes += toFace;
+      shotWeights.playerSharpness += toFocus;
+    } else if (
+      layer2.framingType === "whole_body" ||
+      (layer2.framingType === "three_quarter" && !layer2.eyesVisible)
+    ) {
+      const toMove = shotWeights.faceEyes * 0.25;
+      shotWeights.faceEyes -= toMove;
+      shotWeights.movement += toMove;
+    }
+  }
+
   const rawComposite = clamp100(
-    effWeights.playerSharpness * playerSharpness +
-      effWeights.faceEyes * faceEyeSubScore +
-      effWeights.movement * movementSubScore +
-      effWeights.framing * framingSubScore +
-      effWeights.editorial * editorialSubScore,
+    shotWeights.playerSharpness * sharpnessSubScore +
+      shotWeights.faceEyes * faceEyeSubScore +
+      shotWeights.movement * movementSubScore +
+      shotWeights.framing * framingSubScore +
+      shotWeights.editorial * editorialSubScore,
   );
 
   const isBlurry =
@@ -283,17 +378,18 @@ export function computePhotoScores(
     isPhotoBlurry(photo, portfolioConfig.minSharpnessGate) ||
     (measured !== null && sharpnessSubScore < portfolioConfig.minSharpnessGate);
 
-  // Borderline-soft frames lose perceived quality nonlinearly vs tack-sharp framed players
+  // Soft / borderline-blurry players lose perceived quality sharply vs tack-sharp players
+  const softnessStart = Math.max(68, portfolioConfig.minSharpnessGate + 16);
   const softnessGap =
-    measured !== null && !isBlurry && sharpnessSubScore < 64
+    measured !== null && !isBlurry && sharpnessSubScore < softnessStart
       ? Math.min(
           1,
-          (64 - sharpnessSubScore) /
-            Math.max(1, 64 - portfolioConfig.minSharpnessGate),
+          (softnessStart - sharpnessSubScore) /
+            Math.max(1, softnessStart - portfolioConfig.minSharpnessGate),
         )
       : 0;
   const softnessPenalty =
-    softnessGap > 0 ? Math.pow(softnessGap, 1.6) * 14 : 0;
+    softnessGap > 0 ? Math.pow(softnessGap, 1.5) * 18 : 0;
   // A passing spectator spoils framing, not player focus. Ramp from
   // zero at 15% coverage to 18 points at 40% without changing the gate.
   const obstruction = layer1?.foregroundObstructionRatio ?? 0;
@@ -312,7 +408,7 @@ export function computePhotoScores(
   let finalScore: number;
   if (isBlurry) {
     const blurryOrderMetric = clamp100(
-      0.55 * sharpnessSubScore + 0.45 * rawComposite,
+      0.75 * sharpnessSubScore + 0.25 * rawComposite,
     );
     finalScore = Math.min(24.9, round2((blurryOrderMetric / 100) * 24.9));
   } else if (isEmptyNoSubject) {
@@ -1038,7 +1134,72 @@ export function selectGamePortfolio(
     }
 
     if (bestCand) {
-      markSelected(bestCand, "top_ranked");
+      let chosen = bestCand;
+      if (bestCand.burstId) {
+        const burstKey = bestCand.burstId;
+        const bestUses = burstSelectedCount.get(burstKey) ?? 0;
+        const bestOpponent = isMainPlayerOpponentByJersey(bestCand);
+        const bestIdentity = confirmedTargetIdentityKey(bestCand);
+        const bestSharp = measuredPlayerSharpness(bestCand) ?? bestCand.sharpnessSubScore;
+        const bestMoments =
+          bestCand.layer3?.siglipMoments && !bestCand.layer3.siglipFallbackReason
+            ? computePeakMomentScore(bestCand.layer3.siglipMoments)
+            : null;
+        const bestPoseMoment = hasGenuinePoseMoments(bestCand)
+          ? computePoseMomentCue(bestCand)
+          : null;
+
+        let chosenMomentGain = 0;
+        let chosenEff = bestScore;
+
+        for (const alt of autoPool) {
+          if (
+            alt.id === bestCand.id ||
+            selectedIds.has(alt.id) ||
+            alt.burstId !== burstKey
+          ) {
+            continue;
+          }
+          if (
+            isMainPlayerOpponentByJersey(alt) !== bestOpponent ||
+            confirmedTargetIdentityKey(alt) !== bestIdentity
+          ) {
+            continue;
+          }
+          const altSharp = measuredPlayerSharpness(alt) ?? alt.sharpnessSubScore;
+          // Never trade a sharper player for a noticeably softer one within a burst
+          if (altSharp < bestSharp - 4) {
+            continue;
+          }
+          const altEff = computePass3EffectiveScore(alt, bestUses);
+          if (bestScore - altEff > PASS3_BURST_MOMENT_SCORE_BAND) {
+            continue;
+          }
+
+          let momentGain: number | null = null;
+          if (
+            bestMoments !== null &&
+            alt.layer3?.siglipMoments &&
+            !alt.layer3.siglipFallbackReason
+          ) {
+            momentGain = computePeakMomentScore(alt.layer3.siglipMoments) - bestMoments;
+          } else if (bestPoseMoment !== null && hasGenuinePoseMoments(alt)) {
+            momentGain = computePoseMomentCue(alt) - bestPoseMoment;
+          }
+
+          if (
+            momentGain !== null &&
+            momentGain >= PASS3_BURST_MOMENT_MIN_GAIN &&
+            (momentGain > chosenMomentGain ||
+              (momentGain === chosenMomentGain && altEff > chosenEff))
+          ) {
+            chosen = alt;
+            chosenMomentGain = momentGain;
+            chosenEff = altEff;
+          }
+        }
+      }
+      markSelected(chosen, "top_ranked");
     } else if (anyUnselectedLeft) {
       // All distinct bursts up to allowedBurstCap are exhausted; relax cap by 1
       allowedBurstCap += 1;

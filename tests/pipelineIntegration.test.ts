@@ -570,7 +570,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(previewReadsAtSiglip).toBe(poses);
     expect(ranked).toEqual(reference);
     expect(ranked.selectedPhotos.map((p) => p.fileName)).toEqual(
-      [17, 71, 49, 53, 14, 47, 79, 83].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
+      [16, 52, 71, 49, 14, 47, 83, 76].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
     );
   });
 

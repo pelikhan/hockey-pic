@@ -25,6 +25,7 @@ import type {
   RosterPlayer,
   SiglipEmbeddingRequest,
   SiglipEmbeddingResult,
+  SiglipMomentScores,
   WebGpuCapabilityReport,
 } from "../types";
 import {
@@ -38,9 +39,16 @@ import {
 } from "./vlmPrompt";
 import {
   evaluatePoseAndFraming,
+  postProcessRtmoPoseOutput,
+  postProcessYolo26End2EndPoseOutput,
   postProcessYoloPoseOutput,
   transposeYoloOutput,
 } from "./poseScoring";
+import {
+  hasActiveVitPoseRefinementSession,
+  refineDetectionsWithVitPose,
+  unloadVitPoseRefinementSession,
+} from "./vitposeRefinement";
 import { applyTeamJersey } from "./teamJersey";
 import { defaultExifMetadata } from "./canonContainer";
 import { computeLayer1MetricsFromRgba } from "./imageMetrics";
@@ -71,10 +79,16 @@ export type ModelProgressCallback = (
   statusText: string,
 ) => void;
 
+export const SIGLIP_PROMPT_VERSION = 2;
+
 export interface SiglipZeroShotScores {
   siglipActionScore: number;
   siglipPortraitScore: number;
   siglipFramingScore: number;
+  /** Hockey-specific moment contrast evidence captured in the same full-frame pass. */
+  siglipMoments?: SiglipMomentScores;
+  /** Prompt-set version marker (omitted when falling back to pixel estimates). */
+  siglipPromptVersion?: number;
   /** Set when the scores are a pixel estimate because the model could not run. */
   siglipFallbackReason: string | null;
 }
@@ -106,6 +120,35 @@ const SIGLIP_CANDIDATE_LABELS = {
     "awkwardly cropped, obstructed, or tiny distant hockey players behind cluttered rink boards and glass",
 } as const;
 
+const SIGLIP_MOMENT_LABELS = {
+  effortPos1:
+    "ice hockey player loading a shot with stick flexed and weight transferring forward",
+  effortPos2:
+    "ice hockey player releasing a powerful shot, arms driving through the puck with stick follow-through",
+  effortNeg1:
+    "ice hockey player coasting upright, waiting for a pass, or standing at a faceoff",
+  effortNeg2:
+    "ice hockey players in a casual stick battle, poke check, or routine pass",
+  goaliePos1:
+    "ice hockey goalie reaching out with glove or blocker making an active save at the net",
+  goaliePos2:
+    "ice hockey goaltender diving or extending leg pad laterally across the crease to stop a shot",
+  goalieNeg1:
+    "ice hockey goalie resting still in butterfly or standing idle in the crease during a stoppage",
+  netPos1:
+    "ice hockey goal net and red goal frame clearly visible with game action in front of the crease",
+  netPos2:
+    "hockey players battling or shooting right in front of the goal net and red goal posts",
+  netNeg1:
+    "open ice hockey rink, dasher boards, glass, or protective arena netting with no goal frame in play",
+  reactionPos1:
+    "ice hockey players celebrating a goal with raised arms, hugging teammates, or excited smiles",
+  reactionPos2:
+    "hockey team bench cheering and reacting excitedly after a big play or goal",
+  reactionNeg1:
+    "routine hockey line change at the bench, referee signaling, or players skating calmly",
+} as const;
+
 const ALL_SIGLIP_LABELS: string[] = [
   SIGLIP_CANDIDATE_LABELS.actionPos1,
   SIGLIP_CANDIDATE_LABELS.actionPos2,
@@ -116,6 +159,19 @@ const ALL_SIGLIP_LABELS: string[] = [
   SIGLIP_CANDIDATE_LABELS.framingPos1,
   SIGLIP_CANDIDATE_LABELS.framingPos2,
   SIGLIP_CANDIDATE_LABELS.framingNeg,
+  SIGLIP_MOMENT_LABELS.effortPos1,
+  SIGLIP_MOMENT_LABELS.effortPos2,
+  SIGLIP_MOMENT_LABELS.effortNeg1,
+  SIGLIP_MOMENT_LABELS.effortNeg2,
+  SIGLIP_MOMENT_LABELS.goaliePos1,
+  SIGLIP_MOMENT_LABELS.goaliePos2,
+  SIGLIP_MOMENT_LABELS.goalieNeg1,
+  SIGLIP_MOMENT_LABELS.netPos1,
+  SIGLIP_MOMENT_LABELS.netPos2,
+  SIGLIP_MOMENT_LABELS.netNeg1,
+  SIGLIP_MOMENT_LABELS.reactionPos1,
+  SIGLIP_MOMENT_LABELS.reactionPos2,
+  SIGLIP_MOMENT_LABELS.reactionNeg1,
 ];
 
 interface VisionModelSession {
@@ -225,7 +281,7 @@ function modelFailureKey(stage: ModelStage, modelId: string): string {
 function hasOtherResidentSessions(stage: ModelStage): boolean {
   return Boolean(
     (stage !== "encoder" && visionSessions.encoder) ||
-    (stage !== "pose" && visionSessions.pose) ||
+    (stage !== "pose" && (visionSessions.pose || hasActiveVitPoseRefinementSession())) ||
     (stage !== "siglip" && siglipSession) ||
     (stage !== "vlm" && vlmSession),
   );
@@ -240,7 +296,10 @@ function isLikelyNetworkOrNotFoundError(err: unknown): boolean {
 
 async function unloadOtherSessions(stage: ModelStage): Promise<void> {
   if (stage !== "encoder") await unloadVisionSession("encoder");
-  if (stage !== "pose") await unloadVisionSession("pose");
+  if (stage !== "pose") {
+    await unloadVisionSession("pose");
+    await unloadVitPoseRefinementSession();
+  }
   if (stage !== "siglip") await unloadSiglipSession();
   if (stage !== "vlm") await unloadVlmSession();
 }
@@ -396,6 +455,7 @@ export async function unloadAllModels(): Promise<void> {
     inferredActiveGoalieByTeam.clear();
     await Promise.all([
       unloadVisionSession("pose"),
+      unloadVitPoseRefinementSession(),
       unloadVisionSession("encoder"),
       unloadSiglipSession(),
       unloadVlmSession(),
@@ -805,14 +865,27 @@ async function loadVisionSessionOnce(
   const Model = stage === "encoder" ? SiglipVisionModel : AutoModel;
 
   if (caps.webgpuAvailable) {
+    const preferredDtype = stage === "pose" && caps.fp16Supported ? "fp16" : "fp32";
     try {
       const model = await Model.from_pretrained(modelId, {
         device: "webgpu",
-        dtype: stage === "pose" && caps.fp16Supported ? "fp16" : "fp32",
+        dtype: preferredDtype,
         progress_callback,
       });
       return { modelId, device: "webgpu", model, processor };
     } catch {
+      if (preferredDtype === "fp16") {
+        try {
+          const model = await Model.from_pretrained(modelId, {
+            device: "webgpu",
+            dtype: "fp32",
+            progress_callback,
+          });
+          return { modelId, device: "webgpu", model, processor };
+        } catch {
+          // Fall through to WASM
+        }
+      }
       // Fall through to WASM
     }
   }
@@ -1043,13 +1116,127 @@ async function ensureVlmSession(
 }
 
 /**
- * Runs Stage 2 YOLOv8n-pose keypoint inference + geometric/kinematic + local eye-plane focus scoring.
+ * Dispatches pose model ONNX outputs across supported COCO-17 pose families:
+ * - OpenMMLab RTMO (`{ dets: [B, N, 5], keypoints: [B, N, 17, 3] }`)
+ * - NMS-free end-to-end YOLO26 (`[B, 300, 57]` or `[300, 57]`)
+ * - Standard YOLOv8 / YOLOv8-P6 (`[B, 56, 8400/34000]` or `[B, anchors, 56]`)
+ */
+export function decodePoseModelOutputs(
+  outputs: Record<string, unknown>,
+  scaledWidth: number,
+  scaledHeight: number,
+  origWidth: number,
+  origHeight: number,
+): PoseDetection[] {
+  const detsTensor = outputs.dets as
+    | { dims?: number[]; data?: Float32Array | number[] }
+    | undefined;
+  const keypointsTensor = outputs.keypoints as
+    | { dims?: number[]; data?: Float32Array | number[] }
+    | undefined;
+  if (
+    detsTensor &&
+    keypointsTensor &&
+    Array.isArray(detsTensor.dims) &&
+    detsTensor.data &&
+    Array.isArray(keypointsTensor.dims) &&
+    keypointsTensor.data
+  ) {
+    const numDetections =
+      detsTensor.dims.length === 3 ? detsTensor.dims[1] : detsTensor.dims[0];
+    const numKeypoints =
+      keypointsTensor.dims.length === 4
+        ? keypointsTensor.dims[2]
+        : keypointsTensor.dims.length === 3
+          ? keypointsTensor.dims[1]
+          : 17;
+    return postProcessRtmoPoseOutput(
+      detsTensor.data,
+      keypointsTensor.data,
+      numDetections ?? 0,
+      scaledWidth,
+      scaledHeight,
+      origWidth,
+      origHeight,
+      0.25,
+      numKeypoints ?? 17,
+    );
+  }
+
+  const outputTensor = (outputs.output0 ??
+    outputs.logits ??
+    Object.values(outputs)[0]) as
+    | {
+        dims?: number[];
+        data?: Float32Array | number[];
+      }
+    | undefined;
+
+  if (!outputTensor || !Array.isArray(outputTensor.dims) || !outputTensor.data) {
+    throw new Error("Unexpected pose model output tensor shape.");
+  }
+
+  const dims = outputTensor.dims;
+  const isYolo26End2End =
+    (dims.length === 3 && dims[2] === 57) ||
+    (dims.length === 2 && dims[1] === 57);
+  if (isYolo26End2End) {
+    const numDetections = dims.length === 3 ? dims[1] : dims[0];
+    const numChannels = dims.length === 3 ? dims[2] : dims[1];
+    return postProcessYolo26End2EndPoseOutput(
+      outputTensor.data,
+      numDetections,
+      numChannels,
+      scaledWidth,
+      scaledHeight,
+      origWidth,
+      origHeight,
+    );
+  }
+
+  if (dims.length === 3 && dims[1] < dims[2]) {
+    // Standard [1, 56, 8400] or P6 [1, 56, 34000] -> transpose to [anchors, 56]
+    const numChannels = dims[1];
+    const numAnchors = dims[2];
+    const transposed = transposeYoloOutput(
+      outputTensor.data,
+      numChannels,
+      numAnchors,
+    );
+    return postProcessYoloPoseOutput(
+      transposed,
+      numAnchors,
+      numChannels,
+      scaledWidth,
+      scaledHeight,
+      origWidth,
+      origHeight,
+    );
+  }
+
+  // Already [1, 8400, 56] or [8400, 56]
+  const numAnchors = dims.length === 3 ? dims[1] : dims[0];
+  const numChannels = dims.length === 3 ? dims[2] : dims[1];
+  return postProcessYoloPoseOutput(
+    outputTensor.data,
+    numAnchors,
+    numChannels,
+    scaledWidth,
+    scaledHeight,
+    origWidth,
+    origHeight,
+  );
+}
+
+/**
+ * Runs Stage 2 pose keypoint inference + geometric/kinematic + local eye-plane focus scoring.
  */
 export async function runPoseInference(
   imageBlob: Blob,
   modelId: string,
   onProgress?: ModelProgressCallback,
   includePlayerSharpness = false,
+  refinementModelId?: string | null,
 ): Promise<Layer2PoseAnalysis> {
   configureTransformersEnv();
 
@@ -1103,50 +1290,27 @@ export async function runPoseInference(
         }
 
         outputs = (await session.model(modelInputs)) as Record<string, unknown>;
-        const outputTensor = (outputs.output0 ??
-          outputs.logits ??
-          Object.values(outputs)[0]) as {
-          dims: number[];
-          data: Float32Array | number[];
-        };
+        let detections = decodePoseModelOutputs(
+          outputs,
+          scaledWidth,
+          scaledHeight,
+          origWidth,
+          origHeight,
+        );
 
-        if (!outputTensor || !Array.isArray(outputTensor.dims)) {
-          throw new Error("Unexpected YOLOv8-pose output tensor shape.");
-        }
-
-        const dims = outputTensor.dims;
-        let detections: PoseDetection[];
-        if (dims.length === 3 && dims[1] < dims[2]) {
-          // Standard [1, 56, 8400] -> transpose to [8400, 56]
-          const numChannels = dims[1];
-          const numAnchors = dims[2];
-          const transposed = transposeYoloOutput(
-            outputTensor.data,
-            numChannels,
-            numAnchors,
-          );
-          detections = postProcessYoloPoseOutput(
-            transposed,
-            numAnchors,
-            numChannels,
-            scaledWidth,
-            scaledHeight,
-            origWidth,
-            origHeight,
-          );
-        } else {
-          // Already [1, 8400, 56] or [8400, 56]
-          const numAnchors = dims.length === 3 ? dims[1] : dims[0];
-          const numChannels = dims.length === 3 ? dims[2] : dims[1];
-          detections = postProcessYoloPoseOutput(
-            outputTensor.data,
-            numAnchors,
-            numChannels,
-            scaledWidth,
-            scaledHeight,
-            origWidth,
-            origHeight,
-          );
+        // Stage-2 WebGPU top-down ViTPose refinement for top-2 prominent skaters when GPU is active
+        if (
+          refinementModelId &&
+          session.device === "webgpu" &&
+          detections.length > 0
+        ) {
+          const refined = await refineDetectionsWithVitPose(rawImage, detections, {
+            modelId: refinementModelId,
+            maxDetections: 2,
+            gpuOnly: true,
+            onProgress,
+          });
+          detections = refined.detections;
         }
 
         return evaluatePoseAndFraming(
@@ -1247,22 +1411,26 @@ export async function runSiglipEmbeddings(
   });
 }
 
-function scoreSiglipContrastAxis(
+export function scoreSiglipContrastAxis(
   scoreByLabel: Map<string, number>,
-  posLabels: string[],
-  negLabel: string,
+  posLabels: readonly string[],
+  negLabels: string | readonly string[],
 ): number {
   let maxPos = 0;
   for (const lbl of posLabels) {
     maxPos = Math.max(maxPos, scoreByLabel.get(lbl) ?? 0);
   }
-  const neg = scoreByLabel.get(negLabel) ?? 0;
+  const negList = typeof negLabels === "string" ? [negLabels] : negLabels;
+  let maxNeg = 0;
+  for (const lbl of negList) {
+    maxNeg = Math.max(maxNeg, scoreByLabel.get(lbl) ?? 0);
+  }
 
-  if (maxPos <= 0 && neg <= 0) {
+  if (maxPos <= 0 && maxNeg <= 0) {
     return 50;
   }
 
-  const relativeContrast = maxPos / Math.max(1e-6, maxPos + neg);
+  const relativeContrast = maxPos / Math.max(1e-6, maxPos + maxNeg);
   const absoluteStrength = clamp(Math.sqrt(maxPos), 0, 1);
   return roundScore((0.76 * relativeContrast + 0.24 * absoluteStrength) * 100);
 }
@@ -1307,6 +1475,29 @@ export async function runSiglipZeroShot(
         }
       }
 
+      const siglipMoments: SiglipMomentScores = {
+        effortScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_MOMENT_LABELS.effortPos1, SIGLIP_MOMENT_LABELS.effortPos2],
+          [SIGLIP_MOMENT_LABELS.effortNeg1, SIGLIP_MOMENT_LABELS.effortNeg2],
+        ),
+        goalieSaveScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_MOMENT_LABELS.goaliePos1, SIGLIP_MOMENT_LABELS.goaliePos2],
+          SIGLIP_MOMENT_LABELS.goalieNeg1,
+        ),
+        netActionScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_MOMENT_LABELS.netPos1, SIGLIP_MOMENT_LABELS.netPos2],
+          SIGLIP_MOMENT_LABELS.netNeg1,
+        ),
+        reactionScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_MOMENT_LABELS.reactionPos1, SIGLIP_MOMENT_LABELS.reactionPos2],
+          SIGLIP_MOMENT_LABELS.reactionNeg1,
+        ),
+      };
+
       return {
         siglipActionScore: scoreSiglipContrastAxis(
           scoreMap,
@@ -1329,6 +1520,8 @@ export async function runSiglipZeroShot(
           ],
           SIGLIP_CANDIDATE_LABELS.framingNeg,
         ),
+        siglipMoments,
+        siglipPromptVersion: SIGLIP_PROMPT_VERSION,
         siglipFallbackReason: null,
       };
     } catch (err) {
