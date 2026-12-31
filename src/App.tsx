@@ -108,6 +108,7 @@ import {
 } from "./lib/timeForecast";
 import type { DetectedGameSession } from "./pipeline/gameSessions";
 import {
+  createCancelledProgress,
   createInitialProgress,
   createPauseController,
   discoverAssetsFromDirectory,
@@ -244,6 +245,7 @@ export function App() {
 
   const abortRef = useRef<AbortController | null>(null);
   const pauseRef = useRef<ReturnType<typeof createPauseController> | null>(null);
+  const runIdRef = useRef(0);
   const memoryBlobsRef = useRef({
     thumbnails: new Map<string, Blob>(),
     previews: new Map<string, Blob>(),
@@ -255,8 +257,15 @@ export function App() {
     poseInferredCount?: number;
   }>({});
   const poseRefilterInFlightRef = useRef(false);
+  const poseRefilterCancelRef = useRef<(() => void) | null>(null);
+  const suppressAutoPoseRefilterRef = useRef(false);
   /** What the last jersey choice did, shown together with the result of the pose pass. */
   const jerseyMessageRef = useRef("");
+
+  useEffect(() => () => {
+    abortRef.current?.abort();
+    poseRefilterCancelRef.current?.();
+  }, []);
 
   useKeyboardGuard();
 
@@ -308,6 +317,16 @@ export function App() {
   }, [loadPhotos]);
 
   // Filter photos to the selected Canon game session when an SD card spans multiple games
+  const getActiveGamePhotos = useCallback((): PhotoRecord[] => {
+    const current = allPhotosRef.current;
+    if (selectedGameId === ALL_GAMES_ID || detectedGames.length <= 1) {
+      return current;
+    }
+    const game = detectedGames.find((g) => g.id === selectedGameId);
+    if (!game) return current;
+    return current.filter((p) => game.photoIds.has(p.id));
+  }, [detectedGames, selectedGameId]);
+
   const activeGamePhotos = useMemo(() => {
     if (selectedGameId === ALL_GAMES_ID || detectedGames.length <= 1) {
       return allPhotos;
@@ -321,7 +340,12 @@ export function App() {
   // without learned player poses (e.g. restored from cache, reopened folder, or
   // team switch / newly tagged players).
   useEffect(() => {
-    if (!settingsReady || activeGamePhotos.length === 0 || poseRefilterInFlightRef.current) {
+    if (
+      !settingsReady ||
+      activeGamePhotos.length === 0 ||
+      poseRefilterInFlightRef.current ||
+      suppressAutoPoseRefilterRef.current
+    ) {
       return;
     }
     const isPipelineIdle = progress.phase === "idle" || progress.phase === "complete";
@@ -340,9 +364,15 @@ export function App() {
       return;
     }
 
-    // No cleanup cancels this pass: it changes the phase itself, which runs this effect again.
-    // Run, the team and the jersey setting are disabled while the phase is not idle.
+    // No effect cleanup cancels this pass: it changes the phase itself, which runs this effect again.
+    // Cancellation only happens via explicit handleCancel() or component unmount.
+    let cancelled = false;
     poseRefilterInFlightRef.current = true;
+    poseRefilterCancelRef.current = () => {
+      cancelled = true;
+      poseRefilterInFlightRef.current = false;
+      poseRefilterCancelRef.current = null;
+    };
     const previousPhase = progress.phase;
     setProgress((prev) => ({
       ...prev,
@@ -357,6 +387,7 @@ export function App() {
         roster,
       })
       .then(async (result) => {
+        if (cancelled) return;
         const learnedPlayers = result.corpus.prototypes.length;
         const inferredCount = result.inferredCount;
         const nextPoseMeta = {
@@ -387,6 +418,7 @@ export function App() {
           }).catch(() => {});
         }
 
+        if (cancelled) return;
         const refilterMessage =
           inferredCount > 0
             ? `Re-filtered ${activeGamePhotos.length.toLocaleString()} photos · Learned poses for ${learnedPlayers} players and inferred ${inferredCount} unnumbered photos`
@@ -396,6 +428,7 @@ export function App() {
           .join(" ");
         jerseyMessageRef.current = "";
         poseRefilterInFlightRef.current = false;
+        poseRefilterCancelRef.current = null;
         setProgress((prev) => ({
           ...prev,
           phase: previousPhase,
@@ -404,6 +437,8 @@ export function App() {
         setPoliteAnnouncement(summaryMessage);
       })
       .catch(() => {
+        poseRefilterCancelRef.current = null;
+        if (cancelled) return;
         // The pass stays marked as in flight, so that a failure does not repeat forever.
         setProgress((prev) => ({
           ...prev,
@@ -521,6 +556,7 @@ export function App() {
       await saveDirectoryHandle("source_dir", dirHandle).catch(() => {});
 
       const known = allPhotosRef.current;
+      suppressAutoPoseRefilterRef.current = false;
       setSourceDirHandle(dirHandle);
       setSourceName(dirHandle.name);
       setProgress({
@@ -667,21 +703,31 @@ export function App() {
     JSON.stringify([DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG]);
 
   const handleRunPipeline = useCallback(async () => {
-    if (activeGamePhotos.length === 0) return;
-    let files = assetMap;
-    if (activeGamePhotos.some((p) => !p.layer1 && !files.has(p.id))) {
-      try {
-        files = await connectSource(activeGamePhotos);
-      } catch (err) {
-        reportSourceProblem(err, progress);
-        return;
-      }
-    }
     abortRef.current?.abort();
+    const gamePhotos = getActiveGamePhotos();
+    if (gamePhotos.length === 0) return;
+
+    const runId = ++runIdRef.current;
     const abortController = new AbortController();
     const pauseCtrl = createPauseController();
     abortRef.current = abortController;
     pauseRef.current = pauseCtrl;
+    suppressAutoPoseRefilterRef.current = false;
+    const isCurrentRun = () => !abortController.signal.aborted && runIdRef.current === runId;
+
+    let files = assetMap;
+    if (gamePhotos.some((p) => !p.layer1 && !files.has(p.id))) {
+      try {
+        files = await connectSource(gamePhotos);
+      } catch (err) {
+        if (!isCurrentRun()) return;
+        abortRef.current = null;
+        pauseRef.current = null;
+        reportSourceProblem(err, progress);
+        return;
+      }
+      if (!isCurrentRun()) return;
+    }
 
     const recent: PhotoRecord[] = [];
     let lastRecentUpdate = 0;
@@ -691,11 +737,21 @@ export function App() {
     let editsById = new Map<string, PhotoRecord>();
     setRecentPhotos([]);
 
+    const mergePhotosIntoState = (incoming: readonly PhotoRecord[]) => {
+      const updatedMap = new Map(incoming.map((p) => [p.id, p]));
+      updatePhotos(
+        allPhotosRef.current.map((photo) => {
+          const updated = updatedMap.get(photo.id);
+          return updated ? { ...updated, ...operatorFields(photo) } : photo;
+        }),
+      );
+    };
+
     try {
       const ranked = await runLayeredPipeline({
         sessionId,
         sourceName: sourceName ?? "Hockey Game",
-        photos: activeGamePhotos,
+        photos: gamePhotos,
         assetMap: files,
         roster,
         pipelineConfig,
@@ -704,6 +760,7 @@ export function App() {
         signal: abortController.signal,
         pauseController: pauseCtrl.controller,
         onProgress: (nextProgress, pps) => {
+          if (!isCurrentRun()) return;
           const { phase } = nextProgress;
           const now = performance.now();
           // Several updates per second would only slow down the page.
@@ -719,15 +776,14 @@ export function App() {
           if (stage && pps !== undefined) setStageSpeeds((prev) => ({ ...prev, [stage]: pps }));
         },
         onRankedSnapshot: (snapshot) => {
-          const updatedMap = new Map(snapshot.photos.map((p) => [p.id, p]));
-          updatePhotos(
-            allPhotosRef.current.map((photo) => {
-              const updated = updatedMap.get(photo.id);
-              return updated ? { ...updated, ...operatorFields(photo) } : photo;
-            }),
-          );
+          if (!isCurrentRun()) return;
+          mergePhotosIntoState(snapshot.photos);
+        },
+        onCancelPhotos: (partialPhotos) => {
+          mergePhotosIntoState(partialPhotos);
         },
         onPhotoProcessed: (photo) => {
+          if (!isCurrentRun()) return;
           recent.unshift({ ...photo });
           recent.length = Math.min(recent.length, RECENT_PHOTO_COUNT);
           const now = performance.now();
@@ -747,7 +803,11 @@ export function App() {
           memoryBlobs: memoryBlobsRef.current,
         },
       });
+      if (!isCurrentRun()) return;
+      abortRef.current = null;
+      pauseRef.current = null;
       const updatedMeta = await loadSessionMeta(sessionId).catch(() => null);
+      if (!isCurrentRun()) return;
       setPoseCorpusMeta({
         poseCorpusVersion: updatedMeta?.poseCorpusVersion ?? POSE_IDENTITY_VERSION,
         learnedPosePlayers: updatedMeta?.learnedPosePlayers,
@@ -758,14 +818,20 @@ export function App() {
       );
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
-        setProgress((prev) => ({
-          ...prev,
-          phase: "idle",
-          message: "Pipeline cancelled. Partial progress is saved.",
-        }));
-        setPoliteAnnouncement("Pipeline cancelled.");
+        // handleCancel already updated the UI synchronously on click.
+        if (runIdRef.current === runId) {
+          abortRef.current = null;
+          pauseRef.current = null;
+          setProgress(createCancelledProgress);
+          setActivePhase("idle");
+          setPhotosPerSecond(undefined);
+          setPoliteAnnouncement("Pipeline cancelled.");
+        }
         return;
       }
+      if (!isCurrentRun()) return;
+      abortRef.current = null;
+      pauseRef.current = null;
       const detail = err instanceof Error ? err.message : String(err);
       setProgress((prev) => ({
         ...prev,
@@ -776,9 +842,9 @@ export function App() {
       setAssertiveAnnouncement(`Pipeline error: ${detail}`);
     }
   }, [
-    activeGamePhotos,
     assetMap,
     connectSource,
+    getActiveGamePhotos,
     pipelineConfig,
     portfolioConfig,
     progress,
@@ -801,7 +867,25 @@ export function App() {
   }, []);
 
   const handleCancel = useCallback(() => {
-    abortRef.current?.abort();
+    const controller = abortRef.current;
+    const cancelPoseRefilter = poseRefilterCancelRef.current;
+    if (!controller && !cancelPoseRefilter) return;
+
+    runIdRef.current += 1;
+    abortRef.current = null;
+    pauseRef.current = null;
+    suppressAutoPoseRefilterRef.current = true;
+
+    cancelPoseRefilter?.();
+    poseRefilterCancelRef.current = null;
+
+    // Abort terminates workers synchronously and flushes completed frames via onCancelPhotos.
+    controller?.abort();
+
+    setProgress(createCancelledProgress);
+    setActivePhase("idle");
+    setPhotosPerSecond(undefined);
+    setPoliteAnnouncement("Pipeline cancelled.");
   }, []);
 
   const handleWeightsChange = useCallback((next: ScoringWeights) => {
@@ -902,6 +986,7 @@ export function App() {
       const next = TEAM_ROSTERS.find((t) => t.id === teamId);
       if (!next) return;
       const nextConfig = { ...pipelineConfig, targetTeamName: next.teamName };
+      suppressAutoPoseRefilterRef.current = false;
       setPipelineConfig(nextConfig);
       setPoseCorpusMeta({});
       // The player filter names a player of the previous team.
@@ -916,6 +1001,7 @@ export function App() {
 
   const handleSelectTeamJersey = useCallback(
     (jersey: JerseyColor | null) => {
+      suppressAutoPoseRefilterRef.current = false;
       const ids = new Set(activeGamePhotos.map((p) => p.id));
       const photos = allPhotosRef.current.map((p) =>
         ids.has(p.id)

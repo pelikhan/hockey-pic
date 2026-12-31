@@ -477,4 +477,306 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(lastMessage).toContain("Jersey numbers were not read on 5 photos: ");
     expect(lastMessage).toContain("GPU buffer mismatch");
   });
+
+  it("cancels immediately while paused during Layer 3 VLM without waiting for unload_models", async () => {
+    const files = Array.from(
+      { length: 6 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "pause-cancel-session");
+    const abortController = new AbortController();
+    const pauseCtrl = createPauseController();
+
+    let vlmCompletedBeforePause = 0;
+    let inferenceTerminated = false;
+    let unloadRequested = false;
+    let cancelPhotosSynchronouslyReceived: PhotoRecord[] | null = null;
+    let progressAfterAbort = 0;
+
+    let resolvePaused!: () => void;
+    const pausedPromise = new Promise<void>((resolve) => {
+      resolvePaused = resolve;
+    });
+
+    const runPromise = runLayeredPipeline({
+      sessionId: "pause-cancel-session",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 6 },
+      signal: abortController.signal,
+      pauseController: pauseCtrl.controller,
+      onProgress: (p) => {
+        if (abortController.signal.aborted) {
+          progressAfterAbort += 1;
+          return;
+        }
+        if (p.phase === "layer3_vlm" && p.layer3Completed >= 2 && !pauseCtrl.controller.isPaused()) {
+          vlmCompletedBeforePause = p.layer3Completed;
+          pauseCtrl.pause();
+        } else if (p.phase === "paused") {
+          resolvePaused();
+        }
+      },
+      onRankedSnapshot: () => {},
+      onCancelPhotos: (photos) => {
+        cancelPhotosSynchronouslyReceived = photos;
+      },
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14"]);
+          return {
+            onmessage: null,
+            onerror: null,
+            terminate() {
+              inferenceTerminated = true;
+              worker.terminate();
+            },
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              if (req.type === "unload_models") {
+                unloadRequested = true;
+                // Deliberately hang unload_models — cancel must NOT wait on it!
+                return;
+              }
+              worker.onmessage = this.onmessage;
+              worker.postMessage(raw);
+            },
+          };
+        },
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+
+    await pausedPromise;
+    expect(vlmCompletedBeforePause).toBeGreaterThanOrEqual(2);
+
+    // Clicking cancel while paused must synchronously terminate workers and flush partial photos
+    abortController.abort();
+    expect(inferenceTerminated).toBe(true);
+    expect(cancelPhotosSynchronouslyReceived).not.toBeNull();
+    const vlmSavedCount = (cancelPhotosSynchronouslyReceived as PhotoRecord[] | null)!.filter(
+      (p) => p.layer3?.vlmAnalyzed,
+    ).length;
+    expect(vlmSavedCount).toBeGreaterThanOrEqual(2);
+
+    await expect(runPromise).rejects.toMatchObject({ name: "AbortError" });
+    expect(unloadRequested).toBe(false);
+    expect(progressAfterAbort).toBe(0);
+  });
+
+  it("cancels immediately during a slow in-flight Layer 3 VLM frame and preserves partial progress on immediate re-run", async () => {
+    const files = Array.from(
+      { length: 4 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "inflight-cancel-session");
+    const abortController = new AbortController();
+    const memoryBlobs = {
+      thumbnails: new Map<string, Blob>(),
+      previews: new Map<string, Blob>(),
+    };
+
+    let vlmCallsRun1 = 0;
+    let hangingPhotoId: string | null = null;
+    let inferenceTerminated = false;
+    let partialPhotos: PhotoRecord[] = [];
+    let progressAfterAbort = 0;
+
+    let resolveSecondVlmStarted!: () => void;
+    const secondVlmStarted = new Promise<void>((resolve) => {
+      resolveSecondVlmStarted = resolve;
+    });
+
+    const firstRun = runLayeredPipeline({
+      sessionId: "inflight-cancel-session",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4 },
+      signal: abortController.signal,
+      pauseController: createPauseController().controller,
+      onProgress: () => {
+        if (abortController.signal.aborted) progressAfterAbort += 1;
+      },
+      onRankedSnapshot: () => {},
+      onCancelPhotos: (photos) => {
+        partialPhotos = photos;
+      },
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14"]);
+          return {
+            onmessage: null,
+            onerror: null,
+            terminate() {
+              inferenceTerminated = true;
+              worker.terminate();
+            },
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              if (req.type === "run_layer3_vlm") {
+                vlmCallsRun1 += 1;
+                if (vlmCallsRun1 === 2) {
+                  hangingPhotoId = req.photoId;
+                  resolveSecondVlmStarted();
+                  // Hang indefinitely to simulate a multi-second WebGPU VLM frame
+                  return;
+                }
+              }
+              worker.onmessage = this.onmessage;
+              worker.postMessage(raw);
+            },
+          };
+        },
+        persistToIndexedDb: false,
+        memoryBlobs,
+      },
+    });
+
+    await secondVlmStarted;
+
+    // Abort mid-VLM frame: must terminate worker synchronously and not corrupt the aborted frame
+    abortController.abort();
+    expect(inferenceTerminated).toBe(true);
+    expect(partialPhotos).toHaveLength(4);
+    expect(partialPhotos.filter((p) => p.layer3?.vlmAnalyzed)).toHaveLength(1);
+    const hangingRecord = partialPhotos.find((p) => p.id === hangingPhotoId)!;
+    expect(hangingRecord.layer3?.vlmAnalyzed).toBe(false);
+    expect(hangingRecord.stageStatus).not.toBe("error");
+
+    await expect(firstRun).rejects.toMatchObject({ name: "AbortError" });
+    expect(progressAfterAbort).toBe(0);
+
+    // Immediate Re-Run with partialPhotos skips already-completed Layer 1/2/SigLIP and the 1 completed VLM photo
+    let vlmCallsRun2 = 0;
+    const secondRun = await runLayeredPipeline({
+      sessionId: "inflight-cancel-session",
+      sourceName: "EOS_DIGITAL",
+      photos: partialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4 },
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      onProgress: () => {},
+      onRankedSnapshot: () => {},
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14"]);
+          return {
+            ...worker,
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              if (req.type === "run_layer3_vlm") vlmCallsRun2 += 1;
+              worker.onmessage = this.onmessage;
+              worker.postMessage(raw);
+            },
+          };
+        },
+        persistToIndexedDb: false,
+        memoryBlobs,
+      },
+    });
+
+    expect(vlmCallsRun2).toBe(3); // Only the 3 remaining frames, not the already-completed frame
+    expect(secondRun.photos.every((p) => p.layer3?.vlmAnalyzed)).toBe(true);
+  });
+
+  it("cancels immediately during an in-flight Layer 1 batch without marking aborted frames as error", async () => {
+    const files = Array.from(
+      { length: 4 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "l1-cancel-session");
+    const abortController = new AbortController();
+    let terminatedWorkers = 0;
+    let partialPhotos: PhotoRecord[] = [];
+    let analyzedCount = 0;
+
+    let resolveHangingStarted!: () => void;
+    const hangingStarted = new Promise<void>((resolve) => {
+      resolveHangingStarted = resolve;
+    });
+
+    const runPromise = runLayeredPipeline({
+      sessionId: "l1-cancel-session",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4 },
+      signal: abortController.signal,
+      pauseController: createPauseController().controller,
+      onProgress: () => {},
+      onRankedSnapshot: () => {},
+      onCancelPhotos: (photos) => {
+        partialPhotos = photos;
+      },
+      hooks: {
+        createMetricsWorker: () => {
+          const delegate = createFakeMetricsWorker();
+          return {
+            onmessage: null,
+            onerror: null,
+            terminate() {
+              terminatedWorkers += 1;
+              delegate.terminate();
+            },
+            postMessage(raw) {
+              analyzedCount += 1;
+              if (analyzedCount === 1) {
+                delegate.onmessage = this.onmessage;
+                delegate.postMessage(raw);
+              } else {
+                // Hang remaining frames in the batch
+                resolveHangingStarted();
+              }
+            },
+          };
+        },
+        createInferenceWorker: () => createFakeInferenceWorker(["14"]),
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+
+    await hangingStarted;
+    // Wait a tick for the first frame to resolve
+    await new Promise((r) => setTimeout(r, 15));
+
+    abortController.abort();
+    expect(terminatedWorkers).toBeGreaterThanOrEqual(1);
+    await expect(runPromise).rejects.toMatchObject({ name: "AbortError" });
+
+    // The 1 completed frame has layer1 metrics, and none of the aborted frames are marked "error"
+    expect(partialPhotos.filter((p) => p.layer1 !== null)).toHaveLength(1);
+    expect(partialPhotos.some((p) => p.stageStatus === "error")).toBe(false);
+  });
 });

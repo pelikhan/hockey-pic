@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  createCancelledProgress,
+  createInitialProgress,
+  createPauseController,
+} from "../src/pipeline/pipelineController";
+import {
   InferenceWorkerClient,
   MetricsWorkerPool,
   type WorkerLike,
 } from "../src/pipeline/workerClient";
-import type {
-  InferenceWorkerRequest,
-  MetricsWorkerRequest,
+import {
+  DEFAULT_PIPELINE_CONFIG,
+  type InferenceWorkerRequest,
+  type MetricsWorkerRequest,
 } from "../src/types";
 
 describe("MetricsWorkerPool & InferenceWorkerClient", () => {
@@ -164,5 +170,155 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
       { modelId: "Xenova/yolov8n-pose", percent: 55 },
     ]);
     client.terminate();
+  });
+
+  it("immediately rejects and terminates an in-flight VLM call on abort without stale callbacks or unload delay", async () => {
+    const progressEvents: number[] = [];
+    let terminatedCount = 0;
+    let unloadCalled = false;
+    let capturedOnMessage: WorkerLike["onmessage"] = null;
+
+    const createHangingInferenceWorker = (): WorkerLike => {
+      const worker: WorkerLike = {
+        onmessage: null,
+        onerror: null,
+        terminate() {
+          terminatedCount += 1;
+        },
+        postMessage(raw) {
+          const req = raw as InferenceWorkerRequest;
+          capturedOnMessage = worker.onmessage;
+          if (req.type === "unload_models") {
+            unloadCalled = true;
+          }
+          // Deliberately never resolves run_layer3_vlm to simulate a slow GPU frame
+        },
+      };
+      return worker;
+    };
+
+    const client = new InferenceWorkerClient(
+      createHangingInferenceWorker,
+      (_modelId, percent) => progressEvents.push(percent),
+    );
+    const abortController = new AbortController();
+
+    const pendingVlm = client.runLayer3Vlm(
+      {
+        photoId: "p1",
+        imageBlob: new Blob(["jpg"]),
+        jerseyCropBox: null,
+        gameJersey: null,
+        config: DEFAULT_PIPELINE_CONFIG,
+        rosterHint: [],
+      },
+      abortController.signal,
+    );
+
+    abortController.abort();
+
+    await expect(pendingVlm).rejects.toMatchObject({ name: "AbortError" });
+    expect(terminatedCount).toBe(1);
+
+    // Late worker message arriving after termination must not fire progress callbacks
+    const staleHandler = capturedOnMessage as WorkerLike["onmessage"];
+    staleHandler?.({
+      data: {
+        type: "model_progress",
+        modelId: "qwen",
+        percent: 99,
+        statusText: "late",
+      },
+    });
+    expect(progressEvents).toEqual([]);
+
+    // unloadModels after termination must resolve immediately without sending to worker
+    await client.unloadModels();
+    expect(unloadCalled).toBe(false);
+  });
+
+  it("immediately rejects in-flight and queued MetricsWorkerPool jobs on abort and strips AbortSignal from postMessage", async () => {
+    let terminatedCount = 0;
+    const sentMessages: Array<Record<string, unknown>> = [];
+
+    const createHangingMetricsWorker = (): WorkerLike => {
+      const worker: WorkerLike = {
+        onmessage: null,
+        onerror: null,
+        terminate() {
+          terminatedCount += 1;
+        },
+        postMessage(raw) {
+          sentMessages.push(raw as Record<string, unknown>);
+          // Deliberately never resolves
+        },
+      };
+      return worker;
+    };
+
+    const pool = new MetricsWorkerPool(createHangingMetricsWorker, 1);
+    const abortController = new AbortController();
+
+    const first = pool.analyzeFile({
+      file: new Blob(["a"]),
+      fileName: "A.JPG",
+      relativePath: "A.JPG",
+      lastModified: 1,
+      minSharpnessGate: 26,
+      signal: abortController.signal,
+    });
+    const queued = pool.analyzeFile({
+      file: new Blob(["b"]),
+      fileName: "B.JPG",
+      relativePath: "B.JPG",
+      lastModified: 2,
+      minSharpnessGate: 26,
+      signal: abortController.signal,
+    });
+
+    expect(sentMessages).toHaveLength(1);
+    expect("signal" in sentMessages[0]!).toBe(false);
+
+    abortController.abort();
+
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    await expect(queued).rejects.toMatchObject({ name: "AbortError" });
+    expect(terminatedCount).toBe(1);
+    pool.terminate();
+  });
+
+  it("immediately builds cancelled idle progress and unblocks pauseController on abort", async () => {
+    const cancelled = createCancelledProgress({
+      ...createInitialProgress(450),
+      phase: "paused",
+      layer1Completed: 450,
+      layer3Completed: 63,
+      layer3Total: 450,
+      modelDownloadPercent: 42,
+      activeModelLabel: "Qwen3-VL (downloading)",
+      errorDetail: "stale error",
+      message: "Paused. Reading jersey numbers: 63 / 450",
+    });
+
+    expect(cancelled.phase).toBe("idle");
+    expect(cancelled.layer3Completed).toBe(63);
+    expect(cancelled.layer3Total).toBe(450);
+    expect(cancelled.modelDownloadPercent).toBeNull();
+    expect(cancelled.activeModelLabel).toBeNull();
+    expect(cancelled.errorDetail).toBeUndefined();
+    expect(cancelled.message).toContain("cancelled");
+
+    const pauseCtrl = createPauseController();
+    pauseCtrl.pause();
+    const ac = new AbortController();
+    const waiting = pauseCtrl.controller.waitIfPaused(ac.signal);
+    ac.abort();
+    await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+
+    // Also rejects immediately when already aborted even if not paused
+    pauseCtrl.resume();
+    await expect(pauseCtrl.controller.waitIfPaused(ac.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    });
   });
 });

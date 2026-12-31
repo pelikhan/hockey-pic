@@ -65,6 +65,9 @@ export function createPauseController(): {
     controller: {
       isPaused: () => paused,
       waitIfPaused: (signal: AbortSignal) => {
+        if (signal.aborted) {
+          return Promise.reject(new DOMException("Pipeline cancelled", "AbortError"));
+        }
         if (!paused) return Promise.resolve();
         return new Promise<void>((resolve, reject) => {
           const onAbort = () => {
@@ -75,10 +78,6 @@ export function createPauseController(): {
             signal.removeEventListener("abort", onAbort);
             resolve();
           };
-          if (signal.aborted) {
-            onAbort();
-            return;
-          }
           signal.addEventListener("abort", onAbort, { once: true });
           waiters.push(wake);
         });
@@ -255,6 +254,17 @@ export function createInitialProgress(totalDiscovered = 0): PipelineProgress {
   };
 }
 
+export function createCancelledProgress(prev: PipelineProgress): PipelineProgress {
+  return {
+    ...prev,
+    phase: "idle",
+    modelDownloadPercent: null,
+    activeModelLabel: null,
+    errorDetail: undefined,
+    message: "Pipeline cancelled. Partial progress is saved.",
+  };
+}
+
 export interface RunPipelineParams {
   sessionId: string;
   sourceName: string;
@@ -268,6 +278,12 @@ export interface RunPipelineParams {
   pauseController: PauseController;
   onProgress: (progress: PipelineProgress, photosPerSecond?: number) => void;
   onRankedSnapshot: (ranked: RankedGameOutput) => void;
+  /**
+   * Called synchronously when `signal` aborts with a snapshot of all completed
+   * working photos so the UI can preserve partial progress immediately without
+   * waiting for off-thread ranking cleanup.
+   */
+  onCancelPhotos?: (photos: PhotoRecord[]) => void;
   /** Called after each photo finishes a layer. Do not keep the record: copy it. */
   onPhotoProcessed?: (photo: Readonly<PhotoRecord>) => void;
   /**
@@ -311,6 +327,7 @@ export async function runLayeredPipeline(
     pauseController,
     onProgress,
     onRankedSnapshot,
+    onCancelPhotos,
     onPhotoProcessed,
     getOperatorFields,
     hooks,
@@ -335,6 +352,7 @@ export async function runLayeredPipeline(
     patch: Partial<PipelineProgress>,
     photosPerSecond?: number,
   ) => {
+    if (signal.aborted) return;
     progress = {
       ...progress,
       ...patch,
@@ -394,7 +412,11 @@ export async function runLayeredPipeline(
   let poseCorpusVersion: number | undefined;
   let learnedPosePlayers: number | undefined;
   let poseInferredCount: number | undefined;
+  const unflushedById = new Map<string, PhotoRecord>();
   const persistCheckpoint = async (batch: PhotoRecord[], phase = progress.phase) => {
+    for (const photo of batch) {
+      unflushedById.delete(photo.id);
+    }
     if (!persistToIdb || batch.length === 0) return;
     syncOperatorEdits(batch);
     await savePhotosBatch(batch).catch(() => {});
@@ -413,6 +435,13 @@ export async function runLayeredPipeline(
     }).catch(() => {});
   };
 
+  const flushUnflushedInBackground = (phase: PipelineProgress["phase"]) => {
+    if (unflushedById.size === 0) return;
+    const pending = [...unflushedById.values()];
+    unflushedById.clear();
+    void persistCheckpoint(pending, phase);
+  };
+
   const metricsPool = new MetricsWorkerPool(
     hooks?.createMetricsWorker ?? defaultCreateMetricsWorker,
   );
@@ -426,7 +455,25 @@ export async function runLayeredPipeline(
     },
   );
 
+  let abortHandled = false;
+  const onAbort = () => {
+    if (abortHandled) return;
+    abortHandled = true;
+    metricsPool.terminate();
+    inferenceClient.terminate();
+    if (onCancelPhotos) {
+      syncOperatorEdits(workingPhotos);
+      onCancelPhotos(workingPhotos.map((p) => ({ ...p })));
+    }
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+
   try {
+    if (signal.aborted) {
+      onAbort();
+      throw new DOMException("Pipeline cancelled", "AbortError");
+    }
+
     // -------------------------------------------------------------------------
     // LAYER 1: Fast Parallel Technical Metrics + Burst Deduplication
     // -------------------------------------------------------------------------
@@ -445,6 +492,7 @@ export async function runLayeredPipeline(
       throwIfAborted(signal);
       if (pauseController.isPaused()) {
         emitProgress({ phase: "paused", message: "Paused during Layer 1 metrics" });
+        flushUnflushedInBackground("paused");
         await pauseController.waitIfPaused(signal);
         speedMeter.reset();
         speedMeter.add(layer1Done);
@@ -456,10 +504,11 @@ export async function runLayeredPipeline(
 
       await Promise.all(
         slice.map(async (photo) => {
+          if (signal.aborted) return;
           const asset = assetMap.get(photo.id);
           if (!asset) return;
           const fileBlob = await resolveAssetBlob(asset);
-          if (!fileBlob) return;
+          if (!fileBlob || signal.aborted) return;
           try {
             const res: MetricsWorkerAnalyzeSuccess = await metricsPool.analyzeFile({
               file: fileBlob,
@@ -467,25 +516,33 @@ export async function runLayeredPipeline(
               relativePath: asset.relativePath,
               lastModified: photo.cameraLastModified ?? asset.lastModified,
               minSharpnessGate: portfolioConfig.minSharpnessGate,
+              signal,
             });
+            if (signal.aborted) return;
             photo.fingerprint = res.fingerprint;
             photo.exif = res.exif;
             photo.layer1 = res.layer1;
             photo.stageStatus = res.layer1.isBlurry ? "rejected_blur" : "layer1_passed";
+            layer1Done += 1;
+            completedBatch.push(photo);
+            unflushedById.set(photo.id, photo);
             await Promise.all([
               saveThumbnail(photo.id, res.thumbnailBlob),
               savePreview(photo.id, res.analysisBlob),
             ]);
+            if (!signal.aborted) onPhotoProcessed?.(photo);
           } catch {
+            if (signal.aborted) return;
             photo.stageStatus = "error";
-          } finally {
             layer1Done += 1;
             completedBatch.push(photo);
+            unflushedById.set(photo.id, photo);
             onPhotoProcessed?.(photo);
           }
         }),
       );
 
+      throwIfAborted(signal);
       await persistCheckpoint(completedBatch);
       const survivors = workingPhotos.filter(
         (p) => p.layer1 !== null && !isPhotoBlurry(p),
@@ -501,12 +558,14 @@ export async function runLayeredPipeline(
     }
 
     // Assign Canon continuous-burst clusters & select sub-burst leaders off the main thread
+    throwIfAborted(signal);
     const withBursts = await computeClient.assignBursts({
       photos: workingPhotos,
       burstGapMs: pipelineConfig.burstGapMs,
       burstHashSplitDistance: pipelineConfig.burstHashSplitDistance,
       maxSurvivorsPerSubBurst: pipelineConfig.maxSurvivorsPerSubBurst,
     });
+    throwIfAborted(signal);
     for (let i = 0; i < withBursts.length; i += 1) {
       workingPhotos[i] = withBursts[i];
       photoById.set(withBursts[i].id, withBursts[i]);
@@ -520,6 +579,7 @@ export async function runLayeredPipeline(
     ).length;
 
     const afterL1 = await rankWorkingPhotos();
+    throwIfAborted(signal);
     for (let i = 0; i < afterL1.photos.length; i += 1) {
       workingPhotos[i] = afterL1.photos[i];
       photoById.set(afterL1.photos[i].id, afterL1.photos[i]);
@@ -574,6 +634,8 @@ export async function runLayeredPipeline(
       throwIfAborted(signal);
       if (pauseController.isPaused()) {
         emitProgress({ phase: "paused", message: "Paused during Layer 2 pose analysis" });
+        flushUnflushedInBackground("paused");
+        l2Batch.length = 0;
         await pauseController.waitIfPaused(signal);
         speedMeter.reset();
         emitProgress({ phase: "layer2_pose", message: "Resumed Layer 2 pose analysis..." });
@@ -581,20 +643,26 @@ export async function runLayeredPipeline(
 
       const photo = photoById.get(candidate.id) ?? candidate;
       const previewBlob = await loadPreview(photo.id);
+      throwIfAborted(signal);
       if (previewBlob) {
         try {
           const analysis: Layer2PoseAnalysis = await inferenceClient.runLayer2Pose(
             photo.id,
             previewBlob,
             pipelineConfig.poseModelId,
+            signal,
           );
+          throwIfAborted(signal);
           applyLayer2PoseResult(photo, analysis);
           l2Batch.push(photo);
+          unflushedById.set(photo.id, photo);
           onPhotoProcessed?.(photo);
-        } catch {
+        } catch (err) {
+          if (signal.aborted) throw err;
           // Non-fatal: keep Layer 1 metrics if a single frame fails pose inference
         }
       }
+      throwIfAborted(signal);
       layer2Done += 1;
       if (l2Batch.length >= 20) {
         await persistCheckpoint(l2Batch.splice(0, l2Batch.length));
@@ -609,6 +677,7 @@ export async function runLayeredPipeline(
         speedMeter.add(layer2Done),
       );
     }
+    throwIfAborted(signal);
     await persistCheckpoint(l2Batch);
 
     const sharpAfterPose = workingPhotos.filter(
@@ -616,6 +685,7 @@ export async function runLayeredPipeline(
     ).length;
 
     const afterL2 = await rankWorkingPhotos();
+    throwIfAborted(signal);
     for (let i = 0; i < afterL2.photos.length; i += 1) {
       workingPhotos[i] = afterL2.photos[i];
       photoById.set(afterL2.photos[i].id, afterL2.photos[i]);
@@ -669,15 +739,23 @@ export async function runLayeredPipeline(
 
     const analyzeWithModel = async (photo: PhotoRecord, model: SemanticModel) => {
       const previewBlob = await loadPreview(photo.id);
+      throwIfAborted(signal);
       if (!previewBlob) return;
 
       if (model === "pose") {
-        const analysis = await inferenceClient
-          .runLayer2Pose(photo.id, previewBlob, pipelineConfig.poseModelId)
-          .catch(() => null);
-        if (analysis) {
+        try {
+          const analysis = await inferenceClient.runLayer2Pose(
+            photo.id,
+            previewBlob,
+            pipelineConfig.poseModelId,
+            signal,
+          );
+          throwIfAborted(signal);
           applyLayer2PoseResult(photo, analysis);
+          unflushedById.set(photo.id, photo);
           onPhotoProcessed?.(photo);
+        } catch (err) {
+          if (signal.aborted) throw err;
         }
         return;
       }
@@ -689,23 +767,30 @@ export async function runLayeredPipeline(
             photo.id,
             previewBlob,
             pipelineConfig.siglipModelId,
+            signal,
           );
+          throwIfAborted(signal);
           layer3 = { ...layer3, ...scores };
         } else {
-          const semantic = await inferenceClient.runLayer3Vlm({
-            photoId: photo.id,
-            imageBlob: previewBlob,
-            jerseyCropBox: photo.layer2?.jerseyCropBox ?? null,
-            gameJersey: photo.teamJersey
-              ? { team: photo.teamJersey, mainPlayer: photo.layer2?.jerseyColor ?? null }
-              : null,
-            config: pipelineConfig,
-            rosterHint: roster,
-          });
+          const semantic = await inferenceClient.runLayer3Vlm(
+            {
+              photoId: photo.id,
+              imageBlob: previewBlob,
+              jerseyCropBox: photo.layer2?.jerseyCropBox ?? null,
+              gameJersey: photo.teamJersey
+                ? { team: photo.teamJersey, mainPlayer: photo.layer2?.jerseyColor ?? null }
+                : null,
+              config: pipelineConfig,
+              rosterHint: roster,
+            },
+            signal,
+          );
+          throwIfAborted(signal);
           layer3 = { ...layer3, ...semantic };
           vlmFailuresInARow = 0;
         }
       } catch (error) {
+        if (signal.aborted) throw error;
         // Keep the scores from the other layers if one model fails on a photo.
         if (model === "vlm") {
           vlmFailuresInARow += 1;
@@ -716,6 +801,7 @@ export async function runLayeredPipeline(
       photo.layer3 = layer3;
       photo.matchedPlayers = matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName);
       photo.stageStatus = "layer3_scored";
+      unflushedById.set(photo.id, photo);
       onPhotoProcessed?.(photo);
     };
 
@@ -753,12 +839,15 @@ export async function runLayeredPipeline(
         if (model === "vlm" && vlmHasStopped()) break;
         if (pauseController.isPaused()) {
           emitProgress({ phase: "paused", message: `Paused. ${describe(done)}` });
+          flushUnflushedInBackground("paused");
+          batch.length = 0;
           await pauseController.waitIfPaused(signal);
           speedMeter.reset();
           emitProgress({ phase, message: describe(done) });
         }
         const photo = photoById.get(candidate.id) ?? candidate;
         await analyzeWithModel(photo, model);
+        throwIfAborted(signal);
         done += 1;
         batch.push(photo);
         if (batch.length >= 12) await persistCheckpoint(batch.splice(0));
@@ -773,6 +862,7 @@ export async function runLayeredPipeline(
           speedMeter.add(done),
         );
       }
+      throwIfAborted(signal);
       await persistCheckpoint(batch);
     };
 
@@ -781,6 +871,7 @@ export async function runLayeredPipeline(
 
     // Burst-anchor VLM pass + cross-frame identity propagation:
     // Forward-facing hockey skaters have no front chest numbers, and goalies rarely show backs.
+    throwIfAborted(signal);
     if (!vlmHasStopped()) {
       const anchorCandidates = selectBurstIdentityAnchorCandidates(
         workingPhotos,
@@ -796,18 +887,24 @@ export async function runLayeredPipeline(
         );
       }
     }
+    throwIfAborted(signal);
     const propagatedAfterL3 = propagateCrossFrameHockeyIdentities(
       workingPhotos,
       pipelineConfig,
       roster,
     );
     if (propagatedAfterL3.length > 0) {
+      for (const photo of propagatedAfterL3) {
+        unflushedById.set(photo.id, photo);
+        onPhotoProcessed?.(photo);
+      }
       await persistCheckpoint(propagatedAfterL3);
     }
 
     // -------------------------------------------------------------------------
     // ROSTER RECOVERY PASS: Ensure every 14UAA player gets >= 1 (ideally 2+)
     // -------------------------------------------------------------------------
+    throwIfAborted(signal);
     if (pipelineConfig.enableRosterRecoveryPass && roster.length > 0 && !vlmHasStopped()) {
       const recovery = selectUnderQuotaRecoveryCandidates({
         photos: workingPhotos,
@@ -836,12 +933,17 @@ export async function runLayeredPipeline(
           );
         }
 
+        throwIfAborted(signal);
         const propagatedAfterRecovery = propagateCrossFrameHockeyIdentities(
           workingPhotos,
           pipelineConfig,
           roster,
         );
         if (propagatedAfterRecovery.length > 0) {
+          for (const photo of propagatedAfterRecovery) {
+            unflushedById.set(photo.id, photo);
+            onPhotoProcessed?.(photo);
+          }
           await persistCheckpoint(propagatedAfterRecovery);
         }
       }
@@ -850,6 +952,7 @@ export async function runLayeredPipeline(
     // -------------------------------------------------------------------------
     // POSE IDENTITY LEARNING & INFERENCE PASS (Non-face, runs in ComputeWorker)
     // -------------------------------------------------------------------------
+    throwIfAborted(signal);
     emitProgress({
       phase: "layer4_ranking",
       message: "Learning player poses and inferring unnumbered players...",
@@ -860,6 +963,7 @@ export async function runLayeredPipeline(
       targetTeamName: pipelineConfig.targetTeamName,
       roster,
     });
+    throwIfAborted(signal);
     poseCorpusVersion = POSE_IDENTITY_VERSION;
     learnedPosePlayers = poseResult.corpus.prototypes.length;
     poseInferredCount = poseResult.inferredCount;
@@ -872,6 +976,7 @@ export async function runLayeredPipeline(
         if (existing && updatedIdSet.has(updated.id)) {
           Object.assign(existing, updated);
           changedBatch.push(existing);
+          unflushedById.set(existing.id, existing);
         }
       }
       if (changedBatch.length > 0) {
@@ -882,12 +987,14 @@ export async function runLayeredPipeline(
     // -------------------------------------------------------------------------
     // LAYER 4: Final Portfolio Ranking + Guaranteed Per-Player Quotas
     // -------------------------------------------------------------------------
+    throwIfAborted(signal);
     emitProgress({
       phase: "layer4_ranking",
       message: "Layer 4: optimizing top game portfolio with per-player quotas...",
     });
 
     const finalRanked = await rankWorkingPhotos();
+    throwIfAborted(signal);
 
     await persistCheckpoint(finalRanked.photos, "complete");
     onRankedSnapshot(finalRanked);
@@ -919,12 +1026,27 @@ export async function runLayeredPipeline(
 
     return finalRanked;
   } catch (error) {
-    // Hand over the finished work, so it can be reviewed and is not repeated next time.
-    if (signal.aborted) onRankedSnapshot(await rankWorkingPhotos());
+    if (signal.aborted) {
+      if (unflushedById.size > 0) {
+        const pending = [...unflushedById.values()];
+        unflushedById.clear();
+        await persistCheckpoint(pending, "idle");
+      }
+      // If the caller did not subscribe to synchronous onCancelPhotos, hand over
+      // the ranked partial work so it can be reviewed and is not repeated next time.
+      if (!onCancelPhotos) {
+        const partialRanked = await rankWorkingPhotos().catch(() => null);
+        if (partialRanked) onRankedSnapshot(partialRanked);
+      }
+      throw new DOMException("Pipeline cancelled", "AbortError");
+    }
     throw error;
   } finally {
+    signal.removeEventListener("abort", onAbort);
     metricsPool.terminate();
-    await inferenceClient.unloadModels().catch(() => {});
+    if (!signal.aborted) {
+      await inferenceClient.unloadModels().catch(() => {});
+    }
     inferenceClient.terminate();
   }
 }

@@ -24,6 +24,21 @@ interface PendingTask<T> {
   resolve: (value: T) => void;
   reject: (reason: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  cleanup?: () => void;
+}
+
+function createAbortError(message: string): DOMException {
+  return new DOMException(message, "AbortError");
+}
+
+function detachAndTerminate(worker: WorkerLike): void {
+  worker.onmessage = null;
+  worker.onerror = null;
+  try {
+    worker.terminate();
+  } catch {
+    // ignore
+  }
 }
 
 /**
@@ -38,6 +53,8 @@ export class MetricsWorkerPool {
     request: MetricsWorkerRequest;
     resolve: (res: MetricsWorkerAnalyzeSuccess) => void;
     reject: (err: Error) => void;
+    cleanup?: () => void;
+    signal?: AbortSignal;
   }> = [];
   private readonly inflight = new Map<
     string,
@@ -63,14 +80,30 @@ export class MetricsWorkerPool {
     }
   }
 
+  private replaceWorker(worker: WorkerLike): void {
+    const idx = this.workers.indexOf(worker);
+    detachAndTerminate(worker);
+    if (this.disposed) return;
+    const replacement = this.spawnWorker();
+    if (idx >= 0) {
+      this.workers[idx] = replacement;
+    } else {
+      this.workers.push(replacement);
+    }
+    this.idleWorkers.push(replacement);
+    this.pump();
+  }
+
   private spawnWorker(): WorkerLike {
     const worker = this.createWorker();
     worker.onmessage = (event) => {
+      if (this.disposed || !this.workers.includes(worker)) return;
       const msg = event.data as MetricsWorkerResponse | undefined;
       if (!msg || msg.type !== "analyze_result") return;
       const entry = this.inflight.get(msg.requestId);
       if (!entry) return;
       clearTimeout(entry.timer);
+      entry.cleanup?.();
       this.inflight.delete(msg.requestId);
       if (!this.disposed) {
         this.idleWorkers.push(entry.worker);
@@ -83,30 +116,17 @@ export class MetricsWorkerPool {
       }
     };
     worker.onerror = (event) => {
+      if (this.disposed || !this.workers.includes(worker)) return;
       const errMessage = event?.message || "Metrics worker crashed";
       for (const [reqId, entry] of this.inflight.entries()) {
         if (entry.worker === worker) {
           clearTimeout(entry.timer);
+          entry.cleanup?.();
           this.inflight.delete(reqId);
           entry.reject(new Error(errMessage));
         }
       }
-      if (!this.disposed) {
-        const idx = this.workers.indexOf(worker);
-        try {
-          worker.terminate();
-        } catch {
-          // ignore
-        }
-        const replacement = this.spawnWorker();
-        if (idx >= 0) {
-          this.workers[idx] = replacement;
-        } else {
-          this.workers.push(replacement);
-        }
-        this.idleWorkers.push(replacement);
-        this.pump();
-      }
+      this.replaceWorker(worker);
     };
     return worker;
   }
@@ -119,28 +139,62 @@ export class MetricsWorkerPool {
     minSharpnessGate: number;
     thumbnailMaxDim?: number;
     analysisMaxDim?: number;
+    signal?: AbortSignal;
   }): Promise<MetricsWorkerAnalyzeSuccess> {
     if (this.disposed) {
       return Promise.reject(new Error("MetricsWorkerPool has been terminated"));
+    }
+    const { signal, ...requestParams } = params;
+    if (signal?.aborted) {
+      return Promise.reject(createAbortError("Metrics request aborted"));
     }
     const requestId = `m_${this.nextId++}`;
     const request: MetricsWorkerRequest = {
       type: "analyze_file",
       requestId,
-      ...params,
+      ...requestParams,
     };
     return new Promise<MetricsWorkerAnalyzeSuccess>((resolve, reject) => {
-      this.queue.push({ request, resolve, reject });
+      const onAbort = () => {
+        const queuedIdx = this.queue.findIndex((q) => q.request.requestId === requestId);
+        if (queuedIdx >= 0) {
+          this.queue.splice(queuedIdx, 1);
+          reject(createAbortError("Metrics request aborted"));
+          return;
+        }
+        const active = this.inflight.get(requestId);
+        if (active) {
+          clearTimeout(active.timer);
+          this.inflight.delete(requestId);
+          this.replaceWorker(active.worker);
+          reject(createAbortError("Metrics request aborted"));
+        }
+      };
+      const cleanup = signal
+        ? () => {
+            signal.removeEventListener("abort", onAbort);
+          }
+        : undefined;
+      if (signal) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      this.queue.push({ request, resolve, reject, cleanup, signal });
       this.pump();
     });
   }
 
   private pump(): void {
     while (!this.disposed && this.idleWorkers.length > 0 && this.queue.length > 0) {
-      const worker = this.idleWorkers.pop()!;
       const job = this.queue.shift()!;
+      if (job.signal?.aborted) {
+        job.cleanup?.();
+        job.reject(createAbortError("Metrics request aborted"));
+        continue;
+      }
+      const worker = this.idleWorkers.pop()!;
       const timer = setTimeout(() => {
         this.inflight.delete(job.request.requestId);
+        job.cleanup?.();
         if (!this.disposed) {
           this.idleWorkers.push(worker);
           this.pump();
@@ -154,6 +208,7 @@ export class MetricsWorkerPool {
         resolve: job.resolve,
         reject: job.reject,
         timer,
+        cleanup: job.cleanup,
         worker,
       });
       worker.postMessage(job.request);
@@ -161,25 +216,27 @@ export class MetricsWorkerPool {
   }
 
   terminate(): void {
+    if (this.disposed) return;
     this.disposed = true;
-    for (const entry of this.inflight.values()) {
-      clearTimeout(entry.timer);
-      entry.reject(new Error("MetricsWorkerPool terminated"));
-    }
+    const inflightEntries = [...this.inflight.values()];
     this.inflight.clear();
-    while (this.queue.length > 0) {
-      const job = this.queue.shift()!;
-      job.reject(new Error("MetricsWorkerPool terminated"));
-    }
-    for (const worker of this.workers) {
-      try {
-        worker.terminate();
-      } catch {
-        // ignore
-      }
-    }
-    this.workers.length = 0;
+    const queuedJobs = this.queue.splice(0, this.queue.length);
+    const workers = this.workers.splice(0, this.workers.length);
     this.idleWorkers.length = 0;
+
+    for (const worker of workers) {
+      detachAndTerminate(worker);
+    }
+    const err = new Error("MetricsWorkerPool terminated");
+    for (const entry of inflightEntries) {
+      clearTimeout(entry.timer);
+      entry.cleanup?.();
+      entry.reject(err);
+    }
+    for (const job of queuedJobs) {
+      job.cleanup?.();
+      job.reject(err);
+    }
   }
 }
 
@@ -213,6 +270,7 @@ export class InferenceWorkerClient {
     }
     const worker = this.createWorker();
     worker.onmessage = (event) => {
+      if (this.disposed || this.worker !== worker) return;
       const msg = event.data as InferenceWorkerResponse | undefined;
       if (!msg) return;
       if (msg.type === "model_progress") {
@@ -222,6 +280,7 @@ export class InferenceWorkerClient {
       const entry = this.pending.get(msg.requestId);
       if (!entry) return;
       clearTimeout(entry.timer);
+      entry.cleanup?.();
       this.pending.delete(msg.requestId);
       if (!msg.ok) {
         entry.reject(new Error(msg.error || "Inference worker error"));
@@ -230,18 +289,19 @@ export class InferenceWorkerClient {
       }
     };
     worker.onerror = (event) => {
+      if (this.disposed || this.worker !== worker) return;
       const err = new Error(event?.message || "Inference worker crashed");
-      for (const entry of this.pending.values()) {
+      const pendingEntries = [...this.pending.values()];
+      this.pending.clear();
+      if (this.worker === worker) {
+        this.worker = null;
+      }
+      detachAndTerminate(worker);
+      for (const entry of pendingEntries) {
         clearTimeout(entry.timer);
+        entry.cleanup?.();
         entry.reject(err);
       }
-      this.pending.clear();
-      try {
-        worker.terminate();
-      } catch {
-        // ignore
-      }
-      this.worker = null;
     };
     this.worker = worker;
     return worker;
@@ -249,31 +309,59 @@ export class InferenceWorkerClient {
 
   private send<T extends InferenceWorkerResponse>(
     buildRequest: (requestId: string) => InferenceWorkerRequest,
+    signal?: AbortSignal,
   ): Promise<T> {
+    if (signal?.aborted) {
+      return Promise.reject(createAbortError("Inference request aborted"));
+    }
     const worker = this.ensureWorker();
     const requestId = `i_${this.nextId++}`;
     const request = buildRequest(requestId);
     return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        const active = this.pending.get(requestId);
+        if (!active) return;
+        clearTimeout(active.timer);
+        this.pending.delete(requestId);
+        if (this.worker === worker) {
+          this.worker = null;
+        }
+        detachAndTerminate(worker);
+        reject(createAbortError("Inference request aborted"));
+      };
+      const cleanup = signal
+        ? () => {
+            signal.removeEventListener("abort", onAbort);
+          }
+        : undefined;
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
+        cleanup?.();
         reject(new Error(`Inference request ${request.type} timed out`));
       }, this.timeoutMs);
+      if (signal) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
       this.pending.set(requestId, {
         resolve: resolve as (val: InferenceWorkerResponse) => void,
         reject,
         timer,
+        cleanup,
       });
       worker.postMessage(request);
     });
   }
 
-  async checkCapabilities(): Promise<WebGpuCapabilityReport> {
+  async checkCapabilities(signal?: AbortSignal): Promise<WebGpuCapabilityReport> {
     const res = await this.send<
       Extract<InferenceWorkerResponse, { type: "capabilities_result" }>
-    >((requestId) => ({
-      type: "check_capabilities",
-      requestId,
-    }));
+    >(
+      (requestId) => ({
+        type: "check_capabilities",
+        requestId,
+      }),
+      signal,
+    );
     return res.capabilities;
   }
 
@@ -281,16 +369,20 @@ export class InferenceWorkerClient {
     photoId: string,
     imageBlob: Blob,
     poseModelId: string,
+    signal?: AbortSignal,
   ): Promise<Layer2PoseAnalysis> {
     const res = await this.send<
       Extract<InferenceWorkerResponse, { type: "layer2_pose_result" }>
-    >((requestId) => ({
-      type: "run_layer2_pose",
-      requestId,
-      photoId,
-      imageBlob,
-      poseModelId,
-    }));
+    >(
+      (requestId) => ({
+        type: "run_layer2_pose",
+        requestId,
+        photoId,
+        imageBlob,
+        poseModelId,
+      }),
+      signal,
+    );
     return res.analysis;
   }
 
@@ -298,6 +390,7 @@ export class InferenceWorkerClient {
     photoId: string,
     imageBlob: Blob,
     siglipModelId: string,
+    signal?: AbortSignal,
   ): Promise<{
     siglipActionScore: number;
     siglipPortraitScore: number;
@@ -305,13 +398,16 @@ export class InferenceWorkerClient {
   }> {
     const res = await this.send<
       Extract<InferenceWorkerResponse, { type: "layer3_siglip_result" }>
-    >((requestId) => ({
-      type: "run_layer3_siglip",
-      requestId,
-      photoId,
-      imageBlob,
-      siglipModelId,
-    }));
+    >(
+      (requestId) => ({
+        type: "run_layer3_siglip",
+        requestId,
+        photoId,
+        imageBlob,
+        siglipModelId,
+      }),
+      signal,
+    );
     return {
       siglipActionScore: res.siglipActionScore,
       siglipPortraitScore: res.siglipPortraitScore,
@@ -319,14 +415,17 @@ export class InferenceWorkerClient {
     };
   }
 
-  async runLayer3Vlm(params: {
-    photoId: string;
-    imageBlob: Blob;
-    jerseyCropBox: BoundingBoxNormalized | null;
-    gameJersey: GameJersey | null;
-    config: PipelineConfig;
-    rosterHint: RosterPlayer[];
-  }): Promise<
+  async runLayer3Vlm(
+    params: {
+      photoId: string;
+      imageBlob: Blob;
+      jerseyCropBox: BoundingBoxNormalized | null;
+      gameJersey: GameJersey | null;
+      config: PipelineConfig;
+      rosterHint: RosterPlayer[];
+    },
+    signal?: AbortSignal,
+  ): Promise<
     Omit<
       Layer3SemanticAnalysis,
       "siglipActionScore" | "siglipPortraitScore" | "siglipFramingScore"
@@ -334,38 +433,43 @@ export class InferenceWorkerClient {
   > {
     const res = await this.send<
       Extract<InferenceWorkerResponse, { type: "layer3_vlm_result" }>
-    >((requestId) => ({
-      type: "run_layer3_vlm",
-      requestId,
-      ...params,
-    }));
+    >(
+      (requestId) => ({
+        type: "run_layer3_vlm",
+        requestId,
+        ...params,
+      }),
+      signal,
+    );
     return res.semantic;
   }
 
-  async unloadModels(): Promise<void> {
-    if (!this.worker) return;
+  async unloadModels(signal?: AbortSignal): Promise<void> {
+    if (this.disposed || !this.worker) return;
     await this.send<Extract<InferenceWorkerResponse, { type: "unload_result" }>>(
       (requestId) => ({
         type: "unload_models",
         requestId,
       }),
+      signal,
     );
   }
 
   terminate(): void {
+    if (this.disposed) return;
     this.disposed = true;
-    for (const entry of this.pending.values()) {
-      clearTimeout(entry.timer);
-      entry.reject(new Error("InferenceWorkerClient terminated"));
-    }
+    const pendingEntries = [...this.pending.values()];
     this.pending.clear();
     if (this.worker) {
-      try {
-        this.worker.terminate();
-      } catch {
-        // ignore
-      }
+      const worker = this.worker;
       this.worker = null;
+      detachAndTerminate(worker);
+    }
+    const err = new Error("InferenceWorkerClient terminated");
+    for (const entry of pendingEntries) {
+      clearTimeout(entry.timer);
+      entry.cleanup?.();
+      entry.reject(err);
     }
   }
 }
