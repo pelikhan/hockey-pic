@@ -1945,6 +1945,104 @@ button.timeline__slot:focus-visible {
   color: var(--fail);
 }
 
+.loupe__player-badge {
+  border-color: var(--accent) !important;
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.loupe__player-assign {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-inline-start: 6px;
+  border-inline-start: 1px solid var(--line);
+}
+
+.loupe__player-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.loupe__player-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.loupe__player-input {
+  inline-size: 24ch;
+  max-inline-size: 260px;
+  min-block-size: 30px;
+  padding: 4px 28px 4px 9px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-s);
+  background: var(--surface-1);
+  color: var(--text-1);
+}
+
+.loupe__player-input::placeholder {
+  color: var(--text-2);
+}
+
+.loupe__player-input[aria-invalid="true"] {
+  border-color: var(--fail);
+}
+
+.loupe__player-kbd {
+  position: absolute;
+  inset-inline-end: 6px;
+  pointer-events: none;
+}
+
+.loupe__player-submit,
+.loupe__player-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 30px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-s);
+  background: var(--surface-3);
+  color: var(--text-1);
+  font-weight: 500;
+  cursor: default;
+  transition: background-color 120ms var(--ease);
+}
+
+.loupe__player-submit {
+  padding: 4px 10px;
+}
+
+.loupe__player-clear {
+  inline-size: 30px;
+  padding: 0;
+  color: var(--text-2);
+}
+
+.loupe__player-submit:hover:not(:disabled),
+.loupe__player-clear:hover {
+  background: #2d3642;
+  color: var(--text-1);
+}
+
+.loupe__player-submit:disabled {
+  border-color: var(--line-specular);
+  border-style: dashed;
+  background: transparent;
+  color: var(--text-2);
+}
+
+.loupe__player-error {
+  color: var(--fail);
+  font-size: 0.75rem;
+}
+
 .loupe__controls {
   min-inline-size: 0;
   border-block-start: 1px solid var(--line);

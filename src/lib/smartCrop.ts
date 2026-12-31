@@ -2231,6 +2231,39 @@ export function resolveOrientedFullDimensions(
 }
 
 /**
+ * Build a complete `SmartCropInput` from a `PhotoRecord` so pipeline previews and
+ * full-resolution Enhanced Picks exports honor identical group and panoramic overrides.
+ */
+export function buildSmartCropInput(
+  photo: Pick<
+    PhotoRecord,
+    | "exif"
+    | "layer1"
+    | "layer2"
+    | "layer3"
+    | "disableGroupAutoCrop"
+    | "manualGroupCategory"
+    | "manualExcludedSubjectIds"
+    | "panoramicAction"
+    | "panoramicOverride"
+  >,
+  mode: EnhanceCropMode = "original",
+): SmartCropInput {
+  return {
+    mode,
+    layer2: photo.layer2,
+    actions: photo.layer3?.actions,
+    iso: photo.exif.iso,
+    foregroundObstructionRatio: photo.layer1?.foregroundObstructionRatio,
+    disableGroupAutoCrop: photo.disableGroupAutoCrop,
+    manualGroupCategory: photo.manualGroupCategory,
+    manualExcludedSubjectIds: photo.manualExcludedSubjectIds,
+    panoramicAction: photo.panoramicAction,
+    panoramicOverride: photo.panoramicOverride,
+  };
+}
+
+/**
  * Compute and package the pipeline-level auto-crop recommendation for a `PhotoRecord`.
  * Ignores `photo.disableAutoCrop` so toggling the operator override back on restores the crop
  * immediately without re-running the pipeline.
@@ -2252,18 +2285,7 @@ export function computePhotoAutoCrop(
 ): AutoCropResult {
   const { width, height } = resolveOrientedFullDimensions(photo.exif, photo.layer1);
   const decision = computeSmartCrop(
-    {
-      mode,
-      layer2: photo.layer2,
-      actions: photo.layer3?.actions,
-      iso: photo.exif.iso,
-      foregroundObstructionRatio: photo.layer1?.foregroundObstructionRatio,
-      disableGroupAutoCrop: photo.disableGroupAutoCrop,
-      manualGroupCategory: photo.manualGroupCategory,
-      manualExcludedSubjectIds: photo.manualExcludedSubjectIds,
-      panoramicAction: photo.panoramicAction,
-      panoramicOverride: photo.panoramicOverride,
-    },
+    buildSmartCropInput(photo, mode),
     width,
     height,
   );

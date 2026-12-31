@@ -175,5 +175,9 @@ export function useKeyboardGuard(): void {
 }
 
 export function useDecisionLock(): boolean {
-  return useSyncExternalStore(decisionGuard.subscribe, decisionGuard.isLocked);
+  return useSyncExternalStore(
+    decisionGuard.subscribe,
+    decisionGuard.isLocked,
+    decisionGuard.isLocked,
+  );
 }

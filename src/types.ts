@@ -1057,6 +1057,8 @@ export interface SaveSummary {
   enhancedFolder?: string;
   /** Number of enhanced picks auto-cropped around the player. */
   cropped?: number;
+  /** Number of enhanced picks exported with a panoramic action crop. */
+  panoramic?: number;
   /** Confirmed by the optional macOS Finder helper, including existing Red tags. */
   finderTagged?: number;
   finderError?: string;
@@ -1366,6 +1368,7 @@ export type ComputeWorkerRequest =
       requestId: string;
       destination: FileSystemDirectoryHandle;
       source: EnhancementSource;
+      organizePanoramicSubfolders?: boolean;
     }
   | {
       type: "save_metadata";
@@ -1424,6 +1427,7 @@ export type ComputeWorkerResponse =
       requestId: string;
       ok: true;
       cropped?: boolean;
+      panoramic?: boolean;
     }
   | {
       type: "save_metadata_result";

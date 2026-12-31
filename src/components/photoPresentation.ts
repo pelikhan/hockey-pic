@@ -183,9 +183,12 @@ export interface DisplayPlayer {
 /** The player shown for a photo. A manual assignment wins over detection. */
 export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
   if (photo.manualJerseyNumber !== null) {
+    const matchedPrimary = photo.matchedPlayers.find(
+      (p) => p.isPrimary && p.isTargetTeam && p.jerseyNumber === photo.manualJerseyNumber,
+    );
     return {
       jerseyNumber: photo.manualJerseyNumber,
-      playerName: photo.manualPlayerName,
+      playerName: photo.manualPlayerName ?? matchedPrimary?.playerName ?? null,
       isManual: true,
       isPoseInferred: false,
     };
@@ -222,6 +225,7 @@ export function burstAlternatives(
 
 export function formatPlayer(player: DisplayPlayer | null): string {
   if (!player?.jerseyNumber) return "Unassigned";
+  if (!player.playerName && player.isManual) return `#${player.jerseyNumber}`;
   return `#${player.jerseyNumber} ${player.playerName ?? "Unknown player"}${player.isUnconfirmed ? " (unconfirmed)" : ""}`;
 }
 

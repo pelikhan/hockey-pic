@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type FormEvent,
   type KeyboardEvent,
 } from "react";
 import {
@@ -15,6 +16,7 @@ import {
   Crop,
   Droplet,
   Eraser,
+  Hash,
   Heart,
   Maximize2,
   ScanEye,
@@ -22,6 +24,8 @@ import {
   SkipForward,
   SquareDashed,
   Star,
+  UserCheck,
+  X,
 } from "lucide-react";
 import {
   GROUP_CATEGORY_LABELS,
@@ -31,6 +35,7 @@ import {
   autoCropEdit,
   burstEdits,
   decisionEdit,
+  formatRosterOption,
   groupAutoCropEdit,
   groupCategoryEdit,
   groupExceptionalEdit,
@@ -38,7 +43,9 @@ import {
   groupSetPrimaryEdit,
   operatorVerdict,
   panoramicOverrideEdit,
+  playerAssignmentEdit,
   ratingEdit,
+  resolvePlayerIdInput,
   VERDICT_LABELS,
   type OperatorEdit,
   type OperatorVerdict,
@@ -89,6 +96,7 @@ import {
   POSE_ARCHETYPE_LABELS,
   POSE_SCORE_ENTRIES,
   resolvePhotoPlayer,
+  type DisplayPlayer,
   type LoadPhotoImage,
 } from "./photoPresentation";
 import { ReviewSummary } from "./ReviewSummary";
@@ -235,7 +243,14 @@ export function LoupeModal({
   const [autoAdvance, setAutoAdvance] = useState(
     () => readScopedLocalStorage(ADVANCE_KEY) !== "off",
   );
+  const [playerDraftState, setPlayerDraftState] = useState<{ key: string; value: string } | null>(
+    null,
+  );
+  const [playerErrorState, setPlayerErrorState] = useState<{ key: string; message: string } | null>(
+    null,
+  );
   const homeRef = useRef<HTMLDivElement>(null);
+  const playerInputRef = useRef<HTMLInputElement>(null);
 
   const index = photos.findIndex((p) => p.id === photoId);
   const queued = photos[index];
@@ -377,6 +392,83 @@ export function LoupeModal({
     setStatus(disabled ? "Auto-crop disabled on this photo" : "Auto-crop enabled on this photo");
   };
 
+  const playerDraftKey = `${photo.id}::${photo.manualJerseyNumber ?? ""}::${photo.manualPlayerName ?? ""}`;
+  const committedPlayerLabel =
+    photo.manualJerseyNumber !== null
+      ? photo.manualPlayerName
+        ? `#${photo.manualJerseyNumber} ${photo.manualPlayerName}`
+        : `#${photo.manualJerseyNumber}`
+      : "";
+  const playerDraft =
+    playerDraftState?.key === playerDraftKey ? playerDraftState.value : committedPlayerLabel;
+  const playerError = playerErrorState?.key === playerDraftKey ? playerErrorState.message : "";
+  const isPlayerDraftDirty = playerDraft.trim() !== committedPlayerLabel.trim();
+
+  const applyPlayerAssignment = (
+    jerseyNumber: string | null,
+    explicitPlayerName?: string | null,
+  ) => {
+    const edit = playerAssignmentEdit(photo, jerseyNumber, roster, explicitPlayerName);
+    const assignedNum = edit.patch.manualJerseyNumber ?? null;
+    const assignedName = edit.patch.manualPlayerName ?? null;
+    onEdit(
+      assignedNum
+        ? `Assigned ${photo.fileName} to #${assignedNum}${assignedName ? ` ${assignedName}` : ""}`
+        : `Reset the player on ${photo.fileName}`,
+      [edit],
+    );
+    setPlayerDraftState(null);
+    setPlayerErrorState(null);
+    setStatus(
+      assignedNum
+        ? `Assigned main player to #${assignedNum}${assignedName ? ` ${assignedName}` : ""}`
+        : "Using automatic detection",
+    );
+  };
+
+  const handlePlayerDraftChange = (rawValue: string) => {
+    setPlayerErrorState(null);
+    const trimmed = rawValue.trim();
+    const exactOption =
+      trimmed.length > 0
+        ? roster.find(
+            (p) =>
+              formatRosterOption(p).replace(/\s+/g, " ").toLowerCase() ===
+              trimmed.replace(/\s+/g, " ").toLowerCase(),
+          )
+        : undefined;
+    if (exactOption) {
+      applyPlayerAssignment(exactOption.jerseyNumber, exactOption.playerName);
+      homeRef.current?.focus();
+      return;
+    }
+    setPlayerDraftState({ key: playerDraftKey, value: rawValue });
+  };
+
+  const handlePlayerIdSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const resolved = resolvePlayerIdInput(playerDraft, roster);
+    if (resolved.kind === "invalid") {
+      setPlayerErrorState({ key: playerDraftKey, message: resolved.message });
+      setStatus(resolved.message);
+      return;
+    }
+    if (resolved.kind === "clear") {
+      applyPlayerAssignment(null, null);
+      homeRef.current?.focus();
+      return;
+    }
+    applyPlayerAssignment(resolved.jerseyNumber, resolved.playerName);
+    homeRef.current?.focus();
+  };
+
+  const playerPlaceholder =
+    photo.manualJerseyNumber === null && player
+      ? `Auto: #${player.jerseyNumber}${player.playerName ? ` ${player.playerName}` : ""}`
+      : roster.length > 0
+        ? "# or roster player"
+        : "Player # (e.g. 14)";
+
   /** Runs a decision key only when it was meant. */
   const guarded = (event: KeyboardEvent, decision: OperatorVerdict, run: () => void) => {
     const result = decisionGuard.check({
@@ -440,6 +532,9 @@ export function LoupeModal({
       setCropPreview((v) => !v);
     } else if (key === "z" && eyeBox) {
       setZoomed((v) => !v);
+    } else if ((key === "j" && !event.shiftKey) || event.key === "#") {
+      playerInputRef.current?.focus();
+      playerInputRef.current?.select();
     } else {
       return;
     }
@@ -570,6 +665,7 @@ export function LoupeModal({
               eyes={layer2.eyeFocusBox}
               jersey={layer2.jerseyCropBox}
               keypoints={layer2.primaryKeypoints}
+              primaryPlayer={player}
               groupInteraction={layer2.groupInteraction}
               excludedSubjectIds={photo.manualExcludedSubjectIds}
               primarySubjectId={photo.manualPrimarySubjectId}
@@ -584,6 +680,12 @@ export function LoupeModal({
         </div>
         <div className="loupe__badges">
           {original === null && natural && <p>Preview only</p>}
+          {player?.isManual && (
+            <p className="loupe__player-badge">
+              <UserCheck size={14} aria-hidden="true" />
+              Main player · {formatPlayer(player)}
+            </p>
+          )}
           {(() => {
             const effectivePano = resolveEffectivePanoramicAction(photo);
             return isActivePanoramicPhoto(photo) && effectivePano ? (
@@ -787,6 +889,81 @@ export function LoupeModal({
               </button>
             ))}
           </div>
+          <form
+            className="loupe__player-assign"
+            onSubmit={handlePlayerIdSubmit}
+            aria-label="Assign player ID to main player"
+          >
+            <label htmlFor={`${id}-preview-player-id`} className="loupe__player-label">
+              <Hash size={14} aria-hidden="true" />
+              <span>Main player</span>
+            </label>
+            <span className="loupe__player-control">
+              <input
+                ref={playerInputRef}
+                id={`${id}-preview-player-id`}
+                type="text"
+                inputMode="text"
+                autoComplete="off"
+                list={`${id}-roster-options`}
+                className="loupe__player-input num"
+                value={playerDraft}
+                placeholder={playerPlaceholder}
+                aria-keyshortcuts="J #"
+                aria-invalid={Boolean(playerError) || undefined}
+                aria-describedby={playerError ? `${id}-preview-player-error` : undefined}
+                title="Assign a player ID (# or roster player) to the main player. Press J or # to edit."
+                onChange={(e) => handlePlayerDraftChange(e.target.value)}
+                onFocus={(e) => e.currentTarget.select()}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setPlayerDraftState(null);
+                    setPlayerErrorState(null);
+                    homeRef.current?.focus();
+                  } else if (e.key === "Enter" && !isPlayerDraftDirty) {
+                    e.preventDefault();
+                    homeRef.current?.focus();
+                  }
+                }}
+              />
+              <kbd className="loupe__player-kbd" aria-hidden="true">
+                J
+              </kbd>
+            </span>
+            <button
+              type="submit"
+              className="loupe__player-submit"
+              disabled={!isPlayerDraftDirty}
+            >
+              Assign
+            </button>
+            {photo.manualJerseyNumber !== null && (
+              <button
+                type="button"
+                className="loupe__player-clear"
+                title="Reset main player to automatic detection"
+                aria-label="Reset main player to automatic detection"
+                onClick={() => {
+                  applyPlayerAssignment(null, null);
+                  homeRef.current?.focus();
+                }}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
+            <datalist id={`${id}-roster-options`}>
+              {roster.map((p) => (
+                <option key={playerKey(p)} value={formatRosterOption(p)} />
+              ))}
+            </datalist>
+            {playerError && (
+              <span id={`${id}-preview-player-error`} className="loupe__player-error" role="alert">
+                {playerError}
+              </span>
+            )}
+          </form>
         </div>
 
         <div className="loupe__bar loupe__bar--status">
@@ -911,31 +1088,16 @@ export function LoupeModal({
               value={selectValue}
               onChange={(e) => {
                 const chosen = roster.find((p) => playerKey(p) === e.target.value) ?? null;
-                onEdit(
-                  chosen
-                    ? `Assigned ${photo.fileName} to #${chosen.jerseyNumber}`
-                    : `Reset the player on ${photo.fileName}`,
-                  [
-                    {
-                      photoId: photo.id,
-                      patch: {
-                        manualJerseyNumber: chosen?.jerseyNumber ?? null,
-                        manualPlayerName: chosen?.playerName ?? null,
-                      },
-                    },
-                  ],
-                );
-                setStatus(
-                  chosen
-                    ? `Assigned to #${chosen.jerseyNumber} ${chosen.playerName}`
-                    : "Using automatic detection",
+                applyPlayerAssignment(
+                  chosen?.jerseyNumber ?? null,
+                  chosen?.playerName ?? null,
                 );
               }}
             >
               <option value="">Automatic detection</option>
               {selectValue === "custom" && (
                 <option value="custom" disabled>
-                  {formatPlayer(player)} (not on roster)
+                  {formatPlayer(player)} (custom ID)
                 </option>
               )}
               {roster.map((p) => (
@@ -1686,6 +1848,7 @@ function PoseOverlay({
   eyes,
   jersey,
   keypoints,
+  primaryPlayer = null,
   groupInteraction,
   excludedSubjectIds,
   primarySubjectId,
@@ -1702,6 +1865,7 @@ function PoseOverlay({
   eyes: BoundingBoxNormalized | null;
   jersey: BoundingBoxNormalized | null;
   keypoints: Keypoint2D[] | null;
+  primaryPlayer?: DisplayPlayer | null;
   groupInteraction?: GroupInteractionAnalysis | null;
   excludedSubjectIds?: string[];
   primarySubjectId?: string | null;
@@ -1796,6 +1960,12 @@ function PoseOverlay({
         (hasMultiGroup
           ? groupSubjects.map((subj, idx) => {
               const kind = idx === 0 ? "subject" : idx === 1 ? "secondary" : "tertiary";
+              const jerseyTag =
+                idx === 0 && primaryPlayer?.jerseyNumber
+                  ? ` · #${primaryPlayer.jerseyNumber}`
+                  : subj.team.jerseyNumber
+                    ? ` · #${subj.team.jerseyNumber}`
+                    : "";
               const teamTag =
                 subj.team.affiliation === "target"
                   ? " · Ours"
@@ -1806,9 +1976,18 @@ function PoseOverlay({
                 subj.sharpness.playerSharpnessScore !== null
                   ? ` · ${Math.round(subj.sharpness.playerSharpnessScore)}`
                   : "";
-              return box(subj.box, kind, `P${idx + 1}${teamTag}${sharpTag}`, subj.subjectId);
+              return box(
+                subj.box,
+                kind,
+                `P${idx + 1}${jerseyTag}${teamTag}${sharpTag}`,
+                subj.subjectId,
+              );
             })
-          : box(subject, "subject", "Player"))}
+          : box(
+              subject,
+              "subject",
+              primaryPlayer?.jerseyNumber ? formatPlayer(primaryPlayer) : "Player",
+            ))}
       {!panoramicAction?.isCandidate &&
         referees.map((ref, idx) => box(ref.box, "referee", "Ref", `ref-${idx}`))}
       {box(jersey, "jersey", "Jersey")}
