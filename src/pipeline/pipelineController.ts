@@ -27,6 +27,11 @@ import { applyBurstSelectionToGroup, scanFileList } from "../lib/sdScanner";
 import { computePhotoAutoCrop } from "../lib/smartCrop";
 import { matchPhotoPlayers } from "../lib/teamJersey";
 import {
+  evaluatePanoramicAction,
+  isActivePanoramicPhoto,
+  selectPanoramicVlmAnchor,
+} from "../lib/panoramicDetection";
+import {
   loadAnalysisPreview,
   loadDirectoryHandle,
   loadPhotoThumbnail,
@@ -705,6 +710,7 @@ export async function runLayeredPipeline(
       analysis: Layer2PoseAnalysis,
     ) => {
       photo.layer2 = analysis;
+      photo.panoramicAction = evaluatePanoramicAction(photo);
       photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
       if (photo.stageStatus !== "layer3_scored") {
         photo.stageStatus = "layer2_scored";
@@ -1205,13 +1211,17 @@ export async function runLayeredPipeline(
           }
           layer3 = { ...layer3, ...scores };
         } else {
+          const vlmAnchor = selectPanoramicVlmAnchor(photo);
           const semantic = await inferenceClient.runLayer3Vlm(
             {
               photoId: photo.id,
               imageBlob: previewBlob,
-              jerseyCropBox: photo.layer2?.jerseyCropBox ?? null,
+              jerseyCropBox: vlmAnchor?.box ?? photo.layer2?.jerseyCropBox ?? null,
               gameJersey: photo.teamJersey
-                ? { team: photo.teamJersey, mainPlayer: photo.layer2?.jerseyColor ?? null }
+                ? {
+                    team: photo.teamJersey,
+                    mainPlayer: vlmAnchor?.jerseyColor ?? photo.layer2?.jerseyColor ?? null,
+                  }
                 : null,
               config: pipelineConfig,
               rosterHint: roster,
@@ -1234,11 +1244,12 @@ export async function runLayeredPipeline(
       }
 
       photo.layer3 = layer3;
-      if (photo.layer2) {
-        photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
-      }
       if (model === "vlm") {
         photo.matchedPlayers = matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName);
+      }
+      if (photo.layer2) {
+        photo.panoramicAction = evaluatePanoramicAction(photo);
+        photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
       }
       photo.stageStatus = "layer3_scored";
       unflushedById.set(photo.id, photo);
@@ -1405,6 +1416,92 @@ export async function runLayeredPipeline(
       "Scoring action and portraits",
     );
     throwIfAborted(signal);
+
+    // Selective bounded hi-res ROI verification (`specs/panoramic-action.md` §8):
+    // Verify joint shooter + goalie focus and optional red goal structure on top
+    // panoramic candidates (capped at 150 per game, cancelable, on MetricsWorkerPool).
+    const MAX_HIRES_VERIFY_PER_GAME = 150;
+    const panoVerifyCandidates = workingPhotos
+      .filter(
+        (photo) =>
+          photo.operatorDecision !== "reject" &&
+          photo.panoramicAction?.isCandidate &&
+          !photo.panoramicAction.hiResVerified &&
+          (isActivePanoramicPhoto(photo) || (photo.panoramicAction.geomScore ?? 0) >= 0.45),
+      )
+      .sort(
+        (a, b) =>
+          (b.panoramicAction?.scoreBreakdown?.panoramicScore ?? b.panoramicAction?.geomScore ?? 0) -
+          (a.panoramicAction?.scoreBreakdown?.panoramicScore ?? a.panoramicAction?.geomScore ?? 0),
+      )
+      .slice(0, MAX_HIRES_VERIFY_PER_GAME);
+
+    if (panoVerifyCandidates.length > 0) {
+      const verifyBatch: PhotoRecord[] = [];
+      for (const photo of panoVerifyCandidates) {
+        throwIfAborted(signal);
+        if (pauseController.isPaused()) {
+          await pauseController.waitIfPaused(signal);
+        }
+        const pano = photo.panoramicAction;
+        if (!pano) continue;
+        const asset = assetMap.get(photo.id);
+        let originalBlob: Blob | undefined;
+        if (asset) {
+          try {
+            originalBlob = (await resolveAssetBlob(asset)) ?? undefined;
+          } catch {
+            originalBlob = undefined;
+          }
+        }
+        const fallbackPreview = originalBlob ? undefined : await loadPreview(photo.id);
+        if (!originalBlob && !fallbackPreview) continue;
+        const shooterCand = photo.layer2?.candidatePoses?.find(
+          (c) => c.detectionIndex === pano.shooter?.detectionIndex,
+        );
+        const goalieCand = photo.layer2?.candidatePoses?.find(
+          (c) => c.detectionIndex === pano.goalie?.detectionIndex,
+        );
+        try {
+          const verified = await metricsPool.verifyPanoramicFocus({
+            photoId: photo.id,
+            file: originalBlob,
+            fileName: photo.fileName,
+            imageBlob: fallbackPreview ?? undefined,
+            shooterBox: pano.shooter?.box ?? null,
+            shooterKeypoints: shooterCand?.keypoints ?? null,
+            goalieBox: pano.goalie?.box ?? null,
+            goalieKeypoints: goalieCand?.keypoints ?? null,
+            maxDim: 2048,
+            signal,
+          });
+          throwIfAborted(signal);
+          photo.panoramicAction = {
+            ...pano,
+            hiResVerified: true,
+            shooter: pano.shooter
+              ? { ...pano.shooter, sharpnessHiRes: verified.shooterSharpnessHiRes }
+              : null,
+            goalie: pano.goalie
+              ? { ...pano.goalie, sharpnessHiRes: verified.goalieSharpnessHiRes }
+              : null,
+            goalStructure: verified.goalStructure ?? pano.goalStructure ?? null,
+          };
+          photo.panoramicAction = evaluatePanoramicAction(photo);
+          if (photo.layer2) {
+            photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
+          }
+          verifyBatch.push(photo);
+          unflushedById.set(photo.id, photo);
+          onPhotoProcessed?.(photo);
+        } catch (err) {
+          if (signal.aborted) throw err;
+        }
+      }
+      if (verifyBatch.length > 0) {
+        await persistCheckpoint(verifyBatch);
+      }
+    }
 
     const provisional = await rankWorkingPhotos();
     throwIfAborted(signal);

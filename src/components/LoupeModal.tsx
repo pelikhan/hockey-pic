@@ -27,11 +27,16 @@ import {
   burstEdits,
   decisionEdit,
   operatorVerdict,
+  panoramicOverrideEdit,
   ratingEdit,
   VERDICT_LABELS,
   type OperatorEdit,
   type OperatorVerdict,
 } from "../lib/operatorEdits";
+import {
+  isActivePanoramicPhoto,
+  resolveEffectivePanoramicAction,
+} from "../lib/panoramicDetection";
 import { measuredPlayerSharpness } from "../lib/photoAnalysis";
 import {
   cropProfileLabel,
@@ -44,6 +49,8 @@ import { readScopedLocalStorage, writeScopedLocalStorage } from "../lib/storage"
 import type {
   BoundingBoxNormalized,
   Keypoint2D,
+  PanoramicActionAnalysis,
+  PanoramicOperatorOverride,
   PhotoRecord,
   RosterCoverageSummary,
   RosterPlayer,
@@ -59,6 +66,9 @@ import {
   formatExif,
   formatPlayer,
   FRAMING_LABELS,
+  PANORAMIC_PERSPECTIVE_LABELS,
+  PANORAMIC_PHASE_LABELS,
+  PANORAMIC_TYPE_LABELS,
   playerKey,
   formatPlayerFocus,
   POSE_ARCHETYPE_LABELS,
@@ -541,11 +551,21 @@ export function LoupeModal({
               cropDisabled={Boolean(photo.disableAutoCrop)}
               viewportBox={showCropped && activeCrop ? activeCrop.rect : null}
               hideScrim={zoomed && eyeBox !== null}
+              panoramicAction={resolveEffectivePanoramicAction(photo)}
             />
           )}
         </div>
         <div className="loupe__badges">
           {original === null && natural && <p>Preview only</p>}
+          {(() => {
+            const effectivePano = resolveEffectivePanoramicAction(photo);
+            return isActivePanoramicPhoto(photo) && effectivePano ? (
+              <p className="chip--panoramic">
+                Panoramic · {PANORAMIC_TYPE_LABELS[effectivePano.type]} ·{" "}
+                {PANORAMIC_PHASE_LABELS[effectivePano.phase]}
+              </p>
+            ) : null;
+          })()}
           {showCropped && activeCrop && (
             <p>
               Auto-crop · {cropProfileLabel(activeCrop.profile)} ·{" "}
@@ -901,6 +921,204 @@ export function LoupeModal({
           )}
         </section>
 
+        {(photo.panoramicAction || layer2) && (() => {
+          const effectivePano = resolveEffectivePanoramicAction(photo);
+          const panoDisplay = effectivePano ?? photo.panoramicAction ?? null;
+          const activePano = isActivePanoramicPhoto(photo);
+          const validPlayerCount =
+            layer2?.candidatePoses?.filter((c) => !c.isReferee).length ?? layer2?.playerCount ?? 0;
+          const canConfirmPanoramic = Boolean(
+            panoDisplay?.isCandidate ||
+              (panoDisplay?.shooter && panoDisplay?.goalie) ||
+              (photo.panoramicOverride?.shooterBox && photo.panoramicOverride?.goalieBox) ||
+              validPlayerCount >= 2,
+          );
+          return (
+          <section aria-labelledby={`${id}-panoramic`}>
+            <h3 id={`${id}-panoramic`}>Panoramic action</h3>
+            {panoDisplay && (
+              <>
+                {(panoDisplay.isCandidate || activePano) && (
+                  <Meter
+                    label="Panoramic score"
+                    value={panoDisplay.scoreBreakdown?.panoramicScore ?? null}
+                    strong={activePano}
+                  />
+                )}
+                <dl className="facts">
+                  <dt>Status</dt>
+                  <dd>
+                    {activePano
+                      ? "Active panoramic"
+                      : photo.panoramicOverride?.status === "rejected"
+                        ? "Dismissed by operator"
+                        : panoDisplay.isCandidate
+                          ? "Candidate"
+                          : "Standard frame"}
+                  </dd>
+                  {(panoDisplay.isCandidate || activePano) && (
+                    <>
+                      <dt>Play</dt>
+                      <dd>{PANORAMIC_TYPE_LABELS[panoDisplay.type]}</dd>
+                      <dt>Phase</dt>
+                      <dd>{PANORAMIC_PHASE_LABELS[panoDisplay.phase]}</dd>
+                      <dt>Perspective</dt>
+                      <dd>{PANORAMIC_PERSPECTIVE_LABELS[panoDisplay.perspective]}</dd>
+                    </>
+                  )}
+                  {panoDisplay.scoreBreakdown?.jointSharpness != null && (
+                    <>
+                      <dt>Joint focus</dt>
+                      <dd className="num">
+                        {Math.round(panoDisplay.scoreBreakdown.jointSharpness)}
+                        {panoDisplay.hiResVerified ? " (hi-res)" : ""}
+                      </dd>
+                    </>
+                  )}
+                </dl>
+              </>
+            )}
+            <div className="pano-controls">
+              <div className="pano-presets" role="group" aria-label="Panoramic classification">
+                <button
+                  type="button"
+                  aria-pressed={!photo.panoramicOverride?.status}
+                  onClick={() => {
+                    onEdit(`Reset panoramic classification on ${photo.fileName}`, [
+                      panoramicOverrideEdit(photo, { status: undefined }),
+                    ]);
+                    setStatus("Panoramic classification set to Auto");
+                  }}
+                >
+                  Auto
+                </button>
+                <button
+                  type="button"
+                  disabled={!canConfirmPanoramic}
+                  title={
+                    canConfirmPanoramic
+                      ? "Promote this frame to active panoramic action"
+                      : "Needs at least 2 detected players to frame a panoramic play."
+                  }
+                  aria-pressed={photo.panoramicOverride?.status === "confirmed"}
+                  onClick={() => {
+                    onEdit(`Confirmed panoramic on ${photo.fileName}`, [
+                      panoramicOverrideEdit(photo, { status: "confirmed" }, "confirm_panoramic"),
+                    ]);
+                    setStatus("Confirmed as panoramic action");
+                  }}
+                >
+                  Confirm panoramic
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={photo.panoramicOverride?.status === "rejected"}
+                  onClick={() => {
+                    onEdit(`Marked ${photo.fileName} as not panoramic`, [
+                      panoramicOverrideEdit(photo, { status: "rejected" }, "reject_panoramic"),
+                    ]);
+                    setStatus("Marked as not panoramic");
+                  }}
+                >
+                  Not panoramic
+                </button>
+              </div>
+              {activePano && (
+                <>
+                  <div className="pano-presets" role="group" aria-label="Panoramic aspect ratio">
+                    {(
+                      [
+                        { label: "Auto", ratio: "auto" as const, disable: false },
+                        { label: "32:9", ratio: 32 / 9, disable: false },
+                        { label: "4:1", ratio: 4.0, disable: false },
+                        { label: "40:9", ratio: 40 / 9, disable: false },
+                        { label: "48:9", ratio: 48 / 9, disable: false },
+                        { label: "Original", ratio: null, disable: true },
+                      ] as Array<{
+                        label: string;
+                        ratio: number | "auto" | null;
+                        disable: boolean;
+                      }>
+                    ).map((preset) => {
+                      const active = preset.disable
+                        ? Boolean(photo.panoramicOverride?.disablePanoramicCrop)
+                        : !photo.panoramicOverride?.disablePanoramicCrop &&
+                          (preset.ratio === "auto"
+                            ? !photo.panoramicOverride?.preferredAspect ||
+                              photo.panoramicOverride.preferredAspect === "auto"
+                            : typeof photo.panoramicOverride?.preferredAspect === "number" &&
+                              typeof preset.ratio === "number" &&
+                              Math.abs(photo.panoramicOverride.preferredAspect - preset.ratio) < 0.05);
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => {
+                            const patch: Partial<PanoramicOperatorOverride> = preset.disable
+                              ? { disablePanoramicCrop: true, preferredAspect: null }
+                              : {
+                                  disablePanoramicCrop: undefined,
+                                  preferredAspect: preset.ratio === "auto" ? "auto" : preset.ratio,
+                                };
+                            onEdit(`Panoramic crop ${preset.label} on ${photo.fileName}`, [
+                              panoramicOverrideEdit(
+                                photo,
+                                patch,
+                                preset.disable ? "disable_panoramic_crop" : "adjust_panoramic_crop",
+                              ),
+                            ]);
+                            setStatus(`Panoramic aspect set to ${preset.label}`);
+                          }}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {!photo.panoramicOverride?.disablePanoramicCrop && (
+                    <div className="pano-presets" role="group" aria-label="Panoramic vertical framing">
+                      {(
+                        [
+                          { label: "Nudge up", delta: -0.05 },
+                          { label: "Center Y", delta: 0 },
+                          { label: "Nudge down", delta: 0.05 },
+                        ] as const
+                      ).map((nudge) => {
+                        const currentOffset = photo.panoramicOverride?.verticalOffset ?? 0;
+                        const nextOffset =
+                          nudge.delta === 0
+                            ? undefined
+                            : Math.max(-0.2, Math.min(0.2, Number((currentOffset + nudge.delta).toFixed(2))));
+                        return (
+                          <button
+                            key={nudge.label}
+                            type="button"
+                            aria-pressed={nudge.delta === 0 ? Math.abs(currentOffset) < 0.001 : false}
+                            onClick={() => {
+                              onEdit(`Adjusted panoramic framing (${nudge.label}) on ${photo.fileName}`, [
+                                panoramicOverrideEdit(
+                                  photo,
+                                  { verticalOffset: nextOffset },
+                                  "adjust_panoramic_crop",
+                                ),
+                              ]);
+                              setStatus(`Panoramic vertical framing: ${nudge.label}`);
+                            }}
+                          >
+                            {nudge.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </section>
+          );
+        })()}
+
         {(autoCrop || photo.disableAutoCrop) && (
           <section aria-labelledby={`${id}-crop`}>
             <h3 id={`${id}-crop`}>Auto-crop</h3>
@@ -1186,6 +1404,7 @@ function PoseOverlay({
   cropDisabled = false,
   viewportBox = null,
   hideScrim = false,
+  panoramicAction = undefined,
 }: {
   width: number;
   height: number;
@@ -1197,6 +1416,7 @@ function PoseOverlay({
   cropDisabled?: boolean;
   viewportBox?: BoundingBoxNormalized | null;
   hideScrim?: boolean;
+  panoramicAction?: PanoramicActionAnalysis | null;
 }) {
   const vx = viewportBox ? viewportBox.x1 * width : 0;
   const vy = viewportBox ? viewportBox.y1 * height : 0;
@@ -1250,7 +1470,23 @@ function PoseOverlay({
           cropDisabled ? "crop-disabled" : "crop",
           cropDisabled ? "Auto-crop (off)" : "Auto-crop",
         )}
-      {box(subject, "subject", "Player")}
+      {panoramicAction?.isCandidate &&
+        box(panoramicAction.corridor?.bounds ?? null, "corridor", "Corridor")}
+      {panoramicAction?.isCandidate &&
+        box(panoramicAction.goalStructure?.box ?? null, "goal", "Goal Frame")}
+      {panoramicAction?.isCandidate &&
+        box(
+          panoramicAction.shooter?.box ?? null,
+          "shooter",
+          `Shooter (${Math.round(panoramicAction.shooter?.sharpnessHiRes ?? panoramicAction.shooter?.sharpnessPreview ?? 0)})`,
+        )}
+      {panoramicAction?.isCandidate &&
+        box(
+          panoramicAction.goalie?.box ?? null,
+          "goalie",
+          `Goalie (${Math.round(panoramicAction.goalie?.sharpnessHiRes ?? panoramicAction.goalie?.sharpnessPreview ?? 0)})`,
+        )}
+      {!panoramicAction?.isCandidate && box(subject, "subject", "Player")}
       {box(jersey, "jersey", "Jersey")}
       {box(eyes, "eyes", "Eyes")}
       {keypoints && (

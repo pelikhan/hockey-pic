@@ -49,6 +49,7 @@ import {
   refineDetectionsWithVitPose,
   unloadVitPoseRefinementSession,
 } from "./vitposeRefinement";
+import { selectPanoramicVitPosePriorityIndices } from "./panoramicDetection";
 import { applyTeamJersey } from "./teamJersey";
 import { defaultExifMetadata } from "./canonContainer";
 import { computeLayer1MetricsFromRgba } from "./imageMetrics";
@@ -79,7 +80,7 @@ export type ModelProgressCallback = (
   statusText: string,
 ) => void;
 
-export const SIGLIP_PROMPT_VERSION = 2;
+export const SIGLIP_PROMPT_VERSION = 3;
 
 export interface SiglipZeroShotScores {
   siglipActionScore: number;
@@ -147,6 +148,20 @@ const SIGLIP_MOMENT_LABELS = {
     "hockey team bench cheering and reacting excitedly after a big play or goal",
   reactionNeg1:
     "routine hockey line change at the bench, referee signaling, or players skating calmly",
+  panoShotPos1:
+    "wide ice hockey action shot showing a skater shooting the puck across the ice toward the goalie and red goal net",
+  panoShotPos2:
+    "panoramic ice hockey photograph with both the shooter and the goaltender in the crease visible in one wide frame",
+  panoShotNeg1:
+    "close-up ice hockey photo of a single player or goalie without the opposing shooter or net",
+  panoShotNeg2:
+    "wide hockey rink view during a faceoff, line change, or stoppage with players standing around",
+  panoStoryPos1:
+    "dramatic wide-angle ice hockey scoring chance connecting an attacking shooter, open ice, and a diving goaltender",
+  panoStoryPos2:
+    "cinematic panoramic ice hockey breakaway or one-timer shot on goal with clear separation between shooter and net",
+  panoStoryNeg1:
+    "cluttered ice hockey scrum or distant spectators with no clear shot on goal",
 } as const;
 
 const ALL_SIGLIP_LABELS: string[] = [
@@ -172,6 +187,13 @@ const ALL_SIGLIP_LABELS: string[] = [
   SIGLIP_MOMENT_LABELS.reactionPos1,
   SIGLIP_MOMENT_LABELS.reactionPos2,
   SIGLIP_MOMENT_LABELS.reactionNeg1,
+  SIGLIP_MOMENT_LABELS.panoShotPos1,
+  SIGLIP_MOMENT_LABELS.panoShotPos2,
+  SIGLIP_MOMENT_LABELS.panoShotNeg1,
+  SIGLIP_MOMENT_LABELS.panoShotNeg2,
+  SIGLIP_MOMENT_LABELS.panoStoryPos1,
+  SIGLIP_MOMENT_LABELS.panoStoryPos2,
+  SIGLIP_MOMENT_LABELS.panoStoryNeg1,
 ];
 
 interface VisionModelSession {
@@ -1298,16 +1320,23 @@ export async function runPoseInference(
           origHeight,
         );
 
-        // Stage-2 WebGPU top-down ViTPose refinement for top-2 prominent skaters when GPU is active
+        // Stage-2 WebGPU top-down ViTPose refinement for top-2 prominent skaters (or
+        // prioritized panoramic shooter + goalie anchors when a Stage-A pair exists).
         if (
           refinementModelId &&
           session.device === "webgpu" &&
           detections.length > 0
         ) {
+          const priorityIndices = selectPanoramicVitPosePriorityIndices(
+            detections,
+            rawImage.width,
+            rawImage.height,
+          );
           const refined = await refineDetectionsWithVitPose(rawImage, detections, {
             modelId: refinementModelId,
             maxDetections: 2,
             gpuOnly: true,
+            priorityIndices,
             onProgress,
           });
           detections = refined.detections;
@@ -1495,6 +1524,16 @@ export async function runSiglipZeroShot(
           scoreMap,
           [SIGLIP_MOMENT_LABELS.reactionPos1, SIGLIP_MOMENT_LABELS.reactionPos2],
           SIGLIP_MOMENT_LABELS.reactionNeg1,
+        ),
+        panoShotOnGoalScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_MOMENT_LABELS.panoShotPos1, SIGLIP_MOMENT_LABELS.panoShotPos2],
+          [SIGLIP_MOMENT_LABELS.panoShotNeg1, SIGLIP_MOMENT_LABELS.panoShotNeg2],
+        ),
+        panoActionStoryScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_MOMENT_LABELS.panoStoryPos1, SIGLIP_MOMENT_LABELS.panoStoryPos2],
+          SIGLIP_MOMENT_LABELS.panoStoryNeg1,
         ),
       };
 

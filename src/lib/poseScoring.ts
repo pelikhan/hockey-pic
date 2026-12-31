@@ -1,5 +1,6 @@
 import type {
   BoundingBoxNormalized,
+  CandidatePlayerPose,
   FramingType,
   HockeyPoseArchetype,
   Keypoint2D,
@@ -9,10 +10,12 @@ import type {
   PoseDetection,
   SecondaryPlayerBox,
 } from "../types";
+import { computeFacingDirectionX } from "./panoramicDetection";
 import { measurePlayerExposure } from "./playerExposure";
 import { hasRefereeStripes, measureJerseyColor } from "./teamJersey";
 
 const NUM_COCO_KEYPOINTS = 17;
+const MAX_CANDIDATE_POSES = 8;
 
 const KP_NOSE = 0;
 const KP_LEFT_EYE = 1;
@@ -2978,6 +2981,68 @@ export function evaluatePoseAndFraming(
         )
       : { subjectSharpnessScore: null, subjectBackgroundBlurRatio: null };
 
+  // Retain up to MAX_CANDIDATE_POSES non-referee candidate poses (primary at index 0,
+  // secondary players sorted by score * area) so Panoramic Action and future Group
+  // Interaction share RTMO-l skeletons without re-running pose inference.
+  const imgAspect = imageWidth > 0 && imageHeight > 0 ? imageWidth / imageHeight : 1.5;
+  const secondarySorted = players
+    .filter((d) => d !== primary)
+    .sort((a, b) => {
+      const areaA = Math.max(0, a.box.x2 - a.box.x1) * Math.max(0, a.box.y2 - a.box.y1);
+      const areaB = Math.max(0, b.box.x2 - b.box.x1) * Math.max(0, b.box.y2 - b.box.y1);
+      return b.score * areaB - a.score * areaA;
+    })
+    .slice(0, MAX_CANDIDATE_POSES - 1);
+
+  const candidatePoses: CandidatePlayerPose[] = [
+    {
+      detectionIndex: 0,
+      box: primaryBox,
+      score: primary.score,
+      keypoints: normalizedKeypoints,
+      jerseyColor,
+      shootingReachScore: poseScores.shootingReach,
+      goalieSaveScore: poseScores.goalieSave,
+      facingDirX: computeFacingDirectionX(normalizedKeypoints, primaryBox, imgAspect),
+      sharpnessPreview:
+        sharpnessEval.playerSharpnessScore ?? sharpnessEval.subjectSharpnessScore ?? null,
+    },
+    ...secondarySorted.map((det, idx): CandidatePlayerPose => {
+      const box: BoundingBoxNormalized = {
+        x1: clamp01(det.box.x1),
+        y1: clamp01(det.box.y1),
+        x2: clamp01(det.box.x2),
+        y2: clamp01(det.box.y2),
+      };
+      const kps: Keypoint2D[] = Array.from(
+        { length: NUM_COCO_KEYPOINTS },
+        (_, i) => getKeypoint(det.keypoints, i),
+      );
+      const secKinematics = evaluateMovementKinematics(box, kps, imageWidth, imageHeight);
+      const secArchetypes = evaluateHockeyPoseArchetypes(
+        box,
+        kps,
+        players,
+        imageWidth,
+        imageHeight,
+        secKinematics,
+      );
+      const secJersey = rgbaOptional
+        ? measureJerseyColor(rgbaOptional, imageWidth, imageHeight, kps)
+        : null;
+      return {
+        detectionIndex: idx + 1,
+        box,
+        score: det.score,
+        keypoints: kps,
+        jerseyColor: secJersey,
+        shootingReachScore: secArchetypes.poseScores.shootingReach,
+        goalieSaveScore: secArchetypes.poseScores.goalieSave,
+        facingDirX: computeFacingDirectionX(kps, box, imgAspect),
+      };
+    }),
+  ];
+
   return {
     playerCount: players.length,
     primarySubjectBox: primaryBox,
@@ -2985,6 +3050,7 @@ export function evaluatePoseAndFraming(
     eyeFocusBox,
     primaryKeypoints: normalizedKeypoints,
     ...(otherPlayerBoxes.length > 0 ? { otherPlayerBoxes } : {}),
+    ...(candidatePoses.length > 0 ? { candidatePoses } : {}),
     ...sharpnessEval,
     faceEyeScore,
     eyesVisible,

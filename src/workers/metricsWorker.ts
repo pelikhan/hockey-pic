@@ -11,11 +11,92 @@ import {
   decodeBlobToRgba,
 } from "../lib/imageMetrics.ts";
 import { evaluatePlayerSharpnessOnRgba } from "../lib/poseScoring.ts";
+import { detectRedGoalStructureNearAnchor } from "../lib/panoramicDetection.ts";
 import { photoIdentity } from "../learning/identity";
 
 export async function handleMetricsWorkerRequest(
   request: MetricsWorkerRequest,
 ): Promise<MetricsWorkerResponse> {
+  if (request.type === "verify_panoramic_focus") {
+    try {
+      let previewBlob = request.imageBlob ?? null;
+      let outerOrientation = 1;
+      if (!previewBlob && request.file) {
+        const inspection = await inspectPhotoContainer(
+          request.file,
+          request.fileName ?? "panoramic.jpg",
+        );
+        previewBlob = inspection.previewBlob;
+        if (!inspection.previewHasOwnOrientation && inspection.exif.orientation > 1) {
+          outerOrientation = inspection.exif.orientation;
+        }
+      }
+      if (!previewBlob) {
+        throw new Error("Missing image source for panoramic focus verification");
+      }
+      const { rgba, width, height } = await decodeBlobToRgba(
+        previewBlob,
+        request.maxDim ?? 2048,
+        outerOrientation,
+      );
+      const shooterEval = request.shooterBox
+        ? evaluatePlayerSharpnessOnRgba(
+            rgba,
+            width,
+            height,
+            request.shooterBox,
+            null,
+            request.shooterKeypoints ?? [],
+            false,
+            "whole_body",
+          )
+        : null;
+      const goalieEval = request.goalieBox
+        ? evaluatePlayerSharpnessOnRgba(
+            rgba,
+            width,
+            height,
+            request.goalieBox,
+            null,
+            request.goalieKeypoints ?? [],
+            false,
+            "whole_body",
+          )
+        : null;
+      const playDirection: 1 | -1 =
+        request.shooterBox && request.goalieBox
+          ? (request.goalieBox.x1 + request.goalieBox.x2) * 0.5 >=
+            (request.shooterBox.x1 + request.shooterBox.x2) * 0.5
+            ? 1
+            : -1
+          : 1;
+      const goalStructure = request.goalieBox
+        ? detectRedGoalStructureNearAnchor(rgba, width, height, request.goalieBox, playDirection)
+        : null;
+      return {
+        type: "panoramic_focus_result",
+        requestId: request.requestId,
+        photoId: request.photoId,
+        ok: true,
+        shooterSharpnessHiRes:
+          shooterEval?.playerSharpnessScore ?? shooterEval?.subjectSharpnessScore ?? null,
+        goalieSharpnessHiRes:
+          goalieEval?.playerSharpnessScore ?? goalieEval?.subjectSharpnessScore ?? null,
+        goalStructure,
+        measuredWidth: width,
+        measuredHeight: height,
+      };
+    } catch (err) {
+      return {
+        type: "panoramic_focus_result",
+        requestId: request.requestId,
+        photoId: request.photoId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   if (request.type === "measure_player_sharpness") {
     try {
       const { rgba, width, height } = await decodeBlobToRgba(
@@ -119,7 +200,9 @@ if (
       const data = event.data;
       if (
         !data ||
-        (data.type !== "analyze_file" && data.type !== "measure_player_sharpness")
+        (data.type !== "analyze_file" &&
+          data.type !== "measure_player_sharpness" &&
+          data.type !== "verify_panoramic_focus")
       ) {
         return;
       }

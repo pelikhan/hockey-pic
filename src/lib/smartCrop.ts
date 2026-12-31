@@ -15,14 +15,25 @@
 import type {
   AutoCropResult,
   BoundingBoxNormalized,
+  CandidatePlayerPose,
   EnhanceCropMode,
   HockeyAction,
   Keypoint2D,
   Layer2PoseAnalysis,
+  PanoramicActionAnalysis,
+  PanoramicOperatorOverride,
   PhotoRecord,
   SecondaryPlayerBox,
   SmartCropInput,
 } from "../types";
+import {
+  isActivePanoramicPhoto,
+  PANORAMIC_ASPECT_PRESETS,
+  PANORAMIC_MIN_ASPECT,
+  PANORAMIC_PREFERRED_MAX_ASPECT,
+  PANORAMIC_PREFERRED_MIN_ASPECT,
+  resolveEffectivePanoramicAction,
+} from "./panoramicDetection";
 
 export type CropShotProfile =
   | "portrait"
@@ -31,7 +42,8 @@ export type CropShotProfile =
   | "shooting"
   | "goalie_save"
   | "celebration"
-  | "multi_player";
+  | "multi_player"
+  | "panoramic_action";
 
 export type CropSkipReason =
   | "disabled"
@@ -1169,6 +1181,444 @@ export function normalizedRectToPixelRect(
   };
 }
 
+const PANO_MIN_ORIG_WIDTH_PX = 2400;
+const PANO_MIN_PREVIEW_WIDTH_PX = 1920;
+const PANO_MIN_HEIGHT_PX = 720;
+const PANO_MIN_HIGH_ISO_HEIGHT_PX = 800;
+const PANO_MIN_PLAYER_HEIGHT_PX = 110;
+const PANO_MIN_ORIG_MP = 3_500_000;
+const PANO_MIN_PREVIEW_MP = 2_000_000;
+
+const PANO_CANDIDATE_ASPECTS = [
+  16 / 9,
+  2.0,
+  21 / 9,
+  8 / 3,
+  3.0,
+  3.25,
+  32 / 9,
+  3.8,
+  4.0,
+  4.2,
+  40 / 9,
+  4.7,
+  5.0,
+  48 / 9,
+] as const;
+
+function computePanoramicMaxHorizontalZoom(iso: number | null | undefined): number {
+  const isoVal = iso ?? 1600;
+  if (isoVal <= 1600) return 1.45;
+  if (isoVal <= 4000) return 1.30;
+  if (isoVal <= 8000) return 1.18;
+  return 1.10;
+}
+
+function findCandidateKeypoints(
+  layer2: Layer2PoseAnalysis | null,
+  detectionIndex: number | null | undefined,
+): Keypoint2D[] | null {
+  if (!layer2 || detectionIndex == null) return null;
+  const cand: CandidatePlayerPose | undefined = layer2.candidatePoses?.find(
+    (c) => c.detectionIndex === detectionIndex,
+  );
+  if (cand?.keypoints && cand.keypoints.length >= 17) return cand.keypoints;
+  if (detectionIndex === 0 && layer2.primaryKeypoints) return layer2.primaryKeypoints;
+  return null;
+}
+
+/**
+ * Builds the inviolable Panoramic Safety Hull (`S_pano`) protecting:
+ * - Shooter helmet, skates, gloves, and stick-release / windup envelope
+ * - Goalie mask, butterfly pads, gloves, and detected goal structure (posts/crossbar)
+ * - Action corridor, detected puck, and participating corridor defenders
+ */
+export function buildPanoramicSafetyHull(
+  pano: PanoramicActionAnalysis,
+  layer2: Layer2PoseAnalysis | null,
+): BoundingBoxNormalized | null {
+  if (!pano.shooter && !pano.goalie && !pano.goalStructure) return null;
+
+  let hull: BoundingBoxNormalized | null = null;
+  const include = (b: BoundingBoxNormalized) => {
+    const clamped: BoundingBoxNormalized = {
+      x1: clamp01(b.x1),
+      y1: clamp01(b.y1),
+      x2: clamp01(b.x2),
+      y2: clamp01(b.y2),
+    };
+    hull = hull ? unionBox(hull, clamped) : clamped;
+  };
+
+  const playDir = pano.corridor?.playDirection ?? 1;
+
+  if (pano.shooter) {
+    const sb = pano.shooter.box;
+    const sw = boxWidth(sb);
+    const sh = boxHeight(sb);
+    const sKps = findCandidateKeypoints(layer2, pano.shooter.detectionIndex);
+    const torsoH = Math.max(sh * 0.36, 0.04);
+
+    let x1 = sb.x1 - sw * 0.14;
+    let x2 = sb.x2 + sw * 0.14;
+    let y1 = sb.y1 - sh * 0.06;
+    let y2 = sb.y2 + sh * 0.07;
+
+    // Expand toward corridor for stick release & follow-through
+    const forwardPad = torsoH * 0.30;
+    const windupBackPad = pano.phase === "windup" ? torsoH * 0.20 : torsoH * 0.08;
+    if (playDir === 1) {
+      x2 += forwardPad;
+      x1 -= windupBackPad;
+    } else {
+      x1 -= forwardPad;
+      x2 += windupBackPad;
+    }
+
+    if (sKps) {
+      const lEye = visKp(sKps, KP_LEFT_EYE);
+      const rEye = visKp(sKps, KP_RIGHT_EYE);
+      const nose = visKp(sKps, KP_NOSE);
+      const headRef = midpoint(lEye, rEye) ?? nose;
+      if (headRef) {
+        y1 = Math.min(y1, headRef.y - sh * 0.14);
+      }
+      const lAnkle = visKp(sKps, KP_LEFT_ANKLE);
+      const rAnkle = visKp(sKps, KP_RIGHT_ANKLE);
+      if (lAnkle || rAnkle) {
+        const maxAnkY = Math.max(lAnkle?.y ?? 0, rAnkle?.y ?? 0);
+        y2 = Math.max(y2, maxAnkY + sh * 0.08);
+      }
+      for (const [wIdx, eIdx] of [
+        [KP_LEFT_WRIST, KP_LEFT_ELBOW],
+        [KP_RIGHT_WRIST, KP_RIGHT_ELBOW],
+      ] as const) {
+        const w = visKp(sKps, wIdx, 0.2);
+        const e = visKp(sKps, eIdx, 0.2);
+        if (w) {
+          const extX = e ? (w.x - e.x) * 0.40 : 0;
+          const extY = e ? (w.y - e.y) * 0.40 : 0;
+          x1 = Math.min(x1, w.x + extX - 0.012);
+          x2 = Math.max(x2, w.x + extX + 0.012);
+          y1 = Math.min(y1, w.y + extY - 0.012);
+          y2 = Math.max(y2, w.y + extY + 0.012);
+        }
+      }
+    }
+    include({ x1, y1, x2, y2 });
+  }
+
+  if (pano.goalie) {
+    const gb = pano.goalie.box;
+    const gw = boxWidth(gb);
+    const gh = boxHeight(gb);
+    const leadGoalPad = gw * 0.24;
+    include({
+      x1: gb.x1 - (playDir === -1 ? leadGoalPad * 1.15 : leadGoalPad),
+      y1: gb.y1 - gh * 0.12,
+      x2: gb.x2 + (playDir === 1 ? leadGoalPad * 1.15 : leadGoalPad),
+      y2: gb.y2 + gh * 0.10,
+    });
+  }
+
+  if (pano.goalStructure) {
+    const b = pano.goalStructure.box;
+    include({
+      x1: b.x1 - 0.015,
+      y1: b.y1 - 0.02,
+      x2: b.x2 + 0.015,
+      y2: b.y2 + 0.015,
+    });
+  }
+
+  if (pano.corridor) {
+    include(pano.corridor.bounds);
+    if (hull && layer2?.candidatePoses && pano.corridor.defenderIndices.length > 0) {
+      const baseTop = (hull as BoundingBoxNormalized).y1;
+      const baseBottom = (hull as BoundingBoxNormalized).y2;
+      const baseH = Math.max(0.05, baseBottom - baseTop);
+      for (const defIdx of pano.corridor.defenderIndices) {
+        const def = layer2.candidatePoses.find((c) => c.detectionIndex === defIdx);
+        if (!def) continue;
+        if (def.box.y1 >= baseTop - baseH * 0.25 && def.box.y2 <= baseBottom + baseH * 0.25) {
+          include({
+            x1: def.box.x1,
+            y1: def.box.y1 - boxHeight(def.box) * 0.04,
+            x2: def.box.x2,
+            y2: def.box.y2 + boxHeight(def.box) * 0.04,
+          });
+        }
+      }
+    }
+  }
+
+  if (pano.puck) {
+    include({
+      x1: pano.puck.box.x1 - 0.015,
+      y1: pano.puck.box.y1 - 0.015,
+      x2: pano.puck.box.x2 + 0.015,
+      y2: pano.puck.box.y2 + 0.015,
+    });
+  }
+
+  return hull;
+}
+
+/**
+ * Dedicated ultra-wide continuous auto-crop solver for `"panoramic_action"` photos
+ * (`specs/panoramic-action.md` §6). Targets `3.56:1` through `5.33:1` with graceful
+ * fallback down to `16:9` (`1.78:1`) and dedicated panoramic pixel/ISO constraints.
+ */
+function computePanoramicCropDecision(
+  pano: PanoramicActionAnalysis,
+  override: PanoramicOperatorOverride | null | undefined,
+  layer2: Layer2PoseAnalysis | null,
+  iso: number | null | undefined,
+  imageWidth: number,
+  imageHeight: number,
+): CropDecision {
+  const nativeAspect = imageWidth / imageHeight;
+  const leadDirection = pano.corridor?.playDirection ?? 1;
+
+  if (override?.disablePanoramicCrop) {
+    return skipDecision("disabled", imageWidth, imageHeight, "panoramic_action", null, leadDirection);
+  }
+
+  const hull = buildPanoramicSafetyHull(pano, layer2);
+  if (!hull) {
+    return skipDecision("no_subject", imageWidth, imageHeight, "panoramic_action", null, leadDirection);
+  }
+
+  const isFullResOriginal = imageWidth * imageHeight >= 10_000_000;
+  const minWidthPx = isFullResOriginal
+    ? PANO_MIN_ORIG_WIDTH_PX
+    : Math.min(PANO_MIN_PREVIEW_WIDTH_PX, imageWidth);
+  const minHeightPx = (iso ?? 1600) > 6400 ? PANO_MIN_HIGH_ISO_HEIGHT_PX : PANO_MIN_HEIGHT_PX;
+  const minMegapixels = isFullResOriginal ? PANO_MIN_ORIG_MP : PANO_MIN_PREVIEW_MP;
+
+  const shooterPxH = pano.shooter ? boxHeight(pano.shooter.box) * imageHeight : Infinity;
+  const goaliePxH = pano.goalie ? boxHeight(pano.goalie.box) * imageHeight : Infinity;
+  const minAnchorPxH = Math.min(shooterPxH, goaliePxH);
+  if (
+    imageWidth < minWidthPx ||
+    imageHeight < minHeightPx ||
+    (Number.isFinite(minAnchorPxH) && minAnchorPxH < PANO_MIN_PLAYER_HEIGHT_PX)
+  ) {
+    return skipDecision("below_resolution_floor", imageWidth, imageHeight, "panoramic_action", hull, leadDirection);
+  }
+
+  const maxHorizZoom = computePanoramicMaxHorizontalZoom(iso);
+  const hullW = boxWidth(hull);
+  const hullH = boxHeight(hull);
+  const minHeadroomFrac = 0.09;
+  const minFootroomFrac = 0.09;
+
+  const operatorAspect =
+    typeof override?.preferredAspect === "number" &&
+    Number.isFinite(override.preferredAspect) &&
+    override.preferredAspect >= 1.5
+      ? clamp(override.preferredAspect, PANORAMIC_MIN_ASPECT, PANORAMIC_PREFERRED_MAX_ASPECT)
+      : null;
+
+  const widthCandidates = [1.0, 0.96, 0.92, 0.88, 0.84, 0.78].filter(
+    (w) => w >= hullW && 1 / w <= maxHorizZoom + 1e-4 && w * imageWidth >= minWidthPx - 0.5,
+  );
+  if (widthCandidates.length === 0) {
+    widthCandidates.push(1.0);
+  }
+
+  const participatingIndices = new Set<number>([
+    ...(pano.shooter?.detectionIndex != null ? [pano.shooter.detectionIndex] : []),
+    ...(pano.goalie?.detectionIndex != null ? [pano.goalie.detectionIndex] : []),
+    ...(pano.corridor?.defenderIndices ?? []),
+  ]);
+  const bystanders: BoundingBoxNormalized[] = (layer2?.candidatePoses ?? [])
+    .filter((c) => !participatingIndices.has(c.detectionIndex))
+    .map((c) => c.box);
+
+  let bestRect: BoundingBoxNormalized | null = null;
+  let bestAspect = nativeAspect;
+  let bestScore = -Infinity;
+
+  const yNudges = [-0.03, -0.015, 0, 0.015, 0.03];
+
+  for (const w of widthCandidates) {
+    const minNeededH = clamp(hullH / (1 - minHeadroomFrac - minFootroomFrac), hullH, 1.0);
+    const tightHullAspect = clamp(
+      (w * nativeAspect) / Math.max(0.05, minNeededH),
+      PANORAMIC_MIN_ASPECT,
+      PANORAMIC_PREFERRED_MAX_ASPECT,
+    );
+
+    const aspectSet: number[] = operatorAspect
+      ? [operatorAspect]
+      : [...PANO_CANDIDATE_ASPECTS, tightHullAspect];
+
+    for (const aspect of aspectSet) {
+      const h = (w * nativeAspect) / aspect;
+      if (h > 1 + 1e-5 || h < hullH - 1e-4) continue;
+
+      const sw = w * imageWidth;
+      const sh = h * imageHeight;
+      if (sw < minWidthPx - 0.5 || sh < minHeightPx - 0.5 || sw * sh < minMegapixels - 100) {
+        continue;
+      }
+
+      const hullCx = (hull.x1 + hull.x2) * 0.5;
+      let x1 = clamp(hullCx - w * 0.5, 0, 1 - w);
+      if (x1 > hull.x1) x1 = Math.max(0, hull.x1);
+      if (x1 + w < hull.x2) x1 = Math.min(1 - w, hull.x2 - w);
+      if (x1 > hull.x1 + 1e-4 || x1 + w < hull.x2 - 1e-4) continue;
+
+      const baseY1 = clamp(hull.y1 - (h - hullH) * 0.50, 0, 1 - h);
+
+      for (const dy of yNudges) {
+        let y1 = clamp(baseY1 + dy, 0, 1 - h);
+        if (y1 > hull.y1) y1 = Math.max(0, hull.y1);
+        if (y1 + h < hull.y2) y1 = Math.min(1 - h, hull.y2 - h);
+        if (y1 > hull.y1 + 1e-4 || y1 + h < hull.y2 - 1e-4) continue;
+
+        const rect: BoundingBoxNormalized = {
+          x1: clamp01(x1),
+          y1: clamp01(y1),
+          x2: clamp01(x1 + w),
+          y2: clamp01(y1 + h),
+        };
+
+        const headMargin = (hull.y1 - rect.y1) / h;
+        const footMargin = (rect.y2 - hull.y2) / h;
+        const headScore = clamp01(1 - Math.abs(headMargin - 0.12) / 0.18);
+        const footScore = clamp01(1 - Math.abs(footMargin - 0.12) / 0.18);
+        const coverageScore = 0.50 * headScore + 0.50 * footScore;
+
+        const vertTrim = 1 - h;
+        const emptyReductionScore = clamp01(vertTrim / 0.68);
+
+        const horizKeepScore = clamp01(1 - (1 - w) * 3.0);
+        const spanFill = hullW / w;
+        const spanScore =
+          spanFill >= 0.58 && spanFill <= 0.88
+            ? 1.0
+            : spanFill < 0.58
+              ? clamp01(spanFill / 0.58)
+              : clamp01(1 - (spanFill - 0.88) / 0.18);
+        const horizUtilScore = 0.60 * horizKeepScore + 0.40 * spanScore;
+
+        let aspectScore: number;
+        if (aspect >= PANORAMIC_PREFERRED_MIN_ASPECT && aspect <= PANORAMIC_PREFERRED_MAX_ASPECT) {
+          aspectScore = 1.0;
+        } else if (aspect < PANORAMIC_PREFERRED_MIN_ASPECT) {
+          aspectScore =
+            0.42 +
+            0.58 *
+              clamp01(
+                (aspect - PANORAMIC_MIN_ASPECT) /
+                  (PANORAMIC_PREFERRED_MIN_ASPECT - PANORAMIC_MIN_ASPECT),
+              );
+        } else {
+          aspectScore = 0.85;
+        }
+        const nearCanonical = PANORAMIC_ASPECT_PRESETS.some(
+          (p) => Math.abs(p.ratio - aspect) <= 0.08,
+        );
+        if (nearCanonical) aspectScore = Math.min(1.02, aspectScore + 0.015);
+
+        const vertFill = hullH / h;
+        const vertCompScore =
+          vertFill >= 0.62 && vertFill <= 0.78
+            ? 1.0
+            : vertFill < 0.62
+              ? clamp01(vertFill / 0.62)
+              : clamp01(1 - (vertFill - 0.78) / 0.28);
+
+        let edgePenalty = 0;
+        for (const b of bystanders) {
+          const bw = boxWidth(b);
+          if (bw <= 1e-4) continue;
+          const cutL = b.x1 < rect.x1 && b.x2 > rect.x1 ? (rect.x1 - b.x1) / bw : 0;
+          const cutR = b.x1 < rect.x2 && b.x2 > rect.x2 ? (b.x2 - rect.x2) / bw : 0;
+          if ((cutL >= 0.20 && cutL <= 0.80) || (cutR >= 0.20 && cutR <= 0.80)) {
+            edgePenalty += 0.25;
+          }
+        }
+        const leftBreath = (hull.x1 - rect.x1) / w;
+        const rightBreath = (rect.x2 - hull.x2) / w;
+        const balanceScore = clamp01(1 - Math.abs(leftBreath - rightBreath) * 2.5 - edgePenalty);
+
+        const interactionScore = clamp01((pano.corridor?.corridorQualityScore ?? 75) / 100);
+        const resScore = clamp01((sw * sh) / Math.max(1, imageWidth * imageHeight * 0.45));
+
+        const totalScore =
+          0.22 * coverageScore +
+          0.16 * emptyReductionScore +
+          0.15 * horizUtilScore +
+          0.14 * aspectScore +
+          0.10 * vertCompScore +
+          0.09 * balanceScore +
+          0.08 * interactionScore +
+          0.06 * resScore;
+
+        if (totalScore > bestScore) {
+          bestScore = totalScore;
+          bestRect = rect;
+          bestAspect = aspect;
+        }
+      }
+    }
+  }
+
+  if (!bestRect) {
+    if (operatorAspect) {
+      // Honor explicit operator aspect preset instead of silently disabling cropping
+      // when the preset is tighter than the strict hull or preview-res height floor.
+      const fallbackW = 1.0;
+      const fallbackH = clamp((fallbackW * nativeAspect) / operatorAspect, 0.12, 1.0);
+      const hullCy = (hull.y1 + hull.y2) * 0.5;
+      const fallbackY1 = clamp(hullCy - fallbackH * 0.5, 0, 1 - fallbackH);
+      bestRect = {
+        x1: 0,
+        y1: clamp01(fallbackY1),
+        x2: 1,
+        y2: clamp01(fallbackY1 + fallbackH),
+      };
+      bestAspect = (fallbackW * imageWidth) / Math.max(1, fallbackH * imageHeight);
+    } else {
+      return skipDecision("no_valid_crop", imageWidth, imageHeight, "panoramic_action", hull, leadDirection);
+    }
+  }
+
+  let finalRect = bestRect;
+  let finalAspect = bestAspect;
+  if (override && (override.verticalOffset || (override.heightScale && override.heightScale !== 1))) {
+    const curW = boxWidth(finalRect);
+    const curH = boxHeight(finalRect);
+    const curCy = (finalRect.y1 + finalRect.y2) * 0.5;
+    const scale = clamp(override.heightScale ?? 1, 0.70, 1.60);
+    const nextH = clamp(curH * scale, Math.max(0.10, minHeightPx / imageHeight), 1.0);
+    const nextCy = curCy + (override.verticalOffset ?? 0);
+    const nextY1 = clamp(nextCy - nextH * 0.5, 0, 1 - nextH);
+    finalRect = {
+      x1: finalRect.x1,
+      y1: clamp01(nextY1),
+      x2: finalRect.x2,
+      y2: clamp01(nextY1 + nextH),
+    };
+    finalAspect = (curW * imageWidth) / Math.max(1, nextH * imageHeight);
+  }
+
+  const horizZoom = 1 / Math.max(1e-4, boxWidth(finalRect));
+  return {
+    applied: true,
+    reason: "cropped",
+    profile: "panoramic_action",
+    rect: finalRect,
+    safetyHull: hull,
+    leadDirection,
+    zoomFactor: Math.round(horizZoom * 100) / 100,
+    aspectRatio: Math.round(finalAspect * 1000) / 1000,
+  };
+}
+
 /**
  * Compute a safe, composition-aware crop decision for an analyzed hockey photo.
  */
@@ -1195,6 +1645,40 @@ export function computeSmartCrop(
     return skipDecision("fallback_pose", imageWidth, imageHeight);
   }
 
+  // Team posed-photo guard always takes priority
+  if (hasAnyAction(input.actions, ["team"])) {
+    return skipDecision("team_or_wide_group", imageWidth, imageHeight);
+  }
+
+  // Dispatch active Panoramic Action photos BEFORE the `team_or_wide_group` skip guard
+  // and BEFORE standard 1200px short-edge / 4:5 Instagram constraints.
+  if (
+    isActivePanoramicPhoto({
+      layer2,
+      panoramicAction: input.panoramicAction,
+      panoramicOverride: input.panoramicOverride ?? undefined,
+    })
+  ) {
+    const effectivePano = resolveEffectivePanoramicAction({
+      layer2,
+      panoramicAction: input.panoramicAction,
+      panoramicOverride: input.panoramicOverride ?? undefined,
+    });
+    if (effectivePano) {
+      if (!Number.isFinite(imageWidth) || !Number.isFinite(imageHeight) || imageWidth < 320 || imageHeight < 240) {
+        return skipDecision("below_resolution_floor", imageWidth, imageHeight, "panoramic_action");
+      }
+      return computePanoramicCropDecision(
+        effectivePano,
+        input.panoramicOverride,
+        layer2,
+        input.iso,
+        imageWidth,
+        imageHeight,
+      );
+    }
+  }
+
   // Resolution floor check on actual decoded pixels
   const sourceFloor =
     input.mode === "adaptive"
@@ -1218,10 +1702,7 @@ export function computeSmartCrop(
     return skipDecision("low_keypoint_confidence", imageWidth, imageHeight);
   }
 
-  // Team / wide-group guard
-  if (hasAnyAction(input.actions, ["team"])) {
-    return skipDecision("team_or_wide_group", imageWidth, imageHeight);
-  }
+  // Wide-group guard (non-panoramic wide shots)
   if (layer2.playerCount >= 4) {
     const others = layer2.otherPlayerBoxes ?? [];
     if (others.length >= 3) {
@@ -1451,6 +1932,7 @@ export const CROP_PROFILE_LABELS: Record<CropShotProfile, string> = {
   goalie_save: "Goalie save",
   celebration: "Celebration",
   multi_player: "Battle / multi-player",
+  panoramic_action: "Panoramic action",
 };
 
 export function cropProfileLabel(profile: string | null | undefined): string {
@@ -1458,7 +1940,7 @@ export function cropProfileLabel(profile: string | null | undefined): string {
   return (CROP_PROFILE_LABELS as Record<string, string>)[profile] ?? profile;
 }
 
-/** Human-readable crop aspect ratio label (e.g. "4:5 portrait", "3:2 landscape"). */
+/** Human-readable crop aspect ratio label (e.g. "4:5 portrait", "4:1 panoramic"). */
 export function formatCropAspectLabel(aspectRatio: number): string {
   if (!Number.isFinite(aspectRatio) || aspectRatio <= 0) return "Original";
   if (Math.abs(aspectRatio - 0.8) < 0.03) return "4:5 portrait";
@@ -1466,8 +1948,16 @@ export function formatCropAspectLabel(aspectRatio: number): string {
   if (Math.abs(aspectRatio - 0.75) < 0.03) return "3:4 portrait";
   if (Math.abs(aspectRatio - 4 / 3) < 0.03) return "4:3 landscape";
   if (Math.abs(aspectRatio - 1.5) < 0.03) return "3:2 landscape";
-  if (Math.abs(aspectRatio - 16 / 9) < 0.03) return "16:9 landscape";
+  if (Math.abs(aspectRatio - 16 / 9) < 0.04) return "16:9 landscape";
+  if (Math.abs(aspectRatio - 21 / 9) < 0.06) return "21:9 panoramic";
+  if (Math.abs(aspectRatio - 3.0) < 0.08) return "3:1 panoramic";
+  if (Math.abs(aspectRatio - 32 / 9) < 0.08) return "32:9 panoramic";
+  if (Math.abs(aspectRatio - 4.0) < 0.08) return "4:1 panoramic";
+  if (Math.abs(aspectRatio - 40 / 9) < 0.08) return "40:9 panoramic";
+  if (Math.abs(aspectRatio - 5.0) < 0.08) return "5:1 panoramic";
+  if (Math.abs(aspectRatio - 48 / 9) < 0.09) return "48:9 panoramic";
   if (Math.abs(aspectRatio - 1) < 0.03) return "1:1 square";
+  if (aspectRatio >= 2.2) return `${aspectRatio.toFixed(2)}:1 panoramic`;
   const orient = aspectRatio < 1 ? "portrait" : "landscape";
   return `${aspectRatio.toFixed(2)}:1 ${orient}`;
 }
@@ -1509,7 +1999,10 @@ export function resolveOrientedFullDimensions(
  * immediately without re-running the pipeline.
  */
 export function computePhotoAutoCrop(
-  photo: Pick<PhotoRecord, "exif" | "layer1" | "layer2" | "layer3">,
+  photo: Pick<
+    PhotoRecord,
+    "exif" | "layer1" | "layer2" | "layer3" | "panoramicAction" | "panoramicOverride"
+  >,
   mode: EnhanceCropMode = "original",
 ): AutoCropResult {
   const { width, height } = resolveOrientedFullDimensions(photo.exif, photo.layer1);
@@ -1520,6 +2013,8 @@ export function computePhotoAutoCrop(
       actions: photo.layer3?.actions,
       iso: photo.exif.iso,
       foregroundObstructionRatio: photo.layer1?.foregroundObstructionRatio,
+      panoramicAction: photo.panoramicAction,
+      panoramicOverride: photo.panoramicOverride,
     },
     width,
     height,

@@ -2,7 +2,7 @@ import { InferenceWorkerClient, type WorkerLike } from "../pipeline/workerClient
 import { DEFAULT_PIPELINE_CONFIG, type Layer2PoseAnalysis, type PhotoRecord } from "../types";
 import type { PhotoFeatures } from "./contracts";
 
-export const FEATURE_VERSION = "hockey-2";
+export const FEATURE_VERSION = "hockey-3";
 export const ENCODER_ID = DEFAULT_PIPELINE_CONFIG.siglipModelId;
 const DEFAULT_PADDING = 0.2;
 const preprocessingVersion = (padding: number) => `rgb256-pooler-fp32-l2-v1-pad${padding}`;
@@ -19,13 +19,21 @@ function realSubject(pose?: Layer2PoseAnalysis | null) {
 }
 
 type FeatureSource = Partial<Pick<PhotoRecord,
-  "id" | "layer1" | "layer2" | "layer3" | "exif" | "burstSize" | "burstIndex"
+  "id" | "layer1" | "layer2" | "layer3" | "exif" | "burstSize" | "burstIndex" | "panoramicAction"
 >>;
 
 // This order is the persisted numerical schema. Never derive inputs from the
 // operator's edits, roster, selection, ranks or the model being trained.
 function measurements(source: FeatureSource) {
-  const { layer1: frame, layer2: analysis, layer3: semantic, exif, burstSize, burstIndex } = source;
+  const {
+    layer1: frame,
+    layer2: analysis,
+    layer3: semantic,
+    exif,
+    burstSize,
+    burstIndex,
+    panoramicAction,
+  } = source;
   const pose = realSubject(analysis);
   const box = pose?.primarySubjectBox;
   const points = pose?.primaryKeypoints;
@@ -33,6 +41,11 @@ function measurements(source: FeatureSource) {
   const orientation = pose?.faceOrientation === "unknown" ? undefined : pose?.faceOrientation;
   const siglip = semantic?.siglipFallbackReason ? undefined : semantic;
   const vlm = semantic?.vlmAnalyzed ? semantic : undefined;
+  const pano = analysis?.fallbackReason ? undefined : panoramicAction;
+  const panoScore = pano?.scoreBreakdown;
+  const corridor = pano?.corridor;
+  const shooterSharp = pano?.shooter?.sharpnessHiRes ?? pano?.shooter?.sharpnessPreview;
+  const goalieSharp = pano?.goalie?.sharpnessHiRes ?? pano?.goalie?.sharpnessPreview;
   return {
     shutterSpeed: stops(exif?.exposureTimeSec, 1, -14),
     aperture: stops(exif?.fNumber, 1, 5),
@@ -83,6 +96,21 @@ function measurements(source: FeatureSource) {
     siglipFraming: scale(siglip?.siglipFramingScore),
     vlmCoolness: scale(vlm?.vlmCoolnessScore),
     vlmEyesVisible: indicator(vlm?.vlmFaceEyesVisible),
+    // Panoramic Action (hockey-3) — strictly objective image/pipeline features, never operator overrides.
+    panoGeomScore: scale(pano?.geomScore, 1),
+    panoScore: scale(panoScore?.panoramicScore),
+    panoShooterSharpness: scale(shooterSharp),
+    panoGoalieSharpness: scale(goalieSharp),
+    panoJointSharpness: scale(panoScore?.jointSharpness),
+    panoShootingPosture: scale(panoScore?.shootingPosture),
+    panoGoalieReaction: scale(panoScore?.goalieReaction),
+    panoCorridorSpan: corridor?.horizontalSpan,
+    panoCorridorSlope: corridor?.slopeRatio,
+    panoCorridorQuality: scale(corridor?.corridorQualityScore),
+    panoDefenderCount: corridor ? scale(corridor.defenderIndices.length, 6) : undefined,
+    panoHasGoalStructure: pano ? indicator(Boolean(pano.goalStructure)) : undefined,
+    panoSiglipShotOnGoal: scale(siglip ? pano?.siglip?.panoShotOnGoalScore : undefined),
+    panoSiglipActionStory: scale(siglip ? pano?.siglip?.panoActionStoryScore : undefined),
   };
 }
 

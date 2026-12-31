@@ -8,6 +8,7 @@ import type {
   Layer2PoseAnalysis,
   Layer3SemanticAnalysis,
   MetricsWorkerAnalyzeSuccess,
+  MetricsWorkerPanoramicFocusSuccess,
   MetricsWorkerPlayerSharpSuccess,
   MetricsWorkerRequest,
   MetricsWorkerResponse,
@@ -50,7 +51,8 @@ function detachAndTerminate(worker: WorkerLike): void {
 
 type MetricsWorkerSuccess =
   | MetricsWorkerAnalyzeSuccess
-  | MetricsWorkerPlayerSharpSuccess;
+  | MetricsWorkerPlayerSharpSuccess
+  | MetricsWorkerPanoramicFocusSuccess;
 
 /**
  * Bounded Web Worker pool for Layer 1 container slicing, oriented preview decoding,
@@ -122,7 +124,9 @@ export class MetricsWorkerPool {
       const msg = event.data as MetricsWorkerResponse | undefined;
       if (
         !msg ||
-        (msg.type !== "analyze_result" && msg.type !== "player_sharpness_result")
+        (msg.type !== "analyze_result" &&
+          msg.type !== "player_sharpness_result" &&
+          msg.type !== "panoramic_focus_result")
       ) {
         return;
       }
@@ -256,6 +260,30 @@ export class MetricsWorkerPool {
     return this.enqueueRequest<MetricsWorkerPlayerSharpSuccess>(
       {
         type: "measure_player_sharpness",
+        requestId,
+        ...requestParams,
+      },
+      signal,
+    );
+  }
+
+  verifyPanoramicFocus(params: {
+    photoId: string;
+    file?: Blob;
+    fileName?: string;
+    imageBlob?: Blob;
+    shooterBox: BoundingBoxNormalized | null;
+    shooterKeypoints?: Keypoint2D[] | null;
+    goalieBox: BoundingBoxNormalized | null;
+    goalieKeypoints?: Keypoint2D[] | null;
+    maxDim?: number;
+    signal?: AbortSignal;
+  }): Promise<MetricsWorkerPanoramicFocusSuccess> {
+    const { signal, ...requestParams } = params;
+    const requestId = `pf_${this.nextId++}`;
+    return this.enqueueRequest<MetricsWorkerPanoramicFocusSuccess>(
+      {
+        type: "verify_panoramic_focus",
         requestId,
         ...requestParams,
       },

@@ -360,6 +360,8 @@ export class ComputeWorkerClient {
                   actions: photo.layer3?.actions,
                   iso: photo.exif.iso,
                   foregroundObstructionRatio: photo.layer1?.foregroundObstructionRatio,
+                  panoramicAction: photo.panoramicAction,
+                  panoramicOverride: photo.panoramicOverride,
                 }
               : undefined;
           const res = await client.send<

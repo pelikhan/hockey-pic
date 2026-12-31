@@ -142,6 +142,24 @@ function createFakeMetricsWorker(): WorkerLike {
         });
         return;
       }
+      if (req.type === "verify_panoramic_focus") {
+        queueMicrotask(() => {
+          worker.onmessage?.({
+            data: {
+              type: "panoramic_focus_result",
+              requestId: req.requestId,
+              photoId: req.photoId,
+              ok: true,
+              shooterSharpnessHiRes: 84,
+              goalieSharpnessHiRes: 82,
+              goalStructure: null,
+              measuredWidth: 2048,
+              measuredHeight: 1365,
+            },
+          });
+        });
+        return;
+      }
       const idx = Number(req.fileName.replace(/\D+/g, "")) || 1;
       const blob = new Blob([buildMinimalJpeg(idx)], { type: "image/jpeg" });
       queueMicrotask(() => {
@@ -471,6 +489,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
         ? (Number(req.fileName.slice(4, 8)) % 12 === 0 ? 14 : 3)
         : {
             measure_player_sharpness: 7,
+            verify_panoramic_focus: 5,
             run_layer2_pose: 4,
             run_layer3_siglip: 3,
             run_siglip_embeddings: 3,

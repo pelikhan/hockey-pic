@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
 } from "react";
 import { Ban, Crop, Droplet, Eye, Heart, Layers, ListChecks, X } from "lucide-react";
@@ -20,6 +21,10 @@ import {
   type OperatorVerdict,
 } from "../lib/operatorEdits";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
+import {
+  isActivePanoramicPhoto,
+  resolveEffectivePanoramicAction,
+} from "../lib/panoramicDetection";
 import {
   cropProfileLabel,
   effectivePhotoAutoCrop,
@@ -40,6 +45,8 @@ import {
   FRAMING_LABELS,
   isRejected,
   formatPlayerFocus,
+  PANORAMIC_PHASE_LABELS,
+  PANORAMIC_TYPE_LABELS,
   POSE_ARCHETYPE_LABELS,
   primaryAction,
   resolvePhotoPlayer,
@@ -75,6 +82,7 @@ export interface PhotoGridProps {
 
 const SORTS: Array<{ value: GallerySort; label: string }> = [
   { value: "rank", label: "Rank" },
+  { value: "panoramic", label: "Panoramic score" },
   { value: "capture_time", label: "Capture time" },
   { value: "sharpness", label: "Player sharpness" },
   { value: "face_eyes", label: "Face and eyes" },
@@ -104,6 +112,7 @@ interface GridMetrics {
   columns: number;
   cardWidth: number;
   rowHeight: number;
+  textHeight: number;
   viewportHeight: number;
 }
 
@@ -114,12 +123,77 @@ function measure(el: HTMLElement): GridMetrics {
   const columns = Math.max(1, Math.floor((width + GAP) / (MIN_CARD_WIDTH + GAP)));
   const cardWidth = (width - GAP * (columns - 1)) / columns;
   const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const textHeight = Math.round(CARD_TEXT_REM * rem);
   return {
     columns,
     cardWidth,
-    rowHeight: Math.round((cardWidth * 2) / 3 + CARD_TEXT_REM * rem),
+    rowHeight: Math.round((cardWidth * 2) / 3 + textHeight),
+    textHeight,
     viewportHeight: el.clientHeight,
   };
+}
+
+interface PlacedCard {
+  index: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  isPanoramicWide: boolean;
+  frameRatio: number;
+}
+
+function computeGridLayout(
+  visible: readonly PhotoRecord[],
+  metrics: GridMetrics | null,
+  cropPreview: boolean,
+): { items: PlacedCard[]; totalHeight: number } {
+  if (!metrics || visible.length === 0) return { items: [], totalHeight: 0 };
+  const items: PlacedCard[] = [];
+  let col = 0;
+  let rowTop = 0;
+  let rowMaxHeight = 0;
+
+  for (let i = 0; i < visible.length; i += 1) {
+    const photo = visible[i]!;
+    const activeCrop = cropPreview ? effectivePhotoAutoCrop(photo) : null;
+    const isPanoCrop = Boolean(
+      activeCrop?.profile === "panoramic_action" && isActivePanoramicPhoto(photo),
+    );
+    const span = isPanoCrop && metrics.columns >= 2 ? 2 : 1;
+    if (col + span > metrics.columns) {
+      rowTop += rowMaxHeight + GAP;
+      col = 0;
+      rowMaxHeight = 0;
+    }
+    const width = metrics.cardWidth * span + GAP * (span - 1);
+    const frameRatio = isPanoCrop && activeCrop ? Math.max(2.6, Math.min(5.0, activeCrop.aspectRatio)) : 1.5;
+    const height = isPanoCrop
+      ? Math.max(
+          Math.round(width / frameRatio + metrics.textHeight),
+          Math.round(metrics.rowHeight * 0.72),
+        )
+      : metrics.rowHeight;
+    const x = col * (metrics.cardWidth + GAP);
+    items.push({
+      index: i,
+      x,
+      y: rowTop,
+      width,
+      height,
+      isPanoramicWide: isPanoCrop,
+      frameRatio,
+    });
+    rowMaxHeight = Math.max(rowMaxHeight, height);
+    col += span;
+    if (col >= metrics.columns) {
+      rowTop += rowMaxHeight + GAP;
+      col = 0;
+      rowMaxHeight = 0;
+    }
+  }
+  const totalHeight = Math.max(0, rowMaxHeight > 0 ? rowTop + rowMaxHeight : rowTop - GAP);
+  return { items, totalHeight };
 }
 
 export function PhotoGrid({
@@ -152,7 +226,7 @@ export function PhotoGrid({
   );
 
   const [metrics, setMetrics] = useState<GridMetrics | null>(null);
-  const [scrollRow, setScrollRow] = useState(0);
+  const [scrollTop, setScrollTop] = useState(0);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [warning, setWarning] = useState("");
@@ -160,6 +234,11 @@ export function PhotoGrid({
   const lastActiveIndex = useRef(0);
   const focusWithin = useRef(false);
   const pendingFocus = useRef(false);
+
+  const layout = useMemo(
+    () => computeGridLayout(visible, metrics, cropPreview),
+    [visible, metrics, cropPreview],
+  );
 
   const activeIndex =
     visible.length === 0
@@ -187,18 +266,19 @@ export function PhotoGrid({
     previousViewKey.current = viewKey;
     lastActiveIndex.current = 0;
     setActiveId(null);
-    setScrollRow(0);
+    setScrollTop(0);
     scrollRef.current?.scrollTo({ top: 0 });
   }, [viewKey]);
 
   const scrollToIndex = (index: number) => {
     const el = scrollRef.current;
-    if (!el || !metrics) return;
-    const top = Math.floor(index / metrics.columns) * stride;
+    const placed = layout.items[index];
+    if (!el || !metrics || !placed) return;
+    const top = placed.y;
     const padding = parseFloat(getComputedStyle(el).paddingTop);
     if (top < el.scrollTop) el.scrollTop = top;
-    else if (top + metrics.rowHeight + padding * 2 > el.scrollTop + el.clientHeight) {
-      el.scrollTop = top + metrics.rowHeight + padding * 2 - el.clientHeight;
+    else if (top + placed.height + padding * 2 > el.scrollTop + el.clientHeight) {
+      el.scrollTop = top + placed.height + padding * 2 - el.clientHeight;
     }
   };
 
@@ -294,25 +374,56 @@ export function PhotoGrid({
   }, []);
   const firstUndecided = visible.find((p) => p.operatorDecision === "auto") ?? visible[0];
 
+  const findVerticalTarget = (rowDelta: number): number | null => {
+    const items = layout.items;
+    const current = items[activeIndex];
+    if (!current) return null;
+    const rows: PlacedCard[][] = [];
+    for (const item of items) {
+      const prevRow = rows[rows.length - 1];
+      if (!prevRow || Math.abs(prevRow[0]!.y - item.y) > 2) {
+        rows.push([item]);
+      } else {
+        prevRow.push(item);
+      }
+    }
+    const curRowIdx = rows.findIndex((row) => row.some((item) => item.index === activeIndex));
+    if (curRowIdx < 0) return null;
+    if (rowDelta < 0 && curRowIdx === 0) return null;
+    const targetRowIdx = Math.max(0, Math.min(rows.length - 1, curRowIdx + rowDelta));
+    const targetRow = rows[targetRowIdx]!;
+    const currentCx = current.x + current.width * 0.5;
+    let best = targetRow[0]!;
+    let bestDist = Math.abs(best.x + best.width * 0.5 - currentCx);
+    for (let i = 1; i < targetRow.length; i += 1) {
+      const cand = targetRow[i]!;
+      const dist = Math.abs(cand.x + cand.width * 0.5 - currentCx);
+      if (dist < bestDist) {
+        best = cand;
+        bestDist = dist;
+      }
+    }
+    return best.index;
+  };
+
   const handleKeyDown = (event: KeyboardEvent) => {
     if (blocksButtonKey(event)) return event.preventDefault();
     if (event.metaKey || event.ctrlKey || event.altKey || !metrics || activeIndex < 0) return;
     const pageRows = Math.max(1, Math.floor(metrics.viewportHeight / stride));
-    const moves: Record<string, number> = {
-      ArrowLeft: activeIndex - 1,
-      ArrowRight: activeIndex + 1,
-      ArrowUp: activeIndex - metrics.columns,
-      ArrowDown: activeIndex + metrics.columns,
-      PageUp: activeIndex - pageRows * metrics.columns,
-      PageDown: activeIndex + pageRows * metrics.columns,
-      Home: 0,
-      End: visible.length - 1,
-    };
-    const target = moves[event.key];
+    let target: number | null | undefined;
+    if (event.key === "ArrowLeft") target = activeIndex - 1;
+    else if (event.key === "ArrowRight") target = activeIndex + 1;
+    else if (event.key === "ArrowUp") target = findVerticalTarget(-1);
+    else if (event.key === "ArrowDown") target = findVerticalTarget(1);
+    else if (event.key === "PageUp") target = findVerticalTarget(-pageRows) ?? 0;
+    else if (event.key === "PageDown") target = findVerticalTarget(pageRows) ?? visible.length - 1;
+    else if (event.key === "Home") target = 0;
+    else if (event.key === "End") target = visible.length - 1;
+
     if (target !== undefined) {
       event.preventDefault();
       pendingReveal.current = null;
-      if (event.key === "ArrowUp" && target < 0) return;
+      if (target === null) return;
       moveTo(target);
       return;
     }
@@ -347,21 +458,23 @@ export function PhotoGrid({
     }
   };
 
-  const rendered: number[] = [];
+  const rendered: PlacedCard[] = [];
   if (metrics) {
-    const visibleRows = Math.ceil(metrics.viewportHeight / stride) + 1;
-    const start = Math.max(0, scrollRow - OVERSCAN_ROWS) * metrics.columns;
-    const end = Math.min(
-      visible.length,
-      (scrollRow + visibleRows + OVERSCAN_ROWS) * metrics.columns,
-    );
-    for (let i = start; i < end; i += 1) rendered.push(i);
-    if (activeIndex >= 0 && activeIndex < start) rendered.unshift(activeIndex);
-    if (activeIndex >= end) rendered.push(activeIndex);
+    const overscanPx = OVERSCAN_ROWS * stride;
+    const minY = Math.max(0, scrollTop - overscanPx);
+    const maxY = scrollTop + metrics.viewportHeight + overscanPx;
+    let hasActive = false;
+    for (const placed of layout.items) {
+      if (placed.y + placed.height >= minY && placed.y <= maxY) {
+        rendered.push(placed);
+        if (placed.index === activeIndex) hasActive = true;
+      }
+    }
+    if (activeIndex >= 0 && !hasActive && layout.items[activeIndex]) {
+      rendered.push(layout.items[activeIndex]!);
+    }
   }
-  const totalHeight = metrics
-    ? Math.max(0, Math.ceil(visible.length / metrics.columns) * stride - GAP)
-    : 0;
+  const totalHeight = layout.totalHeight;
 
   useEffect(() => {
     setMessage(`${visible.length} ${visible.length === 1 ? "photo" : "photos"} shown`);
@@ -369,6 +482,7 @@ export function PhotoGrid({
 
   const filters: Array<{ value: GalleryTab; label: string }> = [
     { value: "selected", label: `Selected (~${targetCount})` },
+    { value: "panoramic", label: "Panoramic" },
     { value: "all", label: "All Ranked" },
     { value: "favorites", label: "Favorites" },
     { value: "rejected", label: "Blurry / Rejected" },
@@ -512,7 +626,7 @@ export function PhotoGrid({
       <div
         ref={scrollRef}
         className="gallery__scroll"
-        onScroll={(e) => setScrollRow(Math.floor(e.currentTarget.scrollTop / stride))}
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
         onFocus={() => {
           focusWithin.current = true;
         }}
@@ -549,20 +663,22 @@ export function PhotoGrid({
             style={{ blockSize: totalHeight }}
           >
             {metrics &&
-              rendered.map((index) => {
-                const photo = visible[index]!;
+              rendered.map((placed) => {
+                const photo = visible[placed.index]!;
                 return (
                   <PhotoCard
                     key={photo.id}
                     photo={photo}
                     rank={displayRank(photo, filter)}
-                    position={index + 1}
+                    position={placed.index + 1}
                     total={visible.length}
-                    isActive={index === activeIndex}
-                    x={(index % metrics.columns) * (metrics.cardWidth + GAP)}
-                    y={Math.floor(index / metrics.columns) * stride}
-                    width={metrics.cardWidth}
-                    height={metrics.rowHeight}
+                    isActive={placed.index === activeIndex}
+                    x={placed.x}
+                    y={placed.y}
+                    width={placed.width}
+                    height={placed.height}
+                    isPanoramicWide={placed.isPanoramicWide}
+                    frameRatio={placed.frameRatio}
                     cropPreview={cropPreview}
                     loadImage={loadImage}
                     onActivate={activate}
@@ -592,6 +708,8 @@ interface PhotoCardProps {
   y: number;
   width: number;
   height: number;
+  isPanoramicWide: boolean;
+  frameRatio: number;
   cropPreview: boolean;
   loadImage: LoadPhotoImage;
   onActivate: (photo: PhotoRecord) => void;
@@ -610,6 +728,8 @@ const PhotoCard = memo(function PhotoCard({
   y,
   width,
   height,
+  isPanoramicWide,
+  frameRatio,
   cropPreview,
   loadImage,
   onActivate,
@@ -622,13 +742,15 @@ const PhotoCard = memo(function PhotoCard({
   const exif = formatExif(photo.exif);
   const verdict = operatorVerdict(photo);
   const activeCrop = effectivePhotoAutoCrop(photo);
+  const isPanoramic = isActivePanoramicPhoto(photo);
+  const effectivePano = isPanoramic ? resolveEffectivePanoramicAction(photo) : null;
   const canToggleAutoCrop = Boolean(photo.autoCrop?.applied || photo.disableAutoCrop);
   // Only the active card is in the tab order; arrow keys move between cards.
   const tabIndex = isActive ? 0 : -1;
 
   return (
     <li
-      className="card"
+      className={isPanoramicWide ? "card card--panoramic" : "card"}
       aria-setsize={total}
       aria-posinset={position}
       data-value={photo.operatorDecision}
@@ -637,6 +759,9 @@ const PhotoCard = memo(function PhotoCard({
         inlineSize: width,
         blockSize: height,
         transform: `translate(${x}px, ${y}px)`,
+        ...(isPanoramicWide
+          ? ({ "--pano-card-ratio": String(frameRatio) } as CSSProperties)
+          : undefined),
       }}
       onFocus={() => onActivate(photo)}
     >
@@ -688,7 +813,18 @@ const PhotoCard = memo(function PhotoCard({
                 Pose ID
               </span>
             )}
-            {activeCrop ? (
+            {isPanoramic && effectivePano && (
+              <span
+                className="chip chip--panoramic"
+                title={`Panoramic Action · ${PANORAMIC_TYPE_LABELS[effectivePano.type]} (${PANORAMIC_PHASE_LABELS[effectivePano.phase]}) · Score ${Math.round(effectivePano.scoreBreakdown?.panoramicScore ?? 0)}`}
+              >
+                Pano · {PANORAMIC_PHASE_LABELS[effectivePano.phase]}
+                {activeCrop?.profile === "panoramic_action"
+                  ? ` · ${formatCropAspectLabel(activeCrop.aspectRatio)}`
+                  : ""}
+              </span>
+            )}
+            {activeCrop && activeCrop.profile !== "panoramic_action" ? (
               <span
                 className="chip chip--crop"
                 title={`Auto-crop (${cropProfileLabel(activeCrop.profile)}, ${formatCropAspectLabel(activeCrop.aspectRatio)}, ${activeCrop.zoomFactor.toFixed(2)}×)`}
@@ -699,7 +835,7 @@ const PhotoCard = memo(function PhotoCard({
                     : "4:5 portrait"
                   : `Crop ${activeCrop.zoomFactor.toFixed(1)}×`}
               </span>
-            ) : photo.autoCrop?.applied && photo.disableAutoCrop ? (
+            ) : !isPanoramic && photo.autoCrop?.applied && photo.disableAutoCrop ? (
               <span className="chip" title="Auto-crop disabled on this photo">
                 Crop off
               </span>

@@ -252,7 +252,7 @@ async function encodeOrientedJpeg(
 
 async function enhancedJpeg(
   source: EnhancementSource,
-): Promise<{ blob: Blob; cropped: boolean }> {
+): Promise<{ blob: Blob; cropped: boolean; panoramic: boolean }> {
   const file = source.original instanceof File ? source.original : await source.original.getFile();
   if (!isSameFile(source, { fileSize: file.size, lastModified: file.lastModified })) {
     throw new Error("Original missing or changed. Reopen the source folder.");
@@ -280,7 +280,11 @@ async function enhancedJpeg(
         const target = createCanvasSurface(sw, sh);
         try {
           target.ctx.putImageData(cropped, 0, 0);
-          return { blob: await encodeOrientedJpeg(target.canvas, sw, sh, 0.95), cropped: true };
+          return {
+            blob: await encodeOrientedJpeg(target.canvas, sw, sh, 0.95),
+            cropped: true,
+            panoramic: decision.profile === "panoramic_action",
+          };
         } finally {
           target.canvas.width = 0;
         }
@@ -292,6 +296,7 @@ async function enhancedJpeg(
     return {
       blob: await encodeOrientedJpeg(canvas, canvas.width, canvas.height, 0.95),
       cropped: false,
+      panoramic: false,
     };
   } finally {
     canvas.width = 0;
@@ -316,9 +321,13 @@ async function availableName(dir: FileSystemDirectoryHandle, source: Enhancement
 export async function enhancePick(
   source: EnhancementSource,
   destination: FileSystemDirectoryHandle,
-): Promise<{ cropped: boolean }> {
-  const { blob, cropped } = await enhancedJpeg(source);
-  const name = await availableName(destination, source);
-  await writeChunksToNewFile(destination, name, [blob]);
-  return { cropped };
+  options?: { organizePanoramicSubfolders?: boolean },
+): Promise<{ cropped: boolean; panoramic: boolean }> {
+  const { blob, cropped, panoramic } = await enhancedJpeg(source);
+  const targetDir = options?.organizePanoramicSubfolders
+    ? await destination.getDirectoryHandle(panoramic ? "Panoramic" : "Standard", { create: true })
+    : destination;
+  const name = await availableName(targetDir, source);
+  await writeChunksToNewFile(targetDir, name, [blob]);
+  return { cropped, panoramic };
 }

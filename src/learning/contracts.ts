@@ -7,7 +7,8 @@ export interface CullingDecision {
   burstId?: string;
   operationId: string;
   action: "pick" | "reject" | "reject_blurry" | "reject_duplicate" | "rate" |
-    "restore" | "replace" | "prefer" | "confirm" | "undo" | "redo";
+    "restore" | "replace" | "prefer" | "confirm" | "undo" | "redo" |
+    "confirm_panoramic" | "reject_panoramic" | "disable_panoramic_crop" | "adjust_panoramic_crop";
   rating?: number;
   preferredOver?: string[];
   tie?: boolean;

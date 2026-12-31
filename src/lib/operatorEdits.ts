@@ -1,5 +1,5 @@
 import type { CullingDecision } from "../learning/contracts";
-import type { OperatorDecision, PhotoRecord } from "../types";
+import type { OperatorDecision, PanoramicOperatorOverride, PhotoRecord } from "../types";
 import { savedFileFields } from "./photoAnalysis";
 
 /** The fields the operator controls. Everything else comes from the pipeline. */
@@ -8,6 +8,7 @@ export type OperatorFields = Pick<
   | "operatorDecision"
   | "operatorBlurry"
   | "disableAutoCrop"
+  | "panoramicOverride"
   | "starRating"
   | "manualJerseyNumber"
   | "manualPlayerName"
@@ -73,6 +74,7 @@ export const operatorFields = (photo: OperatorFields): OperatorFields => ({
   operatorDecision: photo.operatorDecision,
   operatorBlurry: photo.operatorBlurry,
   disableAutoCrop: photo.disableAutoCrop,
+  panoramicOverride: photo.panoramicOverride,
   starRating: photo.starRating,
   manualJerseyNumber: photo.manualJerseyNumber,
   manualPlayerName: photo.manualPlayerName,
@@ -82,6 +84,26 @@ export function autoCropEdit(photo: PhotoRecord, disabled: boolean): OperatorEdi
   return {
     photoId: photo.id,
     patch: { disableAutoCrop: disabled || undefined },
+  };
+}
+
+export function panoramicOverrideEdit(
+  photo: PhotoRecord,
+  overridePatch: Partial<PanoramicOperatorOverride> | null,
+  action?: "confirm_panoramic" | "reject_panoramic" | "disable_panoramic_crop" | "adjust_panoramic_crop",
+  surface: CullingDecision["context"]["surface"] = "loupe",
+): OperatorEdit {
+  const nextOverride: PanoramicOperatorOverride | undefined =
+    overridePatch === null
+      ? undefined
+      : {
+          ...(photo.panoramicOverride ?? {}),
+          ...overridePatch,
+        };
+  return {
+    photoId: photo.id,
+    patch: { panoramicOverride: nextOverride },
+    intents: action ? [{ surface, action }] : undefined,
   };
 }
 
@@ -162,13 +184,19 @@ export function burstEdits(
   return [{ photoId: first.id, patch: {}, intents: [{ surface, action: "prefer", preferredOver }] }];
 }
 
+const samePanoramicOverride = (
+  a?: PanoramicOperatorOverride,
+  b?: PanoramicOperatorOverride,
+) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
 const isSame = (a: OperatorFields, b: OperatorFields) =>
   a.operatorDecision === b.operatorDecision &&
   Boolean(a.operatorBlurry) === Boolean(b.operatorBlurry) &&
   a.starRating === b.starRating &&
   a.manualJerseyNumber === b.manualJerseyNumber &&
   a.manualPlayerName === b.manualPlayerName &&
-  Boolean(a.disableAutoCrop) === Boolean(b.disableAutoCrop);
+  Boolean(a.disableAutoCrop) === Boolean(b.disableAutoCrop) &&
+  samePanoramicOverride(a.panoramicOverride, b.panoramicOverride);
 
 /** Records one undoable action. Returns null when it would change nothing. */
 export function recordEdits(
