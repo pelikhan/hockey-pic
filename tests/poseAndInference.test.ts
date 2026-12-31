@@ -37,6 +37,7 @@ import {
   runPoseInference,
   runSiglipZeroShot,
   runVlmInference,
+  scoreSkatingBalance,
   scoreSiglipContrastAxis,
   unloadAllModels,
 } from "../src/lib/inferenceStack";
@@ -694,6 +695,28 @@ describe("Athletic skating kinematics & framing classification", () => {
     expect(noSubject.poseAestheticScore).toBe(0);
   });
 
+  it("distinguishes bracing and stumbling from a supported lean or unreliable skates", () => {
+    const keypoints = createFullBodySkaterKeypoints();
+    const cue = () => evaluatePoseAndFraming([{
+      box: { x1: 0.1, y1: 0.1, x2: 0.9, y2: 0.95 }, score: 0.92, keypoints,
+    }], 1000, 1000).candidatePoses![0].offBalance;
+    keypoints[5] = { x: 0.28, y: 0.38, score: 0.9 };
+    keypoints[6] = { x: 0.32, y: 0.38, score: 0.9 };
+    keypoints[11] = { x: 0.48, y: 0.55, score: 0.9 };
+    keypoints[12] = { x: 0.52, y: 0.55, score: 0.9 };
+    keypoints[15] = { x: 0.52, y: 0.9, score: 0.9 };
+    keypoints[16] = { x: 0.8, y: 0.85, score: 0.9 };
+    expect(cue()).toBeUndefined();
+    keypoints[9] = { x: 0.15, y: 0.86, score: 0.9 };
+    expect(cue()?.kind).toBe("bracing");
+    keypoints[9] = { x: 0.15, y: 0.3, score: 0.9 };
+    keypoints[10] = { x: 0.75, y: 0.5, score: 0.9 };
+    keypoints[16].y = 0.6;
+    expect(cue()?.kind).toBe("stumble");
+    keypoints[16].score = 0.1;
+    expect(cue()).toBeUndefined();
+  });
+
   it("classifies distinct hockey pose archetypes (gliding, skating, shooting, falling, flying, collision, goalie_save, celebration) with aesthetic score differentiation", () => {
     // 1. Upright gliding on skates (low aesthetic & movement score, high onSkates)
     const gliding = evaluatePoseAndFraming(
@@ -752,6 +775,7 @@ describe("Athletic skating kinematics & framing classification", () => {
       1000,
     );
     expect(falling.poseArchetype).toBe("falling");
+    expect(falling.candidatePoses![0].offBalance?.kind).toBe("fall");
     expect(falling.poseScores!.falling).toBeGreaterThanOrEqual(55);
     expect(falling.poseScores!.onSkates).toBeLessThanOrEqual(35);
     expect(falling.poseAestheticScore!).toBeGreaterThan(gliding.poseAestheticScore! + 35);
@@ -781,6 +805,7 @@ describe("Athletic skating kinematics & framing classification", () => {
       1000,
     );
     expect(flyingDive.poseArchetype).toBe("flying");
+    expect(flyingDive.candidatePoses![0].offBalance?.kind).toBe("airborne");
     expect(flyingDive.poseScores!.flying).toBeGreaterThanOrEqual(72);
     expect(flyingDive.poseScores!.onSkates).toBeLessThanOrEqual(20);
     expect(flyingDive.poseAestheticScore!).toBeGreaterThanOrEqual(90);
@@ -1303,6 +1328,16 @@ describe("Athletic skating kinematics & framing classification", () => {
     expect(bank!.logitBias).toBeCloseTo(biasTrue, 4);
     expect(bank!.embedDim).toBe(dim);
     expect(bank!.textEmbeds.length).toBe(cachedLabelsCount * dim);
+
+    const labels = fakeTokenizer.mock.calls[0][0].map((s) => s.replace("This is a photo of ", ""));
+    const scores = new Map(labels.map((label) => [label, 0.01]));
+    scores.set(labels.find((label) => label.includes("losing balance"))!, 0.5);
+    expect(scoreSkatingBalance(scores)!.lossOfControl).toBeGreaterThan(60);
+    const hit = labels.find((label) => label.includes("hit from behind"))!;
+    scores.set(hit, 0.9);
+    expect(scoreSkatingBalance(scores)!.foul).toBeGreaterThan(60);
+    scores.delete(hit);
+    expect(scoreSkatingBalance(scores)).toBeUndefined();
   });
 });
 

@@ -221,6 +221,9 @@ const scratchTileSumChroma = new Float64Array(NUM_TILES);
 const scratchTileSumSat = new Float64Array(NUM_TILES);
 const scratchTileDarkCount = new Uint32Array(NUM_TILES);
 const scratchTilePixCount = new Uint32Array(NUM_TILES);
+const scratchTilePanelDarkCount = new Uint32Array(NUM_TILES);
+const scratchTileLedCount = new Uint32Array(NUM_TILES);
+const scratchTileBrightWhiteCount = new Uint32Array(NUM_TILES);
 
 /**
  * Pure pixel-buffer Layer 1 metrics analyzer (100% deterministic & testable in Node without DOM).
@@ -238,6 +241,7 @@ export function computeLayer1MetricsFromRgba(
       width: Math.max(0, width),
       height: Math.max(0, height),
       foregroundObstructionRatio: 0,
+      scoreboardLikelihood: 0,
       opticalMotionScore: 0,
       exposureScore: 0,
       technicalQuality: 0,
@@ -279,12 +283,18 @@ export function computeLayer1MetricsFromRgba(
   const tileSumSat = scratchTileSumSat;
   const tileDarkCount = scratchTileDarkCount;
   const tilePixCount = scratchTilePixCount;
+  const tilePanelDarkCount = scratchTilePanelDarkCount;
+  const tileLedCount = scratchTileLedCount;
+  const tileBrightWhiteCount = scratchTileBrightWhiteCount;
   tileSumL.fill(0);
   tileSumL2.fill(0);
   tileSumChroma.fill(0);
   tileSumSat.fill(0);
   tileDarkCount.fill(0);
   tilePixCount.fill(0);
+  tilePanelDarkCount.fill(0);
+  tileLedCount.fill(0);
+  tileBrightWhiteCount.fill(0);
 
   for (let tx = 0; tx < GRID_DIM; tx++) {
     const x0 = Math.floor((tx * width) / GRID_DIM);
@@ -306,6 +316,7 @@ export function computeLayer1MetricsFromRgba(
   let clippedHighWeight = 0;
   let crushedDarkCount = 0;
   let deepShadowCount = 0;
+  let panelDarkCount = 0;
 
   for (let y = 0; y < height; y++) {
     const ny = (y + 0.5) / height;
@@ -350,6 +361,14 @@ export function computeLayer1MetricsFromRgba(
       tileSumChroma[tileIdx]! += chroma;
       tileSumSat[tileIdx]! += satf;
       if (lf < 140) tileDarkCount[tileIdx]!++;
+      if (lf < 68) {
+        tilePanelDarkCount[tileIdx]!++;
+        panelDarkCount++;
+      } else if (maxC >= 160 && sat >= 0.44 && (r >= 155 || g >= 160)) {
+        tileLedCount[tileIdx]!++;
+      } else if (lf >= 200 && sat < 0.28) {
+        tileBrightWhiteCount[tileIdx]!++;
+      }
       tilePixCount[tileIdx]!++;
 
       // Foreground swatch sampling: exclude bright/cool-tinted LED rink ice,
@@ -410,11 +429,16 @@ export function computeLayer1MetricsFromRgba(
     dominantSwatchHex = rgbToHex(avgL, avgL, avgL);
   }
 
-  // Tile analysis (8x8 grid) + lower-third ice spray detection
+  // Tile analysis (8x8 grid) + lower-third ice spray detection + LED scoreboard cues
   const tiles: TileStats[] = [];
   const lowerThirdStartY = Math.max(1, Math.floor(height * 0.62));
   let lowerThirdPixels = 0;
   let iceSpraySparklePixels = 0;
+  let iceTileCount = 0;
+  let mixedDisplayTiles = 0;
+  let ledDisplayTiles = 0;
+  let totalDigitEdges = 0;
+  let totalGradPixels = 0;
 
   for (let ty = 0; ty < GRID_DIM; ty++) {
     const y0 = Math.floor((ty * height) / GRID_DIM);
@@ -445,6 +469,7 @@ export function computeLayer1MetricsFromRgba(
       let sumGx2 = 0;
       let sumGy2 = 0;
       let gradCount = 0;
+      let tileDigitEdges = 0;
 
       for (let y = iy0; y < iy1; y++) {
         const prevRow = (y - 1) * width;
@@ -457,6 +482,7 @@ export function computeLayer1MetricsFromRgba(
           const tc = luma[prevRow + x]!;
           const tr = luma[prevRow + x + 1]!;
           const ml = luma[currRow + x - 1]!;
+          const mc = luma[currRow + x]!;
           const mr = luma[currRow + x + 1]!;
           const bl = luma[nextRow + x - 1]!;
           const bc = luma[nextRow + x]!;
@@ -469,9 +495,12 @@ export function computeLayer1MetricsFromRgba(
           sumGy2 += gy * gy;
           gradCount++;
 
+          if (mc >= 145 && (tc <= 68 || bc <= 68 || ml <= 68 || mr <= 68)) {
+            tileDigitEdges++;
+          }
+
           if (inLowerThird) {
             lowerThirdPixels++;
-            const mc = luma[currRow + x]!;
             const lap = 4 * mc - tc - bc - ml - mr;
             if (mc >= 190 && Math.abs(lap) >= 26) {
               const p = (currRow + x) * 4;
@@ -490,6 +519,8 @@ export function computeLayer1MetricsFromRgba(
       }
 
       const safeGradCount = Math.max(1, gradCount);
+      totalGradPixels += gradCount;
+      totalDigitEdges += tileDigitEdges;
       const meanGx2 = sumGx2 / safeGradCount;
       const meanGy2 = sumGy2 / safeGradCount;
 
@@ -499,6 +530,27 @@ export function computeLayer1MetricsFromRgba(
         meanChroma < 64 &&
         stdL < 24 &&
         darkRatio < 0.07;
+
+      if (isIceLike) {
+        iceTileCount++;
+      } else {
+        const tilePanelDarkRatio = tilePanelDarkCount[tileIdx]! / safeCount;
+        const tileLedRatio = tileLedCount[tileIdx]! / safeCount;
+        const tileGlowRatio =
+          (tileLedCount[tileIdx]! + tileBrightWhiteCount[tileIdx]!) / safeCount;
+        const tileDigitEdgeRatio = tileDigitEdges / safeGradCount;
+        if (
+          tilePanelDarkRatio >= 0.24 &&
+          tileGlowRatio >= 0.008 &&
+          tileGlowRatio <= 0.55 &&
+          tileDigitEdgeRatio >= 0.005
+        ) {
+          mixedDisplayTiles++;
+          if (tileLedRatio >= 0.005) {
+            ledDisplayTiles++;
+          }
+        }
+      }
 
       const dist2 =
         Math.pow((cx - 0.5) / 0.5, 2) + Math.pow((cy - 0.52) / 0.5, 2);
@@ -614,10 +666,32 @@ export function computeLayer1MetricsFromRgba(
   const exposureScore = round1(clamp(exposureRaw, 0, 100));
   const dHashHex = computeDHashHexFromLuma(luma, width, height);
 
+  const iceTileRatio = iceTileCount / NUM_TILES;
+  const panelDarkRatio = panelDarkCount / totalPixels;
+  const digitEdgeRatio = totalDigitEdges / Math.max(1, totalGradPixels);
+  const noIceFactor = clamp((0.3 - iceTileRatio) / 0.24, 0, 1);
+  const darkCabinetScore =
+    clamp((panelDarkRatio - 0.2) / 0.35, 0, 1) *
+    (panelDarkRatio > 0.96 ? clamp((0.995 - panelDarkRatio) / 0.035, 0, 1) : 1);
+  const tileClusterScore = clamp(mixedDisplayTiles / 5, 0, 1);
+  const digitEdgeScore = clamp(digitEdgeRatio / 0.01, 0, 1);
+  const ledColorBonus = clamp(ledDisplayTiles / 3, 0, 1);
+  const scoreboardLikelihood = round1(
+    clamp(
+      100 *
+        noIceFactor *
+        darkCabinetScore *
+        (0.42 * tileClusterScore + 0.33 * digitEdgeScore + 0.25 * ledColorBonus),
+      0,
+      100,
+    ),
+  );
+
   return {
     width,
     height,
     foregroundObstructionRatio: foregroundObstructionRatio(luma, width, height),
+    scoreboardLikelihood,
     opticalMotionScore,
     exposureScore,
     technicalQuality: previewQuality(exposureScore, opticalMotionScore),

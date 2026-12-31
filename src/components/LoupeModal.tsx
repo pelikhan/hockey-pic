@@ -55,6 +55,7 @@ import {
   playerAssignmentEdit,
   ratingEdit,
   resolvePlayerIdInput,
+  scoreboardOverrideEdit,
   VERDICT_LABELS,
   type OperatorEdit,
   type OperatorVerdict,
@@ -97,7 +98,9 @@ import {
   formatAction,
   formatExif,
   formatPlayer,
+  formatScoreboardSecondsBefore,
   FRAMING_LABELS,
+  offBalanceLabel,
   PANORAMIC_PERSPECTIVE_LABELS,
   PANORAMIC_PHASE_LABELS,
   PANORAMIC_TYPE_LABELS,
@@ -106,6 +109,7 @@ import {
   POSE_ARCHETYPE_LABELS,
   POSE_SCORE_ENTRIES,
   resolvePhotoPlayer,
+  SCOREBOARD_EVENT_LABELS,
   type DisplayPlayer,
   type LoadPhotoImage,
 } from "./photoPresentation";
@@ -700,6 +704,7 @@ export function LoupeModal({
 
   if (!queued || !photo) return null;
 
+  const balance = offBalanceLabel(photo);
   const { layer1, layer2, layer3, autoCrop } = photo;
   const canToggleAutoCrop = Boolean(autoCrop?.applied || photo.disableAutoCrop);
   const showCropped = cropPreview && !(zoomed && layer2?.eyeFocusBox) && activeCrop !== null;
@@ -1783,6 +1788,105 @@ export function LoupeModal({
           );
         })()}
 
+        {(photo.scoreboardAnchor ||
+          photo.scoreboardBacktrack ||
+          photo.scoreboardOverride ||
+          (photo.layer1?.scoreboardLikelihood ?? 0) >= 35 ||
+          photo.layer2?.playerCount === 0) && (
+          <section aria-labelledby={`${id}-scoreboard`}>
+            <h3 id={`${id}-scoreboard`}>Scoreboard event</h3>
+            {photo.scoreboardBacktrack && (
+              <dl className="facts">
+                <dt>Event</dt>
+                <dd>
+                  {SCOREBOARD_EVENT_LABELS[photo.scoreboardBacktrack.eventKind]} (
+                  {Math.round(photo.scoreboardBacktrack.confidence)}%)
+                </dd>
+                <dt>Timing</dt>
+                <dd>
+                  {photo.scoreboardBacktrack.secondsBeforeScoreboard !== null
+                    ? `${formatScoreboardSecondsBefore(
+                        photo.scoreboardBacktrack.secondsBeforeScoreboard * 1000,
+                      )} before `
+                    : "Before "}
+                  {photo.scoreboardBacktrack.anchorFileName}
+                </dd>
+                <dt>Rank boost</dt>
+                <dd className="num">
+                  {photo.scoreboardBacktrack.rankingBonus > 0
+                    ? `+${photo.scoreboardBacktrack.rankingBonus.toFixed(1)}`
+                    : "0 (capped)"}
+                </dd>
+                {photo.scoreboardBacktrack.reasons.length > 0 && (
+                  <>
+                    <dt>Signals</dt>
+                    <dd>{photo.scoreboardBacktrack.reasons.join(", ")}</dd>
+                  </>
+                )}
+              </dl>
+            )}
+            {photo.scoreboardAnchor && (
+              <dl className="facts">
+                <dt>Bookmark</dt>
+                <dd>
+                  Scoreboard ({photo.scoreboardAnchor.source},{" "}
+                  {Math.round(photo.scoreboardAnchor.confidence)}%)
+                </dd>
+                <dt>Backtracked</dt>
+                <dd className="num">
+                  {photo.scoreboardAnchor.linkedPhotoCount}{" "}
+                  {photo.scoreboardAnchor.linkedPhotoCount === 1 ? "frame" : "frames"}
+                </dd>
+              </dl>
+            )}
+            {(photo.scoreboardAnchor ||
+              photo.scoreboardOverride ||
+              (photo.layer1?.scoreboardLikelihood ?? 0) >= 35 ||
+              photo.layer2?.playerCount === 0) && (
+              <div className="pano-controls">
+                <div className="pano-presets" role="group" aria-label="Scoreboard classification">
+                  <button
+                    type="button"
+                    aria-pressed={!photo.scoreboardOverride}
+                    onClick={() => {
+                      onEdit(`Reset scoreboard classification on ${photo.fileName}`, [
+                        scoreboardOverrideEdit(photo, null),
+                      ]);
+                      setStatus("Scoreboard classification set to Auto");
+                    }}
+                  >
+                    Auto
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={photo.scoreboardOverride === "confirmed"}
+                    onClick={() => {
+                      onEdit(`Confirmed scoreboard bookmark on ${photo.fileName}`, [
+                        scoreboardOverrideEdit(photo, "confirmed"),
+                      ]);
+                      setStatus("Confirmed as scoreboard bookmark — backtracking stream");
+                    }}
+                  >
+                    Scoreboard
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={photo.scoreboardOverride === "rejected"}
+                    onClick={() => {
+                      onEdit(`Dismissed scoreboard bookmark on ${photo.fileName}`, [
+                        scoreboardOverrideEdit(photo, "rejected"),
+                      ]);
+                      setStatus("Marked as not a scoreboard");
+                    }}
+                  >
+                    Not scoreboard
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
         <section aria-labelledby={`${id}-enhance`}>
           <h3 id={`${id}-enhance`}>Enhancement preview</h3>
           <label className="review-advance">
@@ -2245,6 +2349,10 @@ export function LoupeModal({
 
         <section aria-labelledby={`${id}-l3`}>
           <h3 id={`${id}-l3`}>Layer 3: action and jersey</h3>
+          {balance && <p>Off balance · {balance}. Check the full frame before sharing.</p>}
+          {photo.selectionReason === "excluded_review" && (
+            <p>Not auto-selected. Check the full frame for possible injury or unsafe contact.</p>
+          )}
           {layer3 ? (
             <>
               <Meter label="Hockey action" value={layer3.siglipActionScore} />

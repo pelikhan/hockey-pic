@@ -15,6 +15,8 @@ export type HockeyAction =
   | "goalie_save"
   | "goal"
   | "celebration"
+  | "penalty"
+  | "scoreboard"
   | "faceoff"
   | "portrait"
   | "team"
@@ -30,6 +32,8 @@ export const ALLOWED_HOCKEY_ACTIONS: readonly HockeyAction[] = [
   "goalie_save",
   "goal",
   "celebration",
+  "penalty",
+  "scoreboard",
   "faceoff",
   "portrait",
   "team",
@@ -74,6 +78,7 @@ export type SelectionReason =
   | "top_ranked"
   | "not_selected"
   | "excluded_blurry"
+  | "excluded_review"
   | "excluded_wrong_team"
   | "excluded_manual";
 
@@ -170,6 +175,8 @@ export interface Layer1Metrics {
   width: number;
   height: number;
   foregroundObstructionRatio?: number; // Estimated frame fraction; absent on older runs
+  /** 0..100 deterministic LED/arena scoreboard visual likelihood; absent on older runs. */
+  scoreboardLikelihood?: number;
   opticalMotionScore: number;   // 0..100 panning blur + ice spray + shutter cue
   exposureScore: number;        // 0..100 ice-rink-tuned exposure & dynamic range
   technicalQuality: number;     // 0..100 exposure and motion priority before pose detection
@@ -474,6 +481,7 @@ export interface CandidatePlayerPose {
   jerseyColor?: JerseyColor | null;
   shootingReachScore?: number;
   goalieSaveScore?: number;
+  offBalance?: OffBalanceCue;
   facingDirX?: number;
   sharpnessPreview?: number | null;
   sharpnessHiRes?: number | null;
@@ -748,6 +756,12 @@ export interface PosePlayerInference {
   sampleCount: number; // Number of confirmed frames that built the matched player's pose model
 }
 
+export interface OffBalanceCue {
+  kind: "fall" | "airborne" | "bracing" | "stumble";
+  score: number;
+  possibleContact: boolean;
+}
+
 export interface SiglipMomentScores {
   /** Shot loading / release vs pass, poke check, faceoff, coasting (0..100). */
   effortScore: number;
@@ -761,6 +775,57 @@ export interface SiglipMomentScores {
   panoShotOnGoalScore?: number;
   /** Panoramic complete-play story vs routine wide rink (0..100; SigLIP prompt version >= 3). */
   panoActionStoryScore?: number;
+  /** Independent full-frame contrasts, not calibrated probabilities (prompt set v4). */
+  offBalance?: { lossOfControl: number; injury: number; foul: number };
+  /** Arena scoreboard display vs on-ice hockey action (0..100; SigLIP prompt version >= 5). */
+  scoreboardScore?: number;
+  /** Referee penalty call, roughing collision, or penalty box stoppage (0..100; SigLIP prompt version >= 5). */
+  penaltyScore?: number;
+}
+
+export type ScoreboardDetectionSource =
+  | "operator"
+  | "vlm"
+  | "siglip"
+  | "visual_led"
+  | "combined";
+
+export type ScoreboardBacktrackEventKind =
+  | "goal_shot"
+  | "goal_celebration"
+  | "penalty";
+
+export type ScoreboardOperatorOverride = "confirmed" | "rejected";
+
+export interface ScoreboardAnchorAnnotation {
+  /** Deterministic event identifier grouping consecutive burst shots of the same scoreboard. */
+  eventId: string;
+  /** Confidence (0..100) that this frame is an arena scoreboard bookmark photo. */
+  confidence: number;
+  source: ScoreboardDetectionSource;
+  /** Number of preceding candidate moments linked to this scoreboard event. */
+  linkedPhotoCount: number;
+  /** Primary inferred event kind from preceding plays or scoreboard caption. */
+  inferredEventKind: ScoreboardBacktrackEventKind | "unknown";
+}
+
+export interface ScoreboardBacktrackAnnotation {
+  /** Matching scoreboard event identifier. */
+  eventId: string;
+  /** Photo ID of the scoreboard anchor that triggered this backtrack match. */
+  anchorPhotoId: string;
+  /** File name of the scoreboard anchor for concise UI presentation. */
+  anchorFileName: string;
+  /** Elapsed seconds before the scoreboard photo (null when EXIF timestamps are unavailable). */
+  secondsBeforeScoreboard: number | null;
+  /** Classified event hypothesis for this preceding play. */
+  eventKind: ScoreboardBacktrackEventKind;
+  /** Match strength (0..100) combining event cues and temporal proximity. */
+  confidence: number;
+  /** Bounded finalScore bonus applied during Layer 4 ranking. */
+  rankingBonus: number;
+  /** Concise human-readable cues that identified this moment. */
+  reasons: string[];
 }
 
 export interface Layer3SemanticAnalysis {
@@ -830,6 +895,12 @@ export interface PhotoRecord {
   panoramicAction?: PanoramicActionAnalysis | null;
   /** Reversible operator overrides for panoramic classification, anchor assignment, and crop tuning. */
   panoramicOverride?: PanoramicOperatorOverride;
+  /** Detected arena scoreboard bookmark metadata (set during Layer 4 chronological backtracking). */
+  scoreboardAnchor?: ScoreboardAnchorAnnotation | null;
+  /** Backtracked key event link when this photo precedes a detected scoreboard photo. */
+  scoreboardBacktrack?: ScoreboardBacktrackAnnotation | null;
+  /** Reversible operator override confirming or dismissing this photo as a scoreboard bookmark. */
+  scoreboardOverride?: ScoreboardOperatorOverride;
 
   /** What the operator's team wears in this game. Missing when the operator has not set it. */
   teamJersey?: JerseyColor;

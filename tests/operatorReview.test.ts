@@ -92,7 +92,7 @@ describe("shareable gallery links", () => {
     expect(parseGalleryLink("#team=14UAA")).toEqual({
       team: "14UAA", filter: "selected", sort: "rank", game: null, photo: null,
     });
-    for (const filter of ["distinct", "pose", "player_sharp", "jersey"]) {
+    for (const filter of ["distinct", "pose", "player_sharp", "jersey", "off_balance"]) {
       expect(parseGalleryLink(`#team=14UAA&filter=${filter}`)?.filter).toBe(filter);
     }
     for (const hash of [
