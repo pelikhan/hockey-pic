@@ -71,7 +71,7 @@ describe("learning feature extraction", () => {
     p.burstIndex = 1;
     p.exif.iso = 1600;
     p.exif.exposureTimeSec = 1 / 1000;
-    p.layer1!.sharpnessScore = 0;
+    p.layer1!.opticalMotionScore = 0;
     p.layer1!.exposureScore = NaN;
     p.layer2!.fallbackReason = "offline";
     p.layer3 = {
@@ -82,8 +82,8 @@ describe("learning feature extraction", () => {
     };
     const features = numericalFeatures(p);
     expect(features.numericalFeatures[index("burstPosition")]).toBe(0.25);
-    expect(features.numericalFeatures[index("sharpness")]).toBe(0);
-    for (const key of ["sharpness", "iso", "shutterSpeed"]) {
+    expect(features.numericalFeatures[index("opticalMotion")]).toBe(0);
+    for (const key of ["opticalMotion", "iso", "shutterSpeed"]) {
       expect(features.missingFeatures[index(key)]).toBe(0);
     }
     for (const key of ["exposure", "poseMovement", "subjectArea", "siglipAction", "aperture"]) {
@@ -133,7 +133,7 @@ describe("learning feature extraction", () => {
       poseAvailable: true, playerCropAvailable: true, editedDerivative: true,
     });
     expect(sizes).toEqual([[100, 80, 3], [50, 40, 3]]);
-    expect(historical.missingFeatures[index("sharpness")]).toBe(0);
+    expect(historical.missingFeatures[index("exposure")]).toBe(0);
     for (const key of ["iso", "shutterSpeed", "burstPosition", "siglipAction"]) {
       expect(historical.missingFeatures[index(key)]).toBe(1);
     }

@@ -53,7 +53,7 @@ type MetricsWorkerSuccess =
 
 /**
  * Bounded Web Worker pool for Layer 1 container slicing, oriented preview decoding,
- * subject-aware sharpness/motion metrics, and secondary pose-guided Player Sharp scoring.
+ * exposure/motion metrics, and pose-guided Player Sharp scoring.
  * Limits concurrent microSD reads so removable flash storage stays sequential and responsive.
  */
 export class MetricsWorkerPool {
@@ -209,7 +209,6 @@ export class MetricsWorkerPool {
     fileName: string;
     relativePath: string;
     lastModified: number;
-    minSharpnessGate: number;
     thumbnailMaxDim?: number;
     analysisMaxDim?: number;
     signal?: AbortSignal;

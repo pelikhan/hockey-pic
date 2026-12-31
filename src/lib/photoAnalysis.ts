@@ -1,6 +1,7 @@
 import type { DiscoveredAsset, PhotoRecord, SavedFile } from "../types";
 
 export const isProcessed = (photo: PhotoRecord): boolean => photo.stageStatus !== "discovered";
+export const hasPreview = (photo: PhotoRecord): boolean => !!photo.layer1 && photo.stageStatus !== "error";
 
 /** Keep the frame score when pose pixels are unavailable, including on resumed sessions. */
 export function effectiveExposureScore(photo: PhotoRecord): number | null {
@@ -25,78 +26,27 @@ export function measuredPlayerSharpness(photo: PhotoRecord): number | null {
   return null;
 }
 
-/** Fall back to the initial frame estimate until player focus is available. */
-export function effectivePlayerSharpness(photo: PhotoRecord): number | null {
-  return measuredPlayerSharpness(photo) ?? photo.layer1?.sharpnessScore ?? null;
-}
-
-/**
- * Player-to-background sharpness ratio (>1 = shallow-DOF player isolation,
- * <1 = back-focused background sharper than player), preferring Layer 2's
- * pose-localized measurement when present.
- */
-export function effectiveBackgroundBlurRatio(photo: PhotoRecord): number | null {
-  const focusRatio = photo.layer2?.subjectFocusRatio;
-  if (typeof focusRatio === "number" && Number.isFinite(focusRatio)) {
-    return focusRatio;
-  }
-  const poseRatio = photo.layer2?.subjectBackgroundBlurRatio;
-  if (typeof poseRatio === "number" && Number.isFinite(poseRatio)) {
-    return poseRatio;
-  }
-  return photo.layer1 ? photo.layer1.backgroundBlurRatio : null;
-}
-
 /**
  * True when the secondary Player Sharp phase (using pose geometry) found that
  * the detected player itself is blurry or back-focused on the background.
- */
-export function isPlayerBlurry(
-  photo: PhotoRecord,
-  minSharpnessGate?: number,
-): boolean {
-  const l2 = photo.layer2;
-  if (!l2) return false;
-  if (l2.playerFocusQuality === "blurry") return true;
-  if (l2.playerFocusQuality === "back_focused") {
-    const backFocusThreshold = Math.max(50, (minSharpnessGate ?? 44) + 6);
-    const playerSharp = l2.playerSharpnessScore ?? l2.subjectSharpnessScore;
-    if (playerSharp == null || playerSharp < backFocusThreshold) {
-      return true;
-    }
-  }
-  if (photo.stageStatus === "rejected_blur" && photo.layer1?.isBlurry !== true) {
-    return true;
-  }
-  if (minSharpnessGate !== undefined) {
-    const sharp = measuredPlayerSharpness(photo);
-    if (sharp !== null && sharp < minSharpnessGate) return true;
-  }
-  return false;
-}
-
-/**
- * True when a photo failed sharpness gating at Layer 1 OR after the secondary
- * Player Sharp phase re-measured sharpness directly on the detected player pose.
  */
 export function isPhotoBlurry(
   photo: PhotoRecord,
   minSharpnessGate?: number,
 ): boolean {
-  if (
-    photo.stageStatus === "rejected_blur" ||
-    photo.layer1?.isBlurry === true ||
-    isPlayerBlurry(photo, minSharpnessGate)
-  ) {
-    return true;
-  }
-  if (minSharpnessGate !== undefined) {
-    const sharp = effectivePlayerSharpness(photo);
-    if (sharp !== null && sharp < minSharpnessGate) {
+  const sharp = measuredPlayerSharpness(photo);
+  // When running again with a different gate, recheck the cached measurement.
+  if (photo.stageStatus === "rejected_blur" && (minSharpnessGate === undefined || sharp === null)) return true;
+  const l2 = photo.layer2;
+  if (!l2) return false;
+  if (l2.playerFocusQuality === "blurry") return true;
+  if (l2.playerFocusQuality === "back_focused") {
+    const backFocusThreshold = Math.max(50, (minSharpnessGate ?? 44) + 6);
+    if (sharp === null || sharp < backFocusThreshold) {
       return true;
     }
   }
-  return false;
+  return minSharpnessGate !== undefined && sharp !== null && sharp < minSharpnessGate;
 }
 
 /** Removes everything the filters found. The operator's decisions and assignments stay. */

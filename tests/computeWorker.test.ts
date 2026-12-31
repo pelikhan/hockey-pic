@@ -12,7 +12,7 @@ import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { handleComputeWorkerRequest } from "../src/workers/computeWorker";
 import type { WorkerLike } from "../src/pipeline/workerClient";
 
-function makePhoto(id: string, captureTimeMs: number, sharp: number): PhotoRecord {
+function makePhoto(id: string, captureTimeMs: number, quality: number): PhotoRecord {
   return {
     id,
     sessionId: "sess-worker",
@@ -23,7 +23,7 @@ function makePhoto(id: string, captureTimeMs: number, sharp: number): PhotoRecor
     fingerprint: `fp-${id}`,
     fileSize: 200_000,
     lastModified: captureTimeMs,
-    stageStatus: "layer1_passed",
+    stageStatus: "layer2_scored",
     burstId: id,
     burstIndex: 0,
     burstSize: 1,
@@ -43,17 +43,17 @@ function makePhoto(id: string, captureTimeMs: number, sharp: number): PhotoRecor
     layer1: {
       width: 768,
       height: 512,
-      sharpnessScore: sharp,
-      globalSharpnessScore: sharp - 4,
-      backgroundBlurRatio: 2.8,
       opticalMotionScore: 54,
-      exposureScore: 95,
-      technicalQuality: sharp,
+      exposureScore: quality,
+      technicalQuality: quality,
       dHashHex: "0011223344556677",
       dominantSwatchHex: "#162850",
-      isBlurry: sharp < DEFAULT_PORTFOLIO_CONFIG.minSharpnessGate,
     },
-    layer2: null,
+    layer2: {
+      playerCount: 1, primarySubjectBox: null, jerseyCropBox: null, eyeFocusBox: null, primaryKeypoints: null,
+      faceEyeScore: 70, eyesVisible: true, faceOrientation: "frontal", poseMovementScore: 60,
+      framingType: "whole_body", framingScore: 80, playerSharpnessScore: quality, playerSharpnessChecked: true,
+    },
     layer3: null,
     matchedPlayers: [],
     manualJerseyNumber: null,
@@ -218,21 +218,21 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
     });
     const p2 = client.scoreAndRankLatest({
       photos,
-      weights: { ...DEFAULT_SCORING_WEIGHTS, sharpness: 10 },
+      weights: { ...DEFAULT_SCORING_WEIGHTS, playerSharpness: 10 },
       roster: [],
       portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
       targetTeamName: DEFAULT_PIPELINE_CONFIG.targetTeamName,
     });
     const p3 = client.scoreAndRankLatest({
       photos,
-      weights: { ...DEFAULT_SCORING_WEIGHTS, sharpness: 40 },
+      weights: { ...DEFAULT_SCORING_WEIGHTS, playerSharpness: 40 },
       roster: [],
       portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
       targetTeamName: DEFAULT_PIPELINE_CONFIG.targetTeamName,
     });
     const p4 = client.scoreAndRankLatest({
       photos,
-      weights: { ...DEFAULT_SCORING_WEIGHTS, sharpness: 80 },
+      weights: { ...DEFAULT_SCORING_WEIGHTS, playerSharpness: 80 },
       roster: [],
       portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
       targetTeamName: DEFAULT_PIPELINE_CONFIG.targetTeamName,

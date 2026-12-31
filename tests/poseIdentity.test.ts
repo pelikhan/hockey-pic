@@ -167,15 +167,11 @@ function makePosePhoto(
     layer1: {
       width: 5472,
       height: 3648,
-      sharpnessScore: sharp,
-      globalSharpnessScore: sharp - 5,
-      backgroundBlurRatio: 2.2,
       opticalMotionScore: 68,
       exposureScore: 90,
       technicalQuality: sharp,
       dHashHex: "0011223344556677",
       dominantSwatchHex: "#162850",
-      isBlurry: Boolean(opts.isBlurry),
     },
     layer2: {
       playerCount: 1,
@@ -518,7 +514,6 @@ describe("Non-face pose player learning and inference", () => {
       burstId: "b-conf-a",
       captureTimeMs: 1000,
     });
-    confirmedA.layer1!.sharpnessScore = 70;
     confirmedA.layer2!.subjectSharpnessScore = 70;
 
     const confirmedB = makePosePhoto("conf-10-b", { ...TALL_LEFTY, scale: 0.9 }, {
@@ -526,7 +521,6 @@ describe("Non-face pose player learning and inference", () => {
       burstId: "b-conf-b",
       captureTimeMs: 3000,
     });
-    confirmedB.layer1!.sharpnessScore = 68;
     confirmedB.layer2!.subjectSharpnessScore = 68;
 
     const inferredHigherScore = makePosePhoto("inf-10", { ...TALL_LEFTY, scale: 0.92 }, {
@@ -534,7 +528,6 @@ describe("Non-face pose player learning and inference", () => {
       burstId: "b-inf",
       captureTimeMs: 5000,
     });
-    inferredHigherScore.layer1!.sharpnessScore = 96;
     inferredHigherScore.layer2!.subjectSharpnessScore = 96;
 
     const poseRes = await client.learnAndInferPoses({

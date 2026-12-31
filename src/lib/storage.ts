@@ -13,6 +13,7 @@ import {
   type ScoringWeights,
 } from "../types";
 import { withSavedFile } from "./photoAnalysis";
+import { previewQuality } from "./imageMetrics";
 import { migrateSingleRoster, type RosterEdits } from "./teamRosters";
 
 export const DEFAULT_REPO_SLUG = "hockey-pic";
@@ -345,6 +346,22 @@ export async function saveFileIdentity(photo: PhotoRecord, file: SavedFile): Pro
   await tx.done;
 }
 
+function restorePhoto(photo: PhotoRecord): PhotoRecord {
+  const frame = photo.layer1;
+  if (frame && "isBlurry" in frame) {
+    // Older checkpoints gated previews before a player could be measured.
+    if (frame.isBlurry && photo.stageStatus === "rejected_blur" && !photo.layer2) {
+      photo.stageStatus = "layer1_passed";
+    }
+    frame.technicalQuality = previewQuality(frame.exposureScore, frame.opticalMotionScore);
+    delete frame.isBlurry;
+    if ("sharpnessScore" in frame) delete frame.sharpnessScore;
+    if ("globalSharpnessScore" in frame) delete frame.globalSharpnessScore;
+    if ("backgroundBlurRatio" in frame) delete frame.backgroundBlurRatio;
+  }
+  return photo;
+}
+
 export async function loadSessionPhotos(
   sessionId: string,
 ): Promise<PhotoRecord[]> {
@@ -352,13 +369,13 @@ export async function loadSessionPhotos(
     const result: PhotoRecord[] = [];
     for (const photo of memoryStore.photos.values()) {
       if (photo.sessionId === sessionId) {
-        result.push(structuredClone(photo));
+        result.push(restorePhoto(structuredClone(photo)));
       }
     }
     return result;
   }
   const db = await getStudioDb();
-  return db.getAllFromIndex("photos", "by-session", sessionId);
+  return (await db.getAllFromIndex("photos", "by-session", sessionId)).map(restorePhoto);
 }
 
 export async function savePhotoThumbnail(
@@ -429,14 +446,14 @@ export async function loadDirectoryHandle(
   return (await db.get("handles", scopedKey)) ?? null;
 }
 
-export function restoreScoringWeights(saved?: Partial<ScoringWeights>): ScoringWeights {
-  const weights = { ...DEFAULT_SCORING_WEIGHTS, ...saved };
-  // The older single slider ranked measured players on player focus alone.
-  if (saved?.sharpness !== undefined && saved.playerSharpness === undefined) {
-    weights.playerSharpness = saved.sharpness;
-    weights.sharpness = 0;
-  }
-  return weights;
+export function restoreScoringWeights(saved: Partial<ScoringWeights> & { sharpness?: number } = {}): ScoringWeights {
+  const { sharpness, ...weights } = saved;
+  // Only pre-split settings used "sharpness" for player focus.
+  return {
+    ...DEFAULT_SCORING_WEIGHTS,
+    ...weights,
+    playerSharpness: weights.playerSharpness ?? sharpness ?? DEFAULT_SCORING_WEIGHTS.playerSharpness,
+  };
 }
 
 export async function loadUserSettings(): Promise<UserSettingsRecord> {

@@ -2,7 +2,7 @@ import { InferenceWorkerClient, type WorkerLike } from "../pipeline/workerClient
 import { DEFAULT_PIPELINE_CONFIG, type Layer2PoseAnalysis, type PhotoRecord } from "../types";
 import type { PhotoFeatures } from "./contracts";
 
-export const FEATURE_VERSION = "hockey-1";
+export const FEATURE_VERSION = "hockey-2";
 export const ENCODER_ID = DEFAULT_PIPELINE_CONFIG.siglipModelId;
 const DEFAULT_PADDING = 0.2;
 const preprocessingVersion = (padding: number) => `rgb256-pooler-fp32-l2-v1-pad${padding}`;
@@ -42,9 +42,6 @@ function measurements(source: FeatureSource) {
     burstPosition: burstSize != null && burstSize > 1 && burstIndex != null
       ? burstIndex / (burstSize - 1)
       : undefined,
-    sharpness: scale(frame?.sharpnessScore),
-    globalSharpness: scale(frame?.globalSharpnessScore),
-    backgroundBlur: scale(frame?.backgroundBlurRatio, 5),
     obstruction: frame?.foregroundObstructionRatio,
     opticalMotion: scale(frame?.opticalMotionScore),
     exposure: scale(frame?.exposureScore),

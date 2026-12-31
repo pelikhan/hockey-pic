@@ -1,8 +1,7 @@
-import { isPhotoBlurry } from "./photoAnalysis";
 import type { PhotoRecord, PipelineConfig, PipelineProgress, PortfolioConfig, SaveProgress } from "../types";
 
 /** The parts of a run that take noticeable time, in order. */
-export type TimedStage = "sharpness" | "pose" | "playerSharp" | "action" | "jersey";
+export type TimedStage = "previews" | "pose" | "playerSharp" | "action" | "jersey";
 /** Measured photos per second. */
 export type StageSpeeds = Partial<Record<TimedStage, number>>;
 
@@ -10,7 +9,7 @@ export const MAX_RECOVERY_PHOTOS = 60;
 
 /** Used until a stage has run once in this browser. Measured on an M5 MacBook Pro. */
 const TYPICAL_SPEEDS: Record<TimedStage, number> = {
-  sharpness: 8.5,
+  previews: 8.5,
   pose: 14,
   playerSharp: 35,
   action: 4,
@@ -21,7 +20,7 @@ export const layer2Limit = (total: number, config: PipelineConfig, portfolio: Po
   Math.min(total, Math.max(config.maxVlmCandidates * 3, portfolio.targetCount * 6));
 
 const STAGE_OF_PHASE: Partial<Record<PipelineProgress["phase"], TimedStage>> = {
-  layer1_metrics: "sharpness",
+  scanning: "previews",
   layer2_pose: "pose",
   layer2_player_sharp: "playerSharp",
   layer3_siglip: "action",
@@ -62,9 +61,10 @@ export function forecastRun({
   speeds: StageSpeeds;
 }): TimeForecast | null {
   const order: PipelineProgress["phase"][] = [
-    "layer1_metrics",
+    "scanning",
     "layer2_pose",
     "layer2_player_sharp",
+    "grouping_bursts",
     "layer3_siglip",
     "layer3_vlm",
     "roster_recovery",
@@ -75,27 +75,21 @@ export function forecastRun({
   if (at < 0 || photos.length === 0) return null;
 
   let measured = 0;
-  let sharp = 0;
   let posed = 0;
   let playerSharpChecked = 0;
   let scored = 0;
   let read = 0;
   for (const photo of photos) {
     if (photo.layer1) measured += 1;
-    if (photo.layer1 && !isPhotoBlurry(photo)) sharp += 1;
     if (photo.layer2) posed += 1;
     if (photo.layer2?.playerSharpnessChecked) playerSharpChecked += 1;
     if (photo.layer3 && photo.layer3.siglipActionScore !== null) scored += 1;
     if (photo.layer3?.vlmAnalyzed) read += 1;
   }
-  const checked = isBeforeRun ? measured : p.layer1Completed;
-  const survivors = isBeforeRun ? sharp : p.layer1Survivors;
-  const sharpShare = checked > 0 ? survivors / checked : 1;
-
   const poseTotal =
     at > 1 || (at === 1 && p.layer2Total > 0)
       ? p.layer2Total
-      : Math.min(layer2Limit(photos.length, config, portfolio), Math.ceil(photos.length * sharpShare));
+      : layer2Limit(photos.length, config, portfolio);
   const playerSharpTotal =
     at > 2 || (at >= 1 && p.playerSharpTotal > 0) ? p.playerSharpTotal : poseTotal;
   const finalists = Math.min(playerSharpTotal, config.maxVlmCandidates);
@@ -108,14 +102,14 @@ export function forecastRun({
   const left = (stage: number, total: number, done: number, alreadyDone: number) =>
     at > stage ? 0 : Math.max(0, total - (at === stage && !isBeforeRun ? done : alreadyDone));
   const work: Record<TimedStage, number> = {
-    sharpness: left(0, photos.length, p.layer1Completed, measured),
+    previews: left(0, photos.length, p.layer1Completed, measured),
     pose: left(1, poseTotal, p.layer2Completed, posed),
     playerSharp: left(
       2, playerSharpTotal, p.playerSharpCompleted, at === 1 ? p.playerSharpCompleted : playerSharpChecked,
     ),
-    action: left(3, at === 3 ? p.layer3Total : finalists, p.layer3Completed, scored),
+    action: left(4, at === 4 ? p.layer3Total : finalists, p.layer3Completed, scored),
     // Recovery is conditional. Once verification starts, use only the active queue.
-    jersey: at < 4 ? jerseyLimit : at <= 5 ? Math.max(0, p.layer3Total - p.layer3Completed) : 0,
+    jersey: at < 5 ? jerseyLimit : at <= 6 ? Math.max(0, p.layer3Total - p.layer3Completed) : 0,
   };
 
   const seconds = {} as Record<TimedStage, number>;

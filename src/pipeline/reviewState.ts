@@ -144,7 +144,7 @@ export function filterAndSortPhotos(
       case "rejects":
         return photo.operatorDecision === "reject";
       case "blurry":
-        return photo.stageStatus === "rejected_blur" || Boolean(photo.layer1?.isBlurry);
+        return photo.stageStatus === "rejected_blur";
     }
   });
 
