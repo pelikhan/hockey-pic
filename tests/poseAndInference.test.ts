@@ -26,6 +26,7 @@ import {
   parseVlmJsonResponse,
 } from "../src/lib/vlmPrompt";
 import {
+  capSiglipTokenizerLength,
   configureTransformersEnv,
   probeWebGpuCapabilities,
   runPoseInference,
@@ -1206,6 +1207,24 @@ Hope this helps!`;
 });
 
 describe("Inference stack environment & worker protocol", () => {
+  it("caps the SigLIP tokenizer sentinel model_max_length so max_length padding does not throw", () => {
+    const makeClassifier = (cfg: Record<string, unknown>) =>
+      ({ tokenizer: { _tokenizerConfig: cfg } }) as unknown as Parameters<
+        typeof capSiglipTokenizerLength
+      >[0];
+    const sentinel = { model_max_length: 1e30, max_length: 64 };
+    capSiglipTokenizerLength(makeClassifier(sentinel));
+    expect(sentinel.model_max_length).toBe(64);
+
+    const missing: Record<string, unknown> = {};
+    capSiglipTokenizerLength(makeClassifier(missing));
+    expect(missing.model_max_length).toBe(64);
+
+    const sane = { model_max_length: 77, max_length: 64 };
+    capSiglipTokenizerLength(makeClassifier(sane));
+    expect(sane.model_max_length).toBe(77);
+  });
+
   it("configures GitHub Pages non-COOP/COEP single-threaded WASM and handles worker protocol requests", async () => {
     configureTransformersEnv();
     expect(env.allowLocalModels).toBe(false);

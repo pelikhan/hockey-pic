@@ -848,6 +848,31 @@ async function ensurePoseSession(
   }
 }
 
+const SIGLIP_DEFAULT_TEXT_LENGTH = 64;
+
+/**
+ * The zero-shot pipeline pads SigLIP text with `padding: "max_length"` but cannot pass a
+ * length, so the tokenizer pads to `model_max_length`. SigLIP ONNX exports ship the HF
+ * sentinel (1e30) there, which throws "Invalid array length". Cap it to the trained length.
+ */
+export function capSiglipTokenizerLength(
+  classifier: Pick<ZeroShotImageClassificationPipeline, "tokenizer">,
+): void {
+  const config = (
+    classifier.tokenizer as unknown as {
+      _tokenizerConfig?: { model_max_length?: unknown; max_length?: unknown };
+    }
+  )._tokenizerConfig;
+  if (!config) return;
+  const current = Number(config.model_max_length);
+  if (Number.isFinite(current) && current > 0 && current <= 4096) return;
+  const trained = Number(config.max_length);
+  config.model_max_length =
+    Number.isInteger(trained) && trained > 0 && trained <= 4096
+      ? trained
+      : SIGLIP_DEFAULT_TEXT_LENGTH;
+}
+
 async function loadSiglipSessionOnce(
   modelId: string,
   onProgress?: ModelProgressCallback,
@@ -866,6 +891,7 @@ async function loadSiglipSessionOnce(
           progress_callback,
         },
       );
+      capSiglipTokenizerLength(classifier);
       return { modelId, device: "webgpu", classifier };
     } catch {
       // Fall through to WASM
@@ -887,6 +913,7 @@ async function loadSiglipSessionOnce(
       progress_callback,
     }),
   );
+  capSiglipTokenizerLength(classifier);
 
   return { modelId, device: "wasm", classifier };
 }
