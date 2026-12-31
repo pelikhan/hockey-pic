@@ -1,11 +1,14 @@
 import type {
   BoundingBoxNormalized,
+  FramingType,
   GameJersey,
   InferenceWorkerRequest,
   InferenceWorkerResponse,
+  Keypoint2D,
   Layer2PoseAnalysis,
   Layer3SemanticAnalysis,
   MetricsWorkerAnalyzeSuccess,
+  MetricsWorkerPlayerSharpSuccess,
   MetricsWorkerRequest,
   MetricsWorkerResponse,
   PipelineConfig,
@@ -41,24 +44,28 @@ function detachAndTerminate(worker: WorkerLike): void {
   }
 }
 
+type MetricsWorkerSuccess =
+  | MetricsWorkerAnalyzeSuccess
+  | MetricsWorkerPlayerSharpSuccess;
+
 /**
  * Bounded Web Worker pool for Layer 1 container slicing, oriented preview decoding,
- * and subject-aware sharpness/motion metrics. Limits concurrent microSD reads so
- * removable flash storage stays sequential and responsive.
+ * subject-aware sharpness/motion metrics, and secondary pose-guided Player Sharp scoring.
+ * Limits concurrent microSD reads so removable flash storage stays sequential and responsive.
  */
 export class MetricsWorkerPool {
   private readonly workers: WorkerLike[] = [];
   private readonly idleWorkers: WorkerLike[] = [];
   private readonly queue: Array<{
     request: MetricsWorkerRequest;
-    resolve: (res: MetricsWorkerAnalyzeSuccess) => void;
+    resolve: (res: MetricsWorkerSuccess) => void;
     reject: (err: Error) => void;
     cleanup?: () => void;
     signal?: AbortSignal;
   }> = [];
   private readonly inflight = new Map<
     string,
-    PendingTask<MetricsWorkerAnalyzeSuccess> & { worker: WorkerLike }
+    PendingTask<MetricsWorkerSuccess> & { worker: WorkerLike }
   >();
   private nextId = 1;
   private disposed = false;
@@ -99,7 +106,12 @@ export class MetricsWorkerPool {
     worker.onmessage = (event) => {
       if (this.disposed || !this.workers.includes(worker)) return;
       const msg = event.data as MetricsWorkerResponse | undefined;
-      if (!msg || msg.type !== "analyze_result") return;
+      if (
+        !msg ||
+        (msg.type !== "analyze_result" && msg.type !== "player_sharpness_result")
+      ) {
+        return;
+      }
       const entry = this.inflight.get(msg.requestId);
       if (!entry) return;
       clearTimeout(entry.timer);
@@ -131,41 +143,30 @@ export class MetricsWorkerPool {
     return worker;
   }
 
-  analyzeFile(params: {
-    file: Blob;
-    fileName: string;
-    relativePath: string;
-    lastModified: number;
-    minSharpnessGate: number;
-    thumbnailMaxDim?: number;
-    analysisMaxDim?: number;
-    signal?: AbortSignal;
-  }): Promise<MetricsWorkerAnalyzeSuccess> {
+  private enqueueRequest<T extends MetricsWorkerSuccess>(
+    request: MetricsWorkerRequest,
+    signal?: AbortSignal,
+  ): Promise<T> {
     if (this.disposed) {
       return Promise.reject(new Error("MetricsWorkerPool has been terminated"));
     }
-    const { signal, ...requestParams } = params;
     if (signal?.aborted) {
       return Promise.reject(createAbortError("Metrics request aborted"));
     }
-    const requestId = `m_${this.nextId++}`;
-    const request: MetricsWorkerRequest = {
-      type: "analyze_file",
-      requestId,
-      ...requestParams,
-    };
-    return new Promise<MetricsWorkerAnalyzeSuccess>((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       const onAbort = () => {
-        const queuedIdx = this.queue.findIndex((q) => q.request.requestId === requestId);
+        const queuedIdx = this.queue.findIndex(
+          (q) => q.request.requestId === request.requestId,
+        );
         if (queuedIdx >= 0) {
           this.queue.splice(queuedIdx, 1);
           reject(createAbortError("Metrics request aborted"));
           return;
         }
-        const active = this.inflight.get(requestId);
+        const active = this.inflight.get(request.requestId);
         if (active) {
           clearTimeout(active.timer);
-          this.inflight.delete(requestId);
+          this.inflight.delete(request.requestId);
           this.replaceWorker(active.worker);
           reject(createAbortError("Metrics request aborted"));
         }
@@ -178,9 +179,60 @@ export class MetricsWorkerPool {
       if (signal) {
         signal.addEventListener("abort", onAbort, { once: true });
       }
-      this.queue.push({ request, resolve, reject, cleanup, signal });
+      this.queue.push({
+        request,
+        resolve: resolve as (res: MetricsWorkerSuccess) => void,
+        reject,
+        cleanup,
+        signal,
+      });
       this.pump();
     });
+  }
+
+  analyzeFile(params: {
+    file: Blob;
+    fileName: string;
+    relativePath: string;
+    lastModified: number;
+    minSharpnessGate: number;
+    thumbnailMaxDim?: number;
+    analysisMaxDim?: number;
+    signal?: AbortSignal;
+  }): Promise<MetricsWorkerAnalyzeSuccess> {
+    const { signal, ...requestParams } = params;
+    const requestId = `m_${this.nextId++}`;
+    return this.enqueueRequest<MetricsWorkerAnalyzeSuccess>(
+      {
+        type: "analyze_file",
+        requestId,
+        ...requestParams,
+      },
+      signal,
+    );
+  }
+
+  measurePlayerSharpness(params: {
+    photoId: string;
+    imageBlob: Blob;
+    primarySubjectBox: BoundingBoxNormalized;
+    eyeFocusBox: BoundingBoxNormalized | null;
+    primaryKeypoints: Keypoint2D[];
+    eyesVisible: boolean;
+    framingType: FramingType;
+    maxDim?: number;
+    signal?: AbortSignal;
+  }): Promise<MetricsWorkerPlayerSharpSuccess> {
+    const { signal, ...requestParams } = params;
+    const requestId = `ps_${this.nextId++}`;
+    return this.enqueueRequest<MetricsWorkerPlayerSharpSuccess>(
+      {
+        type: "measure_player_sharpness",
+        requestId,
+        ...requestParams,
+      },
+      signal,
+    );
   }
 
   private pump(): void {
@@ -192,6 +244,10 @@ export class MetricsWorkerPool {
         continue;
       }
       const worker = this.idleWorkers.pop()!;
+      const label =
+        job.request.type === "analyze_file"
+          ? job.request.fileName
+          : job.request.photoId;
       const timer = setTimeout(() => {
         this.inflight.delete(job.request.requestId);
         job.cleanup?.();
@@ -199,9 +255,7 @@ export class MetricsWorkerPool {
           this.idleWorkers.push(worker);
           this.pump();
         }
-        job.reject(
-          new Error(`Metrics worker timed out on ${job.request.fileName}`),
-        );
+        job.reject(new Error(`Metrics worker timed out on ${label}`));
       }, this.timeoutMs);
 
       this.inflight.set(job.request.requestId, {

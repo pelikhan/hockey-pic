@@ -800,3 +800,41 @@ export async function decodeAndMeasureBlob(
     bitmap.close();
   }
 }
+
+/**
+ * Decode an oriented JPEG/preview Blob to raw RGBA pixel bytes off the main thread
+ * for secondary pose-guided Player Sharp inspection.
+ */
+export async function decodeBlobToRgba(
+  imageBlob: Blob,
+  maxDim = 1024,
+): Promise<{ rgba: Uint8ClampedArray; width: number; height: number }> {
+  if (typeof createImageBitmap !== "function") {
+    throw new Error("createImageBitmap is not available in this runtime");
+  }
+
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(imageBlob, { imageOrientation: "from-image" });
+  } catch {
+    bitmap = await createImageBitmap(imageBlob);
+  }
+
+  try {
+    const srcW = Math.max(1, bitmap.width);
+    const srcH = Math.max(1, bitmap.height);
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const width = Math.max(1, Math.round(srcW * scale));
+    const height = Math.max(1, Math.round(srcH * scale));
+    const surface = createCanvasSurface(width, height);
+    surface.ctx.drawImage(bitmap, 0, 0, width, height);
+    const imageData = surface.ctx.getImageData(0, 0, width, height);
+    return {
+      rgba: imageData.data,
+      width,
+      height,
+    };
+  } finally {
+    bitmap.close();
+  }
+}

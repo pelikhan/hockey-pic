@@ -2,7 +2,7 @@ import { isPhotoBlurry } from "./photoAnalysis";
 import type { PhotoRecord, PipelineConfig, PipelineProgress, PortfolioConfig } from "../types";
 
 /** The parts of a run that take noticeable time, in order. */
-export type TimedStage = "sharpness" | "pose" | "action" | "jersey";
+export type TimedStage = "sharpness" | "pose" | "playerSharp" | "action" | "jersey";
 /** Measured photos per second. */
 export type StageSpeeds = Partial<Record<TimedStage, number>>;
 
@@ -12,6 +12,7 @@ export const MAX_RECOVERY_PHOTOS = 60;
 const TYPICAL_SPEEDS: Record<TimedStage, number> = {
   sharpness: 8.5,
   pose: 14,
+  playerSharp: 35,
   action: 4,
   jersey: 0.25,
 };
@@ -22,6 +23,7 @@ export const layer2Limit = (total: number, config: PipelineConfig, portfolio: Po
 const STAGE_OF_PHASE: Partial<Record<PipelineProgress["phase"], TimedStage>> = {
   layer1_metrics: "sharpness",
   layer2_pose: "pose",
+  layer2_player_sharp: "playerSharp",
   layer3_siglip: "action",
   layer3_vlm: "jersey",
 };
@@ -61,6 +63,7 @@ export function forecastRun({
   const order: PipelineProgress["phase"][] = [
     "layer1_metrics",
     "layer2_pose",
+    "layer2_player_sharp",
     "layer3_siglip",
     "layer3_vlm",
     "roster_recovery",
@@ -73,12 +76,14 @@ export function forecastRun({
   let measured = 0;
   let sharp = 0;
   let posed = 0;
+  let playerSharpChecked = 0;
   let scored = 0;
   let read = 0;
   for (const photo of photos) {
     if (photo.layer1) measured += 1;
     if (photo.layer1 && !isPhotoBlurry(photo)) sharp += 1;
     if (photo.layer2) posed += 1;
+    if (photo.layer2?.playerSharpnessChecked) playerSharpChecked += 1;
     if (photo.layer3 && photo.layer3.siglipActionScore !== null) scored += 1;
     if (photo.layer3?.vlmAnalyzed) read += 1;
   }
@@ -90,8 +95,12 @@ export function forecastRun({
     at > 1 || (at === 1 && p.layer2Total > 0)
       ? p.layer2Total
       : Math.min(layer2Limit(photos.length, config, portfolio), Math.ceil(photos.length * sharpShare));
+  const playerSharpTotal =
+    at > 2 || (at === 2 && p.playerSharpTotal > 0) ? p.playerSharpTotal : poseTotal;
   const finalists =
-    at >= 2 && p.layer3Total > 0 ? p.layer3Total : Math.min(poseTotal, config.maxVlmCandidates);
+    at >= 3 && p.layer3Total > 0
+      ? p.layer3Total
+      : Math.min(playerSharpTotal, config.maxVlmCandidates);
   const recovery =
     config.enableRosterRecoveryPass && rosterSize > 0
       ? Math.min(MAX_RECOVERY_PHOTOS, Math.max(0, photos.length * sharpShare - finalists))
@@ -102,13 +111,14 @@ export function forecastRun({
   const work: Record<TimedStage, number> = {
     sharpness: left(0, photos.length, p.layer1Completed, measured),
     pose: left(1, poseTotal, p.layer2Completed, posed),
-    action: left(2, finalists, p.layer3Completed, scored),
-    jersey: left(3, finalists, p.layer3Completed, read),
+    playerSharp: left(2, playerSharpTotal, p.playerSharpCompleted, playerSharpChecked),
+    action: left(3, finalists, p.layer3Completed, scored),
+    jersey: left(4, finalists, p.layer3Completed, read),
   };
-  if (at < 4) {
+  if (at < 5) {
     work.action += recovery;
     work.jersey += recovery;
-  } else if (at === 4) {
+  } else if (at === 5) {
     work.action += p.recoveryActionLeft ?? recovery;
     work.jersey += p.recoveryJerseyLeft ?? recovery;
   }

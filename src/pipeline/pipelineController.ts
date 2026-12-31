@@ -17,7 +17,7 @@ import {
   type ComputeWorkerClient,
 } from "../lib/computeWorkerClient";
 import { operatorFields, type OperatorFields } from "../lib/operatorEdits";
-import { isPhotoBlurry, isSameFile } from "../lib/photoAnalysis";
+import { isPhotoBlurry, isPlayerBlurry, isSameFile } from "../lib/photoAnalysis";
 import { POSE_IDENTITY_VERSION } from "../lib/poseIdentity";
 import { scanFileList } from "../lib/sdScanner";
 import { matchPhotoPlayers } from "../lib/teamJersey";
@@ -244,6 +244,9 @@ export function createInitialProgress(totalDiscovered = 0): PipelineProgress {
     burstDistinctCount: 0,
     layer2Completed: 0,
     layer2Total: 0,
+    playerSharpCompleted: 0,
+    playerSharpTotal: 0,
+    playerSharpSurvivors: 0,
     layer3Completed: 0,
     layer3Total: 0,
     selectedCount: 0,
@@ -618,14 +621,65 @@ export async function runLayeredPipeline(
       analysis: Layer2PoseAnalysis,
     ) => {
       photo.layer2 = analysis;
-      const poseBlurry =
-        analysis.subjectSharpnessScore != null &&
-        analysis.subjectSharpnessScore < portfolioConfig.minSharpnessGate;
-      if (poseBlurry) {
-        photo.stageStatus = "rejected_blur";
-      } else if (photo.stageStatus !== "layer3_scored") {
+      if (photo.stageStatus !== "layer3_scored") {
         photo.stageStatus = "layer2_scored";
       }
+    };
+
+    const evaluateAndGatePlayerSharpness = async (
+      photo: PhotoRecord,
+      previewBlob: Blob | null,
+    ): Promise<boolean> => {
+      const l2 = photo.layer2;
+      if (!l2) return false;
+
+      if (
+        !l2.playerSharpnessChecked &&
+        l2.playerCount > 0 &&
+        l2.primarySubjectBox &&
+        l2.primaryKeypoints &&
+        l2.primaryKeypoints.length > 0 &&
+        previewBlob
+      ) {
+        try {
+          const measured = await metricsPool.measurePlayerSharpness({
+            photoId: photo.id,
+            imageBlob: previewBlob,
+            primarySubjectBox: l2.primarySubjectBox,
+            eyeFocusBox: l2.eyeFocusBox,
+            primaryKeypoints: l2.primaryKeypoints,
+            eyesVisible: l2.eyesVisible,
+            framingType: l2.framingType,
+            signal,
+          });
+          throwIfAborted(signal);
+          photo.layer2 = {
+            ...l2,
+            subjectSharpnessScore: measured.subjectSharpnessScore,
+            subjectBackgroundBlurRatio: measured.subjectBackgroundBlurRatio,
+            playerSharpnessScore: measured.playerSharpnessScore,
+            headSharpnessScore: measured.headSharpnessScore,
+            subjectFocusRatio: measured.subjectFocusRatio,
+            playerFocusQuality: measured.playerFocusQuality,
+            playerSharpnessChecked: true,
+          };
+        } catch (err) {
+          if (signal.aborted) throw err;
+          photo.layer2 = { ...l2, playerSharpnessChecked: true };
+        }
+      } else if (!l2.playerSharpnessChecked) {
+        photo.layer2 = { ...l2, playerSharpnessChecked: true };
+      }
+
+      const playerBlurry = isPlayerBlurry(photo, portfolioConfig.minSharpnessGate);
+      if (playerBlurry) {
+        photo.stageStatus = "rejected_blur";
+        return false;
+      }
+      if (photo.stageStatus !== "layer3_scored") {
+        photo.stageStatus = "layer2_scored";
+      }
+      return true;
     };
 
     speedMeter.reset();
@@ -680,10 +734,6 @@ export async function runLayeredPipeline(
     throwIfAborted(signal);
     await persistCheckpoint(l2Batch);
 
-    const sharpAfterPose = workingPhotos.filter(
-      (p) => p.layer1 !== null && !isPhotoBlurry(p, portfolioConfig.minSharpnessGate),
-    ).length;
-
     const afterL2 = await rankWorkingPhotos();
     throwIfAborted(signal);
     for (let i = 0; i < afterL2.photos.length; i += 1) {
@@ -692,8 +742,114 @@ export async function runLayeredPipeline(
     }
     onRankedSnapshot(afterL2);
     emitProgress({
-      layer1Survivors: sharpAfterPose,
       selectedCount: afterL2.selectedPhotos.length,
+    });
+
+    // -------------------------------------------------------------------------
+    // LAYER 2B: Player Sharp — Pose-Guided Subject Focus Verification
+    // Ensures the detected player itself (not the rink background) is sharp.
+    // -------------------------------------------------------------------------
+    const playerSharpCandidates = workingPhotos.filter(
+      (p) => p.layer1 !== null && !p.layer1.isBlurry && p.layer2 !== null,
+    );
+    const pendingPlayerSharp = playerSharpCandidates.filter(
+      (p) => !p.layer2?.playerSharpnessChecked,
+    );
+    let playerSharpCompleted =
+      playerSharpCandidates.length - pendingPlayerSharp.length;
+    let playerSharpSurvivors = playerSharpCandidates.filter(
+      (p) =>
+        p.layer2?.playerSharpnessChecked &&
+        !isPlayerBlurry(p, portfolioConfig.minSharpnessGate),
+    ).length;
+
+    emitProgress({
+      phase: "layer2_player_sharp",
+      playerSharpTotal: playerSharpCandidates.length,
+      playerSharpCompleted,
+      playerSharpSurvivors,
+      message: `Player sharp: verifying focus on ${playerSharpCandidates.length.toLocaleString()} detected players...`,
+    });
+
+    speedMeter.reset();
+    let psCursor = 0;
+    const psBatch: PhotoRecord[] = [];
+    const playerSharpWorkerCount = Math.min(
+      4,
+      Math.max(1, pendingPlayerSharp.length),
+    );
+
+    const runPlayerSharpWorker = async () => {
+      while (true) {
+        throwIfAborted(signal);
+        if (pauseController.isPaused()) {
+          emitProgress({ phase: "paused", message: "Paused during Player Sharp verification" });
+          flushUnflushedInBackground("paused");
+          psBatch.length = 0;
+          await pauseController.waitIfPaused(signal);
+          speedMeter.reset();
+          emitProgress({ phase: "layer2_player_sharp", message: "Resumed Player Sharp verification..." });
+        }
+
+        const idx = psCursor;
+        if (idx >= pendingPlayerSharp.length) break;
+        psCursor += 1;
+
+        const candidate = pendingPlayerSharp[idx]!;
+        const photo = photoById.get(candidate.id) ?? candidate;
+        const previewBlob = await loadPreview(photo.id);
+        throwIfAborted(signal);
+
+        const isSharpPlayer = await evaluateAndGatePlayerSharpness(photo, previewBlob);
+        throwIfAborted(signal);
+
+        if (isSharpPlayer) {
+          playerSharpSurvivors += 1;
+        }
+        playerSharpCompleted += 1;
+        psBatch.push(photo);
+        unflushedById.set(photo.id, photo);
+        onPhotoProcessed?.(photo);
+
+        if (psBatch.length >= 25) {
+          const toFlush = psBatch.splice(0, psBatch.length);
+          await persistCheckpoint(toFlush);
+        }
+
+        emitProgress(
+          {
+            phase: "layer2_player_sharp",
+            playerSharpTotal: playerSharpCandidates.length,
+            playerSharpCompleted,
+            playerSharpSurvivors,
+            message: `Player sharp: ${playerSharpCompleted.toLocaleString()} / ${playerSharpCandidates.length.toLocaleString()} (${playerSharpSurvivors.toLocaleString()} sharp players)`,
+          },
+          speedMeter.add(playerSharpCompleted),
+        );
+      }
+    };
+
+    if (pendingPlayerSharp.length > 0) {
+      await Promise.all(
+        Array.from({ length: playerSharpWorkerCount }, () => runPlayerSharpWorker()),
+      );
+    }
+    throwIfAborted(signal);
+    await persistCheckpoint(psBatch);
+
+    const afterPlayerSharp = await rankWorkingPhotos();
+    throwIfAborted(signal);
+    for (let i = 0; i < afterPlayerSharp.photos.length; i += 1) {
+      workingPhotos[i] = afterPlayerSharp.photos[i];
+      photoById.set(afterPlayerSharp.photos[i].id, afterPlayerSharp.photos[i]);
+    }
+    onRankedSnapshot(afterPlayerSharp);
+    emitProgress({
+      playerSharpTotal: playerSharpCandidates.length,
+      playerSharpCompleted: playerSharpCandidates.length,
+      playerSharpSurvivors,
+      selectedCount: afterPlayerSharp.selectedPhotos.length,
+      message: `Player sharp complete: ${playerSharpSurvivors.toLocaleString()} / ${playerSharpCandidates.length.toLocaleString()} players in sharp focus`,
     });
 
     // -------------------------------------------------------------------------
@@ -752,6 +908,8 @@ export async function runLayeredPipeline(
           );
           throwIfAborted(signal);
           applyLayer2PoseResult(photo, analysis);
+          await evaluateAndGatePlayerSharpness(photo, previewBlob);
+          throwIfAborted(signal);
           unflushedById.set(photo.id, photo);
           onPhotoProcessed?.(photo);
         } catch (err) {

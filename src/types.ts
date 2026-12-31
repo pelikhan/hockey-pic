@@ -206,6 +206,8 @@ export interface Layer2PoseAnalysis {
   headSharpnessScore?: number;   // 0..100 local head/helmet/eye-plane focus sharpness
   subjectFocusRatio?: number;    // framed-player HF edge steepness / outside-player background (>1.1 = nailed focus, <0.85 = back-focused)
   playerFocusQuality?: PlayerFocusQuality;
+  /** True once the secondary Player Sharp phase has evaluated sharpness on the detected pose. */
+  playerSharpnessChecked?: boolean;
 }
 
 export interface DetectedJerseyPlayer {
@@ -496,6 +498,7 @@ export interface PipelineProgress {
     | "scanning"
     | "layer1_metrics"
     | "layer2_pose"
+    | "layer2_player_sharp"
     | "layer3_siglip"
     | "layer3_vlm"
     | "roster_recovery"
@@ -510,6 +513,9 @@ export interface PipelineProgress {
   burstDistinctCount: number;
   layer2Completed: number;
   layer2Total: number;
+  playerSharpCompleted: number;
+  playerSharpTotal: number;
+  playerSharpSurvivors: number;
   layer3Completed: number;
   layer3Total: number;
   /** Photos left in the roster recovery pass, per model. */
@@ -616,7 +622,22 @@ export interface MetricsWorkerAnalyzeRequest {
   analysisMaxDim?: number;  // Default 768
 }
 
-export type MetricsWorkerRequest = MetricsWorkerAnalyzeRequest;
+export interface MetricsWorkerPlayerSharpRequest {
+  type: "measure_player_sharpness";
+  requestId: string;
+  photoId: string;
+  imageBlob: Blob;
+  primarySubjectBox: BoundingBoxNormalized;
+  eyeFocusBox: BoundingBoxNormalized | null;
+  primaryKeypoints: Keypoint2D[];
+  eyesVisible: boolean;
+  framingType: FramingType;
+  maxDim?: number; // Default 1024
+}
+
+export type MetricsWorkerRequest =
+  | MetricsWorkerAnalyzeRequest
+  | MetricsWorkerPlayerSharpRequest;
 
 export interface MetricsWorkerAnalyzeSuccess {
   type: "analyze_result";
@@ -637,9 +658,32 @@ export interface MetricsWorkerAnalyzeError {
   error: string;
 }
 
+export interface MetricsWorkerPlayerSharpSuccess {
+  type: "player_sharpness_result";
+  requestId: string;
+  photoId: string;
+  ok: true;
+  subjectSharpnessScore: number | null;
+  subjectBackgroundBlurRatio: number | null;
+  playerSharpnessScore?: number;
+  headSharpnessScore?: number;
+  subjectFocusRatio?: number;
+  playerFocusQuality?: PlayerFocusQuality;
+}
+
+export interface MetricsWorkerPlayerSharpError {
+  type: "player_sharpness_result";
+  requestId: string;
+  photoId: string;
+  ok: false;
+  error: string;
+}
+
 export type MetricsWorkerResponse =
   | MetricsWorkerAnalyzeSuccess
-  | MetricsWorkerAnalyzeError;
+  | MetricsWorkerAnalyzeError
+  | MetricsWorkerPlayerSharpSuccess
+  | MetricsWorkerPlayerSharpError;
 
 export type InferenceWorkerRequest =
   | {

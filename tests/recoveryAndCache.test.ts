@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { funnelDepth } from "../src/components/filterFunnel";
+import { droppedAt, funnelDepth } from "../src/components/filterFunnel";
 import { isRejected } from "../src/components/photoPresentation";
 import {
   selectLayer2Candidates,
@@ -195,7 +195,9 @@ describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
     };
     const l3Filtered = selectLayer3VlmCandidates([backFocusedL2, ...eyeVsBack], 3, 2);
     expect(l3Filtered.map((p) => p.id)).not.toContain("backFocused");
-    expect(funnelDepth(backFocusedL2)).toBe(0);
+    expect(funnelDepth(backFocusedL2)).toBe(3);
+    expect(droppedAt(backFocusedL2, "player_sharp")).toBe(true);
+    expect(droppedAt(backFocusedL2, "sharp")).toBe(false);
     expect(isRejected(backFocusedL2)).toBe(true);
   });
 

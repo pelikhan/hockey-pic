@@ -2306,6 +2306,59 @@ export function evaluateHockeyPoseArchetypes(
   };
 }
 
+export interface PlayerSharpnessEvaluation {
+  subjectSharpnessScore: number | null;
+  subjectBackgroundBlurRatio: number | null;
+  playerSharpnessScore?: number;
+  headSharpnessScore?: number;
+  subjectFocusRatio?: number;
+  playerFocusQuality?: PlayerFocusQuality;
+}
+
+/**
+ * Secondary pose-guided Player Sharp evaluator: measures sharpness directly on
+ * the detected player (head/helmet/eyes + keypoint-guided torso/jersey + pose
+ * skeleton silhouette) and compares against outside-player background regions
+ * so cameras back-focused on rink boards or spectators are caught reliably.
+ */
+export function evaluatePlayerSharpnessOnRgba(
+  rgba: Uint8ClampedArray,
+  imageWidth: number,
+  imageHeight: number,
+  primaryBox: BoundingBoxNormalized,
+  eyeFocusBox: BoundingBoxNormalized | null,
+  keypoints: Keypoint2D[],
+  eyesVisible: boolean,
+  framingType: FramingType,
+): PlayerSharpnessEvaluation {
+  const { subjectSharpnessScore, subjectBackgroundBlurRatio } =
+    computePoseSubjectSharpness(
+      rgba,
+      imageWidth,
+      imageHeight,
+      primaryBox,
+      keypoints,
+      eyeFocusBox,
+    );
+
+  const framed = evaluateFramedPlayerSharpness(
+    rgba,
+    imageWidth,
+    imageHeight,
+    primaryBox,
+    eyeFocusBox,
+    keypoints,
+    eyesVisible,
+    framingType,
+  );
+
+  return {
+    subjectSharpnessScore,
+    subjectBackgroundBlurRatio,
+    ...(framed ?? {}),
+  };
+}
+
 /**
  * Pure geometric, kinematic, and local focus evaluator for Layer 2 pose detections.
  */
@@ -2314,7 +2367,9 @@ export function evaluatePoseAndFraming(
   imageWidth: number,
   imageHeight: number,
   rgbaOptional?: Uint8ClampedArray,
+  options?: { includePlayerSharpness?: boolean },
 ): Layer2PoseAnalysis {
+  const includePlayerSharpness = options?.includePlayerSharpness ?? true;
   const validDetections = detections.filter(
     (d) =>
       d &&
@@ -2359,17 +2414,6 @@ export function evaluatePoseAndFraming(
   const eyeFocusBox = computeEyeFocusBox(primaryBox, normalizedKeypoints);
   const jerseyCropBox = computeJerseyCropBox(primaryBox, normalizedKeypoints);
 
-  const { subjectSharpnessScore, subjectBackgroundBlurRatio } = rgbaOptional
-    ? computePoseSubjectSharpness(
-        rgbaOptional,
-        imageWidth,
-        imageHeight,
-        primaryBox,
-        normalizedKeypoints,
-        eyeFocusBox,
-      )
-    : { subjectSharpnessScore: null, subjectBackgroundBlurRatio: null };
-
   const { faceEyeScore, eyesVisible, faceOrientation } = evaluateFaceAndEyes(
     normalizedKeypoints,
     eyeFocusBox,
@@ -2412,18 +2456,19 @@ export function evaluatePoseAndFraming(
     faceOrientation,
   );
 
-  const playerSharpness = rgbaOptional
-    ? evaluateFramedPlayerSharpness(
-        rgbaOptional,
-        imageWidth,
-        imageHeight,
-        primaryBox,
-        eyeFocusBox,
-        normalizedKeypoints,
-        eyesVisible,
-        framingType,
-      )
-    : null;
+  const sharpnessEval: PlayerSharpnessEvaluation =
+    rgbaOptional && includePlayerSharpness
+      ? evaluatePlayerSharpnessOnRgba(
+          rgbaOptional,
+          imageWidth,
+          imageHeight,
+          primaryBox,
+          eyeFocusBox,
+          normalizedKeypoints,
+          eyesVisible,
+          framingType,
+        )
+      : { subjectSharpnessScore: null, subjectBackgroundBlurRatio: null };
 
   return {
     playerCount: validDetections.length,
@@ -2431,8 +2476,7 @@ export function evaluatePoseAndFraming(
     jerseyCropBox,
     eyeFocusBox,
     primaryKeypoints: normalizedKeypoints,
-    subjectSharpnessScore,
-    subjectBackgroundBlurRatio,
+    ...sharpnessEval,
     faceEyeScore,
     eyesVisible,
     faceOrientation,
@@ -2443,6 +2487,5 @@ export function evaluatePoseAndFraming(
     poseArchetype,
     poseScores,
     poseAestheticScore,
-    ...(playerSharpness ?? {}),
   };
 }

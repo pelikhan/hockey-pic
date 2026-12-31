@@ -31,6 +31,23 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
           maxObservedConcurrency = Math.max(maxObservedConcurrency, activeCount);
           setTimeout(() => {
             activeCount -= 1;
+            if (req.type === "measure_player_sharpness") {
+              worker.onmessage?.({
+                data: {
+                  type: "player_sharpness_result",
+                  requestId: req.requestId,
+                  photoId: req.photoId,
+                  ok: true,
+                  subjectSharpnessScore: 80,
+                  subjectBackgroundBlurRatio: 1.5,
+                  playerSharpnessScore: 82,
+                  headSharpnessScore: 84,
+                  subjectFocusRatio: 1.4,
+                  playerFocusQuality: "tack_sharp",
+                },
+              });
+              return;
+            }
             worker.onmessage?.({
               data: {
                 type: "analyze_result",
@@ -320,5 +337,72 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
     await expect(pauseCtrl.controller.waitIfPaused(ac.signal)).rejects.toMatchObject({
       name: "AbortError",
     });
+  });
+
+  it("supports secondary Player Sharp requests and immediate AbortSignal cancellation in MetricsWorkerPool", async () => {
+    let terminatedCount = 0;
+    const pool = new MetricsWorkerPool(
+      () => {
+        const worker: WorkerLike = {
+          onmessage: null,
+          onerror: null,
+          terminate() {
+            terminatedCount += 1;
+          },
+          postMessage(raw) {
+            const req = raw as MetricsWorkerRequest;
+            if (req.type === "measure_player_sharpness" && req.photoId === "sharp_1") {
+              queueMicrotask(() => {
+                worker.onmessage?.({
+                  data: {
+                    type: "player_sharpness_result",
+                    requestId: req.requestId,
+                    photoId: req.photoId,
+                    ok: true,
+                    subjectSharpnessScore: 84,
+                    subjectBackgroundBlurRatio: 1.7,
+                    playerSharpnessScore: 86,
+                    headSharpnessScore: 88,
+                    subjectFocusRatio: 1.5,
+                    playerFocusQuality: "tack_sharp",
+                  },
+                });
+              });
+            }
+            // "hang_2" deliberately never replies to verify instant abort
+          },
+        };
+        return worker;
+      },
+      1,
+    );
+
+    const sharp = await pool.measurePlayerSharpness({
+      photoId: "sharp_1",
+      imageBlob: new Blob(["img"]),
+      primarySubjectBox: { x1: 0.2, y1: 0.1, x2: 0.7, y2: 0.9 },
+      eyeFocusBox: { x1: 0.4, y1: 0.15, x2: 0.55, y2: 0.25 },
+      primaryKeypoints: [{ x: 0.45, y: 0.2, score: 0.9 }],
+      eyesVisible: true,
+      framingType: "whole_body",
+    });
+    expect(sharp.playerFocusQuality).toBe("tack_sharp");
+    expect(sharp.playerSharpnessScore).toBe(86);
+
+    const ac = new AbortController();
+    const hanging = pool.measurePlayerSharpness({
+      photoId: "hang_2",
+      imageBlob: new Blob(["img"]),
+      primarySubjectBox: { x1: 0.2, y1: 0.1, x2: 0.7, y2: 0.9 },
+      eyeFocusBox: null,
+      primaryKeypoints: [{ x: 0.45, y: 0.2, score: 0.9 }],
+      eyesVisible: false,
+      framingType: "whole_body",
+      signal: ac.signal,
+    });
+    ac.abort();
+    await expect(hanging).rejects.toMatchObject({ name: "AbortError" });
+    expect(terminatedCount).toBe(1);
+    pool.terminate();
   });
 });

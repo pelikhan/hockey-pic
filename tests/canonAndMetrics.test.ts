@@ -1180,7 +1180,7 @@ describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
       });
 
       expect(workerRes.ok).toBe(true);
-      if (workerRes.ok) {
+      if (workerRes.ok && workerRes.type === "analyze_result") {
         expect(workerRes.containerKind).toBe("jpeg");
         expect(workerRes.fingerprint).toHaveLength(32);
       }

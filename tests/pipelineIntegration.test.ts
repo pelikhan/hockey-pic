@@ -5,9 +5,11 @@ import {
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
   type InferenceWorkerRequest,
+  type Keypoint2D,
   type MetricsWorkerRequest,
   type PhotoRecord,
 } from "../src/types";
+import { droppedAt } from "../src/components/filterFunnel";
 import { exportPhotosToFinder } from "../src/lib/exporter";
 import { DEFAULT_14UAA_ROSTER_CSV, parseRosterCsv } from "../src/lib/roster";
 import {
@@ -113,6 +115,26 @@ function createFakeMetricsWorker(): WorkerLike {
     terminate: () => {},
     postMessage: (raw) => {
       const req = raw as MetricsWorkerRequest;
+      if (req.type === "measure_player_sharpness") {
+        const idx = Number(req.photoId.replace(/\D+/g, "")) || 1;
+        queueMicrotask(() => {
+          worker.onmessage?.({
+            data: {
+              type: "player_sharpness_result",
+              requestId: req.requestId,
+              photoId: req.photoId,
+              ok: true,
+              subjectSharpnessScore: 76 + (idx % 20),
+              subjectBackgroundBlurRatio: 1.5,
+              playerSharpnessScore: 78 + (idx % 18),
+              headSharpnessScore: 80,
+              subjectFocusRatio: 1.35,
+              playerFocusQuality: "tack_sharp",
+            },
+          });
+        });
+        return;
+      }
       const idx = Number(req.fileName.replace(/\D+/g, "")) || 1;
       const isBlurry = idx % 7 === 0;
       const sharpnessScore = isBlurry ? 14 : 68 + (idx % 28);
@@ -778,5 +800,152 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     // The 1 completed frame has layer1 metrics, and none of the aborted frames are marked "error"
     expect(partialPhotos.filter((p) => p.layer1 !== null)).toHaveLength(1);
     expect(partialPhotos.some((p) => p.stageStatus === "error")).toBe(false);
+  });
+
+  it("runs a secondary Player Sharp phase after Pose to reject back-focused players before Layer 3", async () => {
+    const files = Array.from(
+      { length: 4 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "player-sharp-session");
+    const phasesSeen: string[] = [];
+    const playerSharpRequestedIds: string[] = [];
+    const layer3RequestedIds: string[] = [];
+
+    const stubKeypoints: Keypoint2D[] = Array.from({ length: 17 }, (_, i) => ({
+      x: 0.4 + (i % 3) * 0.05,
+      y: 0.2 + Math.floor(i / 3) * 0.1,
+      score: 0.9,
+    }));
+
+    // Photo #2 has a sharp rink background (passes Layer 1!) but a back-focused soft player.
+    const backFocusedPhotoId = initialPhotos[1]!.id;
+
+    const ranked = await runLayeredPipeline({
+      sessionId: "player-sharp-session",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: [],
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4 },
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      onProgress: (p) => {
+        if (phasesSeen.at(-1) !== p.phase) phasesSeen.push(p.phase);
+      },
+      onRankedSnapshot: () => {},
+      hooks: {
+        createMetricsWorker: () => {
+          const base = createFakeMetricsWorker();
+          const worker: WorkerLike = {
+            onmessage: null,
+            onerror: null,
+            terminate: () => base.terminate(),
+            postMessage(raw) {
+              const req = raw as MetricsWorkerRequest;
+              if (req.type === "measure_player_sharpness") {
+                playerSharpRequestedIds.push(req.photoId);
+                const isBackFocused = req.photoId === backFocusedPhotoId;
+                queueMicrotask(() => {
+                  worker.onmessage?.({
+                    data: {
+                      type: "player_sharpness_result",
+                      requestId: req.requestId,
+                      photoId: req.photoId,
+                      ok: true,
+                      subjectSharpnessScore: isBackFocused ? 31 : 84,
+                      subjectBackgroundBlurRatio: isBackFocused ? 0.45 : 1.75,
+                      playerSharpnessScore: isBackFocused ? 34 : 86,
+                      headSharpnessScore: isBackFocused ? 29 : 88,
+                      subjectFocusRatio: isBackFocused ? 0.52 : 1.65,
+                      playerFocusQuality: isBackFocused ? "back_focused" : "tack_sharp",
+                    },
+                  });
+                });
+                return;
+              }
+              base.onmessage = worker.onmessage;
+              base.postMessage(raw);
+            },
+          };
+          return worker;
+        },
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14"]);
+          return {
+            ...worker,
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              if (req.type === "run_layer2_pose") {
+                queueMicrotask(() => {
+                  this.onmessage?.({
+                    data: {
+                      type: "layer2_pose_result",
+                      requestId: req.requestId,
+                      ok: true,
+                      photoId: req.photoId,
+                      analysis: {
+                        playerCount: 1,
+                        primarySubjectBox: { x1: 0.2, y1: 0.12, x2: 0.72, y2: 0.9 },
+                        jerseyCropBox: { x1: 0.28, y1: 0.2, x2: 0.65, y2: 0.58 },
+                        eyeFocusBox: { x1: 0.4, y1: 0.16, x2: 0.54, y2: 0.26 },
+                        primaryKeypoints: stubKeypoints,
+                        faceEyeScore: 84,
+                        eyesVisible: true,
+                        faceOrientation: "frontal",
+                        poseMovementScore: 78,
+                        framingType: "whole_body",
+                        framingScore: 88,
+                      },
+                    },
+                  });
+                });
+                return;
+              }
+              if (req.type === "run_layer3_siglip" || req.type === "run_layer3_vlm") {
+                layer3RequestedIds.push(req.photoId);
+              }
+              worker.onmessage = this.onmessage;
+              worker.postMessage(raw);
+            },
+          };
+        },
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+
+    // Secondary layer2_player_sharp phase must run strictly after layer2_pose and before layer3_siglip
+    const poseIdx = phasesSeen.indexOf("layer2_pose");
+    const playerSharpIdx = phasesSeen.indexOf("layer2_player_sharp");
+    const siglipIdx = phasesSeen.indexOf("layer3_siglip");
+    expect(poseIdx).toBeGreaterThanOrEqual(0);
+    expect(playerSharpIdx).toBeGreaterThan(poseIdx);
+    expect(siglipIdx).toBeGreaterThan(playerSharpIdx);
+
+    // Every posed photo was measured by the Player Sharp worker using pose keypoints
+    expect(playerSharpRequestedIds.sort()).toEqual(initialPhotos.map((p) => p.id).sort());
+
+    // The back-focused player was rejected at Player Sharp, never reached Layer 3, and shows in dropped:player_sharp
+    expect(layer3RequestedIds).not.toContain(backFocusedPhotoId);
+    const backFocused = ranked.photos.find((p) => p.id === backFocusedPhotoId)!;
+    expect(backFocused.layer1?.isBlurry).toBe(false);
+    expect(backFocused.layer2?.playerSharpnessChecked).toBe(true);
+    expect(backFocused.layer2?.playerFocusQuality).toBe("back_focused");
+    expect(backFocused.stageStatus).toBe("rejected_blur");
+    expect(backFocused.selectedForGame).toBe(false);
+    expect(droppedAt(backFocused, "player_sharp")).toBe(true);
+    expect(droppedAt(backFocused, "sharp")).toBe(false);
+
+    // The remaining 3 tack-sharp players survived Player Sharp and ran Layer 3
+    const sharpSurvivors = ranked.photos.filter((p) => p.id !== backFocusedPhotoId);
+    expect(sharpSurvivors.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
+    expect(sharpSurvivors.every((p) => p.layer3?.vlmAnalyzed)).toBe(true);
   });
 });

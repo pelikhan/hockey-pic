@@ -1104,6 +1104,7 @@ export async function runPoseInference(
           rawImage.width,
           rawImage.height,
           rgbaData,
+          { includePlayerSharpness: false },
         );
       } finally {
         disposeTensors(inputs);

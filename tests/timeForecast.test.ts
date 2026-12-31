@@ -8,7 +8,7 @@ import {
   type PipelineProgress,
 } from "../src/types";
 
-const speeds = { sharpness: 10, pose: 10, action: 5, jersey: 0.25 };
+const speeds = { sharpness: 10, pose: 10, playerSharp: 25, action: 5, jersey: 0.25 };
 const unprocessed = Array.from({ length: 14112 }, () => ({}) as PhotoRecord);
 
 function forecast(
@@ -31,14 +31,20 @@ function forecast(
 describe("time forecast", () => {
   it("covers every remaining stage, not only the current one", () => {
     const result = forecast({ phase: "layer1_metrics", layer1Completed: 4112, layer1Survivors: 4000 })!;
-    expect(result.seconds).toEqual({ sharpness: 1000, pose: 135, action: 90, jersey: 1800 });
-    expect(result.totalSeconds).toBe(3025);
+    expect(result.seconds).toEqual({
+      sharpness: 1000,
+      pose: 135,
+      playerSharp: 54,
+      action: 90,
+      jersey: 1800,
+    });
+    expect(result.totalSeconds).toBe(3079);
     expect(result.isRough).toBe(false);
   });
 
   it("uses exact counts once a stage starts and drops finished stages", () => {
-    const vlm = { phase: "layer3_vlm", layer2Total: 1350, layer3Total: 300, layer3Completed: 200 } as const;
-    expect(forecast(vlm)!.seconds).toEqual({ sharpness: 0, pose: 0, action: 0, jersey: 400 });
+    const vlm = { phase: "layer3_vlm", layer2Total: 1350, playerSharpTotal: 1000, layer3Total: 300, layer3Completed: 200 } as const;
+    expect(forecast(vlm)!.seconds).toEqual({ sharpness: 0, pose: 0, playerSharp: 0, action: 0, jersey: 400 });
     expect(forecast({ ...vlm, phase: "paused" }, { activePhase: "layer3_vlm" })!.totalSeconds).toBe(400);
   });
 

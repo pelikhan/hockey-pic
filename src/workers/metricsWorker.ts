@@ -6,11 +6,49 @@ import {
   computeFastFingerprint,
   inspectPhotoContainer,
 } from "../lib/canonContainer.ts";
-import { decodeAndMeasureBlob } from "../lib/imageMetrics.ts";
+import {
+  decodeAndMeasureBlob,
+  decodeBlobToRgba,
+} from "../lib/imageMetrics.ts";
+import { evaluatePlayerSharpnessOnRgba } from "../lib/poseScoring.ts";
 
 export async function handleMetricsWorkerRequest(
   request: MetricsWorkerRequest,
 ): Promise<MetricsWorkerResponse> {
+  if (request.type === "measure_player_sharpness") {
+    try {
+      const { rgba, width, height } = await decodeBlobToRgba(
+        request.imageBlob,
+        request.maxDim ?? 1024,
+      );
+      const evaluation = evaluatePlayerSharpnessOnRgba(
+        rgba,
+        width,
+        height,
+        request.primarySubjectBox,
+        request.eyeFocusBox,
+        request.primaryKeypoints,
+        request.eyesVisible,
+        request.framingType,
+      );
+      return {
+        type: "player_sharpness_result",
+        requestId: request.requestId,
+        photoId: request.photoId,
+        ok: true,
+        ...evaluation,
+      };
+    } catch (err) {
+      return {
+        type: "player_sharpness_result",
+        requestId: request.requestId,
+        photoId: request.photoId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   try {
     const [fingerprint, inspection] = await Promise.all([
       computeFastFingerprint(
@@ -72,7 +110,10 @@ if (
     "message",
     (event: MessageEvent<MetricsWorkerRequest>) => {
       const data = event.data;
-      if (!data || data.type !== "analyze_file") {
+      if (
+        !data ||
+        (data.type !== "analyze_file" && data.type !== "measure_player_sharpness")
+      ) {
         return;
       }
       void handleMetricsWorkerRequest(data).then((response) => {

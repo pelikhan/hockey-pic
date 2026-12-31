@@ -134,14 +134,21 @@ function progressFromResults(photos: readonly PhotoRecord[]): PipelineProgress {
   const layer1Completed = count((p) => p.layer1 !== null);
   if (layer1Completed === 0) return createInitialProgress(photos.length);
   const layer2Completed = count((p) => p.layer2 !== null);
+  const playerSharpCompleted = count((p) => p.layer2?.playerSharpnessChecked === true);
+  const playerSharpSurvivors = count(
+    (p) => p.layer2?.playerSharpnessChecked === true && !isPhotoBlurry(p),
+  );
   const layer3Completed = count((p) => p.layer3 !== null);
   return {
     ...createInitialProgress(photos.length),
     layer1Completed,
-    layer1Survivors: count((p) => p.layer1 !== null && !isPhotoBlurry(p)),
+    layer1Survivors: count((p) => p.layer1 !== null && !p.layer1.isBlurry),
     burstDistinctCount: count((p) => p.isBurstLeader),
     layer2Completed,
     layer2Total: layer2Completed,
+    playerSharpCompleted,
+    playerSharpTotal: playerSharpCompleted,
+    playerSharpSurvivors,
     layer3Completed,
     layer3Total: layer3Completed,
     selectedCount: count((p) => p.selectedForGame),

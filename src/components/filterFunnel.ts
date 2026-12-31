@@ -1,4 +1,4 @@
-import { isPhotoBlurry } from "../lib/photoAnalysis";
+import { isPhotoBlurry, isPlayerBlurry } from "../lib/photoAnalysis";
 import type { PhotoRecord, PipelineProgress } from "../types";
 
 export const FUNNEL_STEPS = [
@@ -6,6 +6,7 @@ export const FUNNEL_STEPS = [
   "sharp",
   "distinct",
   "pose",
+  "player_sharp",
   "jersey",
   "selected",
 ] as const;
@@ -28,10 +29,18 @@ export interface FunnelStep {
  * survived all of them, even if it was too low in the queue for a later model to check.
  */
 export function funnelDepth(photo: PhotoRecord): number {
-  if (photo.selectedForGame) return 5;
-  if (photo.stageStatus === "error" || !photo.layer1 || isPhotoBlurry(photo)) return 0;
-  if (photo.layer3) return 4;
-  if (photo.layer2) return 3;
+  if (photo.selectedForGame) return 6;
+  if (
+    photo.stageStatus === "error" ||
+    !photo.layer1 ||
+    photo.layer1.isBlurry ||
+    (photo.stageStatus === "rejected_blur" && !photo.layer2)
+  ) {
+    return 0;
+  }
+  if (photo.layer2 && isPlayerBlurry(photo)) return 3;
+  if (photo.layer3) return 5;
+  if (photo.layer2) return 4;
   return photo.stageStatus === "burst_duplicate" ? 1 : 2;
 }
 
@@ -47,19 +56,22 @@ export function currentStepIndex(p: PipelineProgress): number {
     case "complete":
       return FUNNEL_STEPS.length;
     case "layer4_ranking":
-      return 5;
+      return 6;
     case "scanning":
       return 0;
     case "layer1_metrics":
       return 1;
     case "layer2_pose":
       return 3;
+    case "layer2_player_sharp":
+      return 4;
     case "layer3_siglip":
     case "layer3_vlm":
     case "roster_recovery":
-      return 4;
+      return 5;
     default:
-      if (p.layer3Total > 0) return 4;
+      if (p.layer3Total > 0) return 5;
+      if (p.playerSharpTotal > 0) return 4;
       if (p.layer2Total > 0) return 3;
       return p.layer1Completed > 0 ? 1 : 0;
   }
@@ -96,6 +108,23 @@ export function summarizeFunnel(
       return status === "done"
         ? { ...base, ...progress, kept: reached[1]!, dropped: reached[0]! - reached[1]! }
         : { ...base, kept: null, dropped: null };
+    }
+    if (id === "player_sharp") {
+      const progress =
+        p.playerSharpTotal > 0
+          ? { done: p.playerSharpCompleted, total: p.playerSharpTotal }
+          : null;
+      if (status === "current" && progress) {
+        return {
+          ...base,
+          ...progress,
+          kept: p.playerSharpSurvivors,
+          dropped: p.playerSharpCompleted - p.playerSharpSurvivors,
+        };
+      }
+      return status === "done"
+        ? { ...base, ...progress, kept: reached[i]!, dropped: reached[i - 1]! - reached[i]! }
+        : { ...base, ...progress, kept: null, dropped: null };
     }
     const progress =
       id === "pose" && p.layer2Total > 0

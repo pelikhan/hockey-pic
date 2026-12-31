@@ -76,6 +76,7 @@ const DROPPED_LABELS: Record<string, string> = {
   "dropped:sharp": "Dropped: blurry or unreadable",
   "dropped:distinct": "Dropped: burst repeats",
   "dropped:pose": "Dropped: ranked too low for the pose check",
+  "dropped:player_sharp": "Dropped: player blurry or back-focused",
   "dropped:jersey": "Dropped: not finalists",
   "dropped:selected": "Dropped: finalists that were not chosen",
 };

@@ -54,6 +54,7 @@ const PHASE_LABELS: Record<PipelineProgress["phase"], string> = {
   scanning: "Reading the card",
   layer1_metrics: "Checking sharpness",
   layer2_pose: "Finding poses and eyes",
+  layer2_player_sharp: "Checking player sharpness",
   layer3_siglip: "Scoring action",
   layer3_vlm: "Reading jerseys",
   roster_recovery: "Looking for missing players",
@@ -68,6 +69,7 @@ const STEP_TEXT: Record<FunnelStepId, { label: string; dropped: string }> = {
   sharp: { label: "Sharp", dropped: "blurry" },
   distinct: { label: "Distinct", dropped: "burst repeats" },
   pose: { label: "Pose & Eyes", dropped: "ranked too low" },
+  player_sharp: { label: "Player Sharp", dropped: "player blurry" },
   jersey: { label: "Jersey & Action", dropped: "not finalists" },
   selected: { label: "Selected", dropped: "not chosen" },
 };
@@ -91,8 +93,16 @@ const formatFinish = (secondsLeft: number) => formatClock(Date.now() + secondsLe
 
 function stepSeconds(step: FunnelStepId, forecast: TimeForecast | null): number {
   if (!forecast) return 0;
-  const { sharpness, pose, action, jersey } = forecast.seconds;
-  return step === "sharp" ? sharpness : step === "pose" ? pose : step === "jersey" ? action + jersey : 0;
+  const { sharpness, pose, playerSharp, action, jersey } = forecast.seconds;
+  return step === "sharp"
+    ? sharpness
+    : step === "pose"
+      ? pose
+      : step === "player_sharp"
+        ? playerSharp
+        : step === "jersey"
+          ? action + jersey
+          : 0;
 }
 
 export function FunnelTelemetry({
@@ -344,8 +354,16 @@ function Step({
 function describeResult(photo: PhotoRecord): { text: string; tone: "pass" | "fail" | "plain" } {
   if (photo.stageStatus === "error") return { text: "Unreadable", tone: "fail" };
   if (isPhotoBlurry(photo)) {
+    if (photo.layer2?.playerFocusQuality === "back_focused") {
+      return { text: "Back-focused", tone: "fail" };
+    }
     return {
-      text: photo.layer2?.subjectSharpnessScore != null ? "Player blurry" : "Blurry",
+      text:
+        photo.layer2?.playerSharpnessChecked ||
+        photo.layer2?.playerSharpnessScore != null ||
+        photo.layer2?.subjectSharpnessScore != null
+          ? "Player blurry"
+          : "Blurry",
       tone: "fail",
     };
   }
@@ -360,6 +378,9 @@ function describeResult(photo: PhotoRecord): { text: string; tone: "pass" | "fai
       : { text: "No jersey", tone: "plain" };
   }
   if (photo.layer2) {
+    if (photo.layer2.playerSharpnessChecked && photo.layer2.playerFocusQuality === "tack_sharp") {
+      return { text: "Tack sharp", tone: "pass" };
+    }
     return photo.layer2.eyesVisible
       ? { text: "Eyes visible", tone: "pass" }
       : { text: FRAMING_LABELS[photo.layer2.framingType], tone: "plain" };
