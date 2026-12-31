@@ -878,7 +878,7 @@ async function readBlobOrFileBytes(
   return new Uint8Array(await resolvedFile.arrayBuffer());
 }
 
-async function resolveSourceJpegBytesAndMeta(
+export async function resolveSourceJpegBytesAndMeta(
   photo: PhotoRecord,
   asset: DiscoveredAsset | undefined,
   sourceRoot: FileSystemDirectoryHandle | null,
@@ -1006,7 +1006,7 @@ async function resolveSourceRawBytes(
   return null;
 }
 
-function selectPhotosForExportScope(
+export function selectPhotosForExportScope(
   photos: PhotoRecord[],
   scope: ExportOptions["exportScope"],
 ): PhotoRecord[] {

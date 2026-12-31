@@ -7,6 +7,7 @@ export * from "./HistoryControls";
 export * from "./LiveAnnouncer";
 export * from "./LoupeModal";
 export * from "./ModalDialog";
+export * from "./OneDriveUploadModal";
 export * from "./photoPresentation";
 export * from "./PhotoGrid";
 export * from "./PhotoImage";

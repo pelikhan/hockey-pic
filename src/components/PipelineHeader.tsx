@@ -1,5 +1,6 @@
 import { useEffect, useId } from "react";
 import {
+  CloudUpload,
   FileDown,
   HardDrive,
   Pause,
@@ -42,6 +43,7 @@ export interface PipelineHeaderProps {
   onCancel: () => void;
   onOpenRoster: () => void;
   onOpenExport: () => void;
+  onOpenOneDriveUpload?: () => void;
   onOpenDiagnostics: () => void;
 }
 
@@ -71,6 +73,12 @@ export function PipelineHeader(props: PipelineHeaderProps) {
       : selectedCount === 0
         ? "No photos are selected yet."
         : null);
+  const oneDriveReason =
+    isActive && !isPaused
+      ? "Wait for the run to finish, or pause it."
+      : selectedCount === 0
+        ? "No photos are selected yet."
+        : null;
 
   const handleShortcut = useLatestCallback((event: globalThis.KeyboardEvent) => {
     if (!event.metaKey || event.shiftKey || event.altKey || event.ctrlKey) return;
@@ -210,6 +218,16 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         >
           Save to Drive
         </ActionButton>
+        {props.onOpenOneDriveUpload && (
+          <ActionButton
+            icon={<CloudUpload size={16} />}
+            aria-haspopup="dialog"
+            disabledReason={oneDriveReason}
+            onClick={props.onOpenOneDriveUpload}
+          >
+            OneDrive
+          </ActionButton>
+        )}
       </div>
 
       <PlatformStatusBar
