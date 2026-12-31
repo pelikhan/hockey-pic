@@ -558,6 +558,29 @@ input[type="range"]::-webkit-slider-thumb {
   overflow-wrap: anywhere;
 }
 
+.finder-help {
+  margin: auto;
+  max-inline-size: min(420px, 95vw);
+  padding: 20px;
+  border: 1px solid var(--control-line);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
+.finder-help > * + * {
+  margin-block-start: 12px;
+}
+
+.finder-help code {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.finder-help a {
+  color: var(--accent);
+}
+
 @media (width < 640px) {
   .save-status {
     grid-template-columns: 1fr auto;

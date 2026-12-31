@@ -717,9 +717,9 @@ export function App() {
     async (
       photos: PhotoRecord[],
       mode: "read" | "readwrite" = "read",
-    ): Promise<Map<string, DiscoveredAsset>> => {
+    ) => {
       const isConnected = photos.every((p) => assetMap.has(p.id));
-      if (isConnected && mode === "read") return assetMap;
+      if (isConnected && mode === "read") return { files: assetMap, dirHandle: sourceDirHandle };
       const options = { id: "hockey-pic-source", mode };
       let dirHandle =
         sourceDirHandle ?? (await loadDirectoryHandle("source_dir").catch(() => null));
@@ -733,7 +733,7 @@ export function App() {
         if (!window.showDirectoryPicker) throw new Error("This browser cannot open folders.");
         dirHandle = await window.showDirectoryPicker(options);
       }
-      if (isConnected && dirHandle === sourceDirHandle) return assetMap;
+      if (isConnected && dirHandle === sourceDirHandle) return { files: assetMap, dirHandle };
       const { name } = dirHandle;
       if (mode === "read") {
         setProgress((prev) => ({
@@ -754,7 +754,7 @@ export function App() {
       await saveDirectoryHandle("source_dir", dirHandle).catch(() => {});
       setSourceDirHandle(dirHandle);
       setAssetMap(files);
-      return files;
+      return { files, dirHandle };
     },
     [assetMap, sessionId, sourceDirHandle],
   );
@@ -789,7 +789,7 @@ export function App() {
     let files = assetMap;
     if (gamePhotos.some((p) => !p.layer1 && !files.has(p.id))) {
       try {
-        files = await connectSource(gamePhotos);
+        files = (await connectSource(gamePhotos)).files;
       } catch (err) {
         if (!isCurrentRun()) return;
         abortRef.current = null;
@@ -985,7 +985,7 @@ export function App() {
       let files: Map<string, DiscoveredAsset>;
       try {
         // Checked first, because results without the original photos cannot be made again.
-        files = await connectSource(activeGamePhotos);
+        files = (await connectSource(activeGamePhotos)).files;
       } catch (err) {
         reportSourceProblem(err, progress);
         return;
@@ -1225,12 +1225,13 @@ export function App() {
     // Its own worker, because ranking must not wait for the card.
     const client = new ComputeWorkerClient();
     try {
-      const files = await connectSource(photos, "readwrite");
+      const { files, dirHandle } = await connectSource(photos, "readwrite");
       if (controller.signal.aborted) return;
       setPoliteAnnouncement(`Saving ${total.toLocaleString()} photos.`);
       let lastUpdate = 0;
       const summary = await client.saveMetadata({
         photos,
+        sourceDir: dirHandle ?? undefined,
         assets: photos.flatMap((p) => files.get(p.id) ?? []),
         signal: controller.signal,
         onProgress: (next, savedFile) => {
@@ -1243,7 +1244,8 @@ export function App() {
       });
       setSaveSummary(summary);
       const { title, notes } = describeSave(summary);
-      const announce = summary.failedFiles.length > 0 ? setAssertiveAnnouncement : setPoliteAnnouncement;
+      const announce = summary.failedFiles.length > 0 || summary.finderError
+        ? setAssertiveAnnouncement : setPoliteAnnouncement;
       announce([title, ...notes].join(" "));
     } catch (err) {
       // The operator closed the folder picker.

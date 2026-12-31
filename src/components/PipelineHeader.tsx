@@ -7,6 +7,7 @@ import {
   Play,
   RotateCcw,
   Square,
+  Tag,
   Users,
 } from "lucide-react";
 import type { JerseyColor, PipelineProgress } from "../types";
@@ -60,6 +61,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const gameSelectId = useId();
   const teamSelectId = useId();
   const jerseySelectId = useId();
+  const finderId = useId();
 
   const isPaused = phase === "paused";
   const isStopped = phase === "idle" || phase === "complete" || phase === "error";
@@ -271,6 +273,28 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         >
           Save to Folder
         </ActionButton>
+        {typeof navigator !== "undefined" && navigator.platform?.startsWith("Mac") && (
+          <>
+            <ActionButton icon={<Tag size={16} />} popoverTarget={finderId}>
+              Finder Tags
+            </ActionButton>
+            <section id={finderId} popover="auto" className="finder-help" aria-label="Finder Tags">
+              <h2>Tag selected JPEGs Red in Finder</h2>
+              <p>
+                Before saving, <a href="./finder-tags.swift" download>download the Mac helper</a>.
+                The browser alone can only write photo metadata.
+              </p>
+              <p>Run this in Terminal with Apple’s Command Line Tools installed:</p>
+              <code>swift ~/Downloads/finder-tags.swift</code>
+              <p>
+                Choose the same folder here and in the helper. Leave Terminal open while you
+                use Save to Folder. Press Control-C in Terminal when you’re done.
+              </p>
+              <p>In Finder, switch to List view and click the Tags column to sort.</p>
+              <ActionButton popoverTarget={finderId} popoverTargetAction="hide">Close</ActionButton>
+            </section>
+          </>
+        )}
         {props.onOpenOneDriveUpload && (
           <ActionButton
             icon={<CloudUpload size={16} />}
