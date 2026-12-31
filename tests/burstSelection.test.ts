@@ -1,0 +1,714 @@
+import { describe, expect, it } from "vitest";
+import {
+  compareBurstPoses,
+  evaluateBurstCandidateQuality,
+  getControlEligibleIndices,
+  selectBurstSurvivors,
+} from "../src/lib/burstSelection";
+import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
+import { applyBurstSelectionToGroup, assignBursts } from "../src/lib/sdScanner";
+import { handleComputeWorkerRequest } from "../src/workers/computeWorker";
+import type { WorkerLike } from "../src/pipeline/workerClient";
+import {
+  DEFAULT_PIPELINE_CONFIG,
+  type BoundingBoxNormalized,
+  type ComputeWorkerRequest,
+  type ComputeWorkerResponse,
+  type FramingType,
+  type HockeyPoseArchetype,
+  type JerseyColor,
+  type Keypoint2D,
+  type Layer2PoseAnalysis,
+  type OperatorDecision,
+  type PhotoRecord,
+} from "../src/types";
+
+function makeKeypoints(opts?: {
+  cx?: number;
+  cy?: number;
+  scale?: number;
+  leftWrist?: [number, number];
+  rightWrist?: [number, number];
+  leftAnkle?: [number, number];
+  rightAnkle?: [number, number];
+  leftElbow?: [number, number];
+  rightElbow?: [number, number];
+  leftKnee?: [number, number];
+  rightKnee?: [number, number];
+}): Keypoint2D[] {
+  const cx = opts?.cx ?? 0.5;
+  const cy = opts?.cy ?? 0.5;
+  const s = opts?.scale ?? 1.0;
+  const p = (dx: number, dy: number, score = 0.9): Keypoint2D => ({
+    x: cx + dx * s,
+    y: cy + dy * s,
+    score,
+  });
+
+  const lw = opts?.leftWrist ?? [-0.08, 0.02];
+  const rw = opts?.rightWrist ?? [0.08, 0.02];
+  const le = opts?.leftElbow ?? [-0.06, -0.02];
+  const re = opts?.rightElbow ?? [0.06, -0.02];
+  const lk = opts?.leftKnee ?? [-0.04, 0.14];
+  const rk = opts?.rightKnee ?? [0.04, 0.14];
+  const la = opts?.leftAnkle ?? [-0.05, 0.24];
+  const ra = opts?.rightAnkle ?? [0.05, 0.24];
+
+  // COCO-17 order: 0..4 head, 5..6 shoulders, 7..8 elbows, 9..10 wrists,
+  // 11..12 hips, 13..14 knees, 15..16 ankles.
+  return [
+    p(0, -0.18),      // 0 nose
+    p(-0.01, -0.19),  // 1 left eye
+    p(0.01, -0.19),   // 2 right eye
+    p(-0.02, -0.18),  // 3 left ear
+    p(0.02, -0.18),   // 4 right ear
+    p(-0.04, -0.10),  // 5 left shoulder
+    p(0.04, -0.10),   // 6 right shoulder
+    p(le[0], le[1]),  // 7 left elbow
+    p(re[0], re[1]),  // 8 right elbow
+    p(lw[0], lw[1]),  // 9 left wrist
+    p(rw[0], rw[1]),  // 10 right wrist
+    p(-0.035, 0.04),  // 11 left hip
+    p(0.035, 0.04),   // 12 right hip
+    p(lk[0], lk[1]),  // 13 left knee
+    p(rk[0], rk[1]),  // 14 right knee
+    p(la[0], la[1]),  // 15 left ankle
+    p(ra[0], ra[1]),  // 16 right ankle
+  ];
+}
+
+interface BurstFrameOpts {
+  id: string;
+  captureTimeMs: number;
+  focus: number;
+  poseArchetype?: HockeyPoseArchetype;
+  poseAestheticScore?: number;
+  poseMovementScore?: number;
+  opticalMotionScore?: number;
+  faceOrientation?: Layer2PoseAnalysis["faceOrientation"];
+  eyesVisible?: boolean;
+  faceEyeScore?: number;
+  framingType?: FramingType;
+  framingScore?: number;
+  exposureScore?: number;
+  playerFocusQuality?: Layer2PoseAnalysis["playerFocusQuality"];
+  foregroundObstructionRatio?: number;
+  teamJersey?: JerseyColor;
+  jerseyColor?: JerseyColor | null;
+  playerCount?: number;
+  primarySubjectBox?: BoundingBoxNormalized | null;
+  keypoints?: Keypoint2D[];
+  operatorDecision?: OperatorDecision;
+  starRating?: number;
+  manualJerseyNumber?: string | null;
+  manualPlayerName?: string | null;
+}
+
+function makeBurstFrame(opts: BurstFrameOpts): PhotoRecord {
+  const focus = opts.focus;
+  const poseArchetype = opts.poseArchetype ?? "skating_stride";
+  const framingType = opts.framingType ?? "whole_body";
+  const faceOrientation = opts.faceOrientation ?? "three_quarter";
+  const eyesVisible = opts.eyesVisible ?? false;
+
+  return {
+    id: opts.id,
+    sessionId: "game_1",
+    stemKey: `DCIM/${opts.id}`,
+    fileName: `${opts.id}.JPG`,
+    rawFileName: null,
+    relativePath: `DCIM/${opts.id}.JPG`,
+    fileSize: 4_000_000,
+    lastModified: opts.captureTimeMs,
+    fingerprint: `fp_${opts.id}`,
+    stageStatus: "layer2_scored",
+    burstId: "",
+    burstIndex: 0,
+    burstSize: 1,
+    isBurstLeader: false,
+    exif: {
+      captureTimeMs: opts.captureTimeMs,
+      exposureTimeSec: 1 / 1250,
+      shutterLabel: "1/1250",
+      fNumber: 2.8,
+      iso: 2500,
+      focalLengthMm: 165,
+      orientation: 1,
+      cameraModel: "Canon EOS 7D Mark II",
+      width: 5472,
+      height: 3648,
+    },
+    layer1: {
+      width: 5472,
+      height: 3648,
+      opticalMotionScore: opts.opticalMotionScore ?? 50,
+      exposureScore: opts.exposureScore ?? 82,
+      technicalQuality: focus,
+      dHashHex: "aaaaaaaaaaaaaaaa",
+      dominantSwatchHex: "#1c2d4a",
+      foregroundObstructionRatio: opts.foregroundObstructionRatio ?? 0.04,
+    },
+    layer2: {
+      playerCount: opts.playerCount ?? 3,
+      primarySubjectBox: opts.primarySubjectBox ?? {
+        x1: 0.35,
+        y1: 0.25,
+        x2: 0.65,
+        y2: 0.80,
+      },
+      jerseyCropBox: { x1: 0.38, y1: 0.32, x2: 0.62, y2: 0.62 },
+      eyeFocusBox: { x1: 0.44, y1: 0.26, x2: 0.56, y2: 0.34 },
+      primaryKeypoints: opts.keypoints ?? makeKeypoints(),
+      faceEyeScore: opts.faceEyeScore ?? (eyesVisible ? 78 : 35),
+      eyesVisible,
+      faceOrientation,
+      poseMovementScore: opts.poseMovementScore ?? 65,
+      poseArchetype,
+      poseAestheticScore: opts.poseAestheticScore ?? 72,
+      framingType,
+      framingScore: opts.framingScore ?? 80,
+      jerseyColor: opts.jerseyColor ?? "color",
+      playerSharpnessScore: focus,
+      playerFocusQuality: opts.playerFocusQuality ?? "sharp",
+    },
+    layer3: null,
+    teamJersey: opts.teamJersey,
+    matchedPlayers: [],
+    sharpnessSubScore: focus,
+    faceEyeSubScore: opts.faceEyeScore ?? (eyesVisible ? 78 : 35),
+    movementSubScore: opts.poseMovementScore ?? 65,
+    framingSubScore: opts.framingScore ?? 80,
+    editorialSubScore: 70,
+    finalScore: 0,
+    globalRank: 0,
+    selectedForGame: false,
+    selectionRank: null,
+    selectionReason: "not_selected",
+    operatorDecision: opts.operatorDecision ?? "auto",
+    starRating: opts.starRating ?? 0,
+    manualJerseyNumber: opts.manualJerseyNumber ?? null,
+    manualPlayerName: opts.manualPlayerName ?? null,
+  };
+}
+
+describe("burstSelection — pose geometry & multi-player comparison", () => {
+  it("is invariant to translation and uniform scale within the same-subject envelope and rejects extreme scale jumps", () => {
+    const a = makeBurstFrame({
+      id: "A",
+      captureTimeMs: 1_000,
+      focus: 94,
+      keypoints: makeKeypoints({ cx: 0.36, cy: 0.46, scale: 0.95 }),
+    });
+    const b = makeBurstFrame({
+      id: "B",
+      captureTimeMs: 1_100,
+      focus: 93,
+      keypoints: makeKeypoints({ cx: 0.54, cy: 0.52, scale: 1.2 }),
+    });
+    const farScale = makeBurstFrame({
+      id: "FAR",
+      captureTimeMs: 1_200,
+      focus: 93,
+      keypoints: makeKeypoints({ cx: 0.50, cy: 0.50, scale: 1.6 }),
+    });
+
+    const cmp = compareBurstPoses(a, b);
+    expect(cmp.relation).toBe("repeat");
+    expect(cmp.sharedJointCount).toBe(8);
+    expect(cmp.distance).not.toBeNull();
+    expect(cmp.distance!).toBeLessThan(0.01);
+
+    const cmpFar = compareBurstPoses(a, farScale);
+    expect(cmpFar.relation).toBe("unknown");
+    expect(cmpFar.abstainReason).toBe("torso_scale_mismatch");
+  });
+
+  it("ignores a single noisy wrist keypoint via the 2nd-largest limb displacement", () => {
+    const a = makeBurstFrame({
+      id: "A",
+      captureTimeMs: 1_000,
+      focus: 94,
+      keypoints: makeKeypoints(),
+    });
+    const b = makeBurstFrame({
+      id: "B",
+      captureTimeMs: 1_100,
+      focus: 93,
+      // Only left wrist jumps wildly; all other 7 limb joints stay identical.
+      keypoints: makeKeypoints({ leftWrist: [-0.30, -0.25] }),
+    });
+
+    const cmp = compareBurstPoses(a, b);
+    expect(cmp.relation).toBe("repeat");
+    expect(cmp.distance!).toBeLessThan(0.02);
+  });
+
+  it("treats low bounding-box IoU in multi-player traffic as a subject shift rather than a jersey-noise abstention", () => {
+    const skaterLeft = makeBurstFrame({
+      id: "L",
+      captureTimeMs: 1_000,
+      focus: 92,
+      playerCount: 4,
+      jerseyColor: "color",
+      primarySubjectBox: { x1: 0.10, y1: 0.25, x2: 0.32, y2: 0.75 },
+      keypoints: makeKeypoints({ cx: 0.21, cy: 0.50 }),
+    });
+    const skaterRight = makeBurstFrame({
+      id: "R",
+      captureTimeMs: 1_100,
+      focus: 91,
+      playerCount: 4,
+      jerseyColor: "white",
+      primarySubjectBox: { x1: 0.65, y1: 0.25, x2: 0.87, y2: 0.75 },
+      keypoints: makeKeypoints({ cx: 0.76, cy: 0.50 }),
+    });
+
+    const cmp = compareBurstPoses(skaterLeft, skaterRight);
+    expect(cmp.subjectShift).toBe(true);
+    expect(cmp.relation).toBe("subject_shift");
+  });
+
+  it("does not misclassify same-skater high-IoU jersey color flips as subject shifts", () => {
+    const f1 = makeBurstFrame({
+      id: "F1",
+      captureTimeMs: 1_000,
+      focus: 95,
+      playerCount: 3,
+      jerseyColor: "color",
+      primarySubjectBox: { x1: 0.35, y1: 0.25, x2: 0.63, y2: 0.77 },
+      keypoints: makeKeypoints(),
+    });
+    const f2 = makeBurstFrame({
+      id: "F2",
+      captureTimeMs: 1_100,
+      focus: 94,
+      playerCount: 3,
+      jerseyColor: "white",
+      primarySubjectBox: { x1: 0.36, y1: 0.25, x2: 0.64, y2: 0.77 },
+      keypoints: makeKeypoints(),
+    });
+
+    const cmp = compareBurstPoses(f1, f2);
+    expect(cmp.subjectShift).toBe(false);
+    expect(cmp.boxIoU).toBeGreaterThan(0.8);
+    expect(cmp.relation).toBe("repeat");
+  });
+});
+
+describe("burstSelection — worked fixture & hockey-aesthetic ranking", () => {
+  it("keeps leader A and replaces pose-repeat B with distinct extension C while rejecting soft D", () => {
+    const windupA = makeBurstFrame({
+      id: "A",
+      captureTimeMs: 10_000,
+      focus: 94,
+      poseArchetype: "skating_stride",
+      poseAestheticScore: 70,
+      poseMovementScore: 55,
+      keypoints: makeKeypoints({
+        leftElbow: [-0.05, -0.02],
+        rightElbow: [0.05, -0.02],
+        leftWrist: [-0.06, 0.02],
+        rightWrist: [0.06, 0.02],
+      }),
+    });
+    const repeatB = makeBurstFrame({
+      id: "B",
+      captureTimeMs: 10_100,
+      focus: 93,
+      poseArchetype: "skating_stride",
+      poseAestheticScore: 70,
+      poseMovementScore: 56,
+      keypoints: makeKeypoints({
+        leftElbow: [-0.052, -0.02],
+        rightElbow: [0.051, -0.019],
+        leftWrist: [-0.062, 0.021],
+        rightWrist: [0.061, 0.02],
+      }),
+    });
+    const extensionC = makeBurstFrame({
+      id: "C",
+      captureTimeMs: 10_200,
+      focus: 89,
+      poseArchetype: "shooting_reach",
+      poseAestheticScore: 88,
+      poseMovementScore: 84,
+      keypoints: makeKeypoints({
+        leftElbow: [-0.14, -0.08],
+        rightElbow: [0.15, -0.09],
+        leftWrist: [-0.22, -0.10],
+        rightWrist: [0.24, -0.12],
+        leftAnkle: [-0.12, 0.22],
+        rightAnkle: [0.13, 0.20],
+      }),
+    });
+    const softD = makeBurstFrame({
+      id: "D",
+      captureTimeMs: 10_300,
+      focus: 68,
+      poseArchetype: "shooting_reach",
+      poseAestheticScore: 92,
+      poseMovementScore: 94,
+      keypoints: makeKeypoints({
+        leftElbow: [-0.18, -0.10],
+        rightElbow: [0.18, -0.12],
+        leftWrist: [-0.26, -0.14],
+        rightWrist: [0.26, -0.16],
+      }),
+    });
+
+    const group = [windupA, repeatB, extensionC, softD];
+    const eligible = getControlEligibleIndices(group);
+    const decision = selectBurstSurvivors(group, eligible, 2, "distinct-v1");
+
+    expect(decision.leaderIndex).toBe(0);
+    expect(decision.keptIndices).toEqual([0, 2]);
+    expect(decision.runnerUpSwap).toEqual({ outIndex: 1, inIndex: 2 });
+  });
+
+  it("promotes a tack-sharp high-drama eyes-visible whole-body frame over a focus-100 awkward_crop gliding leader", () => {
+    const awkwardGlide0 = makeBurstFrame({
+      id: "G0",
+      captureTimeMs: 20_000,
+      focus: 100,
+      poseArchetype: "gliding_upright",
+      poseAestheticScore: 30,
+      poseMovementScore: 22,
+      faceOrientation: "away",
+      eyesVisible: false,
+      faceEyeScore: 15,
+      framingType: "awkward_crop",
+      framingScore: 38,
+    });
+    const awkwardGlide1 = makeBurstFrame({
+      id: "G1",
+      captureTimeMs: 20_100,
+      focus: 100,
+      poseArchetype: "gliding_upright",
+      poseAestheticScore: 34,
+      poseMovementScore: 25,
+      faceOrientation: "away",
+      eyesVisible: false,
+      faceEyeScore: 15,
+      framingType: "awkward_crop",
+      framingScore: 40,
+    });
+    const dramaticHit = makeBurstFrame({
+      id: "HIT",
+      captureTimeMs: 20_200,
+      focus: 93,
+      poseArchetype: "collision",
+      poseAestheticScore: 90,
+      poseMovementScore: 86,
+      faceOrientation: "three_quarter",
+      eyesVisible: true,
+      faceEyeScore: 82,
+      framingType: "whole_body",
+      framingScore: 84,
+      keypoints: makeKeypoints({
+        leftElbow: [-0.14, -0.06],
+        rightElbow: [0.14, -0.07],
+        leftWrist: [-0.20, -0.09],
+        rightWrist: [0.21, -0.10],
+      }),
+    });
+    const cleanStride = makeBurstFrame({
+      id: "STR",
+      captureTimeMs: 20_300,
+      focus: 97,
+      poseArchetype: "skating_stride",
+      poseAestheticScore: 74,
+      poseMovementScore: 70,
+      faceOrientation: "profile",
+      eyesVisible: false,
+      faceEyeScore: 42,
+      framingType: "whole_body",
+      framingScore: 82,
+    });
+
+    const out = assignBursts([awkwardGlide0, awkwardGlide1, dramaticHit, cleanStride], 450, 28, 2);
+    expect(out.find((p) => p.id === "HIT")?.isBurstLeader).toBe(true);
+    expect(out.filter((p) => p.stageStatus !== "burst_duplicate").map((p) => p.id)).toEqual([
+      "HIT",
+      "STR",
+    ]);
+  });
+
+  it("refuses to promote a dramatic but soft challenger over a sharp leader", () => {
+    const sharpLeader = makeBurstFrame({
+      id: "SHARP",
+      captureTimeMs: 30_000,
+      focus: 94,
+      poseArchetype: "skating_stride",
+      poseAestheticScore: 68,
+      faceOrientation: "profile",
+      eyesVisible: false,
+      faceEyeScore: 40,
+      framingType: "whole_body",
+    });
+    const softDrama = makeBurstFrame({
+      id: "SOFT",
+      captureTimeMs: 30_100,
+      focus: 58,
+      poseArchetype: "goalie_save",
+      poseAestheticScore: 95,
+      poseMovementScore: 90,
+      faceOrientation: "frontal",
+      eyesVisible: true,
+      faceEyeScore: 92,
+      framingType: "whole_body",
+    });
+    const sharpAlt = makeBurstFrame({
+      id: "ALT",
+      captureTimeMs: 30_200,
+      focus: 90,
+      poseArchetype: "skating_stride",
+      poseAestheticScore: 70,
+      faceOrientation: "three_quarter",
+      eyesVisible: true,
+      faceEyeScore: 74,
+      framingType: "whole_body",
+    });
+
+    const group = [sharpLeader, softDrama, sharpAlt];
+    const eligible = getControlEligibleIndices(group);
+    const decision = selectBurstSurvivors(group, eligible, 2, "distinct-v1", {
+      minSharpnessGate: 60,
+    });
+
+    // SOFT fails sharpness gate for both leader promotion and runner-up
+    expect(decision.keptIndices).not.toContain(1);
+    expect(decision.keptIndices).toContain(0);
+    expect(decision.keptIndices).toContain(2);
+  });
+
+  it("penalizes opponent-jersey frames relative to equally sharp home-team skaters", () => {
+    const opponent = makeBurstFrame({
+      id: "OPP",
+      captureTimeMs: 40_000,
+      focus: 96,
+      teamJersey: "color",
+      jerseyColor: "white",
+      poseArchetype: "collision",
+      poseAestheticScore: 86,
+      faceOrientation: "three_quarter",
+      eyesVisible: true,
+      faceEyeScore: 76,
+    });
+    const home = makeBurstFrame({
+      id: "HOME",
+      captureTimeMs: 40_100,
+      focus: 95,
+      teamJersey: "color",
+      jerseyColor: "color",
+      poseArchetype: "collision",
+      poseAestheticScore: 86,
+      faceOrientation: "three_quarter",
+      eyesVisible: true,
+      faceEyeScore: 76,
+    });
+
+    expect(evaluateBurstCandidateQuality(home).quality!).toBeGreaterThan(
+      evaluateBurstCandidateQuality(opponent).quality! + 10,
+    );
+  });
+});
+
+describe("burstSelection — operator pins, policies, shadow parity & immutability", () => {
+  it("never displaces an operator-pinned leader and never marks picked frames burst_duplicate", () => {
+    const pinnedLeader = makeBurstFrame({
+      id: "PIN",
+      captureTimeMs: 50_000,
+      focus: 98,
+      poseArchetype: "gliding_upright",
+      poseAestheticScore: 32,
+      faceOrientation: "away",
+      eyesVisible: false,
+      framingType: "awkward_crop",
+      starRating: 4,
+    });
+    const dramatic = makeBurstFrame({
+      id: "DRAMA",
+      captureTimeMs: 50_100,
+      focus: 96,
+      poseArchetype: "goalie_save",
+      poseAestheticScore: 92,
+      faceOrientation: "frontal",
+      eyesVisible: true,
+      faceEyeScore: 90,
+      framingType: "whole_body",
+    });
+    const pickedThird = makeBurstFrame({
+      id: "PICK3",
+      captureTimeMs: 50_200,
+      focus: 75,
+      operatorDecision: "pick",
+    });
+
+    const out = assignBursts([pinnedLeader, dramatic, pickedThird], 450, 28, 2);
+    expect(out.find((p) => p.id === "PIN")?.isBurstLeader).toBe(true);
+    expect(out.find((p) => p.id === "PICK3")?.stageStatus).not.toBe("burst_duplicate");
+  });
+
+  it("enforces exact shadow/control parity while preserving distinct-v1 diagnostic reason", () => {
+    const f0 = makeBurstFrame({
+      id: "F0",
+      captureTimeMs: 60_000,
+      focus: 99,
+      poseArchetype: "gliding_upright",
+      poseAestheticScore: 35,
+      faceOrientation: "away",
+      eyesVisible: false,
+      framingType: "awkward_crop",
+    });
+    const f1 = makeBurstFrame({
+      id: "F1",
+      captureTimeMs: 60_100,
+      focus: 98,
+      poseArchetype: "gliding_upright",
+      poseAestheticScore: 36,
+      faceOrientation: "away",
+      eyesVisible: false,
+      framingType: "awkward_crop",
+    });
+    const f2 = makeBurstFrame({
+      id: "F2",
+      captureTimeMs: 60_200,
+      focus: 95,
+      poseArchetype: "goalie_save",
+      poseAestheticScore: 92,
+      faceOrientation: "frontal",
+      eyesVisible: true,
+      faceEyeScore: 88,
+      framingType: "whole_body",
+    });
+
+    const group = [f0, f1, f2];
+    const eligible = getControlEligibleIndices(group);
+    const control = selectBurstSurvivors(group, eligible, 2, "control");
+    const shadow = selectBurstSurvivors(group, eligible, 2, "shadow");
+    const distinct = selectBurstSurvivors(group, eligible, 2, "distinct-v1");
+
+    expect(shadow.leaderIndex).toBe(control.leaderIndex);
+    expect(shadow.keptIndices).toEqual(control.keptIndices);
+    expect(shadow.reason).toBe(distinct.reason);
+    expect(distinct.leaderIndex).toBe(2);
+    expect(distinct.leaderIndex).not.toBe(control.leaderIndex);
+  });
+
+  it("supports k=1 and k=3 and never mutates input PhotoRecords", () => {
+    const frames = [0, 1, 2, 3].map((i) =>
+      makeBurstFrame({
+        id: `K${i}`,
+        captureTimeMs: 70_000 + i * 100,
+        focus: 95 - i,
+        poseArchetype: i === 2 ? "collision" : "skating_stride",
+        poseAestheticScore: i === 2 ? 90 : 68,
+        eyesVisible: i === 2,
+        faceOrientation: i === 2 ? "frontal" : "profile",
+        faceEyeScore: i === 2 ? 86 : 40,
+        keypoints: makeKeypoints({
+          leftWrist: [-0.08 - i * 0.05, 0.02 - i * 0.04],
+          rightWrist: [0.08 + i * 0.05, 0.02 - i * 0.04],
+        }),
+      }),
+    );
+
+    const snapshot = JSON.stringify(frames);
+    const k1 = assignBursts(frames, 450, 28, 1);
+    const k3 = assignBursts(frames, 450, 28, 3);
+
+    expect(JSON.stringify(frames)).toBe(snapshot);
+    expect(k1.filter((p) => p.stageStatus !== "burst_duplicate")).toHaveLength(1);
+    expect(k1.find((p) => p.isBurstLeader)?.id).toBe("K2");
+    expect(k3.filter((p) => p.stageStatus !== "burst_duplicate")).toHaveLength(3);
+  });
+});
+
+describe("burstSelection — worker transport & late operator-edit re-evaluation", () => {
+  it("threads burstSelectionPolicy and minSharpnessGate through ComputeWorkerClient.assignBursts", async () => {
+    const mockWorker: WorkerLike = {
+      onmessage: null,
+      onerror: null,
+      postMessage(msg: unknown) {
+        const req = msg as ComputeWorkerRequest;
+        queueMicrotask(() => {
+          void handleComputeWorkerRequest(req, (response: ComputeWorkerResponse) => {
+            mockWorker.onmessage?.({ data: response });
+          });
+        });
+      },
+      terminate() {},
+    };
+    const client = new ComputeWorkerClient(() => mockWorker);
+    const photos = [
+      makeBurstFrame({
+        id: "W0",
+        captureTimeMs: 80_000,
+        focus: 99,
+        poseArchetype: "gliding_upright",
+        poseAestheticScore: 30,
+        faceOrientation: "away",
+        eyesVisible: false,
+        framingType: "awkward_crop",
+      }),
+      makeBurstFrame({
+        id: "W1",
+        captureTimeMs: 80_100,
+        focus: 94,
+        poseArchetype: "collision",
+        poseAestheticScore: 90,
+        faceOrientation: "frontal",
+        eyesVisible: true,
+        faceEyeScore: 86,
+        framingType: "whole_body",
+      }),
+      makeBurstFrame({
+        id: "W2",
+        captureTimeMs: 80_200,
+        focus: 90,
+        poseArchetype: "skating_stride",
+        poseAestheticScore: 72,
+      }),
+    ];
+
+    const controlRes = await client.assignBursts({
+      photos,
+      burstGapMs: DEFAULT_PIPELINE_CONFIG.burstGapMs,
+      burstHashSplitDistance: DEFAULT_PIPELINE_CONFIG.burstHashSplitDistance,
+      maxSurvivorsPerSubBurst: 2,
+      burstSelectionPolicy: "control",
+      minSharpnessGate: 60,
+    });
+    const distinctRes = await client.assignBursts({
+      photos,
+      burstGapMs: DEFAULT_PIPELINE_CONFIG.burstGapMs,
+      burstHashSplitDistance: DEFAULT_PIPELINE_CONFIG.burstHashSplitDistance,
+      maxSurvivorsPerSubBurst: 2,
+      burstSelectionPolicy: "distinct-v1",
+      minSharpnessGate: 60,
+    });
+
+    expect(controlRes.find((p) => p.isBurstLeader)?.id).toBe("W0");
+    expect(distinctRes.find((p) => p.isBurstLeader)?.id).toBe("W1");
+    client.terminate();
+  });
+
+  it("recomputes burst leader and restores previously duplicate frame after a late operator reject", () => {
+    const f0 = makeBurstFrame({ id: "E0", captureTimeMs: 90_000, focus: 96 });
+    const f1 = makeBurstFrame({ id: "E1", captureTimeMs: 90_100, focus: 94 });
+    const f2 = makeBurstFrame({ id: "E2", captureTimeMs: 90_200, focus: 90 });
+
+    const bursted = assignBursts([f0, f1, f2], 450, 28, 2);
+    const leader = bursted.find((p) => p.isBurstLeader)!;
+    const duplicate = bursted.find((p) => p.stageStatus === "burst_duplicate")!;
+    expect(duplicate).toBeDefined();
+
+    // Simulate a late operator reject on the leader after worker assignment.
+    leader.operatorDecision = "reject";
+    applyBurstSelectionToGroup(bursted, leader.burstId!, 2, "distinct-v1");
+
+    expect(leader.isBurstLeader).toBe(false);
+    expect(duplicate.stageStatus).toBe("layer2_scored");
+    expect(bursted.filter((p) => p.isBurstLeader)).toHaveLength(1);
+  });
+});
