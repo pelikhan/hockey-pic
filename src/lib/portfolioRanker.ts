@@ -78,7 +78,8 @@ export function computePhotoScores(
     rawSharpness >= portfolioConfig.minSharpnessGate &&
     layer1.backgroundBlurRatio > 1.25
   ) {
-    const isolationBonus = Math.min(3, (layer1.backgroundBlurRatio - 1.25) * 2);
+    // Telephoto shallow-DOF isolation (median ~3.5 on operator picks vs ~3.0 raw)
+    const isolationBonus = Math.min(7, (layer1.backgroundBlurRatio - 1.25) * 2.5);
     rawSharpness = clamp100(rawSharpness + isolationBonus);
   }
   const sharpnessSubScore = round2(rawSharpness);
@@ -123,8 +124,8 @@ export function computePhotoScores(
     const l1Motion = clamp100(layer1.opticalMotionScore);
     const l1Effective =
       layer2 === null && layer3 === null ? l1Motion * 0.65 : l1Motion;
-    moveWeightedSum += 0.2 * l1Effective;
-    moveWeightTotal += 0.2;
+    moveWeightedSum += 0.35 * l1Effective;
+    moveWeightTotal += 0.35;
   }
   if (layer3 !== null && layer3.siglipActionScore !== null) {
     moveWeightedSum += 0.35 * clamp100(layer3.siglipActionScore);
@@ -162,7 +163,7 @@ export function computePhotoScores(
     switch (layer2.framingType) {
       case "whole_body":
       case "portrait_closeup":
-        frameBase += 10;
+        frameBase += 3;
         if (frameBase >= 50) {
           frameBase = Math.max(frameBase, 72);
         }

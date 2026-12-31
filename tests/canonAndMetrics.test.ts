@@ -1222,7 +1222,7 @@ describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
   });
 
   it("uses EOS 7D Mark II calibrated defaults and includes Sno-King 14UAA & 18UC presets", () => {
-    expect(DEFAULT_PORTFOLIO_CONFIG.minSharpnessGate).toBe(36);
+    expect(DEFAULT_PORTFOLIO_CONFIG.minSharpnessGate).toBe(44);
     expect(DEFAULT_PIPELINE_CONFIG.burstHashSplitDistance).toBe(28);
     expect(SNOKING_TEAM_PRESETS.map((p) => p.id)).toEqual([
       "snoking-14uaa-girls",

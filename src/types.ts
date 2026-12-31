@@ -236,19 +236,19 @@ export interface RosterPlayer {
 }
 
 export interface ScoringWeights {
-  sharpness: number; // Default 25
-  faceEyes: number;  // Default 25
-  movement: number;  // Default 20
-  framing: number;   // Default 20
-  editorial: number; // Default 10
+  sharpness: number; // Default 30
+  faceEyes: number;  // Default 22
+  movement: number;  // Default 26
+  framing: number;   // Default 14
+  editorial: number; // Default 8
 }
 
 export const DEFAULT_SCORING_WEIGHTS: ScoringWeights = {
-  sharpness: 25,
-  faceEyes: 25,
-  movement: 20,
-  framing: 20,
-  editorial: 10,
+  sharpness: 30,
+  faceEyes: 22,
+  movement: 26,
+  framing: 14,
+  editorial: 8,
 };
 
 export interface PortfolioConfig {
@@ -257,7 +257,7 @@ export interface PortfolioConfig {
   preferredMinPerPlayer: number; // Default 2
   maxPerBurst: number;           // Default 1
   softMaxPerPlayer: number;      // Default 18 (diminishing returns beyond this)
-  minSharpnessGate: number;      // Default 26 (photos below this are marked blurry)
+  minSharpnessGate: number;      // Default 44 (photos below this are marked blurry)
 }
 
 export const DEFAULT_PORTFOLIO_CONFIG: PortfolioConfig = {
@@ -266,7 +266,7 @@ export const DEFAULT_PORTFOLIO_CONFIG: PortfolioConfig = {
   preferredMinPerPlayer: 2,
   maxPerBurst: 1,
   softMaxPerPlayer: 18,
-  minSharpnessGate: 36,
+  minSharpnessGate: 44,
 };
 
 export interface PipelineConfig {

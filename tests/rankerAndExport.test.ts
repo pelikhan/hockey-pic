@@ -25,7 +25,7 @@ import {
   serializeRosterCsv,
   teamsFuzzyMatch,
 } from "../src/lib/roster";
-import { scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
+import { computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
 import {
   extractLargestEmbeddedJpeg,
   formatFinderFileName,
@@ -1412,6 +1412,60 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(frontalSkater.matchedPlayers[0].jerseyNumber).toBe("14");
     expect(earlyGoalie.layer3?.detectedPlayers[0].jerseyNumber).toBe("31");
     expect(earlyGoalie.matchedPlayers[0].jerseyNumber).toBe("31");
+  });
+
+  it("rewards shallow-DOF telephoto isolation, avoids framing ceiling saturation, and reflects calibrated optical motion", () => {
+    const baseLayer1 = {
+      width: 5472,
+      height: 3648,
+      sharpnessScore: 78,
+      globalSharpnessScore: 54,
+      backgroundBlurRatio: 2.8,
+      opticalMotionScore: 46,
+      exposureScore: 95,
+      technicalQuality: 80,
+      dHashHex: "abcdef0123456789",
+      dominantSwatchHex: "#1b2d59",
+      isBlurry: false,
+    };
+    const baseLayer2 = {
+      playerCount: 2,
+      primarySubjectBox: { x1: 0.3, y1: 0.14, x2: 0.66, y2: 0.86 },
+      jerseyCropBox: { x1: 0.35, y1: 0.28, x2: 0.62, y2: 0.56 },
+      eyeFocusBox: { x1: 0.42, y1: 0.18, x2: 0.54, y2: 0.26 },
+      primaryKeypoints: null,
+      faceEyeScore: 76,
+      eyesVisible: true,
+      faceOrientation: "frontal" as const,
+      poseMovementScore: 42,
+      framingType: "whole_body" as const,
+      framingScore: 92,
+    };
+
+    const flat = makePhotoRecord({
+      id: "flat-bg",
+      layer1: baseLayer1,
+      layer2: baseLayer2,
+      layer3: null,
+    });
+    const isolatedFast = makePhotoRecord({
+      id: "telephoto-pan",
+      layer1: { ...baseLayer1, backgroundBlurRatio: 4.5, opticalMotionScore: 68 },
+      layer2: { ...baseLayer2, framingScore: 96 },
+      layer3: null,
+    });
+
+    const sFlat = computePhotoScores(flat, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
+    const sIso = computePhotoScores(isolatedFast, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
+
+    // Background blur ratio > 2.75 continues differentiating telephoto isolation (up to +7)
+    expect(sIso.sharpnessSubScore).toBeGreaterThan(sFlat.sharpnessSubScore + 2);
+    // Whole-body framingScore=92 should not saturate to 100, preserving headroom vs framingScore=96
+    expect(sFlat.framingSubScore).toBeLessThan(100);
+    expect(sIso.framingSubScore).toBeGreaterThan(sFlat.framingSubScore);
+    // Optical motion (panning + ice spray) meaningfully lifts movementSubScore
+    expect(sIso.movementSubScore).toBeGreaterThan(sFlat.movementSubScore + 8);
+    expect(sIso.finalScore).toBeGreaterThan(sFlat.finalScore);
   });
 });
 
