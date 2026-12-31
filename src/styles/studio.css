@@ -1393,6 +1393,31 @@ button.timeline__slot:focus-visible {
   object-fit: contain;
 }
 
+.photo-crop-stage {
+  display: grid;
+  place-items: center;
+  inline-size: 100%;
+  block-size: 100%;
+  container-type: size;
+}
+
+.photo-crop {
+  position: relative;
+  overflow: hidden;
+  inline-size: min(100cqi, calc(100cqb * var(--crop-ratio, 1.5)));
+  aspect-ratio: var(--crop-ratio, 1.5);
+  max-inline-size: 100%;
+  max-block-size: 100%;
+  background: #000;
+}
+
+.photo-image--cropped {
+  position: absolute;
+  max-inline-size: none;
+  max-block-size: none;
+  object-fit: fill;
+}
+
 .photo-image--empty {
   display: grid;
   place-items: center;
@@ -1463,6 +1488,10 @@ button.timeline__slot:focus-visible {
   color: var(--pass);
 }
 
+.chip--crop {
+  color: var(--accent);
+}
+
 .chip--fail {
   color: var(--fail);
 }
@@ -1525,6 +1554,12 @@ button.timeline__slot:focus-visible {
   border-color: var(--fail);
   background: var(--fail);
   color: #2b0806;
+}
+
+.card__actions button[data-crop-toggle][aria-pressed="true"] {
+  border-color: var(--warn);
+  background: var(--warn);
+  color: #261800;
 }
 
 .empty {
@@ -2108,6 +2143,29 @@ button.timeline__slot:focus-visible {
 
 .overlay__box--eyes {
   color: var(--pass);
+}
+
+.overlay__box--crop {
+  color: #38bdf8;
+}
+
+.overlay__box--crop rect {
+  stroke-dasharray: 9 6;
+}
+
+.overlay__box--crop-disabled {
+  color: var(--text-2);
+}
+
+.overlay__box--crop-disabled rect {
+  stroke-dasharray: 5 5;
+  opacity: 0.75;
+}
+
+.overlay__crop-scrim {
+  fill: rgb(0 0 0 / 0.45);
+  fill-rule: evenodd;
+  stroke: none;
 }
 
 .overlay__pose line {

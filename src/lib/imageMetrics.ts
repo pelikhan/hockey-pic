@@ -669,7 +669,7 @@ interface CanvasSurface {
   ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
 }
 
-function createCanvasSurface(width: number, height: number): CanvasSurface {
+export function createCanvasSurface(width: number, height: number): CanvasSurface {
   if (typeof OffscreenCanvas !== "undefined") {
     const canvas = new OffscreenCanvas(width, height);
     const ctx = canvas.getContext("2d", { willReadFrequently: true });

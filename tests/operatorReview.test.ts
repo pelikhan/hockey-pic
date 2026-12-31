@@ -15,8 +15,10 @@ import {
 } from "../src/components/photoPresentation";
 import {
   applyEdits,
+  autoCropEdit,
   decisionEdit,
   EMPTY_OPERATOR_HISTORY,
+  livePhotoFields,
   operatorVerdict,
   recordEdits,
   redoEdits,
@@ -32,6 +34,7 @@ import {
   withLatestAnalysis,
   withSavedFile,
 } from "../src/lib/photoAnalysis";
+import { croppedImageStyles } from "../src/components/PhotoImage";
 import { buildDiscoveryResult, createInitialProgress } from "../src/pipeline/pipelineController";
 
 const sharp = { isBlurry: false } as PhotoRecord["layer1"];
@@ -468,5 +471,56 @@ describe("stored filter results", () => {
     });
     const ranked = photo("a", { layer1: sharp, layer3, matchedPlayers: [] });
     expect(withLatestAnalysis(ranked, latest).matchedPlayers).toEqual([]);
+  });
+
+  it("supports disabling auto-crop per photo with undo/redo and preserves it across resets and pipeline merges", () => {
+    const crop = {
+      applied: true,
+      reason: "cropped",
+      profile: "full_body",
+      rect: { x1: 0.25, y1: 0.2, x2: 0.75, y2: 0.7 },
+      leadDirection: 1,
+      zoomFactor: 2,
+      aspectRatio: 1.5,
+      mode: "original" as const,
+    };
+    let photos = [photo("a", { layer1: sharp, autoCrop: crop })];
+    let history = EMPTY_OPERATOR_HISTORY;
+    const findById = (id: string) => photos.find((p) => p.id === id);
+    const keepPlayers = (p: PhotoRecord) => p.matchedPlayers;
+
+    const disableStep = recordEdits(history, findById, "Disabled auto-crop on a.JPG", [
+      autoCropEdit(photos[0]!, true),
+    ]);
+    expect(disableStep).not.toBeNull();
+    history = disableStep!.history;
+    photos = applyEdits(photos, disableStep!.edits, keepPlayers);
+    expect(photos[0]!.disableAutoCrop).toBe(true);
+
+    // Preserved across pipeline worker merges & clearAnalysis (while autoCrop resets).
+    const merged = { ...photo("a", { autoCrop: crop }), ...livePhotoFields(photo("a"), photos[0]!) };
+    expect(merged.disableAutoCrop).toBe(true);
+    const cleared = clearAnalysis(photos[0]!);
+    expect(cleared.autoCrop).toBeNull();
+    expect(cleared.disableAutoCrop).toBe(true);
+
+    // Undo / redo cleanly restores disableAutoCrop.
+    const undone = undoEdits(history)!;
+    history = undone.history;
+    photos = applyEdits(photos, undone.edits, keepPlayers);
+    expect(Boolean(photos[0]!.disableAutoCrop)).toBe(false);
+
+    const redone = redoEdits(history)!;
+    photos = applyEdits(photos, redone.edits, keepPlayers);
+    expect(photos[0]!.disableAutoCrop).toBe(true);
+
+    // Preview CSS crop styles map normalized [0.25..0.75, 0.2..0.7] to exact percentages.
+    const styles = croppedImageStyles(crop);
+    expect(styles.imageStyle).toEqual({
+      width: "200.0000%",
+      height: "200.0000%",
+      left: "-50.0000%",
+      top: "-40.0000%",
+    });
   });
 });

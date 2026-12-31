@@ -1,12 +1,28 @@
 import type { EnhancementSource } from "../types";
 import { inspectPhotoContainer } from "./canonContainer";
 import { stripFinderPrefix, writeChunksToNewFile } from "./exporter";
-import { drawOrientedImage, encodeSurfaceToJpeg, percentileFromHistogram } from "./imageMetrics";
+import {
+  createCanvasSurface,
+  drawOrientedImage,
+  encodeSurfaceToJpeg,
+  percentileFromHistogram,
+} from "./imageMetrics";
 import { isSameFile } from "./photoAnalysis";
+import { computeSmartCrop, normalizedRectToPixelRect } from "./smartCrop";
 import { lumaAt } from "./teamJersey";
 
-/** Estimate white balance from rink neutrals, not the average jersey color. */
-export function rebalancePixels(data: Uint8ClampedArray): void {
+export interface WhiteBalanceGains {
+  gr: number;
+  gg: number;
+  gb: number;
+}
+
+/**
+ * Measure rink white-balance gains from bright neutral pixels (ice/boards).
+ * Measured on the full oriented frame before cropping so tight dark-jersey
+ * crops still retain an accurate rink neutral reference.
+ */
+export function measureRinkWhiteBalance(data: Uint8ClampedArray): WhiteBalanceGains {
   const histogram = new Uint32Array(256);
   const stride = 4 * Math.max(1, Math.floor(data.length / (4 * 200_000)));
   let samples = 0;
@@ -30,7 +46,23 @@ export function rebalancePixels(data: Uint8ClampedArray): void {
   const gray = (red + green + blue) / 3;
   const gain = (sum: number) => neutrals < samples * 0.01 || !sum
     ? 1 : Math.max(0.88, Math.min(1.12, gray / sum));
-  const gr = gain(red), gg = gain(green), gb = gain(blue);
+  return { gr: gain(red), gg: gain(green), gb: gain(blue) };
+}
+
+/** Estimate white balance from rink neutrals, not the average jersey color. */
+export function rebalancePixels(
+  data: Uint8ClampedArray,
+  whiteBalance?: WhiteBalanceGains,
+): void {
+  const histogram = new Uint32Array(256);
+  const stride = 4 * Math.max(1, Math.floor(data.length / (4 * 200_000)));
+  let samples = 0;
+  for (let i = 0; i < data.length; i += stride) {
+    histogram[lumaAt(data, i)]++;
+    samples++;
+  }
+
+  const { gr, gg, gb } = whiteBalance ?? measureRinkWhiteBalance(data);
 
   // Bounded percentile stretch with a soft toe and shoulder: retain detail
   // beyond both percentiles and don't stretch noise in nearly flat frames.
@@ -69,7 +101,9 @@ export function rebalancePixels(data: Uint8ClampedArray): void {
   }
 }
 
-async function enhancedJpeg(source: EnhancementSource): Promise<Blob> {
+async function enhancedJpeg(
+  source: EnhancementSource,
+): Promise<{ blob: Blob; cropped: boolean }> {
   const file = source.original instanceof File ? source.original : await source.original.getFile();
   if (!isSameFile(source, { fileSize: file.size, lastModified: file.lastModified })) {
     throw new Error("Original missing or changed. Reopen the source folder.");
@@ -77,10 +111,36 @@ async function enhancedJpeg(source: EnhancementSource): Promise<Blob> {
   const { previewBlob, previewHasOwnOrientation, exif } = await inspectPhotoContainer(file, file.name);
   const { canvas, ctx } = await drawOrientedImage(previewBlob, previewHasOwnOrientation ? 1 : exif.orientation);
   try {
-    const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    rebalancePixels(frame.data);
-    ctx.putImageData(frame, 0, 0);
-    return await encodeSurfaceToJpeg(canvas, 0.95);
+    // Measure rink neutrals on the full frame before any tight crop removes the ice surface.
+    const fullFrame = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const whiteBalance = measureRinkWhiteBalance(fullFrame.data);
+
+    const decision = source.crop
+      ? computeSmartCrop(source.crop, canvas.width, canvas.height)
+      : null;
+
+    if (decision?.applied) {
+      const { sx, sy, sw, sh } = normalizedRectToPixelRect(
+        decision.rect,
+        canvas.width,
+        canvas.height,
+      );
+      if (sw < canvas.width || sh < canvas.height) {
+        const cropped = ctx.getImageData(sx, sy, sw, sh);
+        rebalancePixels(cropped.data, whiteBalance);
+        const target = createCanvasSurface(sw, sh);
+        try {
+          target.ctx.putImageData(cropped, 0, 0);
+          return { blob: await encodeSurfaceToJpeg(target.canvas, 0.95), cropped: true };
+        } finally {
+          target.canvas.width = 0;
+        }
+      }
+    }
+
+    rebalancePixels(fullFrame.data, whiteBalance);
+    ctx.putImageData(fullFrame, 0, 0);
+    return { blob: await encodeSurfaceToJpeg(canvas, 0.95), cropped: false };
   } finally {
     canvas.width = 0;
   }
@@ -104,8 +164,9 @@ async function availableName(dir: FileSystemDirectoryHandle, source: Enhancement
 export async function enhancePick(
   source: EnhancementSource,
   destination: FileSystemDirectoryHandle,
-): Promise<void> {
-  const jpeg = await enhancedJpeg(source);
+): Promise<{ cropped: boolean }> {
+  const { blob, cropped } = await enhancedJpeg(source);
   const name = await availableName(destination, source);
-  await writeChunksToNewFile(destination, name, [jpeg]);
+  await writeChunksToNewFile(destination, name, [blob]);
+  return { cropped };
 }

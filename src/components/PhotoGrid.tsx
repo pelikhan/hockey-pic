@@ -10,8 +10,9 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { Ban, Droplet, Eye, Heart, Layers, ListChecks, X } from "lucide-react";
+import { Ban, Crop, Droplet, Eye, Heart, Layers, ListChecks, X } from "lucide-react";
 import {
+  autoCropEdit,
   decisionEdit,
   operatorVerdict,
   VERDICT_LABELS,
@@ -19,6 +20,7 @@ import {
   type OperatorVerdict,
 } from "../lib/operatorEdits";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
+import { cropProfileLabel, effectivePhotoAutoCrop } from "../lib/smartCrop";
 import type { PhotoRecord } from "../types";
 import { ActionButton } from "./ActionButton";
 import { blocksButtonKey, decisionGuard } from "./decisionGuard";
@@ -147,6 +149,7 @@ export function PhotoGrid({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [warning, setWarning] = useState("");
+  const [cropPreview, setCropPreview] = useState(true);
   const lastActiveIndex = useRef(0);
   const focusWithin = useRef(false);
   const pendingFocus = useRef(false);
@@ -261,6 +264,15 @@ export function PhotoGrid({
   const toggle = useLatestCallback((photo: PhotoRecord, decision: OperatorVerdict) =>
     decide(photo, operatorVerdict(photo) === decision ? "auto" : decision),
   );
+  const toggleAutoCrop = useLatestCallback((photo: PhotoRecord) => {
+    const nextDisabled = !photo.disableAutoCrop;
+    const label = nextDisabled
+      ? `Disabled auto-crop on ${photo.fileName}`
+      : `Enabled auto-crop on ${photo.fileName}`;
+    onEdit(label, [autoCropEdit(photo, nextDisabled)]);
+    setMessage(label);
+    setWarning("");
+  });
   const open = useLatestCallback((photo: PhotoRecord) => {
     setActiveId(photo.id);
     onOpenPhoto(
@@ -304,8 +316,14 @@ export function PhotoGrid({
       b: "blurry",
       u: "auto",
     };
-    const decision = decisions[event.key.toLowerCase()];
+    const key = event.key.toLowerCase();
     const photo = visible[activeIndex];
+    if (key === "c" && photo && (photo.autoCrop?.applied || photo.disableAutoCrop)) {
+      event.preventDefault();
+      if (!event.repeat) toggleAutoCrop(photo);
+      return;
+    }
+    const decision = decisions[key];
     if (!decision || !photo) return;
     event.preventDefault();
     const verdict = decisionGuard.check({
@@ -410,6 +428,14 @@ export function PhotoGrid({
           >
             Review
           </ActionButton>
+          <ActionButton
+            icon={<Crop size={15} />}
+            aria-pressed={cropPreview}
+            title="Show computed player auto-crops in gallery thumbnails"
+            onClick={() => setCropPreview((v) => !v)}
+          >
+            Crop preview
+          </ActionButton>
           <label htmlFor={`${id}-sort`}>Sort</label>
           <select
             id={`${id}-sort`}
@@ -454,6 +480,9 @@ export function PhotoGrid({
           </span>
           <span>
             <kbd>U</kbd> clear
+          </span>
+          <span>
+            <kbd>C</kbd> crop on/off
           </span>
         </p>
         <HistoryControls {...history} warning={warning} />
@@ -513,10 +542,12 @@ export function PhotoGrid({
                     y={Math.floor(index / metrics.columns) * stride}
                     width={metrics.cardWidth}
                     height={metrics.rowHeight}
+                    cropPreview={cropPreview}
                     loadImage={loadImage}
                     onActivate={activate}
                     onOpen={open}
                     onToggle={toggle}
+                    onToggleAutoCrop={toggleAutoCrop}
                   />
                 );
               })}
@@ -540,10 +571,12 @@ interface PhotoCardProps {
   y: number;
   width: number;
   height: number;
+  cropPreview: boolean;
   loadImage: LoadPhotoImage;
   onActivate: (photo: PhotoRecord) => void;
   onOpen: (photo: PhotoRecord) => void;
   onToggle: (photo: PhotoRecord, decision: OperatorVerdict) => void;
+  onToggleAutoCrop: (photo: PhotoRecord) => void;
 }
 
 const PhotoCard = memo(function PhotoCard({
@@ -556,15 +589,19 @@ const PhotoCard = memo(function PhotoCard({
   y,
   width,
   height,
+  cropPreview,
   loadImage,
   onActivate,
   onOpen,
   onToggle,
+  onToggleAutoCrop,
 }: PhotoCardProps) {
   const player = resolvePhotoPlayer(photo);
   const action = primaryAction(photo);
   const exif = formatExif(photo.exif);
   const verdict = operatorVerdict(photo);
+  const activeCrop = effectivePhotoAutoCrop(photo);
+  const canToggleAutoCrop = Boolean(photo.autoCrop?.applied || photo.disableAutoCrop);
   // Only the active card is in the tab order; arrow keys move between cards.
   const tabIndex = isActive ? 0 : -1;
 
@@ -591,7 +628,13 @@ const PhotoCard = memo(function PhotoCard({
         onClick={() => onOpen(photo)}
       >
         <span className="card__frame">
-          <PhotoImage photo={photo} variant="thumbnail" loadImage={loadImage} alt="" />
+          <PhotoImage
+            photo={photo}
+            variant="thumbnail"
+            crop={cropPreview ? activeCrop : null}
+            loadImage={loadImage}
+            alt=""
+          />
           <span className="card__rank num">
             <span className="sr-only">Rank </span>#{rank}
           </span>
@@ -642,6 +685,18 @@ const PhotoCard = memo(function PhotoCard({
                 <Eye size={12} /> Eyes ✓
               </span>
             )}
+            {activeCrop ? (
+              <span
+                className="chip chip--crop"
+                title={`Auto-crop (${cropProfileLabel(activeCrop.profile)}, ${activeCrop.zoomFactor.toFixed(2)}×)`}
+              >
+                Crop {activeCrop.zoomFactor.toFixed(1)}×
+              </span>
+            ) : photo.autoCrop?.applied && photo.disableAutoCrop ? (
+              <span className="chip" title="Auto-crop disabled on this photo">
+                Crop off
+              </span>
+            ) : null}
             {action && <span className="chip">{action}</span>}
           </span>
           <span className="card__exif num">
@@ -690,6 +745,28 @@ const PhotoCard = memo(function PhotoCard({
         >
           <Droplet size={15} />
         </button>
+        {canToggleAutoCrop && (
+          <button
+            type="button"
+            data-crop-toggle=""
+            tabIndex={tabIndex}
+            aria-pressed={Boolean(photo.disableAutoCrop)}
+            aria-keyshortcuts="C"
+            aria-label={
+              photo.disableAutoCrop
+                ? `Enable auto-crop for ${photo.fileName}`
+                : `Disable auto-crop for ${photo.fileName}`
+            }
+            title={
+              photo.disableAutoCrop
+                ? "Auto-crop disabled (C to re-enable)"
+                : "Disable auto-crop on this photo (C)"
+            }
+            onClick={() => onToggleAutoCrop(photo)}
+          >
+            <Crop size={15} />
+          </button>
+        )}
       </span>
     </li>
   );

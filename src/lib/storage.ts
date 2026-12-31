@@ -4,6 +4,7 @@ import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
+  type EnhanceCropMode,
   type ExportOptions,
   type PhotoRecord,
   type PipelineConfig,
@@ -161,6 +162,7 @@ export interface UserSettingsRecord {
   portfolioConfig: PortfolioConfig;
   exportOptions: ExportOptions;
   rosterEdits: RosterEdits;
+  enhanceCropMode?: EnhanceCropMode;
   updatedAtMs: number;
 }
 
@@ -473,6 +475,7 @@ export async function loadUserSettings(): Promise<UserSettingsRecord> {
       ...(stored.exportOptions ?? {}),
     },
     rosterEdits: stored.rosterEdits ?? migrateSingleRoster(stored.rosterCsv),
+    enhanceCropMode: stored.enhanceCropMode ?? "original",
     updatedAtMs: stored.updatedAtMs ?? defaults.updatedAtMs,
   };
 }
@@ -501,6 +504,7 @@ export async function saveUserSettings(
       ? { ...current.exportOptions, ...settings.exportOptions }
       : current.exportOptions,
     rosterEdits: settings.rosterEdits ?? current.rosterEdits,
+    enhanceCropMode: settings.enhanceCropMode ?? current.enhanceCropMode ?? "original",
     updatedAtMs: Date.now(),
   };
 

@@ -1,0 +1,1486 @@
+/**
+ * Pure, deterministic player-aware auto-cropping solver for ice hockey photos.
+ *
+ * Implements the constraint-first "do no harm" composition rules specified in
+ * `specs/enhance-auto-crop.md`:
+ *   1. Hard eligibility & confidence gates (never crop fallback/team/low-res shots).
+ *   2. Anatomical + hockey-equipment safety hull (helmet, skates, gloves, stick, goalie pads).
+ *   3. Anti-amputation forbidden joint-cut zones & safe plane snapping.
+ *   4. Shot-type fill targets, eye-line placement, directional lead room, and edge cleanliness.
+ *   5. Pixel resolution floor (1200x1600) and ISO/sharpness-scaled zoom limits.
+ *
+ * Zero DOM/Canvas dependencies so it runs identically in Web Workers and Node tests.
+ */
+
+import type {
+  AutoCropResult,
+  BoundingBoxNormalized,
+  EnhanceCropMode,
+  HockeyAction,
+  Keypoint2D,
+  Layer2PoseAnalysis,
+  PhotoRecord,
+  SecondaryPlayerBox,
+  SmartCropInput,
+} from "../types";
+
+export type CropShotProfile =
+  | "portrait"
+  | "three_quarter"
+  | "full_body"
+  | "shooting"
+  | "goalie_save"
+  | "celebration"
+  | "multi_player";
+
+export type CropSkipReason =
+  | "disabled"
+  | "no_subject"
+  | "fallback_pose"
+  | "low_keypoint_confidence"
+  | "team_or_wide_group"
+  | "below_resolution_floor"
+  | "already_well_framed"
+  | "no_valid_crop";
+
+export interface CropDecision {
+  applied: boolean;
+  reason: CropSkipReason | "cropped";
+  profile: CropShotProfile | null;
+  /** Final normalized crop rectangle in oriented image space (`[0, 1]`). */
+  rect: BoundingBoxNormalized;
+  /** Hard anatomical + equipment safety hull that was preserved. */
+  safetyHull: BoundingBoxNormalized | null;
+  /** Directional lead room cue: `-1` (left) .. `+1` (right). */
+  leadDirection: number;
+  /** Effective linear zoom factor (`min(origW/cropW, origH/cropH)`). */
+  zoomFactor: number;
+  /** Pixel aspect ratio of the chosen crop. */
+  aspectRatio: number;
+}
+
+export interface PixelCropRect {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+}
+
+// COCO-17 keypoint indices (matches poseScoring.ts)
+const KP_NOSE = 0;
+const KP_LEFT_EYE = 1;
+const KP_RIGHT_EYE = 2;
+const KP_LEFT_EAR = 3;
+const KP_RIGHT_EAR = 4;
+const KP_LEFT_SHOULDER = 5;
+const KP_RIGHT_SHOULDER = 6;
+const KP_LEFT_ELBOW = 7;
+const KP_RIGHT_ELBOW = 8;
+const KP_LEFT_WRIST = 9;
+const KP_RIGHT_WRIST = 10;
+const KP_LEFT_HIP = 11;
+const KP_RIGHT_HIP = 12;
+const KP_LEFT_KNEE = 13;
+const KP_RIGHT_KNEE = 14;
+const KP_LEFT_ANKLE = 15;
+const KP_RIGHT_ANKLE = 16;
+
+const MIN_SHORT_EDGE_PX = 1200;
+const MIN_LONG_EDGE_PX = 1600;
+const KP_CONF = 0.30;
+const FULL_FRAME: BoundingBoxNormalized = { x1: 0, y1: 0, x2: 1, y2: 1 };
+
+interface ForbiddenBand {
+  yMin: number;
+  yMax: number;
+  label: string;
+}
+
+interface ProfileTargets {
+  targetFillH: number;
+  minFillH: number;
+  maxFillH: number;
+  targetEyeY: number;
+  headroomRatio: number;
+  footroomRatio: number;
+  minTrailingRatio: number;
+  preferLandscape: boolean;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function clamp01(v: number): number {
+  return clamp(v, 0, 1);
+}
+
+function kpAt(kps: Keypoint2D[] | null, idx: number): Keypoint2D | null {
+  if (!kps || idx < 0 || idx >= kps.length) return null;
+  const kp = kps[idx];
+  return kp && Number.isFinite(kp.x) && Number.isFinite(kp.y) ? kp : null;
+}
+
+function visKp(kps: Keypoint2D[] | null, idx: number, minScore = KP_CONF): Keypoint2D | null {
+  const kp = kpAt(kps, idx);
+  return kp && kp.score >= minScore ? kp : null;
+}
+
+function midpoint(a: Keypoint2D | null, b: Keypoint2D | null): { x: number; y: number } | null {
+  if (a && b) return { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+  if (a) return { x: a.x, y: a.y };
+  if (b) return { x: b.x, y: b.y };
+  return null;
+}
+
+function boxWidth(b: BoundingBoxNormalized): number {
+  return Math.max(0, b.x2 - b.x1);
+}
+
+function boxHeight(b: BoundingBoxNormalized): number {
+  return Math.max(0, b.y2 - b.y1);
+}
+
+function boxArea(b: BoundingBoxNormalized): number {
+  return boxWidth(b) * boxHeight(b);
+}
+
+function boxIoU(a: BoundingBoxNormalized, b: BoundingBoxNormalized): number {
+  const ix1 = Math.max(a.x1, b.x1);
+  const iy1 = Math.max(a.y1, b.y1);
+  const ix2 = Math.min(a.x2, b.x2);
+  const iy2 = Math.min(a.y2, b.y2);
+  const inter = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+  if (inter <= 0) return 0;
+  const union = boxArea(a) + boxArea(b) - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function unionBox(a: BoundingBoxNormalized, b: BoundingBoxNormalized): BoundingBoxNormalized {
+  return {
+    x1: Math.min(a.x1, b.x1),
+    y1: Math.min(a.y1, b.y1),
+    x2: Math.max(a.x2, b.x2),
+    y2: Math.max(a.y2, b.y2),
+  };
+}
+
+function expandToPoint(b: BoundingBoxNormalized, x: number, y: number): BoundingBoxNormalized {
+  return {
+    x1: Math.min(b.x1, clamp01(x)),
+    y1: Math.min(b.y1, clamp01(y)),
+    x2: Math.max(b.x2, clamp01(x)),
+    y2: Math.max(b.y2, clamp01(y)),
+  };
+}
+
+function skipDecision(
+  reason: CropSkipReason,
+  imageWidth: number,
+  imageHeight: number,
+  profile: CropShotProfile | null = null,
+  safetyHull: BoundingBoxNormalized | null = null,
+  leadDirection = 0,
+): CropDecision {
+  return {
+    applied: false,
+    reason,
+    profile,
+    rect: FULL_FRAME,
+    safetyHull,
+    leadDirection,
+    zoomFactor: 1,
+    aspectRatio: imageHeight > 0 ? imageWidth / imageHeight : 1.5,
+  };
+}
+
+function hasAnyAction(actions: HockeyAction[] | undefined, list: readonly HockeyAction[]): boolean {
+  if (!actions || actions.length === 0) return false;
+  return actions.some((a) => list.includes(a));
+}
+
+/**
+ * Find non-referee players actively interacting with the primary subject
+ * (same approximate depth and overlapping or within 25% of primary width).
+ */
+function findInteractingPeers(
+  primaryBox: BoundingBoxNormalized,
+  others: SecondaryPlayerBox[] | undefined,
+): SecondaryPlayerBox[] {
+  if (!others || others.length === 0) return [];
+  const pW = boxWidth(primaryBox);
+  const pH = boxHeight(primaryBox);
+  if (pW <= 1e-4 || pH <= 1e-4) return [];
+
+  return others.filter((other) => {
+    if (other.isReferee || other.score < 0.30) return false;
+    const oH = boxHeight(other.box);
+    const oW = boxWidth(other.box);
+    if (oH <= 1e-4 || oW <= 1e-4) return false;
+
+    // Require comparable visual scale (same depth plane, not far background bystanders)
+    const heightRatio = oH / pH;
+    if (heightRatio < 0.65 || heightRatio > 1.55) return false;
+
+    if (boxIoU(primaryBox, other.box) >= 0.08) return true;
+
+    const hGap = Math.max(0, Math.max(primaryBox.x1 - other.box.x2, other.box.x1 - primaryBox.x2));
+    const vOverlap =
+      Math.max(0, Math.min(primaryBox.y2, other.box.y2) - Math.max(primaryBox.y1, other.box.y1)) /
+      Math.min(pH, oH);
+    const avgW = (pW + oW) * 0.5;
+    return hGap <= 0.25 * avgW && vOverlap >= 0.45;
+  });
+}
+
+function classifyShotProfile(
+  layer2: Layer2PoseAnalysis,
+  actions: HockeyAction[] | undefined,
+  kps: Keypoint2D[] | null,
+  interactingPeers: SecondaryPlayerBox[],
+): CropShotProfile {
+  const arch = layer2.poseArchetype;
+  const lAnkle = visKp(kps, KP_LEFT_ANKLE, 0.35);
+  const rAnkle = visKp(kps, KP_RIGHT_ANKLE, 0.35);
+  const hasUnclippedAnkle =
+    (lAnkle !== null && lAnkle.y < 0.985) || (rAnkle !== null && rAnkle.y < 0.985);
+
+  if (arch === "goalie_save" || hasAnyAction(actions, ["goalie_save"])) {
+    return "goalie_save";
+  }
+  if (
+    arch === "celebration" ||
+    hasAnyAction(actions, ["celebration"]) ||
+    (hasAnyAction(actions, ["goal"]) && (layer2.poseScores?.celebration ?? 0) >= 45)
+  ) {
+    return "celebration";
+  }
+  if (
+    arch === "collision" ||
+    hasAnyAction(actions, ["battle", "checking", "faceoff"]) ||
+    interactingPeers.length > 0
+  ) {
+    return "multi_player";
+  }
+  if (
+    arch === "shooting_reach" ||
+    hasAnyAction(actions, ["shooting", "passing", "stickhandling"])
+  ) {
+    return "shooting";
+  }
+  if (
+    layer2.framingType === "portrait_closeup" ||
+    arch === "portrait_upper" ||
+    (hasAnyAction(actions, ["portrait"]) && !hasUnclippedAnkle)
+  ) {
+    return "portrait";
+  }
+  if (
+    hasUnclippedAnkle ||
+    layer2.framingType === "whole_body" ||
+    arch === "flying" ||
+    arch === "falling"
+  ) {
+    return "full_body";
+  }
+  return "three_quarter";
+}
+
+function getProfileTargets(profile: CropShotProfile, hasUnclippedAnkle: boolean): ProfileTargets {
+  switch (profile) {
+    case "portrait":
+      return {
+        targetFillH: 0.84,
+        minFillH: 0.72,
+        maxFillH: 0.93,
+        targetEyeY: 0.33,
+        headroomRatio: 0.09,
+        footroomRatio: 0.02,
+        minTrailingRatio: 0.08,
+        preferLandscape: false,
+      };
+    case "three_quarter":
+      return {
+        targetFillH: 0.76,
+        minFillH: 0.64,
+        maxFillH: 0.88,
+        targetEyeY: 0.30,
+        headroomRatio: 0.09,
+        footroomRatio: 0.03,
+        minTrailingRatio: 0.07,
+        preferLandscape: false,
+      };
+    case "shooting":
+      return {
+        targetFillH: hasUnclippedAnkle ? 0.68 : 0.75,
+        minFillH: 0.56,
+        maxFillH: 0.84,
+        targetEyeY: hasUnclippedAnkle ? 0.23 : 0.29,
+        headroomRatio: 0.09,
+        footroomRatio: hasUnclippedAnkle ? 0.09 : 0.04,
+        minTrailingRatio: 0.07,
+        preferLandscape: true,
+      };
+    case "goalie_save":
+      return {
+        targetFillH: 0.66,
+        minFillH: 0.54,
+        maxFillH: 0.80,
+        targetEyeY: 0.24,
+        headroomRatio: 0.11,
+        footroomRatio: 0.10,
+        minTrailingRatio: 0.09,
+        preferLandscape: true,
+      };
+    case "celebration":
+      return {
+        targetFillH: hasUnclippedAnkle ? 0.68 : 0.76,
+        minFillH: 0.56,
+        maxFillH: 0.84,
+        targetEyeY: 0.28,
+        headroomRatio: 0.11,
+        footroomRatio: hasUnclippedAnkle ? 0.08 : 0.03,
+        minTrailingRatio: 0.08,
+        preferLandscape: true,
+      };
+    case "multi_player":
+      return {
+        targetFillH: 0.68,
+        minFillH: 0.55,
+        maxFillH: 0.84,
+        targetEyeY: 0.24,
+        headroomRatio: 0.09,
+        footroomRatio: hasUnclippedAnkle ? 0.09 : 0.04,
+        minTrailingRatio: 0.08,
+        preferLandscape: true,
+      };
+    case "full_body":
+    default:
+      return {
+        targetFillH: 0.70,
+        minFillH: 0.58,
+        maxFillH: 0.84,
+        targetEyeY: 0.23,
+        headroomRatio: 0.09,
+        footroomRatio: 0.09,
+        minTrailingRatio: 0.07,
+        preferLandscape: false,
+      };
+  }
+}
+
+/**
+ * Compute directional lead-room bias `dirX ∈ [-1, +1]`:
+ *   +1 = facing/moving/shooting right (allocate extra space to right)
+ *   -1 = facing/moving/shooting left  (allocate extra space to left)
+ *    0 = symmetric / frontal / unknown
+ */
+function computeLeadDirection(
+  layer2: Layer2PoseAnalysis,
+  kps: Keypoint2D[] | null,
+  profile: CropShotProfile,
+  imageAspect: number,
+): number {
+  if (profile === "goalie_save") return 0;
+
+  const nose = visKp(kps, KP_NOSE, 0.30);
+  const lEye = visKp(kps, KP_LEFT_EYE, 0.30);
+  const rEye = visKp(kps, KP_RIGHT_EYE, 0.30);
+  const lEar = visKp(kps, KP_LEFT_EAR, 0.30);
+  const rEar = visKp(kps, KP_RIGHT_EAR, 0.30);
+  const lSh = visKp(kps, KP_LEFT_SHOULDER, 0.30);
+  const rSh = visKp(kps, KP_RIGHT_SHOULDER, 0.30);
+  const lHip = visKp(kps, KP_LEFT_HIP, 0.30);
+  const rHip = visKp(kps, KP_RIGHT_HIP, 0.30);
+  const lWr = visKp(kps, KP_LEFT_WRIST, 0.30);
+  const rWr = visKp(kps, KP_RIGHT_WRIST, 0.30);
+
+  let num = 0;
+  let den = 0;
+
+  // 1. Head / gaze vector
+  const orientationGain =
+    layer2.faceOrientation === "profile"
+      ? 1.0
+      : layer2.faceOrientation === "three_quarter"
+        ? 0.75
+        : layer2.faceOrientation === "frontal"
+          ? 0.15
+          : layer2.faceOrientation === "away"
+            ? 0.0
+            : 0.45;
+
+  if (orientationGain > 0) {
+    const faceFront = nose ?? midpoint(lEye, rEye);
+    let gaze = 0;
+    let hasGaze = false;
+    if (faceFront && lEar && rEar && Math.abs(lEar.x - rEar.x) > 1e-3) {
+      const earMidX = (lEar.x + rEar.x) * 0.5;
+      const halfEarSpan = Math.abs(lEar.x - rEar.x) * 0.5;
+      gaze = clamp((faceFront.x - earMidX) / Math.max(halfEarSpan, 0.008), -1, 1);
+      hasGaze = true;
+    } else if (faceFront && (lEar || rEar)) {
+      const ear = (lEar ?? rEar)!;
+      const dx = faceFront.x - ear.x;
+      if (Math.abs(dx) > 0.004) {
+        gaze = dx > 0 ? 0.85 : -0.85;
+        hasGaze = true;
+      }
+    }
+    if (hasGaze) {
+      const w = 0.50 * orientationGain;
+      num += w * gaze;
+      den += w;
+    }
+  }
+
+  const shMid = midpoint(lSh, rSh);
+  const hipMid = midpoint(lHip, rHip);
+
+  // 2. Torso lean / skating stride momentum
+  if (shMid && hipMid) {
+    const torsoLenY = Math.max(Math.abs(hipMid.y - shMid.y), 0.06);
+    const leanDxInY = (shMid.x - hipMid.x) * imageAspect;
+    const lean = clamp(leanDxInY / (0.45 * torsoLenY), -1, 1);
+    const w = 0.30;
+    num += w * lean;
+    den += w;
+  }
+
+  // 3. Active stick / wrist reach bias
+  if (shMid && (lWr || rWr)) {
+    const shSpanX = lSh && rSh ? Math.max(Math.abs(lSh.x - rSh.x), 0.03) : 0.06;
+    const torsoCx = hipMid ? (shMid.x + hipMid.x) * 0.5 : shMid.x;
+    let leadWrist: Keypoint2D;
+    if (lWr && rWr) {
+      // On hockey sticks, the extended / further-from-torso wrist indicates stick direction
+      leadWrist =
+        Math.abs(lWr.x - torsoCx) >= Math.abs(rWr.x - torsoCx) ? lWr : rWr;
+    } else {
+      leadWrist = (lWr ?? rWr)!;
+    }
+    const reach = clamp((leadWrist.x - torsoCx) / (shSpanX * 1.1), -1, 1);
+    const w = profile === "shooting" ? 0.38 : 0.20;
+    num += w * reach;
+    den += w;
+  }
+
+  if (den <= 1e-4) return 0;
+  const dir = clamp(num / den, -1, 1);
+  return Math.abs(dir) < 0.14 ? 0 : dir;
+}
+
+interface SafetyGeometry {
+  hull: BoundingBoxNormalized;
+  helmetTopY: number;
+  eyeAnchorY: number;
+  bladeBottomY: number | null;
+  hasUnclippedAnkle: boolean;
+  torsoLenY: number;
+  forbiddenBands: ForbiddenBand[];
+  safeBottomPlanes: number[];
+  clusterBoxes: BoundingBoxNormalized[];
+  bystanderBoxes: SecondaryPlayerBox[];
+}
+
+function buildSafetyGeometry(
+  layer2: Layer2PoseAnalysis,
+  kps: Keypoint2D[] | null,
+  profile: CropShotProfile,
+  leadDirection: number,
+  interactingPeers: SecondaryPlayerBox[],
+  imageAspect: number,
+  foregroundObstructionRatio?: number,
+): SafetyGeometry {
+  const pBox = layer2.primarySubjectBox!;
+  const boxW = boxWidth(pBox);
+  const boxH = boxHeight(pBox);
+
+  const nose = visKp(kps, KP_NOSE, 0.30);
+  const lEye = visKp(kps, KP_LEFT_EYE, 0.30);
+  const rEye = visKp(kps, KP_RIGHT_EYE, 0.30);
+  const lEar = visKp(kps, KP_LEFT_EAR, 0.30);
+  const rEar = visKp(kps, KP_RIGHT_EAR, 0.30);
+  const lSh = visKp(kps, KP_LEFT_SHOULDER, 0.30);
+  const rSh = visKp(kps, KP_RIGHT_SHOULDER, 0.30);
+  const lElb = visKp(kps, KP_LEFT_ELBOW, 0.30);
+  const rElb = visKp(kps, KP_RIGHT_ELBOW, 0.30);
+  const lWr = visKp(kps, KP_LEFT_WRIST, 0.30);
+  const rWr = visKp(kps, KP_RIGHT_WRIST, 0.30);
+  const lHip = visKp(kps, KP_LEFT_HIP, 0.30);
+  const rHip = visKp(kps, KP_RIGHT_HIP, 0.30);
+  const lKnee = visKp(kps, KP_LEFT_KNEE, 0.30);
+  const rKnee = visKp(kps, KP_RIGHT_KNEE, 0.30);
+  const lAnkle = visKp(kps, KP_LEFT_ANKLE, 0.35);
+  const rAnkle = visKp(kps, KP_RIGHT_ANKLE, 0.35);
+
+  const eyeMid = midpoint(lEye, rEye);
+  const shMid = midpoint(lSh, rSh);
+  const hipMid = midpoint(lHip, rHip);
+  const kneeMid = midpoint(lKnee, rKnee);
+
+  // Wire-cage aware eye anchor: trust strong eyes even if cage occludes nose
+  const eyeAnchorY =
+    eyeMid?.y ??
+    nose?.y ??
+    (layer2.eyeFocusBox ? (layer2.eyeFocusBox.y1 + layer2.eyeFocusBox.y2) * 0.5 : null) ??
+    midpoint(lEar, rEar)?.y ??
+    (pBox.y1 + 0.14 * boxH);
+
+  // Aspect-consistent vertical head unit
+  const eyeSpanY =
+    lEye && rEye ? Math.hypot((lEye.x - rEye.x) * imageAspect, lEye.y - rEye.y) : 0;
+  const shToEyeY = shMid ? Math.max(0, shMid.y - eyeAnchorY) : 0;
+  const headUnitY = Math.max(eyeSpanY * 1.4, shToEyeY * 0.65, boxH * 0.085);
+
+  const torsoLenY =
+    shMid && hipMid
+      ? Math.max(Math.abs(hipMid.y - shMid.y), boxH * 0.18)
+      : Math.max(boxH * 0.32, headUnitY * 2.2);
+
+  // 1. Helmet crown protection
+  let helmetTopY = Math.min(pBox.y1 - 0.02 * boxH, eyeAnchorY - 1.35 * headUnitY);
+  if (layer2.eyeFocusBox) {
+    helmetTopY = Math.min(helmetTopY, layer2.eyeFocusBox.y1 - 0.015 * boxH);
+  }
+  helmetTopY = clamp01(helmetTopY);
+
+  // 2. Skate boots & steel blades protection
+  const unclippedAnkles = [lAnkle, rAnkle].filter(
+    (a): a is Keypoint2D => a !== null && a.y < 0.985,
+  );
+  const hasUnclippedAnkle = unclippedAnkles.length > 0;
+  let bladeBottomY: number | null = null;
+  if (hasUnclippedAnkle) {
+    const maxAnkleY = Math.max(...unclippedAnkles.map((a) => a.y));
+    const shinSamples: number[] = [];
+    if (lAnkle && lKnee) shinSamples.push(Math.abs(lAnkle.y - lKnee.y));
+    if (rAnkle && rKnee) shinSamples.push(Math.abs(rAnkle.y - rKnee.y));
+    const shinLen = shinSamples.length > 0 ? Math.max(...shinSamples) : 0.22 * boxH;
+    bladeBottomY = clamp01(Math.max(pBox.y2 + 0.03 * boxH, maxAnkleY + 0.38 * shinLen));
+  }
+
+  // Start hull with primary subject box + helmet crown
+  let hull: BoundingBoxNormalized = {
+    x1: pBox.x1,
+    y1: Math.min(pBox.y1, helmetTopY),
+    x2: pBox.x2,
+    y2: bladeBottomY !== null ? Math.max(pBox.y2, bladeBottomY) : pBox.y2,
+  };
+
+  if (layer2.eyeFocusBox) {
+    hull = unionBox(hull, layer2.eyeFocusBox);
+  }
+  if (layer2.jerseyCropBox) {
+    hull = unionBox(hull, layer2.jerseyCropBox);
+  }
+
+  // Ensure all visible keypoints stay strictly inside hull
+  if (kps) {
+    for (const kp of kps) {
+      if (kp.score >= KP_CONF) {
+        hull = expandToPoint(hull, kp.x, kp.y);
+      }
+    }
+  }
+
+  // 3. Shoulder pad lateral thickness
+  const shSpanX =
+    lSh && rSh ? Math.max(Math.abs(lSh.x - rSh.x), boxW * 0.22) : boxW * 0.35;
+  const padExpand = (profile === "goalie_save" ? 0.55 : 0.38) * shSpanX;
+  if (lSh) {
+    hull.x1 = clamp01(Math.min(hull.x1, lSh.x - padExpand));
+    hull.x2 = clamp01(Math.max(hull.x2, lSh.x + padExpand));
+  }
+  if (rSh) {
+    hull.x1 = clamp01(Math.min(hull.x1, rSh.x - padExpand));
+    hull.x2 = clamp01(Math.max(hull.x2, rSh.x + padExpand));
+  }
+
+  // 4. Hockey glove extrapolation along forearm vector (wrist + 0.40 * (wrist - elbow))
+  const extendGlove = (wrist: Keypoint2D | null, elbow: Keypoint2D | null): void => {
+    if (!wrist) return;
+    // If wrist is already clipped at original frame edge, don't force an impossible expansion
+    if (wrist.x <= 0.015 || wrist.x >= 0.985) return;
+    if (elbow) {
+      const gx = wrist.x + 0.40 * (wrist.x - elbow.x);
+      const gy = wrist.y + 0.40 * (wrist.y - elbow.y);
+      hull = expandToPoint(hull, gx, gy);
+    } else {
+      const gPadX = (0.08 * torsoLenY) / Math.max(imageAspect, 0.5);
+      hull.x1 = clamp01(Math.min(hull.x1, wrist.x - gPadX));
+      hull.x2 = clamp01(Math.max(hull.x2, wrist.x + gPadX));
+    }
+  };
+  extendGlove(lWr, lElb);
+  extendGlove(rWr, rElb);
+
+  // 5. Profile-specific equipment & action safety expansions
+  if (profile === "goalie_save") {
+    const goaliePadX = 0.20 * boxW;
+    hull.x1 = clamp01(hull.x1 - goaliePadX);
+    hull.x2 = clamp01(hull.x2 + goaliePadX);
+    hull.y2 = clamp01(hull.y2 + 0.06 * boxH);
+  } else if (profile === "shooting") {
+    // Stick-blade & release zone bias
+    const stickBiasX = (0.22 * torsoLenY) / Math.max(imageAspect, 0.5);
+    if (leadDirection > 0.15) {
+      hull.x2 = clamp01(hull.x2 + stickBiasX);
+    } else if (leadDirection < -0.15) {
+      hull.x1 = clamp01(hull.x1 - stickBiasX);
+    } else {
+      hull.x1 = clamp01(hull.x1 - stickBiasX * 0.55);
+      hull.x2 = clamp01(hull.x2 + stickBiasX * 0.55);
+    }
+  } else if (profile === "celebration") {
+    // Raised arms & sticks celebration clearance above highest raised wrist
+    const raisedWrists = [lWr, rWr].filter(
+      (w): w is Keypoint2D => w !== null && w.y < (shMid?.y ?? eyeAnchorY + 0.12),
+    );
+    if (raisedWrists.length > 0) {
+      const topWristY = Math.min(...raisedWrists.map((w) => w.y));
+      hull.y1 = clamp01(Math.min(hull.y1, topWristY - 0.14 * torsoLenY));
+    }
+  }
+
+  // Flying / falling ice-plane preservation
+  if (layer2.poseArchetype === "flying" || layer2.poseArchetype === "falling") {
+    hull.y2 = clamp01(Math.max(hull.y2, pBox.y2 + 0.10 * boxH));
+  }
+
+  // Boards / foreground occlusion at bottom border: keep anchored to bottom frame edge
+  if (
+    !hasUnclippedAnkle &&
+    (pBox.y2 >= 0.96 || (foregroundObstructionRatio ?? 0) >= 0.25)
+  ) {
+    hull.y2 = Math.max(hull.y2, pBox.y2);
+  }
+
+  // 6. Multi-player battle / celebration interacting peer union
+  const clusterBoxes: BoundingBoxNormalized[] = [pBox];
+  const clusterSet = new Set<SecondaryPlayerBox>();
+  if (
+    profile === "multi_player" ||
+    profile === "celebration" ||
+    interactingPeers.length > 0
+  ) {
+    for (const peer of interactingPeers) {
+      clusterSet.add(peer);
+      clusterBoxes.push(peer.box);
+      const peerH = boxHeight(peer.box);
+      hull = unionBox(hull, {
+        x1: clamp01(peer.box.x1 - 0.03 * boxWidth(peer.box)),
+        y1: clamp01(peer.box.y1 - 0.04 * peerH),
+        x2: clamp01(peer.box.x2 + 0.03 * boxWidth(peer.box)),
+        y2: clamp01(peer.box.y2 + 0.04 * peerH),
+      });
+    }
+  }
+
+  // Fallback conservative horizontal cushion when multi_player has no persisted otherPlayerBoxes
+  if (
+    profile === "multi_player" &&
+    interactingPeers.length === 0 &&
+    layer2.playerCount >= 2 &&
+    (!layer2.otherPlayerBoxes || layer2.otherPlayerBoxes.length === 0)
+  ) {
+    hull.x1 = clamp01(hull.x1 - 0.12 * boxW);
+    hull.x2 = clamp01(hull.x2 + 0.12 * boxW);
+  }
+
+  const bystanderBoxes = (layer2.otherPlayerBoxes ?? []).filter(
+    (other) => !clusterSet.has(other),
+  );
+
+  // 7. Forbidden vertical bottom-edge bands (anti-amputation joint zones)
+  const forbiddenBands: ForbiddenBand[] = [];
+  const addBand = (centerY: number, halfSpan: number, label: string): void => {
+    const pad = Math.max(0.025, halfSpan);
+    forbiddenBands.push({
+      yMin: clamp01(centerY - pad),
+      yMax: clamp01(centerY + pad),
+      label,
+    });
+  };
+
+  // Chin / neck zone
+  if (shMid) {
+    const neckY = (eyeAnchorY + shMid.y) * 0.5;
+    addBand(neckY, 0.25 * Math.max(shMid.y - eyeAnchorY, headUnitY), "neck");
+  }
+
+  // Knees
+  const femurLen =
+    hipMid && kneeMid ? Math.max(Math.abs(kneeMid.y - hipMid.y), 0.06) : torsoLenY * 0.7;
+  if (lKnee) addBand(lKnee.y, 0.18 * femurLen, "left_knee");
+  if (rKnee) addBand(rKnee.y, 0.18 * femurLen, "right_knee");
+
+  // Ankles & skates (entire ankle-to-blade region is forbidden when unclipped)
+  if (hasUnclippedAnkle && bladeBottomY !== null) {
+    const minAnkleY = Math.min(...unclippedAnkles.map((a) => a.y));
+    forbiddenBands.push({
+      yMin: clamp01(minAnkleY - 0.03),
+      yMax: clamp01(bladeBottomY + 0.01),
+      label: "ankles_blades",
+    });
+  }
+
+  // Elbows & wrists (only when below chest so portrait cuts don't slice hands/elbows)
+  const armSeg = torsoLenY * 0.45;
+  if (lElb && shMid && lElb.y > shMid.y + 0.15 * torsoLenY) {
+    addBand(lElb.y, 0.16 * armSeg, "left_elbow");
+  }
+  if (rElb && shMid && rElb.y > shMid.y + 0.15 * torsoLenY) {
+    addBand(rElb.y, 0.16 * armSeg, "right_elbow");
+  }
+  if (lWr && shMid && lWr.y > shMid.y + 0.25 * torsoLenY) {
+    addBand(lWr.y, 0.16 * armSeg, "left_wrist");
+  }
+  if (rWr && shMid && rWr.y > shMid.y + 0.25 * torsoLenY) {
+    addBand(rWr.y, 0.16 * armSeg, "right_wrist");
+  }
+
+  // 8. Safe vertical bottom-edge planes
+  const safeBottomPlanes: number[] = [];
+  if (bladeBottomY !== null) {
+    safeBottomPlanes.push(clamp01(bladeBottomY + 0.06 * boxH));
+  }
+  if (hipMid && kneeMid && kneeMid.y > hipMid.y + 0.04) {
+    safeBottomPlanes.push(clamp01(hipMid.y + 0.50 * (kneeMid.y - hipMid.y)));
+  }
+  if (hipMid) {
+    safeBottomPlanes.push(clamp01(hipMid.y + 0.06 * torsoLenY));
+  }
+  if (shMid) {
+    safeBottomPlanes.push(clamp01(shMid.y + 0.62 * torsoLenY));
+  }
+  safeBottomPlanes.push(1.0);
+
+  return {
+    hull,
+    helmetTopY,
+    eyeAnchorY,
+    bladeBottomY,
+    hasUnclippedAnkle,
+    torsoLenY,
+    forbiddenBands,
+    safeBottomPlanes,
+    clusterBoxes,
+    bystanderBoxes,
+  };
+}
+
+function isInsideForbiddenBand(y2: number, bands: ForbiddenBand[]): ForbiddenBand | null {
+  // Original bottom frame edge is exempt — we aren't creating a new cut there
+  if (y2 >= 0.992) return null;
+  for (const band of bands) {
+    if (y2 >= band.yMin && y2 <= band.yMax) return band;
+  }
+  return null;
+}
+
+function computeMaxZoom(
+  iso: number | null | undefined,
+  layer2: Layer2PoseAnalysis,
+  missingMultiBoxes: boolean,
+): number {
+  let cap = 2.0;
+  if (iso !== null && iso !== undefined && Number.isFinite(iso)) {
+    if (iso > 8000) cap = 1.30;
+    else if (iso > 4000) cap = 1.50;
+    else if (iso > 1600) cap = 1.75;
+  }
+  if (
+    layer2.playerSharpnessScore !== undefined &&
+    layer2.playerSharpnessScore < 58
+  ) {
+    cap = Math.min(cap, 1.35);
+  }
+  if (missingMultiBoxes) {
+    cap = Math.max(1.20, cap - 0.25);
+  }
+  return cap;
+}
+
+function getAllowedAspectRatios(
+  mode: SmartCropInput["mode"],
+  nativeAspect: number,
+  profile: CropShotProfile,
+  primaryBox: BoundingBoxNormalized,
+  leadDirection: number,
+  interactingPeers: SecondaryPlayerBox[],
+  layer2: Layer2PoseAnalysis,
+): number[] {
+  if (mode === "original") return [nativeAspect];
+
+  const ratios = [nativeAspect];
+  const pBoxAspect = (boxWidth(primaryBox) * nativeAspect) / Math.max(boxHeight(primaryBox), 1e-4);
+
+  // Adaptive 4:5 portrait switch from landscape ONLY for isolated, vertical, low-lateral shots
+  const canSwitchToPortrait =
+    nativeAspect > 1.15 &&
+    interactingPeers.length === 0 &&
+    profile !== "goalie_save" &&
+    profile !== "multi_player" &&
+    layer2.poseArchetype !== "flying" &&
+    layer2.poseArchetype !== "falling" &&
+    pBoxAspect < 0.65 &&
+    Math.abs(leadDirection) < 0.45;
+
+  if (canSwitchToPortrait) {
+    ratios.push(0.8); // 4:5 portrait
+  }
+
+  // Adaptive 4:3 for tall action frames in wider 3:2 landscape
+  if (nativeAspect > 1.42 && profile !== "portrait") {
+    ratios.push(4 / 3);
+  }
+
+  return ratios;
+}
+
+function placeAndClampRect(
+  w: number,
+  h: number,
+  hull: BoundingBoxNormalized,
+  eyeAnchorY: number,
+  leadDirection: number,
+  targets: ProfileTargets,
+  nudgeX: number,
+  nudgeY: number,
+  anchorBottomToFrame: boolean,
+): BoundingBoxNormalized | null {
+  const hullW = boxWidth(hull);
+  const hullH = boxHeight(hull);
+  if (w > 1 + 1e-6 || h > 1 + 1e-6) return null;
+  if (w < hullW - 1e-6 || h < hullH - 1e-6) return null;
+
+  const cw = Math.min(1, w);
+  const ch = Math.min(1, h);
+
+  // Horizontal placement using directional lead-room split
+  const slackX = Math.max(0, cw - hullW);
+  const leadShare = 0.50 + 0.18 * Math.abs(leadDirection); // 50/50 up to 68/32
+  const minTrail = Math.min(slackX * 0.45, targets.minTrailingRatio * cw);
+
+  let leftSlack: number;
+  if (leadDirection > 0) {
+    // Moving/looking right → more slack on right, min trailing on left
+    leftSlack = Math.max(minTrail, slackX * (1 - leadShare));
+  } else if (leadDirection < 0) {
+    // Moving/looking left → more slack on left, min trailing on right
+    const rightSlack = Math.max(minTrail, slackX * (1 - leadShare));
+    leftSlack = slackX - rightSlack;
+  } else {
+    leftSlack = slackX * 0.5;
+  }
+
+  let x1 = hull.x1 - leftSlack + nudgeX * cw;
+  // Guarantee hull stays inside [x1, x1 + cw] and rect stays inside [0, 1]
+  const minX1 = Math.max(0, hull.x2 - cw);
+  const maxX1 = Math.min(1 - cw, hull.x1);
+  if (minX1 > maxX1 + 1e-6) return null;
+  x1 = clamp(x1, minX1, maxX1);
+
+  // Vertical placement targeting ideal eye-line while honoring headroom/footroom
+  let y1: number;
+  if (anchorBottomToFrame && hull.y2 >= 0.96) {
+    y1 = 1 - ch;
+  } else {
+    const idealY1FromEye = eyeAnchorY - targets.targetEyeY * ch;
+    const minTopByHeadroom = hull.y1 - targets.headroomRatio * ch;
+    // Blend eye-line target with headroom preference
+    y1 = Math.min(idealY1FromEye, minTopByHeadroom) + nudgeY * ch;
+  }
+
+  const minY1 = Math.max(0, hull.y2 - ch);
+  const maxY1 = Math.min(1 - ch, hull.y1);
+  if (minY1 > maxY1 + 1e-6) return null;
+  y1 = clamp(y1, minY1, maxY1);
+
+  return {
+    x1,
+    y1,
+    x2: x1 + cw,
+    y2: y1 + ch,
+  };
+}
+
+function snapAwayFromForbiddenJoints(
+  rect: BoundingBoxNormalized,
+  aspect: number,
+  nativeAspect: number,
+  geom: SafetyGeometry,
+  leadDirection: number,
+  targets: ProfileTargets,
+  anchorBottomToFrame: boolean,
+): BoundingBoxNormalized | null {
+  const hit = isInsideForbiddenBand(rect.y2, geom.forbiddenBands);
+  if (!hit) return rect;
+
+  const h = boxHeight(rect);
+  const wRatio = aspect / nativeAspect;
+
+  // Prefer expanding downward to clear the joint; fallback to pulling upward to safe plane
+  const tryNewY2 = (targetY2: number): BoundingBoxNormalized | null => {
+    const clampedY2 = clamp01(targetY2);
+    if (clampedY2 < geom.hull.y2 - 1e-4) return null;
+    if (isInsideForbiddenBand(clampedY2, geom.forbiddenBands)) return null;
+
+    // Keep top edge anchored or adjust height to satisfy aspect ratio
+    const newH = clamp(clampedY2 - rect.y1, boxHeight(geom.hull), Math.min(1, 1 / wRatio));
+    const newW = newH * wRatio;
+    if (newW > 1 + 1e-5 || newH > 1 + 1e-5 || newW < boxWidth(geom.hull) - 1e-5) {
+      return null;
+    }
+    const candidate = placeAndClampRect(
+      newW,
+      newH,
+      geom.hull,
+      geom.eyeAnchorY,
+      leadDirection,
+      targets,
+      0,
+      0,
+      anchorBottomToFrame,
+    );
+    if (!candidate) return null;
+    // Shift vertically toward targetY2 while preserving hull & bounds
+    const minY1 = Math.max(0, geom.hull.y2 - newH);
+    const maxY1 = Math.min(1 - newH, geom.hull.y1);
+    const desiredY1 = clamp(clampedY2 - newH, minY1, maxY1);
+    const adjusted: BoundingBoxNormalized = {
+      x1: candidate.x1,
+      y1: desiredY1,
+      x2: candidate.x2,
+      y2: desiredY1 + newH,
+    };
+    return isInsideForbiddenBand(adjusted.y2, geom.forbiddenBands) ? null : adjusted;
+  };
+
+  // 1. Expand downward just past the forbidden band or to next safe plane below
+  const downTargets = [
+    hit.yMax + 0.015,
+    ...geom.safeBottomPlanes.filter((p) => p > hit.yMax),
+    1.0,
+  ].sort((a, b) => a - b);
+
+  for (const target of downTargets) {
+    if (target - rect.y1 <= h * 1.35) {
+      const snapped = tryNewY2(target);
+      if (snapped) return snapped;
+    }
+  }
+
+  // 2. Pull upward to nearest safe plane above the forbidden band (never if it drops unclipped ankles)
+  if (!geom.hasUnclippedAnkle) {
+    const upTargets = [
+      ...geom.safeBottomPlanes.filter((p) => p < hit.yMin),
+      hit.yMin - 0.015,
+    ].sort((a, b) => b - a);
+    for (const target of upTargets) {
+      const snapped = tryNewY2(target);
+      if (snapped) return snapped;
+    }
+  }
+
+  return null;
+}
+
+function edgeBisectionPenalty(
+  rect: BoundingBoxNormalized,
+  bystanders: SecondaryPlayerBox[],
+): number {
+  if (bystanders.length === 0) return 0;
+  let penalty = 0;
+
+  for (const other of bystanders) {
+    const b = other.box;
+    const oW = boxWidth(b);
+    const oH = boxHeight(b);
+    if (oW <= 0.02 || oH <= 0.05) continue;
+
+    // Only care if bystander vertically overlaps the crop
+    const vOverlap = Math.min(rect.y2, b.y2) - Math.max(rect.y1, b.y1);
+    if (vOverlap <= 0.20 * oH) continue;
+
+    // Penalize vertical crop edges slicing cleanly through the middle 20%..80% of another person
+    const leftCut = (rect.x1 - b.x1) / oW;
+    if (leftCut > 0.18 && leftCut < 0.82) {
+      penalty += other.isReferee ? 0.45 : 0.60;
+    }
+    const rightCut = (rect.x2 - b.x1) / oW;
+    if (rightCut > 0.18 && rightCut < 0.82) {
+      penalty += other.isReferee ? 0.45 : 0.60;
+    }
+  }
+
+  return Math.min(1, penalty);
+}
+
+function scoreCandidate(
+  rect: BoundingBoxNormalized,
+  geom: SafetyGeometry,
+  targets: ProfileTargets,
+  leadDirection: number,
+  nativeAspect: number,
+  aspect: number,
+  maxZoom: number,
+): number {
+  const cw = boxWidth(rect);
+  const ch = boxHeight(rect);
+  const hullH = boxHeight(geom.hull);
+  const hullW = boxWidth(geom.hull);
+
+  // 1. Fill optimality (35%)
+  const fillH = hullH / ch;
+  const fillDelta = Math.abs(fillH - targets.targetFillH);
+  const fillBandPenalty =
+    fillH < targets.minFillH
+      ? (targets.minFillH - fillH) * 1.4
+      : fillH > targets.maxFillH
+        ? (fillH - targets.maxFillH) * 1.8
+        : 0;
+  const fillScore = clamp01(1 - fillDelta * 2.2 - fillBandPenalty);
+
+  // 2. Eye-line & directional lead room alignment (25%)
+  const relEyeY = (geom.eyeAnchorY - rect.y1) / ch;
+  const eyeScore = clamp01(1 - Math.abs(relEyeY - targets.targetEyeY) / 0.18);
+
+  const leftMargin = (geom.hull.x1 - rect.x1) / cw;
+  const rightMargin = (rect.x2 - geom.hull.x2) / cw;
+  const totalMarginX = Math.max(leftMargin + rightMargin, 1e-4);
+  const actualRightShare = rightMargin / totalMarginX;
+  const desiredRightShare =
+    leadDirection > 0
+      ? 0.50 + 0.18 * leadDirection
+      : leadDirection < 0
+        ? 0.50 + 0.18 * leadDirection
+        : 0.50;
+  const leadScore = clamp01(1 - Math.abs(actualRightShare - desiredRightShare) / 0.35);
+  const compositionScore = 0.55 * eyeScore + 0.45 * leadScore;
+
+  // 3. Margin & joint safety (20%)
+  const headroom = (geom.helmetTopY - rect.y1) / ch;
+  const headroomScore =
+    headroom < 0.04 && geom.helmetTopY > 0.02
+      ? 0.2
+      : clamp01(1 - Math.abs(headroom - targets.headroomRatio) / 0.12);
+
+  let footroomScore = 1.0;
+  if (geom.hasUnclippedAnkle && geom.bladeBottomY !== null) {
+    const footroom = (rect.y2 - geom.bladeBottomY) / ch;
+    footroomScore =
+      footroom < 0.03 && geom.bladeBottomY < 0.97
+        ? 0.2
+        : clamp01(1 - Math.abs(footroom - targets.footroomRatio) / 0.12);
+  }
+  const trailingMargin = leadDirection >= 0 ? leftMargin : rightMargin;
+  const trailingScore =
+    trailingMargin >= targets.minTrailingRatio || (hullW / cw > 0.88)
+      ? 1.0
+      : clamp01(trailingMargin / Math.max(targets.minTrailingRatio, 0.01));
+
+  const safetyScore = 0.40 * headroomScore + 0.35 * footroomScore + 0.25 * trailingScore;
+
+  // 4. Edge cleanliness (15%)
+  const edgeScore = 1 - edgeBisectionPenalty(rect, geom.bystanderBoxes);
+
+  // 5. Resolution preservation & aspect conservatism (5%)
+  const zoom = Math.min(1 / cw, 1 / ch);
+  const resScore = clamp01(1 - Math.max(0, zoom - 1) / Math.max(maxZoom, 1));
+  const aspectChangeBonus =
+    Math.abs(aspect - nativeAspect) > 0.05
+      ? // Only switch to 4:5 portrait when it removes >= 30% horizontal dead space
+        1 - cw >= 0.30
+        ? 0.02
+        : -0.20
+      : 0;
+
+  return (
+    0.35 * fillScore +
+    0.25 * compositionScore +
+    0.20 * safetyScore +
+    0.15 * edgeScore +
+    0.05 * resScore +
+    aspectChangeBonus
+  );
+}
+
+/**
+ * Convert a normalized crop rectangle into exact, non-empty integer pixel bounds.
+ */
+export function normalizedRectToPixelRect(
+  rect: BoundingBoxNormalized,
+  imageWidth: number,
+  imageHeight: number,
+): PixelCropRect {
+  const sx = clamp(Math.round(rect.x1 * imageWidth), 0, Math.max(0, imageWidth - 1));
+  const sy = clamp(Math.round(rect.y1 * imageHeight), 0, Math.max(0, imageHeight - 1));
+  const ex = clamp(Math.round(rect.x2 * imageWidth), sx + 1, imageWidth);
+  const ey = clamp(Math.round(rect.y2 * imageHeight), sy + 1, imageHeight);
+  return {
+    sx,
+    sy,
+    sw: Math.max(1, ex - sx),
+    sh: Math.max(1, ey - sy),
+  };
+}
+
+/**
+ * Compute a safe, composition-aware crop decision for an analyzed hockey photo.
+ */
+export function computeSmartCrop(
+  input: SmartCropInput,
+  imageWidth: number,
+  imageHeight: number,
+): CropDecision {
+  if (input.mode === "none") {
+    return skipDecision("disabled", imageWidth, imageHeight);
+  }
+
+  const layer2 = input.layer2;
+  if (
+    !layer2 ||
+    layer2.playerCount === 0 ||
+    layer2.framingType === "no_subject" ||
+    !layer2.primarySubjectBox
+  ) {
+    return skipDecision("no_subject", imageWidth, imageHeight);
+  }
+
+  if (layer2.fallbackReason) {
+    return skipDecision("fallback_pose", imageWidth, imageHeight);
+  }
+
+  // Resolution floor check on actual decoded pixels
+  if (
+    !Number.isFinite(imageWidth) ||
+    !Number.isFinite(imageHeight) ||
+    Math.min(imageWidth, imageHeight) < MIN_SHORT_EDGE_PX ||
+    Math.max(imageWidth, imageHeight) < MIN_LONG_EDGE_PX
+  ) {
+    return skipDecision("below_resolution_floor", imageWidth, imageHeight);
+  }
+
+  const kps = layer2.primaryKeypoints;
+  const confidentKps = kps ? kps.filter((kp) => kp.score >= KP_CONF).length : 0;
+  const hasUpperAnchor = kps
+    ? kps.slice(0, 7).some((kp) => kp.score >= 0.25)
+    : false;
+  if (confidentKps < 4 || !hasUpperAnchor) {
+    return skipDecision("low_keypoint_confidence", imageWidth, imageHeight);
+  }
+
+  // Team / wide-group guard
+  if (hasAnyAction(input.actions, ["team"])) {
+    return skipDecision("team_or_wide_group", imageWidth, imageHeight);
+  }
+  if (layer2.playerCount >= 4) {
+    const others = layer2.otherPlayerBoxes ?? [];
+    if (others.length >= 3) {
+      let allSpan = layer2.primarySubjectBox;
+      for (const o of others) {
+        if (!o.isReferee && o.score >= 0.35) allSpan = unionBox(allSpan, o.box);
+      }
+      if (boxWidth(allSpan) > 0.65) {
+        return skipDecision("team_or_wide_group", imageWidth, imageHeight);
+      }
+    } else if (layer2.playerCount >= 5) {
+      return skipDecision("team_or_wide_group", imageWidth, imageHeight);
+    }
+  }
+
+  const nativeAspect = imageWidth / imageHeight;
+  const pBox = layer2.primarySubjectBox;
+  const interactingPeers = findInteractingPeers(pBox, layer2.otherPlayerBoxes);
+  const profile = classifyShotProfile(layer2, input.actions, kps, interactingPeers);
+  const leadDirection = computeLeadDirection(layer2, kps, profile, nativeAspect);
+
+  const geom = buildSafetyGeometry(
+    layer2,
+    kps,
+    profile,
+    leadDirection,
+    interactingPeers,
+    nativeAspect,
+    input.foregroundObstructionRatio,
+  );
+  const targets = getProfileTargets(profile, geom.hasUnclippedAnkle);
+  const missingMultiBoxes =
+    profile === "multi_player" &&
+    interactingPeers.length === 0 &&
+    layer2.playerCount >= 2 &&
+    (!layer2.otherPlayerBoxes || layer2.otherPlayerBoxes.length === 0);
+  const maxZoom = computeMaxZoom(input.iso, layer2, missingMultiBoxes);
+  const allowedAspects = getAllowedAspectRatios(
+    input.mode,
+    nativeAspect,
+    profile,
+    pBox,
+    leadDirection,
+    interactingPeers,
+    layer2,
+  );
+
+  const anchorBottomToFrame =
+    !geom.hasUnclippedAnkle &&
+    (pBox.y2 >= 0.96 || (input.foregroundObstructionRatio ?? 0) >= 0.25);
+
+  const hullW = boxWidth(geom.hull);
+  const hullH = boxHeight(geom.hull);
+
+  // Generate and evaluate candidate rectangles across allowed aspects, scales, and small nudges
+  const scaleFactors = [0.94, 1.0, 1.08, 1.16, 1.26, 1.38];
+  const nudges: Array<[number, number]> = [
+    [0, 0],
+    [-0.03, 0],
+    [0.03, 0],
+    [0, -0.025],
+    [0, 0.025],
+  ];
+
+  let bestRect: BoundingBoxNormalized | null = null;
+  let bestAspect = nativeAspect;
+  let bestScore = -Infinity;
+
+  for (const aspect of allowedAspects) {
+    const wRatio = aspect / nativeAspect; // w = h * wRatio
+    const maxH = Math.min(1, 1 / wRatio);
+
+    // Minimum normalized height satisfying hull, headroom/footroom, resolution floor, and max zoom
+    const minHForHull = Math.max(hullH, hullW / wRatio);
+    const minHForMargins = hullH / Math.max(targets.maxFillH, 0.5);
+    const minHForPx =
+      aspect >= 1
+        ? Math.max(MIN_SHORT_EDGE_PX / imageHeight, MIN_LONG_EDGE_PX / (imageWidth * wRatio))
+        : Math.max(MIN_LONG_EDGE_PX / imageHeight, MIN_SHORT_EDGE_PX / (imageWidth * wRatio));
+    const minHForZoom = Math.min(1 / maxZoom, 1 / (maxZoom * wRatio));
+
+    const minValidH = Math.max(minHForHull, minHForPx, minHForZoom);
+    if (minValidH > maxH + 1e-5) continue;
+
+    const idealH = clamp(hullH / targets.targetFillH, Math.max(minValidH, minHForMargins), maxH);
+
+    for (const s of scaleFactors) {
+      const h = clamp(idealH * s, minValidH, maxH);
+      const w = h * wRatio;
+      if (w > 1 + 1e-5 || h > 1 + 1e-5) continue;
+
+      // Verify pixel floor and zoom hard limits
+      const cropPxW = w * imageWidth;
+      const cropPxH = h * imageHeight;
+      if (
+        Math.min(cropPxW, cropPxH) < MIN_SHORT_EDGE_PX - 0.5 ||
+        Math.max(cropPxW, cropPxH) < MIN_LONG_EDGE_PX - 0.5
+      ) {
+        continue;
+      }
+      const zoom = Math.min(1 / w, 1 / h);
+      if (zoom > maxZoom + 1e-4) continue;
+
+      for (const [nx, ny] of nudges) {
+        const placed = placeAndClampRect(
+          w,
+          h,
+          geom.hull,
+          geom.eyeAnchorY,
+          leadDirection,
+          targets,
+          nx,
+          ny,
+          anchorBottomToFrame,
+        );
+        if (!placed) continue;
+
+        const repaired = snapAwayFromForbiddenJoints(
+          placed,
+          aspect,
+          nativeAspect,
+          geom,
+          leadDirection,
+          targets,
+          anchorBottomToFrame,
+        );
+        if (!repaired) continue;
+
+        // Re-verify hard invariants after snapping
+        const rW = boxWidth(repaired);
+        const rH = boxHeight(repaired);
+        const rPxW = rW * imageWidth;
+        const rPxH = rH * imageHeight;
+        if (
+          Math.min(rPxW, rPxH) < MIN_SHORT_EDGE_PX - 0.5 ||
+          Math.max(rPxW, rPxH) < MIN_LONG_EDGE_PX - 0.5
+        ) {
+          continue;
+        }
+        if (Math.min(1 / rW, 1 / rH) > maxZoom + 1e-4) continue;
+        if (
+          repaired.x1 > geom.hull.x1 + 1e-4 ||
+          repaired.x2 < geom.hull.x2 - 1e-4 ||
+          repaired.y1 > geom.hull.y1 + 1e-4 ||
+          repaired.y2 < geom.hull.y2 - 1e-4
+        ) {
+          continue;
+        }
+
+        const score = scoreCandidate(
+          repaired,
+          geom,
+          targets,
+          leadDirection,
+          nativeAspect,
+          aspect,
+          maxZoom,
+        );
+        if (score > bestScore) {
+          bestScore = score;
+          bestRect = repaired;
+          bestAspect = aspect;
+        }
+      }
+    }
+  }
+
+  if (!bestRect) {
+    return skipDecision("no_valid_crop", imageWidth, imageHeight, profile, geom.hull, leadDirection);
+  }
+
+  const areaTrim = 1 - boxArea(bestRect);
+  const fullScore = scoreCandidate(
+    FULL_FRAME,
+    geom,
+    targets,
+    leadDirection,
+    nativeAspect,
+    nativeAspect,
+    maxZoom,
+  );
+
+  // Already well-framed / do-no-harm gate
+  const alreadyIdealFraming =
+    (layer2.framingType === "whole_body" || layer2.framingType === "portrait_closeup") &&
+    layer2.framingScore >= 86 &&
+    boxHeight(pBox) >= 0.58 &&
+    boxHeight(pBox) <= 0.88 &&
+    areaTrim < 0.15;
+
+  const trivialCrop = areaTrim < 0.08;
+  const marginalCrop = areaTrim < 0.15 && bestScore - fullScore < 0.08;
+  const noImprovement = bestScore <= fullScore + 0.025;
+
+  if (alreadyIdealFraming || trivialCrop || marginalCrop || noImprovement) {
+    return skipDecision(
+      "already_well_framed",
+      imageWidth,
+      imageHeight,
+      profile,
+      geom.hull,
+      leadDirection,
+    );
+  }
+
+  const zoomFactor = Math.min(1 / boxWidth(bestRect), 1 / boxHeight(bestRect));
+  return {
+    applied: true,
+    reason: "cropped",
+    profile,
+    rect: bestRect,
+    safetyHull: geom.hull,
+    leadDirection,
+    zoomFactor: Math.round(zoomFactor * 100) / 100,
+    aspectRatio: Math.round(bestAspect * 1000) / 1000,
+  };
+}
+
+export const CROP_PROFILE_LABELS: Record<CropShotProfile, string> = {
+  portrait: "Portrait",
+  three_quarter: "Three-quarter",
+  full_body: "Full-body",
+  shooting: "Shooting",
+  goalie_save: "Goalie save",
+  celebration: "Celebration",
+  multi_player: "Battle / multi-player",
+};
+
+export function cropProfileLabel(profile: string | null | undefined): string {
+  if (!profile) return "Full frame";
+  return (CROP_PROFILE_LABELS as Record<string, string>)[profile] ?? profile;
+}
+
+/**
+ * Resolve oriented full-frame dimensions from EXIF metadata + Layer 1 oriented preview dims.
+ * Aligns portrait/landscape orientation with Layer 2 normalized coordinates when EXIF is unrotated.
+ */
+export function resolveOrientedFullDimensions(
+  exif: { width: number | null; height: number | null; orientation?: number },
+  layer1?: { width: number; height: number } | null,
+): { width: number; height: number } {
+  let w = exif.width ?? 0;
+  let h = exif.height ?? 0;
+  if (w > 0 && h > 0) {
+    const swapByExif =
+      exif.orientation !== undefined && exif.orientation >= 5 && exif.orientation <= 8;
+    const layer1Disagrees =
+      layer1 &&
+      layer1.width > 0 &&
+      layer1.height > 0 &&
+      (layer1.width > layer1.height) !== (w > h);
+    if (layer1Disagrees || (!layer1 && swapByExif)) {
+      const tmp = w;
+      w = h;
+      h = tmp;
+    }
+    return { width: w, height: h };
+  }
+  if (layer1 && layer1.width > 0 && layer1.height > 0) {
+    return { width: layer1.width, height: layer1.height };
+  }
+  return { width: 0, height: 0 };
+}
+
+/**
+ * Compute and package the pipeline-level auto-crop recommendation for a `PhotoRecord`.
+ * Ignores `photo.disableAutoCrop` so toggling the operator override back on restores the crop
+ * immediately without re-running the pipeline.
+ */
+export function computePhotoAutoCrop(
+  photo: Pick<PhotoRecord, "exif" | "layer1" | "layer2" | "layer3">,
+  mode: EnhanceCropMode = "original",
+): AutoCropResult {
+  const { width, height } = resolveOrientedFullDimensions(photo.exif, photo.layer1);
+  const decision = computeSmartCrop(
+    {
+      mode,
+      layer2: photo.layer2,
+      actions: photo.layer3?.actions,
+      iso: photo.exif.iso,
+      foregroundObstructionRatio: photo.layer1?.foregroundObstructionRatio,
+    },
+    width,
+    height,
+  );
+  return {
+    applied: decision.applied,
+    reason: decision.reason,
+    profile: decision.profile,
+    rect: decision.rect,
+    leadDirection: decision.leadDirection,
+    zoomFactor: decision.zoomFactor,
+    aspectRatio: decision.aspectRatio,
+    mode,
+  };
+}
+
+/**
+ * Returns the active auto-crop to display in previews or apply on export, respecting the
+ * operator's per-photo `disableAutoCrop` opt-out.
+ */
+export function effectivePhotoAutoCrop(
+  photo: Pick<PhotoRecord, "autoCrop" | "disableAutoCrop">,
+): AutoCropResult | null {
+  if (photo.disableAutoCrop || !photo.autoCrop?.applied) return null;
+  return photo.autoCrop;
+}
+

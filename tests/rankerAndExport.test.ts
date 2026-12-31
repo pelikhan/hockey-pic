@@ -29,7 +29,7 @@ import {
   teamsFuzzyMatch,
 } from "../src/lib/roster";
 import { photosToSave, saveMetadataToOriginals } from "../src/lib/metadataSave";
-import { rebalancePixels } from "../src/lib/enhancePicks";
+import { measureRinkWhiteBalance, rebalancePixels } from "../src/lib/enhancePicks";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { buildPhotosImportScript } from "../src/lib/applePhotos";
 import { computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
@@ -158,6 +158,8 @@ function makePhotoRecord(overrides: Partial<PhotoRecord> & { id: string }): Phot
     manualPlayerName: overrides.manualPlayerName ?? null,
     operatorDecision: overrides.operatorDecision ?? "auto",
     operatorBlurry: overrides.operatorBlurry,
+    disableAutoCrop: overrides.disableAutoCrop,
+    autoCrop: overrides.autoCrop,
     starRating: overrides.starRating ?? 0,
     sharpnessSubScore: overrides.sharpnessSubScore ?? 0,
     faceEyeSubScore: overrides.faceEyeSubScore ?? 0,
@@ -629,6 +631,126 @@ describe("Enhanced picks", () => {
     expect(result).toMatchObject({ saved: 0, failedFiles: [photo.fileName] });
     expect(result.error).toMatch(/original not found/i);
     expect(destination.files.size).toBe(0);
+  });
+
+  it("measures full-frame rink white balance before auto-cropping and skips photos with disableAutoCrop", async () => {
+    // Full frame has yellow-tinted ice + a dark navy jersey.
+    const fullFrame = new Uint8ClampedArray([
+      ...Array(80).fill([205, 195, 155, 255]).flat(), // warm/yellow rink ice
+      ...Array(20).fill([30, 40, 75, 255]).flat(), // dark navy jersey
+    ]);
+    const wb = measureRinkWhiteBalance(fullFrame);
+    expect(wb.gb).toBeGreaterThan(wb.gr); // blue boosted to neutralize warm ice
+
+    // Applying full-frame WB to a tight dark-jersey crop still balances color properly.
+    const darkCrop = new Uint8ClampedArray([
+      ...Array(10).fill([205, 195, 155, 255]).flat(),
+      ...Array(30).fill([30, 40, 75, 255]).flat(),
+    ]);
+    rebalancePixels(darkCrop, wb);
+    // Warm tint (205 vs 155, delta 50) is strongly neutralized within clamped WB gains.
+    expect(Math.abs(darkCrop[0]! - darkCrop[2]!)).toBeLessThan(20);
+
+    // End-to-end enhancePicks: crops enabled photo and leaves disableAutoCrop photo full-frame.
+    const destination = new MockDirectoryHandle("Cropped");
+    const layer2 = {
+      playerCount: 1,
+      primarySubjectBox: { x1: 0.42, y1: 0.35, x2: 0.58, y2: 0.72 },
+      jerseyCropBox: null,
+      eyeFocusBox: { x1: 0.46, y1: 0.37, x2: 0.54, y2: 0.43 },
+      primaryKeypoints: Array.from({ length: 17 }, (_, i) => {
+        if (i === 0) return { x: 0.51, y: 0.40, score: 0.95 };
+        if (i === 1) return { x: 0.49, y: 0.39, score: 0.92 };
+        if (i === 2) return { x: 0.52, y: 0.39, score: 0.92 };
+        if (i === 5) return { x: 0.45, y: 0.46, score: 0.92 };
+        if (i === 6) return { x: 0.55, y: 0.46, score: 0.92 };
+        if (i === 11) return { x: 0.47, y: 0.57, score: 0.92 };
+        if (i === 12) return { x: 0.53, y: 0.57, score: 0.92 };
+        if (i === 15) return { x: 0.46, y: 0.70, score: 0.90 };
+        if (i === 16) return { x: 0.54, y: 0.70, score: 0.90 };
+        return { x: 0, y: 0, score: 0 };
+      }),
+      faceEyeScore: 84,
+      eyesVisible: true,
+      faceOrientation: "three_quarter" as const,
+      poseMovementScore: 76,
+      framingType: "whole_body" as const,
+      framingScore: 72,
+      poseArchetype: "skating_stride" as const,
+      playerSharpnessScore: 86,
+    };
+    const croppedPhoto = makePhotoRecord({
+      id: "crop-on",
+      fileName: "IMG_0010.JPG",
+      selectedForGame: true,
+      selectionRank: 1,
+      exif: { ...DEFAULT_EXIF, width: 3000, height: 2000, iso: 800 },
+      layer2,
+    });
+    const uncroppedPhoto = makePhotoRecord({
+      id: "crop-off",
+      fileName: "IMG_0011.JPG",
+      selectedForGame: true,
+      selectionRank: 2,
+      exif: { ...DEFAULT_EXIF, width: 3000, height: 2000, iso: 800 },
+      layer2,
+      disableAutoCrop: true,
+    });
+    const srcA = new MockFileHandle(croppedPhoto.fileName, buildSyntheticCanonJpeg({}).jpegBytes);
+    const srcB = new MockFileHandle(uncroppedPhoto.fileName, buildSyntheticCanonJpeg({}).jpegBytes);
+    const fileA = await srcA.getFile();
+    const fileB = await srcB.getFile();
+
+    const exportedDims: Array<{ width: number; height: number }> = [];
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 3000, height: 2000, close() {} })));
+    vi.stubGlobal("OffscreenCanvas", class {
+      width: number;
+      height: number;
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+      }
+      getContext() {
+        return {
+          setTransform() {},
+          drawImage() {},
+          getImageData: () => ({ data: new Uint8ClampedArray([180, 180, 180, 255]) }),
+          putImageData() {},
+        };
+      }
+      convertToBlob() {
+        exportedDims.push({ width: this.width, height: this.height });
+        return new Blob([new Uint8Array([1, 2, 3])]);
+      }
+    });
+    try {
+      const summary = await new ComputeWorkerClient().enhancePicks({
+        photos: [croppedPhoto, uncroppedPhoto],
+        assetMap: new Map([
+          [croppedPhoto.id, {
+            id: croppedPhoto.id, fileName: croppedPhoto.fileName, stemKey: croppedPhoto.stemKey,
+            relativePath: croppedPhoto.relativePath, fileSize: fileA.size, lastModified: fileA.lastModified,
+            primaryHandle: srcA as unknown as FileSystemFileHandle,
+          }],
+          [uncroppedPhoto.id, {
+            id: uncroppedPhoto.id, fileName: uncroppedPhoto.fileName, stemKey: uncroppedPhoto.stemKey,
+            relativePath: uncroppedPhoto.relativePath, fileSize: fileB.size, lastModified: fileB.lastModified,
+            primaryHandle: srcB as unknown as FileSystemFileHandle,
+          }],
+        ]),
+        destination: destination.asHandle(),
+        cropMode: "original",
+        signal: new AbortController().signal,
+        onProgress: vi.fn(),
+      });
+      expect(summary).toMatchObject({ saved: 2, cropped: 1, failedFiles: [], error: null });
+      expect(exportedDims).toHaveLength(2);
+      expect(exportedDims[0]!.width).toBeLessThan(3000);
+      expect(exportedDims[0]!.width).toBeGreaterThanOrEqual(1600);
+      expect(exportedDims[1]).toEqual({ width: 3000, height: 2000 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
