@@ -3,7 +3,7 @@ import { assignBursts, scanDirectoryHandle } from "../lib/sdScanner";
 import { scoreAndRankAllPhotos } from "../lib/portfolioRanker";
 import { runPoseLearningAndInference } from "../lib/poseIdentity";
 import { saveMetadataToOriginals } from "../lib/metadataSave";
-import { enhancePick } from "../lib/enhancePicks";
+import { createEnhancedPreview, enhancePick } from "../lib/enhancePicks";
 import { isSameFile } from "../lib/photoAnalysis";
 import { photoIdentity } from "../learning/identity";
 
@@ -11,12 +11,13 @@ const activeSaves = new Map<string, AbortController>();
 
 /**
  * Dedicated background compute worker keeping directory scanning (14k+ SD card files),
- * burst clustering, portfolio ranking/re-ranking, and saving JPEG metadata completely
- * off the UI main thread so sliders, scrolling, and keyboard culling stay 60fps snappy.
+ * burst clustering, portfolio ranking/re-ranking, preview enhancement, and saving JPEG
+ * metadata completely off the UI main thread so sliders, scrolling, and keyboard culling
+ * stay 60fps snappy.
  */
 export async function handleComputeWorkerRequest(
   request: ComputeWorkerRequest,
-  emit: (response: ComputeWorkerResponse) => void,
+  emit: (response: ComputeWorkerResponse, transfer?: Transferable[]) => void,
 ): Promise<void> {
   try {
     switch (request.type) {
@@ -127,6 +128,26 @@ export async function handleComputeWorkerRequest(
         return;
       }
 
+      case "enhance_preview": {
+        const result = await createEnhancedPreview(request.blob, {
+          cropRect: request.cropRect,
+          maxDim: request.maxDim,
+        });
+        emit(
+          {
+            type: "enhance_preview_result",
+            requestId: request.requestId,
+            ok: true,
+            bitmap: result.bitmap,
+            width: result.width,
+            height: result.height,
+            metrics: result.metrics,
+          },
+          [result.bitmap],
+        );
+        return;
+      }
+
       case "save_metadata": {
         const { requestId } = request;
         const controller = new AbortController();
@@ -174,7 +195,7 @@ export async function handleComputeWorkerRequest(
 }
 
 const workerGlobal = globalThis as unknown as {
-  postMessage?: (message: ComputeWorkerResponse) => void;
+  postMessage?: (message: ComputeWorkerResponse, transfer?: Transferable[]) => void;
   addEventListener?: (
     type: "message",
     listener: (event: MessageEvent<ComputeWorkerRequest>) => void,
@@ -202,8 +223,12 @@ if (
         return;
       }
       queue = queue.then(() =>
-        handleComputeWorkerRequest(request, (response) => {
-          workerGlobal.postMessage?.(response);
+        handleComputeWorkerRequest(request, (response, transfer) => {
+          if (transfer?.length) {
+            workerGlobal.postMessage?.(response, transfer);
+          } else {
+            workerGlobal.postMessage?.(response);
+          }
         }),
       );
     },

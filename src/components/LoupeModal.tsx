@@ -28,8 +28,8 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
+import { getPreviewEnhancementWorkerClient } from "../lib/computeWorkerClient";
 import {
-  createEnhancedPreview,
   formatWhiteBalanceSummary,
   type EnhancementMetrics,
 } from "../lib/enhancePicks";
@@ -278,10 +278,12 @@ function useEnhancedPreview(
     const run = async () => {
       if (originalBlob) {
         try {
-          const res = await createEnhancedPreview(originalBlob, {
+          const res = await getPreviewEnhancementWorkerClient().enhancePreviewLatest({
+            blob: originalBlob,
             cropRect,
             maxDim: 2400,
           });
+          if (!res) return;
           commit({
             photoId,
             fingerprint,
@@ -300,10 +302,12 @@ function useEnhancedPreview(
       try {
         const previewBlob = await loadImage(photo, "preview");
         if (cancelled || !previewBlob) return;
-        const res = await createEnhancedPreview(previewBlob, {
+        const res = await getPreviewEnhancementWorkerClient().enhancePreviewLatest({
+          blob: previewBlob,
           cropRect,
           maxDim: 2048,
         });
+        if (!res) return;
         commit({
           photoId,
           fingerprint,
@@ -352,6 +356,13 @@ function EnhancedCanvas({
     if (!ctx) return;
     ctx.drawImage(bitmap, 0, 0, width, height);
   }, [bitmap, width, height, crop?.applied]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    return () => {
+      if (canvas) canvas.width = 0;
+    };
+  }, [crop?.applied]);
 
   if (crop?.applied) {
     const { frameStyle, imageStyle } = croppedImageStyles(crop);
@@ -475,6 +486,7 @@ export function LoupeModal({
   const shownId = photo && !finished ? photo.id : null;
   const original = useLoupeOriginal(finished ? undefined : photo, loadOriginal);
   const activeCrop = photo ? effectivePhotoAutoCrop(photo) : null;
+  const activeCropKey = cropRectKey(activeCrop?.rect ?? null);
   const enhanced = useEnhancedPreview(
     finished ? undefined : photo,
     enhancePreview,
@@ -482,7 +494,10 @@ export function LoupeModal({
     loadImage,
     original?.blob ?? null,
   );
-  const isShown = shownId !== null && (original != null || sizes.get(shownId) != null);
+  const enhancedMetrics =
+    enhanced && enhanced.cropKey === activeCropKey ? enhanced.metrics : null;
+  const isShown =
+    shownId !== null && (original != null || sizes.get(shownId) != null || enhanced != null);
   useEffect(() => {
     decisionGuard.photoShown(isShown ? shownId : null, performance.now());
     setWarning("");
@@ -783,7 +798,10 @@ export function LoupeModal({
         ) ?? null);
   const selectValue =
     manualValue === "" ? "" : manualValue ? playerKey(manualValue) : "custom";
-  const natural = original ?? sizes.get(photo.id) ?? null;
+  const natural =
+    original ??
+    sizes.get(photo.id) ??
+    (enhanced ? { width: enhanced.width, height: enhanced.height } : null);
 
   return (
     <ModalDialog
@@ -1560,20 +1578,20 @@ export function LoupeModal({
             />
             Preview export enhancements <kbd aria-hidden="true">E</kbd>
           </label>
-          {enhanced?.metrics && (
+          {enhancedMetrics && (
             <dl className="facts">
               <dt>White balance</dt>
-              <dd className="num">{formatWhiteBalanceSummary(enhanced.metrics.whiteBalance)}</dd>
+              <dd className="num">{formatWhiteBalanceSummary(enhancedMetrics.whiteBalance)}</dd>
               <dt>Contrast</dt>
               <dd className="num">
-                {enhanced.metrics.contrastStretched
-                  ? `${enhanced.metrics.low}–${enhanced.metrics.high} → ${Math.round(enhanced.metrics.black)}–${Math.round(enhanced.metrics.white)}`
+                {enhancedMetrics.contrastStretched
+                  ? `${enhancedMetrics.low}–${enhancedMetrics.high} → ${Math.round(enhancedMetrics.black)}–${Math.round(enhancedMetrics.white)}`
                   : "Unchanged (flat range)"}
               </dd>
               <dt>Midtone lift</dt>
               <dd className="num">
-                {enhanced.metrics.gamma < 0.995
-                  ? `γ ${enhanced.metrics.gamma.toFixed(2)}`
+                {enhancedMetrics.gamma < 0.995
+                  ? `γ ${enhancedMetrics.gamma.toFixed(2)}`
                   : "None"}
               </dd>
               <dt>Tone region</dt>

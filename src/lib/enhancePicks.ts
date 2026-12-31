@@ -1,4 +1,9 @@
-import type { BoundingBoxNormalized, EnhancementSource } from "../types";
+import type {
+  BoundingBoxNormalized,
+  EnhancementMetrics,
+  EnhancementSource,
+  WhiteBalanceGains,
+} from "../types";
 import { inspectPhotoContainer } from "./canonContainer";
 import { stripFinderPrefix, writeChunksToNewFile } from "./exporter";
 import {
@@ -11,22 +16,7 @@ import { isSameFile } from "./photoAnalysis";
 import { computeSmartCrop, normalizedRectToPixelRect } from "./smartCrop";
 import { lumaAt } from "./teamJersey";
 
-export interface WhiteBalanceGains {
-  gr: number;
-  gg: number;
-  gb: number;
-}
-
-export interface EnhancementMetrics {
-  whiteBalance: WhiteBalanceGains;
-  low: number;
-  median: number;
-  high: number;
-  black: number;
-  white: number;
-  gamma: number;
-  contrastStretched: boolean;
-}
+export type { EnhancementMetrics, WhiteBalanceGains };
 
 export interface EnhancedPreviewResult {
   bitmap: ImageBitmap;
