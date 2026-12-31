@@ -760,23 +760,34 @@ export function classifyShotOnGoalPhase(input: {
     }
   }
 
-  if (goalieSave >= 74 || actions.includes("goalie_save")) {
-    if ((burstContext?.goalieLateralDelta ?? 0) >= 0.025 || goalieSave >= 82) {
+  const hasActiveShotCue =
+    shooting >= 68 ||
+    effort >= 68 ||
+    actions.includes("shooting") ||
+    (burstContext?.shooterWristDeltaTowardGoal ?? 0) >= 0.02;
+  const wristWhip = burstContext?.shooterWristDeltaTowardGoal ?? 0;
+  const goalieSlide = burstContext?.goalieLateralDelta ?? 0;
+  const hasGoalieSaveCue = goalieSave >= 74 || actions.includes("goalie_save");
+  const goalieDominatesShot =
+    hasGoalieSaveCue &&
+    (!hasActiveShotCue ||
+      layer2?.poseArchetype === "goalie_save" ||
+      (goalieSlide >= 0.025 && wristWhip < 0.025) ||
+      (actions.includes("goalie_save") && !actions.includes("shooting") && shooting < 80) ||
+      goalieSave >= Math.max(86, shooting + 6));
+
+  if (goalieDominatesShot) {
+    if (goalieSlide >= 0.025 || goalieSave >= 82) {
       return { phase: "save", phaseConfidence: clamp(goalieSave / 100, 0.62, 0.88) };
     }
     return { phase: "goalie_reaction", phaseConfidence: clamp(goalieSave / 100, 0.55, 0.82) };
   }
 
-  if (
-    shooting >= 68 ||
-    effort >= 68 ||
-    actions.includes("shooting") ||
-    (burstContext?.shooterWristDeltaTowardGoal ?? 0) >= 0.02
-  ) {
+  if (hasActiveShotCue) {
     if (
       effort >= 74 ||
-      (burstContext?.shooterWristDeltaTowardGoal ?? 0) >= 0.025 ||
-      (goalieSave >= 55 && shooting >= 70)
+      wristWhip >= 0.025 ||
+      (shooting >= 85 && (effort === 0 || effort >= 70))
     ) {
       return { phase: "release", phaseConfidence: clamp(Math.max(shooting, effort) / 100, 0.60, 0.88) };
     }

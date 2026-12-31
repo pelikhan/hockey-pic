@@ -153,15 +153,23 @@ export class ChunkChannel<T> {
   close(): void {
     if (this.closed || this.failed) return;
     this.closed = true;
+    // Deliver any already-enqueued pushers before terminating pullers with null so
+    // an overlapping close() never silently discards an in-flight stage chunk.
+    while (this.pushers.length > 0) {
+      const pusher = this.pushers.shift()!;
+      pusher.cleanup?.();
+      this.buffer.push(pusher.value);
+      pusher.resolve();
+    }
+    while (this.buffer.length > 0 && this.pullers.length > 0) {
+      const puller = this.pullers.shift()!;
+      puller.cleanup?.();
+      puller.resolve(this.buffer.shift()!);
+    }
     while (this.pullers.length > 0) {
       const puller = this.pullers.shift()!;
       puller.cleanup?.();
       puller.resolve(null);
-    }
-    while (this.pushers.length > 0) {
-      const pusher = this.pushers.shift()!;
-      pusher.cleanup?.();
-      pusher.resolve();
     }
   }
 
@@ -371,16 +379,41 @@ export class CaptureOutputChunker {
     const results: CaptureWindowGroupingResult[] = [];
     while (
       this.nextWindowToFinalize < this.windows.length &&
-      this.windowRemaining[this.nextWindowToFinalize] === 0
+      (this.windowClosed[this.nextWindowToFinalize] ||
+        this.windowRemaining[this.nextWindowToFinalize] === 0)
     ) {
-      results.push(this.finalizeWindow(this.nextWindowToFinalize, syncOperatorEdits));
+      if (!this.windowClosed[this.nextWindowToFinalize]) {
+        results.push(this.finalizeWindow(this.nextWindowToFinalize, syncOperatorEdits));
+      }
       this.nextWindowToFinalize += 1;
     }
     return results;
   }
 
   /** No more reads are in flight. Flush partial windows and any later cached previews. */
-  finishCapture(syncOperatorEdits?: (photos: PhotoRecord[]) => void): CaptureWindowGroupingResult[] {
+  finishCapture(
+    syncOperatorEdits?: (photos: PhotoRecord[]) => void,
+    deferredIds?: ReadonlySet<string>,
+  ): CaptureWindowGroupingResult[] {
+    if (deferredIds && deferredIds.size > 0) {
+      // When Capture pauses early, reclaim non-pick pose quota reserved for deferred
+      // windows that have no captured/cached photos so the partial subset gets its share.
+      let reclaimed = 0;
+      for (let i = this.nextWindowToFinalize; i < this.windows.length; i += 1) {
+        if (this.windowClosed[i]) continue;
+        const plan = this.windows[i]!;
+        const slots = this.windowSlots[i]!;
+        const hasRemainingWork = plan.photos.some(
+          (photo) => !deferredIds.has(photo.id) && slots.has(photo.id),
+        );
+        if (!hasRemainingWork) {
+          reclaimed += Math.max(0, plan.baseNonPickQuota - plan.alreadyPosedNonPicks);
+          this.windowClosed[i] = true;
+          slots.clear();
+        }
+      }
+      this.carryOverNonPickQuota += reclaimed;
+    }
     this.windowRemaining.fill(0, this.nextWindowToFinalize);
     return this.drainReadyWindows(syncOperatorEdits);
   }
@@ -572,7 +605,7 @@ export function isWideSceneTransition(
     }
   }
 
-  const deltaMs = getEffectiveTimestampMs(curr) - getEffectiveTimestampMs(prev);
+  const deltaMs = Math.abs(getEffectiveTimestampMs(curr) - getEffectiveTimestampMs(prev));
   const gapDHashFloor = Math.max(10, Math.round(hashThreshold * 0.5));
   return deltaMs >= sceneGapMs && dHashDist >= gapDHashFloor;
 }
@@ -614,7 +647,7 @@ export class FocusOutputChunker {
       let sceneGap = false;
       if (this.cursor > this.start) {
         const prev = this.ordered[this.cursor - 1]!;
-        const timeGap = time - getEffectiveTimestampMs(prev) > this.burstGapMs;
+        const timeGap = Math.abs(time - getEffectiveTimestampMs(prev)) > this.burstGapMs;
         sceneGap = isWideSceneTransition(prev, curr, this.burstHashSplitDistance);
         if (timeGap || sceneGap) {
           this.lastGap = this.cursor;
@@ -624,7 +657,7 @@ export class FocusOutputChunker {
       // Carry the entire trailing burst forward, even if it spans the window edge.
       if (
         this.lastGap > this.start &&
-        (time - getEffectiveTimestampMs(this.ordered[this.start]!) >= DISTINCT_WINDOW_MS ||
+        (Math.abs(time - getEffectiveTimestampMs(this.ordered[this.start]!)) >= DISTINCT_WINDOW_MS ||
           (sceneGap && this.lastGap - this.start >= CAPTURE_CHUNK_SIZE))
       ) {
         chunks.push({

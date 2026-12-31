@@ -245,6 +245,47 @@ describe("Panoramic Action detection, cropping, pipeline & learning", () => {
       burstContext: { hasSubsequentCelebration: true },
     });
     expect(explicitGoal.phase).toBe("goal");
+
+    // Co-present goalie must NOT shadow active shooter release or windup phases
+    const releaseWithGoalie = makePanoramicPhoto("release-co-present-goalie", {
+      actions: ["shooting", "goalie_save"],
+    });
+    releaseWithGoalie.layer3!.siglipMoments = {
+      effortScore: 84,
+      goalieSaveScore: 78,
+      netActionScore: 82,
+      reactionScore: 10,
+      panoShotOnGoalScore: 88,
+      panoActionStoryScore: 86,
+    };
+    expect(evaluatePanoramicAction(releaseWithGoalie)?.phase).toBe("release");
+
+    const windupWithGoalie = makePanoramicPhoto("windup-co-present-goalie", {
+      actions: ["shooting"],
+    });
+    windupWithGoalie.layer3!.siglipMoments = {
+      effortScore: 70,
+      goalieSaveScore: 70,
+      netActionScore: 76,
+      reactionScore: 6,
+      panoShotOnGoalScore: 80,
+      panoActionStoryScore: 78,
+    };
+    expect(evaluatePanoramicAction(windupWithGoalie)?.phase).toBe("windup");
+
+    const divingGoalieSave = makePanoramicPhoto("diving-goalie-save", {
+      actions: ["goalie_save"],
+    });
+    divingGoalieSave.layer2!.poseArchetype = "goalie_save";
+    divingGoalieSave.layer3!.siglipMoments = {
+      effortScore: 86,
+      goalieSaveScore: 90,
+      netActionScore: 84,
+      reactionScore: 8,
+      panoShotOnGoalScore: 86,
+      panoActionStoryScore: 88,
+    };
+    expect(evaluatePanoramicAction(divingGoalieSave)?.phase).toBe("save");
   });
 
   it("protects defensive panoramic shots where an opponent shoots on our target-team goalie", () => {

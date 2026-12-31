@@ -1,21 +1,13 @@
-#!/usr/bin/env npx tsx
+#!/usr/bin/env node
 /**
  * Quantitative evaluation & invariant benchmark for player-aware hockey auto-cropping
  * and upright EXIF metadata injection (`specs/enhance-auto-crop.md`).
  *
  * Run:
- *   npx tsx scripts/eval-auto-crop.ts
- *   npx tsx scripts/eval-auto-crop.ts --json
+ *   node scripts/eval-auto-crop.ts
+ *   node scripts/eval-auto-crop.ts --json
  */
-import { inspectPhotoContainer } from "../src/lib/canonContainer";
-import { injectOrientedExifApp1 } from "../src/lib/enhancePicks";
-import { evaluatePanoramicAction } from "../src/lib/panoramicDetection";
-import {
-  computeSmartCrop,
-  formatCropAspectLabel,
-  normalizedRectToPixelRect,
-  resolveOrientedFullDimensions,
-} from "../src/lib/smartCrop";
+import { registerSrcTsHooks } from "./eval-lib.mjs";
 import type {
   BoundingBoxNormalized,
   CandidatePlayerPose,
@@ -23,7 +15,25 @@ import type {
   Keypoint2D,
   Layer2PoseAnalysis,
   SmartCropInput,
-} from "../src/types";
+} from "../src/types.ts";
+
+registerSrcTsHooks();
+const [
+  { inspectPhotoContainer },
+  { injectOrientedExifApp1 },
+  { evaluatePanoramicAction },
+  {
+    computeSmartCrop,
+    formatCropAspectLabel,
+    normalizedRectToPixelRect,
+    resolveOrientedFullDimensions,
+  },
+] = await Promise.all([
+  import("../src/lib/canonContainer.ts"),
+  import("../src/lib/enhancePicks.ts"),
+  import("../src/lib/panoramicDetection.ts"),
+  import("../src/lib/smartCrop.ts"),
+]);
 
 interface EvalResult {
   id: string;

@@ -125,6 +125,7 @@ async function runVitPoseOnDetections(
   const refinedByIndex = new Map();
   const t0 = performance.now();
 
+  const prepared = [];
   for (const idx of targetIndices) {
     const det = detections[idx];
     if (!det) continue;
@@ -132,24 +133,92 @@ async function runVitPoseOnDetections(
     if (!cropInfo) continue;
     const cropped = cropRawImagePixelRect(rawImage, cropInfo.pixelRect);
     if (!cropped) continue;
-    const inputs = await vitProcessor(cropped);
-    const outputs = await vitModel({ pixel_values: inputs.pixel_values });
-    const heatmaps = outputs.heatmaps ?? Object.values(outputs)[0];
-    if (heatmaps && Array.isArray(heatmaps.dims) && heatmaps.dims.length === 4 && heatmaps.data) {
-      const [, numKps, hh, hw] = heatmaps.dims;
-      const kps = decodeVitPoseHeatmaps(
-        heatmaps.data,
-        numKps,
-        hh,
-        hw,
-        cropInfo.cropBox,
-        0,
-      );
-      refinedByIndex.set(idx, kps);
+    prepared.push({ idx, cropBox: cropInfo.cropBox, cropped });
+  }
+
+  if (prepared.length === 0) {
+    return { refinedByIndex, elapsedMs: performance.now() - t0 };
+  }
+
+  let ranBatched = false;
+  if (prepared.length > 1) {
+    let batchInputs = null;
+    let batchOutputs = null;
+    try {
+      batchInputs = await vitProcessor(prepared.map((item) => item.cropped));
+      const pv = batchInputs?.pixel_values;
+      if (pv && Array.isArray(pv.dims) && pv.dims[0] === prepared.length) {
+        batchOutputs = await vitModel({ pixel_values: pv });
+        const heatmaps = batchOutputs.heatmaps ?? Object.values(batchOutputs)[0];
+        if (
+          heatmaps &&
+          Array.isArray(heatmaps.dims) &&
+          heatmaps.dims.length === 4 &&
+          heatmaps.dims[0] === prepared.length &&
+          heatmaps.data
+        ) {
+          const [, numKps, hh, hw] = heatmaps.dims;
+          for (let b = 0; b < prepared.length; b++) {
+            const item = prepared[b];
+            const kps = decodeVitPoseHeatmaps(
+              heatmaps.data,
+              numKps,
+              hh,
+              hw,
+              item.cropBox,
+              b,
+            );
+            refinedByIndex.set(item.idx, kps);
+          }
+          ranBatched = true;
+        }
+      }
+    } catch {
+      // Fall back to sequential per-crop inference if batch axis is fixed to 1
+    } finally {
+      if (batchInputs) {
+        for (const val of Object.values(batchInputs)) {
+          if (val && typeof val === "object" && typeof val.dispose === "function") {
+            val.dispose();
+          }
+        }
+      }
+      if (batchOutputs) {
+        for (const val of Object.values(batchOutputs)) {
+          if (val && typeof val === "object" && typeof val.dispose === "function") {
+            val.dispose();
+          }
+        }
+      }
     }
-    for (const val of Object.values(outputs)) {
-      if (val && typeof val === "object" && typeof val.dispose === "function") {
-        val.dispose();
+  }
+
+  if (!ranBatched) {
+    for (const item of prepared) {
+      const inputs = await vitProcessor(item.cropped);
+      const outputs = await vitModel({ pixel_values: inputs.pixel_values });
+      const heatmaps = outputs.heatmaps ?? Object.values(outputs)[0];
+      if (heatmaps && Array.isArray(heatmaps.dims) && heatmaps.dims.length === 4 && heatmaps.data) {
+        const [, numKps, hh, hw] = heatmaps.dims;
+        const kps = decodeVitPoseHeatmaps(
+          heatmaps.data,
+          numKps,
+          hh,
+          hw,
+          item.cropBox,
+          0,
+        );
+        refinedByIndex.set(item.idx, kps);
+      }
+      for (const val of Object.values(inputs)) {
+        if (val && typeof val === "object" && typeof val.dispose === "function") {
+          val.dispose();
+        }
+      }
+      for (const val of Object.values(outputs)) {
+        if (val && typeof val === "object" && typeof val.dispose === "function") {
+          val.dispose();
+        }
       }
     }
   }

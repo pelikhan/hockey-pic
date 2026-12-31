@@ -847,6 +847,160 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
   });
 
+  it("keeps Capture, Pose & Eyes, Player Sharp, and Distinct moving past the first batch even when streamed SigLIP is slow", async () => {
+    const params = await syntheticRun(48);
+    // 4 distinct scenes (12 photos each) so Distinct emits 3+ Action chunks mid-run,
+    // which previously filled distinctToActionChannel(2) + focusToDistinctChannel(2)
+    // and froze Pose & Eyes after the first batch while SigLIP was slow.
+    const sceneHashes = [
+      "0000000000000000",
+      "ffffffffffffffff",
+      "0000ffff0000ffff",
+      "ffff0000ffff0000",
+    ];
+    const sceneSwatches = ["#102448", "#e8d2b4", "#1b5e20", "#8b0000"];
+
+    let poseCompleted = 0;
+    let firstSiglipDelayed = false;
+    let releaseSlowSiglip: (() => void) | null = null;
+    let poseCompletedBeforeFirstSiglipFinished = 0;
+
+    const ranked = await runLayeredPipeline({
+      ...params,
+      pipelineConfig: {
+        ...params.pipelineConfig,
+        maxVlmCandidates: 16,
+      },
+      hooks: {
+        ...params.hooks,
+        createMetricsWorker: () => {
+          const base = createFakeMetricsWorker();
+          const wrapped: WorkerLike = {
+            onmessage: null,
+            onerror: null,
+            terminate: () => base.terminate(),
+            postMessage(raw) {
+              const req = raw as MetricsWorkerRequest;
+              base.onmessage = (event) => {
+                const msg = (event as MessageEvent).data as Record<string, unknown>;
+                if (msg.type === "analyze_result" && req.type === "analyze_file") {
+                  const num = Number(req.fileName.slice(4, 8));
+                  const sceneIdx = Math.min(3, Math.floor((num - 1) / 12));
+                  const l1 = msg.layer1 as Record<string, unknown>;
+                  msg.layer1 = {
+                    ...l1,
+                    dHashHex: sceneHashes[sceneIdx],
+                    dominantSwatchHex: sceneSwatches[sceneIdx],
+                  };
+                }
+                wrapped.onmessage?.({ data: msg } as MessageEvent);
+              };
+              base.postMessage(raw);
+            },
+          };
+          return wrapped;
+        },
+        createInferenceWorker: () => {
+          const base = params.hooks.createInferenceWorker();
+          const wrapped: WorkerLike = {
+            onmessage: null,
+            onerror: null,
+            terminate: () => base.terminate(),
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              base.onmessage = (event) => wrapped.onmessage?.(event);
+              if (req.type === "run_layer3_siglip" && !firstSiglipDelayed) {
+                firstSiglipDelayed = true;
+                // Hold the first SigLIP call slightly to simulate slow SigLIP model load/score.
+                setTimeout(() => base.postMessage(raw), 40);
+                return;
+              }
+              if (req.type === "run_layer3_siglip" && firstSiglipDelayed && !releaseSlowSiglip) {
+                releaseSlowSiglip = () => base.postMessage(raw);
+                setTimeout(() => releaseSlowSiglip?.(), 30);
+                return;
+              }
+              base.postMessage(raw);
+            },
+          };
+          return wrapped;
+        },
+      },
+      onPhotoProcessed: (photo) => {
+        if (photo.layer2 && !photo.layer3 && !photo.layer2.playerSharpnessChecked) {
+          poseCompleted += 1;
+          if (!firstSiglipDelayed) {
+            poseCompletedBeforeFirstSiglipFinished = poseCompleted;
+          }
+        }
+      },
+    });
+
+    // All 48 poses completed (never stuck after the first 12-photo batch), and all 48 photos
+    // flowed cleanly through Capture, Pose, Player Sharp, Distinct, and Action.
+    expect(poseCompleted).toBe(48);
+    expect(poseCompletedBeforeFirstSiglipFinished).toBeGreaterThanOrEqual(12);
+    expect(ranked.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
+    expect(ranked.photos.filter((p) => p.layer3?.siglipActionScore != null).length).toBe(16);
+  });
+
+  it("streams out-of-order relativePath vs lastModified folders (Canon rollover) without stalling Distinct", async () => {
+    const params = await syntheticRun(36);
+    // Simulate Canon folder rollover where 101CANON sorts alphabetically after 100CANON
+    // even though 101CANON photos were shot earlier (earlier lastModified timestamps).
+    for (let i = 0; i < 36; i += 1) {
+      const photo = params.photos[i]!;
+      const asset = params.assetMap.get(photo.id)!;
+      const isSecondHalf = i >= 18;
+      const shiftedTime = isSecondHalf
+        ? 1_700_000_000_000 + (i - 18) * 3_000
+        : 1_700_000_100_000 + i * 3_000;
+      photo.lastModified = shiftedTime;
+      photo.relativePath = isSecondHalf
+        ? `DCIM/101CANON/${photo.fileName}`
+        : `DCIM/100CANON/${photo.fileName}`;
+      asset.lastModified = shiftedTime;
+      asset.relativePath = photo.relativePath;
+    }
+
+    let distinctDuringCapture = 0;
+    const ranked = await runLayeredPipeline({
+      ...params,
+      hooks: {
+        ...params.hooks,
+        createMetricsWorker: () => {
+          const base = createFakeMetricsWorker();
+          const wrapped: WorkerLike = {
+            onmessage: null,
+            onerror: null,
+            terminate: () => base.terminate(),
+            postMessage(raw) {
+              const req = raw as MetricsWorkerRequest;
+              base.onmessage = (event) => wrapped.onmessage?.(event);
+              if (req.type === "analyze_file" && req.relativePath.includes("100CANON")) {
+                setTimeout(() => base.postMessage(raw), 15);
+                return;
+              }
+              base.postMessage(raw);
+            },
+          };
+          return wrapped;
+        },
+      },
+      onProgress: (p) => {
+        if (p.phase === "scanning" && p.layer1Completed < 36) {
+          distinctDuringCapture = Math.max(distinctDuringCapture, p.distinctCompleted);
+        }
+      },
+    });
+
+    // Capture aligned to chronological order so FocusOutputChunker streamed Distinct
+    // before Capture finished instead of stalling at cursor 0.
+    expect(distinctDuringCapture).toBeGreaterThan(0);
+    expect(ranked.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
+    expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
+  });
+
   it("reconciles late EXIF and operator changes against whole-game burst selection", async () => {
     const params = await syntheticRun(36);
     const first = params.photos[0]!;

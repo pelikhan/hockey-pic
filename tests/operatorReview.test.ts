@@ -1,5 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { DiscoveredAsset, PhotoRecord } from "../src/types";
+import type { DiscoveredAsset, PhotoRecord, RosterPlayer } from "../src/types";
 import { CONFIRM_MS, createDecisionGuard, MIN_VIEW_MS } from "../src/components/decisionGuard";
 import { galleryHash, linkedPhoto, parseGalleryLink } from "../src/components/galleryLink";
 import {
@@ -8,10 +10,13 @@ import {
   summarizeFunnel,
   type DroppableStepId,
 } from "../src/components/filterFunnel";
+import { LoupeModal } from "../src/components/LoupeModal";
 import {
   countByFilter,
   DEFAULT_GALLERY_VIEW,
   filterAndSortPhotos,
+  formatPlayer,
+  resolvePhotoPlayer,
 } from "../src/components/photoPresentation";
 import {
   applyEdits,
@@ -20,13 +25,16 @@ import {
   EMPTY_OPERATOR_HISTORY,
   livePhotoFields,
   operatorVerdict,
+  playerAssignmentEdit,
   recordEdits,
   redoEdits,
+  resolvePlayerIdInput,
   undoEdits,
   type OperatorHistory,
   type OperatorHistoryStep,
   type OperatorVerdict,
 } from "../src/lib/operatorEdits";
+import { resolvePhotoPlayers } from "../src/lib/roster";
 import {
   clearAnalysis,
   isProcessed,
@@ -684,5 +692,148 @@ describe("stored filter results", () => {
       left: "-50.0000%",
       top: "-40.0000%",
     });
+  });
+});
+
+describe("preview pane main player ID assignment", () => {
+  const roster: RosterPlayer[] = [
+    { team: "Sno-King 14UAA", jerseyNumber: "00", playerName: "Alex Mercer", position: "G" },
+    { team: "Sno-King 14UAA", jerseyNumber: "7", playerName: "Ava Kowalski", position: "F" },
+    { team: "Sno-King 14UAA", jerseyNumber: "14", playerName: "Claire Tremblay", position: "F" },
+    { team: "Sno-King 14UAA", jerseyNumber: "21", playerName: "Clara Vance", position: "D" },
+  ];
+
+  it("resolves roster labels, normalized jersey numbers, custom player IDs, names, and clears", () => {
+    expect(resolvePlayerIdInput("  ", roster)).toEqual({ kind: "clear" });
+    expect(resolvePlayerIdInput("#14 Claire Tremblay", roster)).toEqual({
+      kind: "assign",
+      jerseyNumber: "14",
+      playerName: "Claire Tremblay",
+      onRoster: true,
+    });
+    expect(resolvePlayerIdInput("#07", roster)).toEqual({
+      kind: "assign",
+      jerseyNumber: "7",
+      playerName: "Ava Kowalski",
+      onRoster: true,
+    });
+    expect(resolvePlayerIdInput("00", roster)).toEqual({
+      kind: "assign",
+      jerseyNumber: "00",
+      playerName: "Alex Mercer",
+      onRoster: true,
+    });
+    expect(resolvePlayerIdInput("99", roster)).toEqual({
+      kind: "assign",
+      jerseyNumber: "99",
+      playerName: null,
+      onRoster: false,
+    });
+    expect(resolvePlayerIdInput("Kowalski", roster)).toEqual({
+      kind: "assign",
+      jerseyNumber: "7",
+      playerName: "Ava Kowalski",
+      onRoster: true,
+    });
+    expect(resolvePlayerIdInput("Cla", roster)).toMatchObject({ kind: "invalid" });
+    expect(resolvePlayerIdInput("???", roster)).toMatchObject({ kind: "invalid" });
+  });
+
+  it("assigns roster and custom player IDs with full undo/redo and clean formatting", () => {
+    let photos = [photo("a")];
+    let history = EMPTY_OPERATOR_HISTORY;
+    const find = (id: string) => photos.find((p) => p.id === id);
+    const resolve = (p: PhotoRecord) =>
+      resolvePhotoPlayers([], roster, "Sno-King 14UAA", p.manualJerseyNumber, p.manualPlayerName);
+
+    // Assign roster player using leading-zero input "#07".
+    const step1 = recordEdits(history, find, "Assigned a.JPG to #7 Ava Kowalski", [
+      playerAssignmentEdit(photos[0]!, "#07", roster),
+    ])!;
+    history = step1.history;
+    photos = applyEdits(photos, step1.edits, resolve);
+    expect(photos[0]).toMatchObject({ manualJerseyNumber: "7", manualPlayerName: "Ava Kowalski" });
+    expect(formatPlayer(resolvePhotoPlayer(photos[0]!))).toBe("#7 Ava Kowalski");
+    expect(photos[0]!.matchedPlayers[0]).toMatchObject({
+      jerseyNumber: "7",
+      playerName: "Ava Kowalski",
+      isPrimary: true,
+      isTargetTeam: true,
+    });
+
+    // Reassign to custom unlisted player ID "#99".
+    const step2 = recordEdits(history, find, "Assigned a.JPG to #99", [
+      playerAssignmentEdit(photos[0]!, "#99", roster),
+    ])!;
+    history = step2.history;
+    photos = applyEdits(photos, step2.edits, resolve);
+    expect(photos[0]).toMatchObject({ manualJerseyNumber: "99", manualPlayerName: null });
+    expect(formatPlayer(resolvePhotoPlayer(photos[0]!))).toBe("#99");
+    expect(photos[0]!.matchedPlayers[0]).toMatchObject({
+      jerseyNumber: "99",
+      playerName: null,
+      isPrimary: true,
+      isTargetTeam: true,
+    });
+
+    // Clear back to automatic detection, then undo restores "#99".
+    const step3 = recordEdits(history, find, "Reset the player on a.JPG", [
+      playerAssignmentEdit(photos[0]!, null, roster),
+    ])!;
+    history = step3.history;
+    photos = applyEdits(photos, step3.edits, resolve);
+    expect(photos[0]).toMatchObject({ manualJerseyNumber: null, manualPlayerName: null });
+    expect(resolvePhotoPlayer(photos[0]!)).toBeNull();
+
+    const undone = undoEdits(history)!;
+    photos = applyEdits(photos, undone.edits, resolve);
+    expect(photos[0]).toMatchObject({ manualJerseyNumber: "99", manualPlayerName: null });
+  });
+
+  it("renders the main player ID assignment form, datalist, and manual badge in the Loupe preview pane", () => {
+    const sample = photo("p1", {
+      manualJerseyNumber: "99",
+      manualPlayerName: null,
+      finalScore: 84,
+      faceEyeSubScore: 80,
+      movementSubScore: 78,
+      framingSubScore: 82,
+      editorialSubScore: 85,
+      layer1: {
+        ...sharp,
+        exposureScore: 80,
+        opticalMotionScore: 75,
+      } as PhotoRecord["layer1"],
+    });
+    const html = renderToStaticMarkup(
+      createElement(LoupeModal, {
+        photos: [sample],
+        allPhotos: [sample],
+        photoId: "p1",
+        roster,
+        coverage: [],
+        history: {
+          undoLabel: null,
+          redoLabel: null,
+          onUndo: () => {},
+          onRedo: () => {},
+        },
+        loadImage: async () => null,
+        loadOriginal: async () => null,
+        onNavigate: () => {},
+        onReview: () => {},
+        isSaving: false,
+        onSave: () => {},
+        onClose: () => {},
+        onEdit: () => {},
+      }),
+    );
+
+    expect(html).toContain('aria-label="Assign player ID to main player"');
+    expect(html).toContain('aria-keyshortcuts="J #"');
+    expect(html).toContain('value="#99"');
+    expect(html).toContain("#14 Claire Tremblay");
+    expect(html).toContain("Main player · #99");
+    expect(html).toContain('aria-label="Reset main player to automatic detection"');
   });
 });
