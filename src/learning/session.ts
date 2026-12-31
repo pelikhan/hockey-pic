@@ -52,6 +52,14 @@ async function directory(id: string, mode: "read" | "readwrite" = "readwrite") {
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+const libraryActions = {
+  choose: ["Opening library", "Library folder connected"],
+  sync: ["Syncing library", "Library synced"],
+  backup: ["Backing up library", "Library backed up"],
+  restore: ["Restoring backup", "Backup restored"],
+  check: ["Checking library", "Library check complete"],
+} as const;
+
 export class LearningSession {
   private listeners = new Set<() => void>();
   private job?: AbortController;
@@ -108,7 +116,7 @@ export class LearningSession {
     }
   }
 
-  private async run(label: string, action: (signal: AbortSignal) => Promise<void>): Promise<void> {
+  private async run(label: string, action: (signal: AbortSignal) => Promise<void>, done = `${label} complete`): Promise<void> {
     if (this.job) {
       if (label === "Refresh") return;
       await new Promise<void>((resolve) => {
@@ -118,7 +126,7 @@ export class LearningSession {
           resolve();
         });
       });
-      return this.run(label, action);
+      return this.run(label, action, done);
     }
     const controller = this.job = new AbortController();
     this.update({ progress: label, error: "", status: "" });
@@ -129,7 +137,7 @@ export class LearningSession {
         this.failed.splice(0, entries.length);
       }
       await action(controller.signal);
-      this.update({ status: `${label} complete` });
+      this.update({ status: done });
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") this.update({ status: "Stopped" });
       else this.update({ error: message(error) });
@@ -200,8 +208,9 @@ export class LearningSession {
     this.record([{ kind: "snapshots", id: `visit:${crypto.randomUUID()}`, gameId, data }]);
   }
 
-  storage(action: "choose" | "sync" | "backup" | "restore" | "check", source: FileSystemDirectoryHandle | null) {
-    return this.run(action, async () => {
+  storage(action: keyof typeof libraryActions, source: FileSystemDirectoryHandle | null) {
+    const [label, done] = libraryActions[action];
+    return this.run(label, async () => {
       const pick = action === "backup" || action === "restore" || action === "choose";
       const dir = pick ? await directory(`learning-${action}`, action === "restore" ? "read" : "readwrite") : this.dir;
       if (!dir) throw new Error("Choose a Learning Library first.");
@@ -222,7 +231,7 @@ export class LearningSession {
         this.dir = dir;
         this.update({ folder: dir.name });
       }
-    });
+    }, done);
   }
 
   remove(game: string) {

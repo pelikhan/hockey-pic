@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { PhotoRecord, RankedGameOutput } from "../types";
 import type { HistoricalObservation, TrainingSample } from "../learning/contracts";
 import type { Corpus, Keeper } from "../learning/corpus";
@@ -68,41 +68,81 @@ const tabs = ["Library", "Review", "Models", "Progress"] as const;
 export function LearningWorkspace(props: Props) {
   const { session, busy } = props;
   const state = useSyncExternalStore(session.subscribe, session.snapshot);
-  const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<typeof tabs[number]>("Library");
+  const [view, setView] = useState<"Setup" | typeof tabs[number] | null>(null);
+  const setup = view === "Setup";
+  const setupStart = useRef<HTMLHeadingElement>(null);
+  const toolsStart = useRef<HTMLButtonElement>(null);
+  const focusView = useRef(false);
   const { settings, pending, progress, error, folder, writing, status } = state;
-  const notice = error || progress || (writing ? "Saving locally…" :
-    `${folder || "Browser only"} · ${pending.toLocaleString()} pending`);
+  const activity = error || (progress === "Refresh" ? "Loading learning data…" : progress) ||
+    (writing ? "Saving in this browser…" : status === "Refresh complete" ? "" : status);
+  const syncStatus = pending === 0 ? "No changes to sync." :
+    `${pending.toLocaleString()} ${pending === 1 ? "change" : "changes"} to sync.`;
+  const open = (page: "Setup" | "Review") => {
+    setView(page);
+    void session.reload();
+  };
+  useLayoutEffect(() => {
+    if (!focusView.current) return;
+    focusView.current = false;
+    (setup ? setupStart : toolsStart).current?.focus();
+  }, [setup]);
+
   return <>
     <div className="learning-bar">
-      <button className="button" onClick={() => { setOpen(true); void session.reload(); }}>Learning</button>
-      <span>{settings.collect ? `Recording · ${settings.mode}` : "Off"}</span>
-      {settings.collect && <button className="button" onClick={() => {
-        setTab("Review"); setOpen(true); void session.reload();
-      }}>Worth another look</button>}
-      {(settings.collect || error || pending > 0) &&
-        <span className={error ? "text-fail" : "muted"} role="status">{notice}</span>}
+      <button className="button" onClick={() => open("Setup")}>Learning</button>
+      <span>{settings.collect ? `Recording · Ranking ${settings.mode}` : "Off"}</span>
+      {settings.collect && <button className="button" onClick={() => open("Review")}>Worth another look</button>}
+      {!view && (error || progress || writing > 0 || pending > 0) &&
+        <span className={error ? "text-fail" : "muted"} role="status">{error || progress || writing ? activity : syncStatus}</span>}
     </div>
-    {open && <ModalDialog title="Learning" className="sheet--learning" onClose={() => setOpen(false)}
-      description="Local to this browser and your chosen library. Saving photos never confirms a label."
-      notice={<div className="learning-row">
-        <span role="status" className={error ? "text-fail" : ""}>{notice} {status}</span>
+    {view && <ModalDialog title="Learning" className={`sheet--learning${setup ? " sheet--learning-setup" : ""}`}
+      onClose={() => setView(null)}
+      description="Learn from the photos you mark as favorites or reject."
+      statusMessage={error ? undefined : activity}
+      alertMessage={error || undefined}
+      notice={activity && <div className="learning-row">
+        <span className={error ? "text-fail" : ""}>{activity}</span>
         {/^(Train|Evaluating|Import album|Import \d|Index|Visual features)/.test(progress) &&
           <button className="button" onClick={session.cancel}>Stop</button>}
         {error && <button className="button" onClick={session.reload}>Refresh</button>}
-      </div>}>
-      <div className="learning-row">
-        {tabs.map((name) => <button className="button" key={name} aria-pressed={name === tab}
-          onClick={() => setTab(name)}>{name}</button>)}
-      </div>
-      <fieldset className="stack" disabled={!!progress}>
-        <label><input type="checkbox" checked={settings.collect} disabled={busy}
-          onChange={(e) => session.configure({ collect: e.target.checked })} /> Record decisions and game features</label>
-        {tab === "Library" && <Library {...props} />}
-        {tab === "Review" && <Review {...props} review={(ids) => { setOpen(false); props.review(ids); }} />}
-        {tab === "Models" && <Models {...props} />}
-        {tab === "Progress" && <Progress corpus={state.corpus} report={state.reports.get(state.corpus.models[0]?.id)} />}
-      </fieldset>
+      </div>}
+      footer={<button className="button" onClick={() => {
+        focusView.current = true;
+        setView(setup ? "Library" : "Setup");
+      }}>{setup ? "More learning tools" : "Back to setup"}</button>}>
+      {setup ? <fieldset className="stack" disabled={!!progress}>
+        <section className="learning-card">
+          <h3 ref={setupStart} tabIndex={-1}>Recording</h3>
+          <label className="learning-check"><input type="checkbox" checked={settings.collect} disabled={busy}
+            onChange={(e) => session.configure({ collect: e.target.checked })} /> Record my culling decisions</label>
+          <p className="hint">Turn this on before Run, then cull as usual. Recording alone won’t change your picks, and saving photos doesn’t count as feedback.</p>
+        </section>
+        <section className="learning-card">
+          <h3>Learning library</h3>
+          {folder ? <>
+            <p><strong>{folder}</strong> · {syncStatus}</p>
+            <p className="hint">Sync to copy your changes to this folder before clearing browser data.</p>
+          </> : <p className="hint">Learning data stays in this browser until you choose a folder.
+            Use a private folder outside your camera card.</p>}
+          <div className="learning-row">
+            {folder
+              ? <button className="button button--primary" onClick={() => session.storage("sync", props.source)}>Sync now</button>
+              : <button className="button button--primary" onClick={() => session.storage("choose", props.source)}>Choose library folder</button>}
+          </div>
+        </section>
+      </fieldset> : <>
+        <nav className="learning-row" aria-label="Learning tools">
+          {tabs.map((name) => <button className="button" key={name} aria-pressed={name === view}
+            ref={name === view ? toolsStart : undefined} onClick={() => setView(name)}>{name}</button>)}
+        </nav>
+        <fieldset className="stack" disabled={!!progress}>
+          {view === "Library" && <Library {...props} />}
+          {view === "Review" && <Review {...props} review={(ids) => { setView(null); props.review(ids); }} />}
+          {view === "Models" && <Models {...props} />}
+          {view === "Progress" && <Progress corpus={state.corpus} report={state.reports.get(state.corpus.models[0]?.id)} />}
+        </fieldset>
+      </>}
     </ModalDialog>}
   </>;
 }
@@ -124,71 +164,86 @@ function Library({ session, source, photos, loadImage, gate, team, busy }: Props
   const negatives = samples.filter((s) => s.editorial === 0).length;
   const unresolved = corpus.decisions().filter((e) => !corpus.features.has(e.photoId)).length;
   return <>
-    <div>
-      <h3>{games.size} games · {corpus.features.size} unique photos · {corpus.events.length} decisions</h3>
-      <p>{keepers.length} historical ({keepers.filter((k) => k.source === "retained_original").length} originals,
-        {" "}{edited} edited/published) · {corpus.duplicates} duplicates skipped</p>
-      <p>{positives} positive · {negatives} negative · {samples.filter((s) => s.technical === 0).length} technical rejects
-        {" · "}{samples.reduce((n, s) => n + (s.pairs?.length ?? 0), 0)} comparisons</p>
-      <p>{embedded}/{corpus.features.size} embedded · {(bytes / 1048576).toFixed(1)} MiB local data</p>
-      {unresolved > 0 && <p className="hint--warn">{unresolved} observations not yet linked. Run analysis with recording on.</p>}
-      <p className="muted">{positives && negatives ? "Ready for supervised ranking." :
-        keepers.length ? "Historical similarity available. No invented rejections." : "Collect favorites and rejects or import retained albums."}</p>
-    </div>
-    <div className="learning-row">
-      <button className="button" onClick={() => session.storage("choose", source)}>Choose / merge library</button>
-      <button className="button" disabled={!folder} onClick={() => session.storage("sync", source)}>Sync now</button>
-      <button className="button" disabled={!folder} onClick={() => session.storage("check", source)}>Check integrity</button>
-      <button className="button" onClick={() => session.storage("backup", source)}>Back up to folder</button>
-      <button className="button" onClick={() => {
-        if (window.confirm("Replace all local learning data, including pending changes, with a backup? Sync afterwards to replace the library.")) {
-          void session.storage("restore", source);
-        }
-      }}>Restore backup</button>
-    </div>
-    <p className="hint">Choose a dedicated folder outside the card. Sync before clearing browser storage.
-      The library includes local previews of historical keepers, not originals.</p>
-    <fieldset className="stack" disabled={busy}>
-      <legend>Historical keepers only</legend>
-      <div className="learning-row">
-        <select aria-label="Album source" value={origin} onChange={(e) => setOrigin(e.target.value as typeof origin)}>
-          <option value="unknown_retained">Unknown retained</option>
-          <option value="retained_original">Camera originals</option>
-          <option value="edited_export">Edited exports</option>
-          <option value="published_export">Published exports</option>
-        </select>
-        <input aria-label="Game override" placeholder="Game ID (default: folder)" value={group} onChange={(e) => setGroup(e.target.value)} />
-        {derivative && <input aria-label="Original photo ID" placeholder="Original ID for one export" value={original}
-          onChange={(e) => setOriginal(e.target.value)} />}
-        <button className="button" onClick={() => session.import(origin, group.trim() || undefined,
-          derivative && original.trim() || undefined)}>Import historical album</button>
+    <section className="learning-card">
+      <h3>Import past keepers</h3>
+      <p className="hint">Choose a folder containing only photos you kept. Subfolders are included.
+        The library stores previews, not originals.</p>
+      <fieldset className="stack" disabled={busy}>
+        <div className="learning-row">
+          <button className="button" onClick={() => session.import(origin, group.trim() || undefined,
+            derivative && original.trim() || undefined)}>Import album</button>
+        </div>
+        <details>
+          <summary>Import options</summary>
+          <div className="learning-row">
+            <select aria-label="Album source" value={origin} onChange={(e) => setOrigin(e.target.value as typeof origin)}>
+              <option value="unknown_retained">Unknown retained</option>
+              <option value="retained_original">Camera originals</option>
+              <option value="edited_export">Edited exports</option>
+              <option value="published_export">Published exports</option>
+            </select>
+            <input aria-label="Game override" placeholder="Game ID (default: folder)" value={group} onChange={(e) => setGroup(e.target.value)} />
+            {derivative && <input aria-label="Original photo ID" placeholder="Original ID for one export" value={original}
+              onChange={(e) => setOriginal(e.target.value)} />}
+          </div>
+        </details>
+      </fieldset>
+    </section>
+    <details className="learning-card">
+      <summary>Visual matching</summary>
+      <fieldset className="stack" disabled={busy}>
+        <label className="learning-check"><input type="checkbox" checked={settings.autoVisual} disabled={!settings.collect}
+          onChange={(e) => session.configure({ autoVisual: e.target.checked })} />
+          Find similar photos after each Run (extra GPU time)</label>
+        <div className="learning-row">
+          <input aria-label="Rink" placeholder="Rink for current game" value={rink} onChange={(e) => setRink(e.target.value)} />
+          <button className="button" disabled={!settings.collect || !photos.some((p) => p.layer1)}
+            onClick={() => session.prepare(photos, team, gate, (p) => loadImage(p, "preview"), true, rink.trim())}>
+            Extract visual features
+          </button>
+        </div>
+        <p className="hint">Use visual features to match past keepers or train a visual model.
+          For older results, reset analysis and run again with recording on.</p>
+      </fieldset>
+    </details>
+    {unresolved > 0 && <p className="hint--warn">{unresolved} observations not yet linked. Run analysis with recording on.</p>}
+    <details className="learning-card">
+      <summary>Library maintenance</summary>
+      <div className="stack">
+        <div>
+          <h3>{games.size} games · {corpus.features.size} unique photos · {corpus.events.length} decisions</h3>
+          <p>{keepers.length} historical ({keepers.filter((k) => k.source === "retained_original").length} originals,
+            {" "}{edited} edited/published) · {corpus.duplicates} duplicates skipped</p>
+          <p>{positives} positive · {negatives} negative · {samples.filter((s) => s.technical === 0).length} technical rejects
+            {" · "}{samples.reduce((n, s) => n + (s.pairs?.length ?? 0), 0)} comparisons</p>
+          <p>{embedded}/{corpus.features.size} with visual features · {(bytes / 1048576).toFixed(1)} MiB local data</p>
+          <p className="muted">{positives && negatives ? "Ready for supervised ranking." :
+            keepers.length ? "Historical similarity available. No invented rejections." : "Collect favorites and rejects or import retained albums."}</p>
+        </div>
+        <div className="learning-row">
+          <button className="button" onClick={() => session.storage("choose", source)}>{folder ? "Change or merge library" : "Choose library folder"}</button>
+          <button className="button" disabled={!folder} onClick={() => session.storage("check", source)}>Check integrity</button>
+          <button className="button" onClick={() => session.storage("backup", source)}>Back up to folder</button>
+          <button className="button" onClick={() => {
+            if (window.confirm("Replace all local learning data, including pending changes, with a backup? Sync afterwards to replace the library.")) {
+              void session.storage("restore", source);
+            }
+          }}>Restore backup</button>
+        </div>
+        <div className="learning-row">
+          <select aria-label="Game to remove" value={remove} onChange={(e) => setRemove(e.target.value)}>
+            <option value="">Choose game…</option>
+            {[...games].map((g) => <option key={g}>{g}</option>)}
+          </select>
+          <button className="button" disabled={!remove || busy} onClick={() => {
+            if (window.confirm("Delete this game's observations and invalidate all models, evaluations and training snapshots?")) {
+              void session.remove(remove);
+              setRemove("");
+            }
+          }}>Remove game</button>
+        </div>
       </div>
-      <p className="hint">Includes nested folders. Repeat for additional albums or to resume an interrupted import.</p>
-      <label><input type="checkbox" checked={settings.autoVisual} disabled={!settings.collect}
-        onChange={(e) => session.configure({ autoVisual: e.target.checked })} />
-        Extract visual features automatically after Run (extra GPU time)</label>
-      <div className="learning-row">
-        <input aria-label="Rink" placeholder="Rink for current game" value={rink} onChange={(e) => setRink(e.target.value)} />
-        <button className="button" disabled={!settings.collect || !photos.some((p) => p.layer1)}
-          onClick={() => session.prepare(photos, team, gate, (p) => loadImage(p, "preview"), true, rink.trim())}>
-          Extract game embeddings
-        </button>
-      </div>
-      <p className="hint">Turn recording on before Run. For older results, reset analysis and run again.
-        Visual extraction is optional and can resume from cached features.</p>
-    </fieldset>
-    <div className="learning-row">
-      <select aria-label="Game to remove" value={remove} onChange={(e) => setRemove(e.target.value)}>
-        <option value="">Choose game…</option>
-        {[...games].map((g) => <option key={g}>{g}</option>)}
-      </select>
-      <button className="button" disabled={!remove || busy} onClick={() => {
-        if (window.confirm("Delete this game's observations and invalidate all models, evaluations and training snapshots?")) {
-          void session.remove(remove);
-          setRemove("");
-        }
-      }}>Remove game</button>
-    </div>
+    </details>
   </>;
 }
 
@@ -217,25 +272,36 @@ function Review({ session, photos, busy, confirm, review, loadImage, comparison 
     {comparison && <p>Confirmed player coverage: {comparison.baselineCovered} → {comparison.personalizedCovered}
       {" "}of {comparison.eligiblePlayers}. Extra portfolio pass: {comparison.comparisonMs.toFixed(1)} ms.
       {comparison.preservedBaseline && " Original portfolio retained to avoid losing player coverage."}</p>}
-    <fieldset disabled={!settings.collect || busy} className="stack">
-      <legend>Optional reviews per game</legend>
-      <div className="learning-row">
-        {(Object.keys(DEFAULT_BUDGET) as ReviewItem["strategy"][]).map((strategy) =>
-          <label key={strategy}>{strategy} <input type="number" min={0} max={500} value={settings.budget[strategy]}
-            onChange={(e) => session.configure({ budget: { ...settings.budget,
-              [strategy]: Math.max(0, Math.min(500, Math.floor(Number(e.target.value)))) } })} /></label>)}
-      </div>
-      <div className="learning-row">
-        <button className="button" disabled={!photos.some((p) => p.learningId)}
-          onClick={() => session.review(photos)}>Draw once per game</button>
-        <button className="button" disabled={!photos.some((p) => p.selectedForGame && p.operatorDecision === "auto")}
-          onClick={() => { confirm(); void session.reload(); }}>Confirm suggested selections</button>
-        <button className="button" disabled={!photos.some((p) => p.learningId)}
-          onClick={() => session.finish(photos)}>Complete review</button>
-      </div>
-      <p className="hint">Complete review adds the open game(s) to the next training run without labeling untouched photos.
-        Confirming suggestions is optional and records weak positives.</p>
-    </fieldset>
+    <section className="learning-card">
+      <h3>Optional review</h3>
+      <fieldset disabled={!settings.collect || busy} className="stack">
+        <p className="hint">{settings.collect ? "Find a small set of photos worth checking again." :
+          "Turn on recording in setup to create a review list."}</p>
+        <div className="learning-row">
+          <button className="button" disabled={!photos.some((p) => p.learningId)}
+            onClick={() => session.review(photos)}>Find photos to review</button>
+          <button className="button" disabled={!photos.some((p) => p.learningId)}
+            onClick={() => session.finish(photos)}>Complete review</button>
+        </div>
+        <p className="hint">Complete review makes the open games eligible for training without labeling untouched photos.</p>
+        <details>
+          <summary>Review options</summary>
+          <div className="stack">
+            <div className="learning-row">
+              {(Object.keys(DEFAULT_BUDGET) as ReviewItem["strategy"][]).map((strategy) =>
+                <label key={strategy}>{strategy} <input type="number" min={0} max={500} value={settings.budget[strategy]}
+                  onChange={(e) => session.configure({ budget: { ...settings.budget,
+                    [strategy]: Math.max(0, Math.min(500, Math.floor(Number(e.target.value)))) } })} /></label>)}
+            </div>
+            <div className="learning-row">
+              <button className="button" disabled={!photos.some((p) => p.selectedForGame && p.operatorDecision === "auto")}
+                onClick={() => { confirm(); void session.reload(); }}>Confirm suggested selections</button>
+              <p className="hint">Confirming suggestions records weak positive feedback and can be undone.</p>
+            </div>
+          </div>
+        </details>
+      </fieldset>
+    </section>
     <div className="learning-row">
       <select aria-label="Review list" value={filter} onChange={(e) => setFilter(e.target.value)}>
         {["Worth another look", "Random audit", "Original", "Personalized", "Promoted", "Demoted", "Recovered"]
@@ -243,6 +309,8 @@ function Review({ session, photos, busy, confirm, review, loadImage, comparison 
       </select>
       <button className="button" disabled={!selected.length} onClick={() => open(selected[0])}>Review {selected.length} in Loupe</button>
     </div>
+    {selected.length === 0 && <p className="hint">{photos.length ? "No photos in this review list." :
+      "Open and run a game to review its photos here."}</p>}
     <div className="learning-grid">
       {selected.slice(0, 70).map((p) => <button key={p.id} onClick={() => open(p)}>
         <PhotoImage photo={p} loadImage={loadImage} variant="thumbnail" alt={p.fileName} />
@@ -270,36 +338,53 @@ function Models({ session, photos, loadImage }: Props) {
   const active = corpus.models.find((m) => m.status === "active");
   const burstReady = (active?.metrics.burstWinnerAgreement ?? 0) > 0;
   return <>
-    <div className="learning-row">
-      <label>Mode <select value={settings.mode} disabled={!settings.collect}
-        onChange={(e) => session.configure({ mode: e.target.value as Settings["mode"] })}>
-        <option value="off">Off</option><option value="shadow">Shadow</option><option value="assisted">Assisted</option>
-      </select></label>
-      <label>Strength {percent(settings.strength)} <input type="range" min={0} max={1} step={0.05} value={settings.strength}
-        onChange={(e) => session.configure({ strength: Number(e.target.value) })} /></label>
-      <label><input type="checkbox" checked={settings.history} onChange={(e) => session.configure({ history: e.target.checked })} />
-        Historical bonus</label>
-      <label><input type="checkbox" disabled={!burstReady} checked={settings.burst && burstReady}
-        onChange={(e) => session.configure({ burst: e.target.checked })} /> Use evaluated burst preferences</label>
-    </div>
-    <p>Active model: {active ? short(active.id) : "none"}. Shadow never changes selections. Assisted adjusts eligible scores by at most eight points.</p>
-    <p className="hint">Training uses retained albums and {corpus.completed.size} completed games.
-      Choose Complete review on the Review tab after culling. Promotion is always manual.</p>
-    <div className="learning-row">
-      <select aria-label="Training features" value={algorithm} onChange={(e) => setAlgorithm(e.target.value as Variant)}>
-        <option value="combined">Combined</option><option value="numerical">Numerical</option><option value="visual">Visual</option>
-      </select>
-      <select aria-label="Validation split" value={split} onChange={(e) => setSplit(e.target.value as EvaluationSplit)}>
-        <option value="game">Leave one game out</option><option value="chronological">Chronological</option>
-        <option value="rink">Leave one rink out</option><option value="team">Leave one team out</option>
-      </select>
-      <button className="button" onClick={() => { setChosen(""); void session.train(algorithm, split); }}>Train candidate</button>
-    </div>
-    <label>Import model <input type="file" accept=".json" onChange={(e) => {
-      const file = e.target.files?.[0];
-      if (file) void session.importModel(file);
-      e.target.value = "";
-    }} /></label>
+    <section className="learning-card">
+      <h3>Personalized ranking</h3>
+      <p className="hint">Shadow never changes selections. Assisted adjusts eligible scores by at most eight points.</p>
+      <div className="learning-row">
+        <label>Ranking mode <select value={settings.mode} disabled={!settings.collect}
+          onChange={(e) => session.configure({ mode: e.target.value as Settings["mode"] })}>
+          <option value="off">Off</option><option value="shadow">Shadow</option><option value="assisted">Assisted</option>
+        </select></label>
+        <p>Active model: {active ? short(active.id) : "none"}</p>
+      </div>
+      <details>
+        <summary>Ranking options</summary>
+        <div className="learning-row">
+          <label className="learning-check">Strength {percent(settings.strength)} <input type="range" min={0} max={1} step={0.05} value={settings.strength}
+            onChange={(e) => session.configure({ strength: Number(e.target.value) })} /></label>
+          <label className="learning-check"><input type="checkbox" checked={settings.history}
+            onChange={(e) => session.configure({ history: e.target.checked })} /> Boost photos similar to past keepers</label>
+          <label className="learning-check"><input type="checkbox" disabled={!burstReady} checked={settings.burst && burstReady}
+            onChange={(e) => session.configure({ burst: e.target.checked })} /> Use evaluated burst preferences</label>
+        </div>
+      </details>
+    </section>
+    <section className="learning-card">
+      <h3>Train a model</h3>
+      <p className="hint">Training uses retained albums and {corpus.completed.size} completed games.
+        Use Complete review after culling. Training never activates a model automatically.</p>
+      <div className="learning-row">
+        <button className="button" onClick={() => { setChosen(""); void session.train(algorithm, split); }}>Train candidate</button>
+      </div>
+      <details>
+        <summary>Training and import options</summary>
+        <div className="learning-row">
+          <select aria-label="Training features" value={algorithm} onChange={(e) => setAlgorithm(e.target.value as Variant)}>
+            <option value="combined">Combined</option><option value="numerical">Numerical</option><option value="visual">Visual</option>
+          </select>
+          <select aria-label="Validation split" value={split} onChange={(e) => setSplit(e.target.value as EvaluationSplit)}>
+            <option value="game">Leave one game out</option><option value="chronological">Chronological</option>
+            <option value="rink">Leave one rink out</option><option value="team">Leave one team out</option>
+          </select>
+          <label>Import model <input type="file" accept=".json" onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void session.importModel(file);
+            e.target.value = "";
+          }} /></label>
+        </div>
+      </details>
+    </section>
     {model && <>
       <select aria-label="Model version" value={model.id} onChange={(e) => setChosen(e.target.value)}>
         {corpus.models.map((m) => <option key={m.id} value={m.id}>
@@ -372,7 +457,7 @@ function Evaluation({ session, report, photos, loadImage }: Pick<Props, "session
   const { targets } = session.snapshot().settings;
   return <>
     {report.warnings.map((warning) => <p key={warning} className="hint--warn">{warning}</p>)}
-    <table><caption>Game averages · only observed labels count</caption>
+    <div className="learning-table"><table><caption>Game averages · only observed labels count</caption>
       <thead><tr><th>Method</th><th>Reviewed</th><th>Recall@500</th><th>Recall@1000</th><th>Precision@200</th><th>Burst #1</th><th>Top 3</th><th>Exceptional@200</th></tr></thead>
       <tfoot><tr><th>Targets (%)</th><td>—</td>
         {Object.entries(targets).map(([key, value]) => <td key={key}><input type="number" min="0" max="100"
@@ -384,15 +469,15 @@ function Evaluation({ session, report, photos, loadImage }: Pick<Props, "session
         <th>{name}</th>{[m.reviewCoverage, m.recallAt500, m.recallAt1000, m.precisionAt200, m.burstWinnerAgreement,
           m.burstTop3Agreement, m.exceptionalRecallAt200].map((n, i) => <td key={i}>{percent(n)}</td>)}
       </tr>)}</tbody>
-    </table>
+    </table></div>
     <div className="learning-grid">{report.examples.map((example) => {
       const p = byId.get(example.photoId);
       return p && <div key={p.id}><PhotoImage photo={p} loadImage={loadImage} variant="thumbnail" alt={p.fileName} />
         {example.reason} #{example.baselineRank} → #{example.combinedRank}</div>;
     })}</div>
     <details><summary>95% intervals, stages, games and editing provenance</summary>
-      <pre>{JSON.stringify({ intervals: report.uncertainty, stages: report.byStage,
-        sources: report.bySource, games: report.byGame }, null, 2)}</pre>
+      <div className="learning-table"><pre>{JSON.stringify({ intervals: report.uncertainty, stages: report.byStage,
+        sources: report.bySource, games: report.byGame }, null, 2)}</pre></div>
     </details>
   </>;
 }
@@ -404,8 +489,9 @@ function Progress({ corpus, report }: { corpus: Corpus; report?: EvaluationRepor
     groups.get(row.gameId)!.push(row);
   }
   const ordered = [...groups].sort(([, a], [, b]) => (a[0].capturedAt ?? 0) - (b[0].capturedAt ?? 0));
+  if (!ordered.length) return <p>No games recorded yet. Turn on recording before your next Run.</p>;
   return <>
-    <table><caption>Observed outcomes · Loupe time excludes gallery browsing</caption>
+    <div className="learning-table"><table><caption>Observed outcomes · Loupe time excludes gallery browsing</caption>
       <thead><tr><th>Game / rink</th><th>Time</th><th>Inspected</th><th>Suggested kept</th><th>Corrections</th><th>Recovered</th><th>Audit keepers</th></tr></thead>
       <tbody>{ordered.map(([id, rows]) => {
         const visits = corpus.visits.filter((v) => v.gameId === id);
@@ -424,10 +510,10 @@ function Progress({ corpus, report }: { corpus: Corpus; report?: EvaluationRepor
           <td>{observed.filter((r) => r.editorial === 1).length}/{observed.length} judged</td>
         </tr>;
       })}</tbody>
-    </table>
+    </table></div>
     <p className="hint">Corrections are rejected suggestions plus recovered keepers. Unreviewed photographs are unknown.
       Audit examples are sampled before uncertainty and disagreement reviews.</p>
-    {report && <table><caption>Latest evaluation · average precision on judged frames</caption>
+    {report && <div className="learning-table"><table><caption>Latest evaluation · average precision on judged frames</caption>
       <thead><tr><th>Game</th><th>Deterministic</th><th>Frozen</th><th>Combined</th><th>Burst agreement</th></tr></thead>
       <tbody>{ordered.map(([id]) => {
         const scores = report.byGame[id];
@@ -437,6 +523,6 @@ function Progress({ corpus, report }: { corpus: Corpus; report?: EvaluationRepor
           <td>{percent(scores.combined.burstWinnerAgreement)}</td>
         </tr>;
       })}</tbody>
-    </table>}
+    </table></div>}
   </>;
 }
