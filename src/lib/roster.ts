@@ -2,6 +2,8 @@ import {
   SNOKING_14UAA_TEAM_INFO,
   type DetectedJerseyPlayer,
   type MatchedPlayer,
+  type PhotoRecord,
+  type RosterCoverageSummary,
   type RosterPlayer,
 } from "../types";
 
@@ -546,6 +548,7 @@ export function resolvePhotoPlayers(
     seenKeys.add(key);
     const matched: MatchedPlayer = {
       team: displayTeam,
+      ...(item.source && { source: item.source }),
       jerseyNumber: normNum,
       playerName: rosterMatch?.playerName ?? null,
       confidence: clamp01(item.confidence),
@@ -572,6 +575,28 @@ export function resolvePhotoPlayers(
   }
 
   return results;
+}
+
+/** Only direct, reliable reads and explicit assignments count toward roster coverage. */
+export function isConfirmedMatch(photo: PhotoRecord, player: MatchedPlayer): boolean {
+  if (!player.isTargetTeam || !normalizeJerseyNumber(player.jerseyNumber)) return false;
+  if (photo.manualJerseyNumber?.trim() || photo.manualPlayerName?.trim()) {
+    return player.isPrimary;
+  }
+
+  return (
+    (!player.source || player.source === "vlm") &&
+    !photo.layer3?.needsJerseyReview &&
+    player.confidence >= 0.65
+  );
+}
+
+export function coverageNotice(coverage: readonly RosterCoverageSummary[]): string {
+  if (!coverage.length) return "";
+  const missing = coverage.filter((entry) => entry.selectedCount === 0);
+  if (!missing.length) return "All roster players have a confirmed selected photo.";
+  const names = missing.map(({ player }) => `#${player.jerseyNumber} ${player.playerName}`);
+  return `No confirmed selected photo for ${names.join(", ")}.`;
 }
 
 function clamp01(val: number): number {

@@ -219,6 +219,8 @@ export interface DetectedJerseyPlayer {
   isPrimary: boolean;
   /** Jersey as described by the vision model. */
   jerseyColor?: JerseyColor | null;
+  /** A number deduced from another frame or the roster, not read on this player. */
+  source?: "burst_propagation" | "goalie_backfill";
 }
 
 export type PlayerMatchSource =
@@ -420,7 +422,7 @@ export interface PipelineConfig {
   burstGapMs: number;            // Default 450
   burstHashSplitDistance: number; // Default 14
   maxSurvivorsPerSubBurst: number; // Default 2
-  maxVlmCandidates: number;      // Default 450
+  maxVlmCandidates: number;      // Shared jersey read limit, including recovery (default 450)
   enableRosterRecoveryPass: boolean; // Default true
   poseModelId: string;
   siglipModelId: string;
@@ -479,6 +481,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
 
 export interface RosterCoverageSummary {
   player: RosterPlayer;
+  /** Confirmed selections only; unverified matches remain available for review. */
   selectedCount: number;
   /** Selected photos that still need to be portraits or whole-body photos of the player. */
   missingPortraits: number;
@@ -522,9 +525,6 @@ export interface PipelineProgress {
   playerSharpSurvivors: number;
   layer3Completed: number;
   layer3Total: number;
-  /** Photos left in the roster recovery pass, per model. */
-  recoveryActionLeft?: number;
-  recoveryJerseyLeft?: number;
   selectedCount: number;
   modelDownloadPercent: number | null;
   activeModelLabel: string | null;

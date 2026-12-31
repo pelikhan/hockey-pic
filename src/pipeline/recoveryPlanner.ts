@@ -1,7 +1,6 @@
-import type { PhotoRecord, RosterPlayer } from "../types";
+import type { PhotoRecord, RosterCoverageSummary } from "../types";
 import { effectivePlayerSharpness, isPhotoBlurry } from "../lib/photoAnalysis";
-import { missingFramedPhotos, type PlayerMinimums } from "../lib/portfolioRanker";
-import { normalizeJerseyNumber } from "../lib/roster";
+import { isConfirmedMatch } from "../lib/roster";
 import { isMainPlayerOpponentByJersey } from "../lib/teamJersey";
 
 /** Larger than any quality difference, so the slow model checks our own team first. */
@@ -141,98 +140,31 @@ export function selectLayer3VlmCandidates(
   return [...picked, ...deferred].slice(0, Math.max(0, vlmCandidateCap));
 }
 
-function getEffectiveJerseyNumbers(photo: PhotoRecord): string[] {
-  if (photo.manualJerseyNumber?.trim()) {
-    return [photo.manualJerseyNumber.trim()];
-  }
-  const matched = photo.matchedPlayers
-    .filter((m) => m.isTargetTeam && m.jerseyNumber.trim())
-    .map((m) => m.jerseyNumber.trim());
-  // With a known jersey, the remaining numbers belong to the other team.
-  if (matched.length > 0 || photo.teamJersey) return matched;
-
-  const detected =
-    photo.layer3?.detectedPlayers
-      .map((d) => d.jerseyNumber?.trim() ?? "")
-      .filter(Boolean) ?? [];
-  return detected;
+export function needsJerseyRead(photo: PhotoRecord, minSharpnessGate: number): boolean {
+  return (
+    photo.operatorDecision !== "reject" &&
+    !photo.manualJerseyNumber?.trim() &&
+    !photo.manualPlayerName?.trim() &&
+    !photo.layer3?.vlmAnalyzed &&
+    !photo.matchedPlayers.some((player) => isConfirmedMatch(photo, player)) &&
+    photo.layer1 !== null &&
+    (photo.operatorDecision === "pick" || !isPhotoBlurry(photo, minSharpnessGate)) &&
+    photo.layer2 !== null &&
+    photo.layer2.playerCount > 0 &&
+    (photo.layer2.playerCount > 1 || !isMainPlayerOpponentByJersey(photo))
+  );
 }
 
-/**
- * Targeted Roster Quota Recovery:
- * Identifies rostered 14UAA players with fewer than `idealPerPlayer` (default 2)
- * assigned sharp photos, or without the required portraits and whole-body photos, and pulls additional temporally-spread sharp/pose candidates
- * that haven't had VLM jersey OCR run yet so bench-rotation / defense shifts aren't missed.
- */
-export function selectUnderQuotaRecoveryCandidates(params: {
-  photos: readonly PhotoRecord[];
-  roster: readonly RosterPlayer[];
-  idealPerPlayer: number;
-  minimums: PlayerMinimums;
-  maxRecoveryBatch?: number;
-}): {
-  missingPlayers: RosterPlayer[];
-  underIdealPlayers: RosterPlayer[];
-  recoveryCandidates: PhotoRecord[];
-} {
-  const { photos, roster, idealPerPlayer, minimums, maxRecoveryBatch = 80 } = params;
-  if (roster.length === 0) {
-    return { missingPlayers: [], underIdealPlayers: [], recoveryCandidates: [] };
-  }
-
-  const assignedCounts = new Map<string, number>();
-  for (const r of roster) {
-    assignedCounts.set(r.jerseyNumber.trim(), 0);
-  }
-
-  for (const p of photos) {
-    if (p.operatorDecision === "reject" || isPhotoBlurry(p)) continue;
-    for (const num of getEffectiveJerseyNumbers(p)) {
-      if (assignedCounts.has(num)) {
-        assignedCounts.set(num, (assignedCounts.get(num) ?? 0) + 1);
-      }
-    }
-  }
-
-  const missingPlayers = roster.filter(
-    (r) => (assignedCounts.get(r.jerseyNumber.trim()) ?? 0) === 0,
-  );
-  const usable = photos.filter((p) => p.operatorDecision !== "reject" && !isPhotoBlurry(p));
-  const lacksFraming = (player: RosterPlayer, framing: "portrait_closeup" | "whole_body") =>
-    missingFramedPhotos(
-      usable,
-      normalizeJerseyNumber(player.jerseyNumber),
-      framing,
-      minimums,
-    ) > 0;
-  const lackingFramings = new Set(
-    (["portrait_closeup", "whole_body"] as const).filter((framing) =>
-      roster.some((player) => lacksFraming(player, framing)),
-    ),
-  );
-  const underIdealPlayers = roster.filter(
-    (r) =>
-      (assignedCounts.get(r.jerseyNumber.trim()) ?? 0) < idealPerPlayer ||
-      [...lackingFramings].some((framing) => lacksFraming(r, framing)),
-  );
-
-  if (underIdealPlayers.length === 0) {
-    return { missingPlayers, underIdealPlayers, recoveryCandidates: [] };
-  }
-
-  // Find sharp photos with detected skaters that haven't been inspected by VLM yet
-  const uninspected = photos.filter(
-    (p) =>
-      p.operatorDecision !== "reject" &&
-      p.layer1 != null &&
-      !isPhotoBlurry(p) &&
-      !p.layer3?.vlmAnalyzed &&
-      (p.layer2 == null || p.layer2.playerCount >= 1),
-  );
-
-  if (uninspected.length === 0) {
-    return { missingPlayers, underIdealPlayers, recoveryCandidates: [] };
-  }
+/** Spread eligible reserves across different shifts, preferring the requested framings. */
+export function selectRecoveryCandidates(
+  uninspected: readonly PhotoRecord[],
+  missing: readonly RosterCoverageSummary[],
+  maxRecoveryBatch: number,
+): PhotoRecord[] {
+  if (!missing.length || !uninspected.length || maxRecoveryBatch <= 0) return [];
+  const lackingFramings = new Set<string>();
+  if (missing.some((c) => c.missingPortraits)) lackingFramings.add("portrait_closeup");
+  if (missing.some((c) => c.missingBody)) lackingFramings.add("whole_body");
 
   // Spread recovery across 8 temporal game buckets (warmups + 3 periods) so different line shifts are sampled
   const chronological = [...uninspected].sort((a, b) => {
@@ -252,7 +184,7 @@ export function selectUnderQuotaRecoveryCandidates(params: {
   });
 
   const isLackingFraming = (photo: PhotoRecord) =>
-    (lackingFramings as ReadonlySet<string>).has(photo.layer2?.framingType ?? "") ? 1 : 0;
+    lackingFramings.has(photo.layer2?.framingType ?? "") ? 1 : 0;
   for (const bucket of buckets) {
     bucket.sort(
       (a, b) =>
@@ -277,5 +209,5 @@ export function selectUnderQuotaRecoveryCandidates(params: {
     cursor += 1;
   }
 
-  return { missingPlayers, underIdealPlayers, recoveryCandidates };
+  return recoveryCandidates;
 }

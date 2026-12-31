@@ -19,6 +19,7 @@ import {
 } from "./photoAnalysis";
 import {
   getTargetTeamRoster,
+  isConfirmedMatch,
   normalizeJerseyNumber,
   resolvePhotoPlayers,
   teamsFuzzyMatch,
@@ -514,7 +515,7 @@ function matchPhotoToRosterKeys(
 ): string[] {
   const keys = new Set<string>();
   for (const mp of photo.matchedPlayers) {
-    if (!mp.isTargetTeam) {
+    if (!isConfirmedMatch(photo, mp)) {
       continue;
     }
     const normNum = mp.jerseyNumber
@@ -560,7 +561,7 @@ function showsPlayerAs(
     photo.layer2?.framingType === framing &&
     photo.matchedPlayers.some(
       (mp) =>
-        mp.isTargetTeam &&
+        isConfirmedMatch(photo, mp) &&
         mp.isPrimary &&
         normalizeJerseyNumber(mp.jerseyNumber) === jerseyNumber,
     )
@@ -899,20 +900,8 @@ export function selectGamePortfolio(
     return ka.localeCompare(kb, undefined, { numeric: true });
   });
 
-  const isConfirmedPlayerMatch = (
-    photo: PhotoRecord,
-    playerKey: string,
-  ): boolean =>
-    photo.matchedPlayers.some(
-      (mp) =>
-        mp.isTargetTeam &&
-        mp.source !== "pose_inference" &&
-        normalizeJerseyNumber(mp.jerseyNumber) === playerKey,
-    );
-
   // Pass 1: portrait and whole-body minimums. It works in rounds, so that every player
-  // gets a photo before anyone gets a second one. Confirmed jersey reads strictly
-  // outrank pose-inferred estimates when filling player quotas.
+  // gets a photo before anyone gets a second one.
   const missingOf = (playerKey: string, framing: RequiredFraming): number =>
     missingFramedPhotos(
       playerSelectedPhotos.get(playerKey) ?? [],
@@ -930,14 +919,21 @@ export function selectGamePortfolio(
     );
     const hasEnough = (playerSelectedPhotos.get(playerKey)?.length ?? 0) >= hardMin;
     // Without the right kind of photo, another photo of the player is better than none.
-    const rawPool = matching.length > 0 || hasEnough ? matching : available;
-    const confirmedPool = rawPool.filter((c) =>
-      isConfirmedPlayerMatch(c, playerKey),
-    );
-    const pool = confirmedPool.length > 0 ? confirmedPool : rawPool;
+    const pool = matching.length > 0 || hasEnough ? matching : available;
     const usedBursts = playerSelectedBursts.get(playerKey)!;
     return pool.find((c) => !usedBursts.has(c.burstId || c.id)) ?? pool[0];
   };
+  // Favorites and shared frames can already cover players before their turn.
+  if (preferredMin > 0) {
+    for (const playerKey of orderedRosterKeys) {
+      if (selectedIds.size >= targetCount) break;
+      if (playerSelectedPhotos.get(playerKey)?.length) continue;
+      const photo = hardMin > 0
+        ? nextForMinimum(playerKey)
+        : playerEligibleCandidates.get(playerKey)?.[0];
+      if (photo) markSelected(photo, hardMin > 0 ? "player_quota_1" : "player_quota_2");
+    }
+  }
   for (let added = true; added; ) {
     added = false;
     for (const playerKey of orderedRosterKeys) {
@@ -957,15 +953,10 @@ export function selectGamePortfolio(
         (playerSelectedPhotos.get(playerKey)?.length ?? 0) < preferredMin &&
         selectedIds.size < targetCount
       ) {
-        const remainingAll = candidates.filter((c) => !selectedIds.has(c.id));
-        if (remainingAll.length === 0) {
+        const remaining = candidates.filter((c) => !selectedIds.has(c.id));
+        if (remaining.length === 0) {
           break;
         }
-        const confirmedRemaining = remainingAll.filter((c) =>
-          isConfirmedPlayerMatch(c, playerKey),
-        );
-        const remaining =
-          confirmedRemaining.length > 0 ? confirmedRemaining : remainingAll;
 
         const usedBursts = playerSelectedBursts.get(playerKey)!;
         const existingFramings = playerSelectedFramings.get(playerKey)!;
@@ -1150,11 +1141,11 @@ export function selectGamePortfolio(
     const missingBody = missingOf(normJersey, "whole_body");
 
     const status: RosterCoverageSummary["status"] =
-      selectedCount >= preferredMin && missingPortraits + missingBody === 0
-        ? "met"
-        : selectedCount > 0
-          ? "partial"
-          : "missing";
+      selectedCount === 0
+        ? "missing"
+        : selectedCount >= preferredMin && missingPortraits + missingBody === 0
+          ? "met"
+          : "partial";
 
     rosterCoverage.push({
       player,

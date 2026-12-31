@@ -379,6 +379,11 @@ describe("Non-face pose player learning and inference", () => {
     const inferred24 = byId.get("q-24")!;
     expect(inferred24.poseInference?.jerseyNumber).toBe("24");
     expect(inferred24.matchedPlayers[0]?.source).toBe("pose_inference");
+    const onlyGuesses = scoreAndRankAllPhotos(
+      [inferred10, inferred24], DEFAULT_SCORING_WEIGHTS, ROSTER, DEFAULT_PORTFOLIO_CONFIG, TEAM,
+    );
+    expect(onlyGuesses.selectedPhotos).toHaveLength(2);
+    expect(onlyGuesses.rosterCoverage.every((c) => c.status === "missing")).toBe(true);
 
     // Non-eligible shots stay unassigned
     expect(byId.get("q-blur")!.matchedPlayers).toHaveLength(0);

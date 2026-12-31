@@ -57,7 +57,7 @@ const PHASE_LABELS: Record<PipelineProgress["phase"], string> = {
   layer2_player_sharp: "Checking player sharpness",
   layer3_siglip: "Scoring action",
   layer3_vlm: "Reading jerseys",
-  roster_recovery: "Looking for missing players",
+  roster_recovery: "Checking roster gaps",
   layer4_ranking: "Ranking",
   complete: "Complete",
   paused: "Paused",
@@ -70,7 +70,7 @@ const STEP_TEXT: Record<FunnelStepId, { label: string; dropped: string }> = {
   distinct: { label: "Distinct", dropped: "burst repeats" },
   pose: { label: "Pose & Eyes", dropped: "ranked too low" },
   player_sharp: { label: "Player Sharp", dropped: "player blurry" },
-  jersey: { label: "Jersey & Action", dropped: "not finalists" },
+  jersey: { label: "Action & Jersey", dropped: "not finalists" },
   selected: { label: "Selected", dropped: "not chosen" },
 };
 
@@ -373,6 +373,9 @@ function describeResult(photo: PhotoRecord): { text: string; tone: "pass" | "fai
   }
   if (photo.layer3) {
     const player = resolvePhotoPlayer(photo);
+    if (player?.isUnconfirmed || (photo.layer3.needsJerseyReview && !player?.isManual)) {
+      return { text: "Check jersey", tone: "plain" };
+    }
     return player
       ? { text: formatPlayer(player), tone: "pass" }
       : { text: "No jersey", tone: "plain" };

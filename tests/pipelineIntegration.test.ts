@@ -8,6 +8,8 @@ import {
   type Keypoint2D,
   type MetricsWorkerRequest,
   type PhotoRecord,
+  type PipelineProgress,
+  type RankedGameOutput,
 } from "../src/types";
 import { droppedAt } from "../src/components/filterFunnel";
 import { exportPhotosToFinder } from "../src/lib/exporter";
@@ -182,7 +184,16 @@ function createFakeMetricsWorker(): WorkerLike {
   return worker;
 }
 
-function createFakeInferenceWorker(rosterJerseys: string[], keypoints: Keypoint2D[] | null = null): WorkerLike {
+const coverageRoster = [
+  { team: DEFAULT_PIPELINE_CONFIG.targetTeamName, jerseyNumber: "14", playerName: "Casey" },
+  { team: DEFAULT_PIPELINE_CONFIG.targetTeamName, jerseyNumber: "88", playerName: "Robin" },
+];
+
+function createFakeInferenceWorker(
+  rosterJerseys: string[],
+  readJersey?: (photoId: string) => { number: string; uncertain?: boolean },
+  keypoints: Keypoint2D[] | null = null,
+): WorkerLike {
   const worker: WorkerLike = {
     onmessage: null,
     onerror: null,
@@ -237,7 +248,8 @@ function createFakeInferenceWorker(rosterJerseys: string[], keypoints: Keypoint2
         }
         if (req.type === "run_layer3_vlm") {
           const idx = Number(req.photoId.replace(/\D+/g, "")) || 1;
-          const jersey = rosterJerseys[(idx - 1) % rosterJerseys.length];
+          const read = readJersey?.(req.photoId);
+          const jersey = read?.number ?? rosterJerseys[(idx - 1) % rosterJerseys.length];
           worker.onmessage?.({
             data: {
               type: "layer3_vlm_result",
@@ -258,7 +270,7 @@ function createFakeInferenceWorker(rosterJerseys: string[], keypoints: Keypoint2
                 caption: `Skater #${jersey} driving to the net with eyes on puck`,
                 vlmCoolnessScore: 85 + (idx % 12),
                 vlmFaceEyesVisible: true,
-                needsJerseyReview: false,
+                needsJerseyReview: read?.uncertain ?? false,
                 modelUsed: "mock-qwen2-vl",
               },
             },
@@ -293,7 +305,7 @@ async function syntheticRun(count: number) {
     onRankedSnapshot: () => {},
     hooks: {
       createMetricsWorker: createFakeMetricsWorker,
-      createInferenceWorker: () => createFakeInferenceWorker(["14"], [{ x: 0.4, y: 0.2, score: 0.9 }]),
+      createInferenceWorker: () => createFakeInferenceWorker(["14"], undefined, [{ x: 0.4, y: 0.2, score: 0.9 }]),
       persistToIndexedDb: false,
       memoryBlobs: { thumbnails: new Map(), previews: new Map() },
     },
@@ -309,6 +321,149 @@ function intercept(
     handle(raw as MetricsWorkerRequest | InferenceWorkerRequest, () => send(raw));
   return worker;
 }
+
+async function runCoverageFixture({
+  roster = coverageRoster,
+  targetCount = 3,
+  limit = 6,
+  recovery = true,
+  read,
+  prepare,
+}: {
+  roster?: typeof coverageRoster;
+  targetCount?: number;
+  limit?: number;
+  recovery?: boolean;
+  read: (attempt: number) => { number: string; uncertain?: boolean };
+  prepare?: (photos: PhotoRecord[]) => void;
+}) {
+  const files = Array.from({ length: 6 }, (_, i) =>
+    new File([buildMinimalJpeg(i + 1)], `IMG_000${i + 1}.JPG`, {
+      type: "image/jpeg",
+      lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+    }),
+  );
+  const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "coverage");
+  prepare?.(initialPhotos);
+  const reads: string[] = [];
+  const progress: PipelineProgress[] = [];
+  const events: string[] = [];
+  let provisional: RankedGameOutput | undefined;
+  const result = await runLayeredPipeline({
+    sessionId: "coverage",
+    sourceName: "fixtures",
+    photos: initialPhotos,
+    assetMap,
+    roster,
+    pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: limit, enableRosterRecoveryPass: recovery },
+    scoringWeights: DEFAULT_SCORING_WEIGHTS,
+    portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount },
+    signal: new AbortController().signal,
+    pauseController: createPauseController().controller,
+    onProgress: (p) => progress.push(p),
+    onRankedSnapshot: (ranked) => {
+      if (progress.at(-1)?.phase === "layer3_siglip") {
+        provisional = ranked;
+        events.push("provisional");
+      }
+    },
+    hooks: {
+      createMetricsWorker: createFakeMetricsWorker,
+      createInferenceWorker: () => createFakeInferenceWorker([], (id) => {
+        events.push("read");
+        reads.push(id);
+        return read(reads.length);
+      }),
+      persistToIndexedDb: false,
+      memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+    },
+  });
+  return { result, provisional, reads, events, progress, message: progress.at(-1)!.message };
+}
+
+describe("Final jersey coverage", () => {
+  it("checks provisional picks first, stops at coverage, and reuses the results on rerun", async () => {
+    const run = await runCoverageFixture({ read: (n) => ({ number: n === 1 ? "14" : "88" }) });
+    expect(run.events).toEqual(["provisional", "read", "read"]);
+    expect(run.provisional!.photos.every((p) => p.layer3?.siglipActionScore === 84 && !p.layer3.vlmAnalyzed)).toBe(true);
+    expect(run.provisional!.selectedPhotos.map((p) => p.id)).toEqual(expect.arrayContaining(run.reads));
+    expect(run.progress.filter((p) => p.phase === "layer3_vlm").at(-1))
+      .toMatchObject({ layer3Completed: 2, layer3Total: 2 });
+    expect(run.message).toContain("All roster players have a confirmed selected photo");
+    expect(run.result.rosterCoverage.map((c) => c.status)).toEqual(["partial", "partial"]);
+
+    const cached = await runCoverageFixture({
+      prepare: (photos) => photos.splice(0, photos.length, ...run.result.photos),
+      read: () => ({ number: "14" }),
+    });
+    expect(cached.reads).toEqual([]);
+    expect(cached.message).toContain("All roster players");
+  });
+
+  it("recovers a missing player from outside the provisional picks and stops immediately", async () => {
+    const run = await runCoverageFixture({
+      targetCount: 2,
+      read: (n) => ({ number: n <= 2 ? "14" : "88" }),
+    });
+    expect(run.reads).toHaveLength(3);
+    expect(run.provisional!.selectedPhotos.map((p) => p.id)).not.toContain(run.reads[2]);
+    expect(run.result.selectedPhotos.map((p) => p.id)).toContain(run.reads[2]);
+    expect(run.result.rosterCoverage.map((c) => c.selectedCount)).toEqual([1, 1]);
+    expect(run.progress.filter((p) => p.phase === "roster_recovery").at(-1))
+      .toMatchObject({ layer3Completed: 1, layer3Total: 1 });
+  });
+
+  it("bounds uncertain-only reads and names unconfirmed players without claiming absence", async () => {
+    const run = await runCoverageFixture({
+      targetCount: 2,
+      limit: 4,
+      read: (n) => ({ number: n % 2 ? "14" : "88", uncertain: true }),
+    });
+    expect(run.reads).toHaveLength(4);
+    expect(new Set(run.reads).size).toBe(4);
+    expect(run.result.rosterCoverage.map((c) => c.selectedCount)).toEqual([0, 0]);
+    expect(run.message).toContain("No confirmed selected photo for #14 Casey, #88 Robin");
+    expect(run.message).not.toContain("absent");
+  });
+
+  it("respects manual assignments, exclusions, and disabled recovery", async () => {
+    const run = await runCoverageFixture({
+      recovery: false,
+      prepare: ([favorite, excluded]) => {
+        favorite.operatorDecision = "pick";
+        favorite.manualJerseyNumber = "14";
+        excluded.operatorDecision = "reject";
+      },
+      read: () => ({ number: "14" }),
+    });
+    expect(run.reads).toHaveLength(2);
+    expect(run.result.selectedPhotos.find((p) => p.operatorDecision === "pick")?.manualJerseyNumber).toBe("14");
+    expect(run.result.photos.filter((p) => p.operatorDecision !== "auto").every((p) => !run.reads.includes(p.id))).toBe(true);
+    expect(run.message).toContain("No confirmed selected photo for #88 Robin");
+    expect(run.message).not.toContain("#14 Casey");
+  });
+
+  it("does not load the jersey model without a roster", async () => {
+    const run = await runCoverageFixture({ roster: [], read: () => ({ number: "14" }) });
+    expect(run.reads).toEqual([]);
+    expect(run.message).not.toContain("confirmed");
+  });
+
+  it("reports final selection gaps even when a player appears elsewhere in the game", async () => {
+    const run = await runCoverageFixture({
+      targetCount: 1,
+      prepare: ([favorite, other]) => {
+        favorite.operatorDecision = "pick";
+        favorite.manualJerseyNumber = "14";
+        other.manualJerseyNumber = "88";
+      },
+      read: () => ({ number: "88" }),
+    });
+    expect(run.reads).toEqual([]);
+    expect(run.result.rosterCoverage[1]).toMatchObject({ candidateCount: 1, selectedCount: 0 });
+    expect(run.message).toContain("No confirmed selected photo for #88 Robin");
+  });
+});
 
 describe("Full 5-layer hockey photo pipeline integration", () => {
   it.runIf(process.env.HOCKEY_PIC_BENCH)("benchmarks synthetic worker scheduling", async () => {
@@ -414,9 +569,9 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(focusAtSiglip).toBe(poses);
     expect(previewReadsAtSiglip).toBe(poses);
     expect(ranked).toEqual(reference);
-    // Original batch scheduler's selection, in rank order.
+    // Batch scheduler selection without a roster (no jersey reads), in rank order.
     expect(ranked.selectedPhotos.map((p) => p.fileName)).toEqual(
-      [71, 17, 48, 15, 74, 96, 58, 53].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
+      [17, 53, 89, 71, 47, 15, 87, 29].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
     );
   });
 
@@ -548,10 +703,11 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ranked.selectedPhotos.every((p) => !p.layer1?.isBlurry)).toBe(true);
     expect(ranked.selectedPhotos).toHaveLength(32);
 
-    // Every single one of the 16 rostered 14UAA players gets >= 1 photo (most get >= 2)
+    // Stop at representation, then honor the preferred second photo wherever identified.
     expect(ranked.rosterCoverage.every((c) => c.selectedCount >= 1)).toBe(true);
-    const metCount = ranked.rosterCoverage.filter((c) => c.selectedCount >= 2).length;
-    expect(metCount).toBeGreaterThanOrEqual(12);
+    for (const entry of ranked.rosterCoverage) {
+      expect(entry.selectedCount).toBeGreaterThanOrEqual(Math.min(2, entry.candidateCount));
+    }
 
     // Layer 5: Write Finder-sortable files + embedded XMP + By-Player folders + CSV manifest
     const outDir = new MockDirectoryHandle("Game1_Selected_200");
@@ -612,7 +768,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       sourceName: "EOS_DIGITAL",
       photos: initialPhotos,
       assetMap,
-      roster: [],
+      roster: coverageRoster,
       pipelineConfig: DEFAULT_PIPELINE_CONFIG,
       scoringWeights: DEFAULT_SCORING_WEIGHTS,
       portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 8 },
@@ -672,7 +828,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       sourceName: "EOS_DIGITAL",
       photos: initialPhotos,
       assetMap,
-      roster: [],
+      roster: coverageRoster,
       pipelineConfig: DEFAULT_PIPELINE_CONFIG,
       scoringWeights: DEFAULT_SCORING_WEIGHTS,
       portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 6 },
@@ -707,6 +863,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
     expect(lastMessage).toContain("Jersey numbers were not read on 5 photos: ");
     expect(lastMessage).toContain("GPU buffer mismatch");
+    expect(lastMessage).toContain("No confirmed selected photo for #14 Casey, #88 Robin");
   });
 
   it("reports pose and action models that fell back to pixel estimates", async () => {
@@ -799,7 +956,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       sourceName: "EOS_DIGITAL",
       photos: initialPhotos,
       assetMap,
-      roster: [],
+      roster: coverageRoster,
       pipelineConfig: DEFAULT_PIPELINE_CONFIG,
       scoringWeights: DEFAULT_SCORING_WEIGHTS,
       portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 6 },
@@ -898,7 +1055,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       sourceName: "EOS_DIGITAL",
       photos: initialPhotos,
       assetMap,
-      roster: [],
+      roster: coverageRoster,
       pipelineConfig: DEFAULT_PIPELINE_CONFIG,
       scoringWeights: DEFAULT_SCORING_WEIGHTS,
       portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4 },
@@ -964,7 +1121,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       sourceName: "EOS_DIGITAL",
       photos: partialPhotos,
       assetMap,
-      roster: [],
+      roster: coverageRoster,
       pipelineConfig: DEFAULT_PIPELINE_CONFIG,
       scoringWeights: DEFAULT_SCORING_WEIGHTS,
       portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4 },
@@ -1100,7 +1257,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       sourceName: "EOS_DIGITAL",
       photos: initialPhotos,
       assetMap,
-      roster: [],
+      roster: coverageRoster,
       pipelineConfig: DEFAULT_PIPELINE_CONFIG,
       scoringWeights: DEFAULT_SCORING_WEIGHTS,
       portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4 },

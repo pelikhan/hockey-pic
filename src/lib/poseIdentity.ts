@@ -12,6 +12,7 @@ import type {
 import { isPhotoBlurry } from "./photoAnalysis";
 import {
   findRosterPlayer,
+  isConfirmedMatch,
   normalizeJerseyNumber,
   teamsFuzzyMatch,
 } from "./roster";
@@ -516,11 +517,7 @@ export function getConfirmedTargetPlayer(
 
   const confirmedTarget = photo.matchedPlayers.find(
     (mp) =>
-      mp.isTargetTeam &&
-      mp.isPrimary &&
-      mp.source !== "pose_inference" &&
-      mp.confidence >= minConfidence &&
-      Boolean(normalizeJerseyNumber(mp.jerseyNumber)),
+      mp.isPrimary && isConfirmedMatch(photo, mp) && mp.confidence >= minConfidence,
   );
   if (!confirmedTarget) {
     return null;

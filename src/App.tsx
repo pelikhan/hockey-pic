@@ -38,6 +38,7 @@ import {
   SaveStatus,
   describeSave,
   isTextEntry,
+  resolvePhotoPlayer,
   useKeyboardGuard,
   usePlatformGate,
   WeightControls,
@@ -79,6 +80,7 @@ import {
   POSE_IDENTITY_VERSION,
 } from "./lib/poseIdentity";
 import { withTeamJersey } from "./lib/portfolioRanker";
+import { coverageNotice } from "./lib/roster";
 import { matchPhotoPlayers, sharedTeamJersey } from "./lib/teamJersey";
 import {
   findTeamRoster,
@@ -519,12 +521,7 @@ export function App() {
   }, [detectedGames, allPhotos.length]);
 
   const unassignedSelectedCount = useMemo(
-    () =>
-      rankedOutput.selectedPhotos.filter(
-        (p) =>
-          !p.manualJerseyNumber &&
-          !p.matchedPlayers.some((m) => m.isTargetTeam),
-      ).length,
+    () => rankedOutput.selectedPhotos.filter((p) => !resolvePhotoPlayer(p)).length,
     [rankedOutput.selectedPhotos],
   );
 
@@ -821,7 +818,7 @@ export function App() {
         poseInferredCount: updatedMeta?.poseInferredCount,
       });
       setPoliteAnnouncement(
-        `Ranking complete. Selected ${ranked.selectedPhotos.length} of ${ranked.photos.length} photos.`,
+        `Ranking complete. Selected ${ranked.selectedPhotos.length} of ${ranked.photos.length} photos. ${coverageNotice(ranked.rosterCoverage)}`,
       );
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {

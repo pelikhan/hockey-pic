@@ -54,7 +54,8 @@ flowchart LR
 
 4. **Layer 3 — WebGPU Semantic Reranking & Roster Jersey Identification**
    - **Stage 3A (`onnx-community/siglip2-base-patch16-256-ONNX`)**: Fast WebGPU zero-shot scoring for hockey action intensity, close-up eye/portrait impact, and clean framing.
-   - **Stage 3B (`onnx-community/Qwen3-VL-2B-Instruct-ONNX` `q4f16` on WebGPU)**: Reads visible team colors and jersey numbers using high-resolution player torso/sleeve crops, classifies hockey actions (`skating`, `shooting`, `goalie_save`, `celebration`, `portrait`, etc.), and runs a **Targeted Roster Recovery Pass** to find underrepresented roster players.
+   - **Stage 3B (`onnx-community/Qwen3-VL-2B-Instruct-ONNX` `q4f16` on WebGPU)**: After action scoring, the app makes a provisional selection. It reads jerseys on those photos only until each roster player has a confirmed photo. If needed, recovery checks up to 60 additional sharp, posed frames across different shifts within the same `maxVlmCandidates` budget. No target roster, full coverage, or a cached read means no new jersey work for those photos.
+   - **Coverage**: Manual assignments and reliable team-and-number reads count. Uncertain reads and inferred identities remain available for review but do not satisfy quotas. After final ranking, the app names players with no confirmed selected photo. This does not mean they were absent. Portrait, whole-body, and preferred totals still guide selection but do not trigger more reads once everyone is represented.
    - **Our Jerseys**: When the operator sets what the team wears, the measured jersey decides the main player's team. The slow vision model then checks our own players first, and opponents are the last choice for the selection.
    - **Privacy by Design**: Players are matched strictly by **team + jersey number** against the selected team's roster — never by biometric facial recognition.
 

@@ -1,4 +1,5 @@
 import { isPhotoBlurry } from "../lib/photoAnalysis";
+import { isConfirmedMatch } from "../lib/roster";
 import { captureTime, droppedAt, type DroppableStepId, type TimeRange } from "./filterFunnel";
 import type {
   ExifMetadata,
@@ -119,6 +120,7 @@ export interface DisplayPlayer {
   playerName: string | null;
   isManual: boolean;
   isPoseInferred?: boolean;
+  isUnconfirmed?: boolean;
 }
 
 /** The player shown for a photo. A manual assignment wins over detection. */
@@ -131,7 +133,7 @@ export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
       isPoseInferred: false,
     };
   }
-  const targets = photo.matchedPlayers.filter((p) => p.isTargetTeam);
+  const targets = photo.matchedPlayers.filter((p) => p.isTargetTeam && p.jerseyNumber);
   const match =
     targets.find((p) => p.isPrimary) ??
     [...targets].sort((a, b) => b.confidence - a.confidence)[0];
@@ -141,6 +143,7 @@ export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
         playerName: match.playerName,
         isManual: false,
         isPoseInferred: match.source === "pose_inference",
+        isUnconfirmed: !isConfirmedMatch(photo, match),
       }
     : null;
 }
@@ -161,8 +164,8 @@ export function burstAlternatives(
 }
 
 export function formatPlayer(player: DisplayPlayer | null): string {
-  if (!player) return "Unassigned";
-  return `#${player.jerseyNumber} ${player.playerName ?? "Unknown player"}`;
+  if (!player?.jerseyNumber) return "Unassigned";
+  return `#${player.jerseyNumber} ${player.playerName ?? "Unknown player"}${player.isUnconfirmed ? " (unconfirmed)" : ""}`;
 }
 
 export function photoMatchesPlayer(photo: PhotoRecord, filter: PlayerFilter): boolean {

@@ -32,7 +32,7 @@ export function RosterCoverageBar({
     const { selectedCount, status } = entry;
     const count = `${selectedCount} ${selectedCount === 1 ? "photo" : "photos"}`;
     if (status === "met") return `${count} — target met`;
-    if (status === "missing") return `${count} — needs recovery`;
+    if (status === "missing") return "No confirmed selected photo";
     const missing = missingFramingText(entry);
     return missing
       ? `${count} — needs ${missing}`

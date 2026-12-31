@@ -1904,6 +1904,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(frontalSkater.matchedPlayers[0].jerseyNumber).toBe("14");
     expect(earlyGoalie.layer3?.detectedPlayers[0].jerseyNumber).toBe("31");
     expect(earlyGoalie.matchedPlayers[0].jerseyNumber).toBe("31");
+    const inferredOnly = scoreAndRankAllPhotos(
+      [frontalSkater, earlyGoalie], DEFAULT_SCORING_WEIGHTS, roster, DEFAULT_PORTFOLIO_CONFIG, team,
+    );
+    expect(inferredOnly.selectedPhotos).toHaveLength(2);
+    expect(inferredOnly.rosterCoverage.every((c) => c.status === "missing")).toBe(true);
   });
 
   it("rewards shallow-DOF telephoto isolation, avoids framing ceiling saturation, and reflects calibrated optical motion", () => {
