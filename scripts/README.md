@@ -74,3 +74,24 @@ node scripts/eval-panoramic-crop.mjs --synthetic
 node scripts/eval-panoramic-action.mjs --synthetic
 ```
 
+### Partial-identity & burst propagation evaluation
+
+Evaluates partial occluded jersey digit matching, back nameplate OCR matching (including 1-letter privacy roster safety), closed-roster CTC and 2-slot STR decoders, multi-player `AllDifferent` exclusion, pan-compensated multi-player burst tracklets, keypoint-guided multi-ROI extraction + bilinear upright warping, and optional local OpenAI-compatible VLM extraction (`--vlm-url`):
+
+```sh
+# Deterministic synthetic suite only (fast, <1s)
+node scripts/eval-partial-identity.mjs --synthetic
+
+# Combined synthetic + real golden burst photo suite (outputs privacy-safe aggregates only)
+node scripts/eval-partial-identity.mjs \
+  --dir /path/to/local/photos \
+  --roster rosters/14UAA.csv \
+  --limit 200 \
+  --sampling bursts \
+  --synthetic \
+  --json /tmp/eval-partial-identity.json
+```
+
+Pass `--refine onnx-community/vitpose-plus-base-ONNX` to compare Stage-2 ViTPose ROI/keypoint quality against Stage-1 RTMO alone, or `--sampling stratified` to spread samples across all folders.
+
+
