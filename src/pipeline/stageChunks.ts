@@ -1,11 +1,13 @@
+import { hammingDistanceHex } from "../lib/imageMetrics";
 import { hasPreview, isPhotoBlurry } from "../lib/photoAnalysis";
 import { getEffectiveTimestampMs } from "../lib/sdScanner";
-import type {
-  PhotoRecord,
-  PipelineConfig,
-  PortfolioConfig,
-  RosterCoverageSummary,
-  RosterPlayer,
+import {
+  DEFAULT_PIPELINE_CONFIG,
+  type PhotoRecord,
+  type PipelineConfig,
+  type PortfolioConfig,
+  type RosterCoverageSummary,
+  type RosterPlayer,
 } from "../types";
 import { selectBurstIdentityAnchorCandidates } from "./identityPropagation";
 import {
@@ -18,6 +20,8 @@ import {
 
 export const CAPTURE_CHUNK_SIZE = 12;
 const DISTINCT_WINDOW_MS = 10_000;
+export const DISTINCT_SCENE_GAP_MS = 10_000;
+export const DISTINCT_SCENE_SWATCH_DISTANCE = 120;
 export const ACTION_CHUNK_SIZE = 12;
 export const JERSEY_CHUNK_SIZE = 4;
 
@@ -519,6 +523,66 @@ export class PoseOutputChunker {
   }
 }
 
+function parseHexRgb(hex: string | undefined): [number, number, number] | null {
+  if (!hex || hex.length !== 7 || hex[0] !== "#") return null;
+  const r = Number.parseInt(hex.slice(1, 3), 16);
+  const g = Number.parseInt(hex.slice(3, 5), 16);
+  const b = Number.parseInt(hex.slice(5, 7), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null;
+  return [r, g, b];
+}
+
+function swatchRgbDistance(a: string | undefined, b: string | undefined): number | null {
+  const rgbA = parseHexRgb(a);
+  const rgbB = parseHexRgb(b);
+  if (!rgbA || !rgbB) return null;
+  return Math.hypot(rgbA[0] - rgbB[0], rgbA[1] - rgbB[1], rgbA[2] - rgbB[2]);
+}
+
+function hasValidDHash(photo: PhotoRecord): boolean {
+  const hash = photo.layer1?.dHashHex;
+  return typeof hash === "string" && hash.length === 16;
+}
+
+/**
+ * Detects when two photos are visually wide enough apart to mark a new scene:
+ *  - perceptual dHash Hamming distance exceeding `burstHashSplitDistance`, OR
+ *  - moderate dHash shift paired with a large foreground color swatch change, OR
+ *  - a temporal break (`sceneGapMs`) paired with a noticeable dHash shift.
+ */
+export function isWideSceneTransition(
+  prev: PhotoRecord,
+  curr: PhotoRecord,
+  burstHashSplitDistance = DEFAULT_PIPELINE_CONFIG.burstHashSplitDistance,
+  sceneGapMs = DISTINCT_SCENE_GAP_MS,
+): boolean {
+  if (!hasValidDHash(prev) || !hasValidDHash(curr)) return false;
+  const hashThreshold = Math.max(1, Math.floor(burstHashSplitDistance));
+  const dHashDist = hammingDistanceHex(prev.layer1!.dHashHex, curr.layer1!.dHashHex);
+  if (dHashDist > hashThreshold) return true;
+
+  const swatchDHashFloor = Math.max(12, Math.round(hashThreshold * 0.72));
+  if (dHashDist >= swatchDHashFloor) {
+    const colorDist = swatchRgbDistance(
+      prev.layer1?.dominantSwatchHex,
+      curr.layer1?.dominantSwatchHex,
+    );
+    if (colorDist !== null && colorDist >= DISTINCT_SCENE_SWATCH_DISTANCE) {
+      return true;
+    }
+  }
+
+  const deltaMs = getEffectiveTimestampMs(curr) - getEffectiveTimestampMs(prev);
+  const gapDHashFloor = Math.max(10, Math.round(hashThreshold * 0.5));
+  return deltaMs >= sceneGapMs && dHashDist >= gapDHashFloor;
+}
+
+export interface FocusChunk {
+  readonly photos: PhotoRecord[];
+  /** True when the next ordered photo after this chunk starts a widely different scene. */
+  readonly sceneEnded: boolean;
+}
+
 /** Reorder parallel completions before advancing the capture-time window. */
 export class FocusOutputChunker {
   private readonly ready = new Set<PhotoRecord>();
@@ -526,8 +590,13 @@ export class FocusOutputChunker {
   private start = 0;
   private cursor = 0;
   private lastGap = 0;
+  private lastGapIsScene = false;
 
-  constructor(photos: readonly PhotoRecord[], private readonly burstGapMs: number) {
+  constructor(
+    photos: readonly PhotoRecord[],
+    private readonly burstGapMs: number,
+    private readonly burstHashSplitDistance = DEFAULT_PIPELINE_CONFIG.burstHashSplitDistance,
+  ) {
     this.ordered = [...photos].sort((a, b) => getEffectiveTimestampMs(a) - getEffectiveTimestampMs(b));
   }
 
@@ -536,38 +605,236 @@ export class FocusOutputChunker {
     this.ordered = this.ordered.filter((photo) => !ids.has(photo.id));
   }
 
-  add(photos: readonly PhotoRecord[]): PhotoRecord[][] {
+  addChunks(photos: readonly PhotoRecord[]): FocusChunk[] {
     for (const photo of photos) this.ready.add(photo);
-    const chunks: PhotoRecord[][] = [];
+    const chunks: FocusChunk[] = [];
     while (this.cursor < this.ordered.length && this.ready.delete(this.ordered[this.cursor]!)) {
-      const time = getEffectiveTimestampMs(this.ordered[this.cursor]!);
-      if (
-        this.cursor > this.start &&
-        time - getEffectiveTimestampMs(this.ordered[this.cursor - 1]!) > this.burstGapMs
-      ) {
-        this.lastGap = this.cursor;
+      const curr = this.ordered[this.cursor]!;
+      const time = getEffectiveTimestampMs(curr);
+      let sceneGap = false;
+      if (this.cursor > this.start) {
+        const prev = this.ordered[this.cursor - 1]!;
+        const timeGap = time - getEffectiveTimestampMs(prev) > this.burstGapMs;
+        sceneGap = isWideSceneTransition(prev, curr, this.burstHashSplitDistance);
+        if (timeGap || sceneGap) {
+          this.lastGap = this.cursor;
+          this.lastGapIsScene = sceneGap;
+        }
       }
       // Carry the entire trailing burst forward, even if it spans the window edge.
       if (
         this.lastGap > this.start &&
-        time - getEffectiveTimestampMs(this.ordered[this.start]!) >= DISTINCT_WINDOW_MS
+        (time - getEffectiveTimestampMs(this.ordered[this.start]!) >= DISTINCT_WINDOW_MS ||
+          (sceneGap && this.lastGap - this.start >= CAPTURE_CHUNK_SIZE))
       ) {
-        chunks.push(this.ordered.slice(this.start, this.lastGap));
+        chunks.push({
+          photos: this.ordered.slice(this.start, this.lastGap),
+          sceneEnded: this.lastGapIsScene,
+        });
         this.start = this.lastGap;
+        this.lastGapIsScene = false;
       }
       this.cursor++;
     }
     return chunks;
   }
 
-  flush(): PhotoRecord[][] {
+  add(photos: readonly PhotoRecord[]): PhotoRecord[][] {
+    return this.addChunks(photos).map((chunk) => chunk.photos);
+  }
+
+  flushChunks(): FocusChunk[] {
     // Pausing Capture can unblock cached results without another focus completion.
-    const chunks = this.add([]);
+    const chunks = this.addChunks([]);
     if (this.cursor !== this.ordered.length) throw new Error("Incomplete Player Sharp output");
-    if (this.start < this.cursor) chunks.push(this.ordered.slice(this.start));
+    if (this.start < this.cursor) {
+      chunks.push({ photos: this.ordered.slice(this.start), sceneEnded: false });
+    }
     this.start = this.cursor;
     return chunks;
   }
+
+  flush(): PhotoRecord[][] {
+    return this.flushChunks().map((chunk) => chunk.photos);
+  }
+}
+
+export interface DistinctOutputChunkerOptions {
+  totalPhotos: number;
+  pipelineConfig: PipelineConfig;
+  portfolioConfig: PortfolioConfig;
+  alreadyScoredNonPicks?: number;
+  chunkSize?: number;
+  sceneGapMs?: number;
+}
+
+/**
+ * Phase 4 (Distinct) -> Phase 5A (Action Scoring / SigLIP) streaming scene chunker.
+ *
+ * Buffers completed Distinct burst groups for the current scene and releases
+ * Action-ready survivor chunks as soon as incoming photos indicate a widely
+ * different new scene, allocating proportional Action budget with automatic
+ * carry-over so early scenes cannot starve later scenes.
+ */
+export class DistinctOutputChunker {
+  private totalPhotos: number;
+  private readonly pipelineConfig: PipelineConfig;
+  private readonly portfolioConfig: PortfolioConfig;
+  private readonly chunkSize: number;
+  private readonly sceneGapMs: number;
+  private readonly remainingNonPickBudget: number;
+  private processedPhotos = 0;
+  private assignedNonPicks = 0;
+  private nextChunkIndex = 0;
+  private scenesReleasedCount = 0;
+  private readonly emittedIds = new Set<string>();
+  private scenePhotos: PhotoRecord[] = [];
+  private sceneAnchor: PhotoRecord | null = null;
+  private lastScenePhoto: PhotoRecord | null = null;
+
+  constructor(options: DistinctOutputChunkerOptions) {
+    this.totalPhotos = Math.max(0, Math.floor(options.totalPhotos));
+    this.pipelineConfig = options.pipelineConfig;
+    this.portfolioConfig = options.portfolioConfig;
+    this.chunkSize = Math.max(1, Math.floor(options.chunkSize ?? ACTION_CHUNK_SIZE));
+    this.sceneGapMs = options.sceneGapMs ?? DISTINCT_SCENE_GAP_MS;
+    const maxCandidates = Math.max(0, Math.floor(options.pipelineConfig.maxVlmCandidates));
+    const alreadyScored = Math.max(0, Math.floor(options.alreadyScoredNonPicks ?? 0));
+    this.remainingNonPickBudget = Math.max(0, maxCandidates - alreadyScored);
+  }
+
+  get bufferedPhotoCount(): number {
+    return this.scenePhotos.length;
+  }
+
+  get releasedCount(): number {
+    return this.emittedIds.size;
+  }
+
+  get releasedNonPickCount(): number {
+    return this.assignedNonPicks;
+  }
+
+  get scenesReleased(): number {
+    return this.scenesReleasedCount;
+  }
+
+  setTotalPhotos(totalPhotos: number): void {
+    this.totalPhotos = Math.max(this.processedPhotos, Math.floor(totalPhotos));
+  }
+
+  /**
+   * Adds chronological burst groups produced by Distinct. Whenever a group starts a
+   * widely different scene from either the previous photo or the current scene anchor
+   * (or when `sceneEnded` indicates the next upstream photo already broke the scene),
+   * the completed prior scene is finalized and released as Action chunks.
+   */
+  addBurstGroups(
+    groups: readonly (readonly PhotoRecord[])[],
+    sceneEnded = false,
+  ): StageChunk<PhotoRecord>[] {
+    const emitted: StageChunk<PhotoRecord>[] = [];
+    for (const group of groups) {
+      if (group.length === 0) continue;
+      const firstHashed = group.find(hasValidDHash) ?? group[0]!;
+      if (this.scenePhotos.length > 0 && hasValidDHash(firstHashed)) {
+        const hashDist = this.pipelineConfig.burstHashSplitDistance;
+        const isNewScene =
+          (this.lastScenePhoto !== null &&
+            isWideSceneTransition(this.lastScenePhoto, firstHashed, hashDist, this.sceneGapMs)) ||
+          (this.sceneAnchor !== null &&
+            this.sceneAnchor !== this.lastScenePhoto &&
+            isWideSceneTransition(this.sceneAnchor, firstHashed, hashDist, this.sceneGapMs));
+        if (isNewScene) {
+          emitted.push(...this.finalizeCurrentScene());
+        }
+      }
+      for (const photo of group) {
+        this.scenePhotos.push(photo);
+        if (hasValidDHash(photo)) {
+          if (this.sceneAnchor === null) this.sceneAnchor = photo;
+          this.lastScenePhoto = photo;
+        }
+      }
+    }
+    if (sceneEnded && this.scenePhotos.length > 0) {
+      emitted.push(...this.finalizeCurrentScene());
+    }
+    return emitted;
+  }
+
+  /** Finalizes any remaining open scene into Action chunks. */
+  flush(): StageChunk<PhotoRecord>[] {
+    return this.finalizeCurrentScene();
+  }
+
+  private finalizeCurrentScene(): StageChunk<PhotoRecord>[] {
+    if (this.scenePhotos.length === 0) return [];
+    const scene = this.scenePhotos.splice(0, this.scenePhotos.length);
+    this.sceneAnchor = null;
+    this.lastScenePhoto = null;
+    this.processedPhotos += scene.length;
+    this.scenesReleasedCount += 1;
+
+    const effectiveTotal = Math.max(this.totalPhotos, this.processedPhotos);
+    const cumulativeTarget =
+      effectiveTotal > 0
+        ? Math.min(
+            this.remainingNonPickBudget,
+            Math.round((this.remainingNonPickBudget * this.processedPhotos) / effectiveTotal),
+          )
+        : this.remainingNonPickBudget;
+    const nonPickBudget = Math.max(0, cumulativeTarget - this.assignedNonPicks);
+
+    const eligible = scene.filter(
+      (photo) =>
+        !this.emittedIds.has(photo.id) &&
+        photo.layer3?.siglipActionScore == null &&
+        (photo.operatorDecision === "pick" ||
+          (photo.layer2 != null && photo.stageStatus !== "burst_duplicate")),
+    );
+    if (eligible.length === 0) return [];
+
+    const pickCount = eligible.filter((photo) => photo.operatorDecision === "pick").length;
+    const sceneCap = pickCount + nonPickBudget;
+    if (sceneCap === 0) return [];
+
+    const selected = selectPreSiglipCandidates(
+      eligible,
+      sceneCap,
+      this.pipelineConfig.maxSurvivorsPerSubBurst,
+      { minSharpnessGate: this.portfolioConfig.minSharpnessGate },
+    ).filter(
+      (photo) =>
+        photo.layer3?.siglipActionScore == null &&
+        (!isPhotoBlurry(photo, this.portfolioConfig.minSharpnessGate) ||
+          photo.operatorDecision === "pick"),
+    );
+    if (selected.length === 0) return [];
+
+    for (const photo of selected) {
+      this.emittedIds.add(photo.id);
+      if (photo.operatorDecision !== "pick") {
+        this.assignedNonPicks += 1;
+      }
+    }
+
+    const chunks: StageChunk<PhotoRecord>[] = [];
+    for (let i = 0; i < selected.length; i += this.chunkSize) {
+      chunks.push({
+        index: this.nextChunkIndex++,
+        items: selected.slice(i, i + this.chunkSize),
+      });
+    }
+    return chunks;
+  }
+}
+
+export interface GroupDistinctActionOptions {
+  /** Non-pick photos already scored by SigLIP (e.g. streamed scenes), deducted from remaining non-pick budget. */
+  alreadyScoredNonPicks?: number;
+  /** Newly promoted survivor IDs (e.g. late EXIF or operator reconciliation) that should still be scored. */
+  priorityPhotoIds?: ReadonlySet<string>;
 }
 
 /**
@@ -581,23 +848,62 @@ export function groupDistinctOutputsForAction(
   pipelineConfig: PipelineConfig,
   portfolioConfig: PortfolioConfig,
   chunkSize = ACTION_CHUNK_SIZE,
+  options?: GroupDistinctActionOptions,
 ): StageChunk<PhotoRecord>[] {
+  const eligible = photos.filter(
+    (p) => p.operatorDecision === "pick" || (p.layer2 && p.stageStatus !== "burst_duplicate"),
+  );
   const layer3Candidates = selectPreSiglipCandidates(
-    photos.filter(
-      (p) => p.operatorDecision === "pick" || (p.layer2 && p.stageStatus !== "burst_duplicate"),
-    ),
+    eligible,
     pipelineConfig.maxVlmCandidates,
     pipelineConfig.maxSurvivorsPerSubBurst,
     { minSharpnessGate: portfolioConfig.minSharpnessGate },
   );
 
-  const pendingAction = layer3Candidates.filter(
-    (photo) =>
-      photo.layer3?.siglipActionScore == null &&
-      (!isPhotoBlurry(photo, portfolioConfig.minSharpnessGate) || photo.operatorDecision === "pick"),
-  );
+  const isPendingSharpOrPick = (photo: PhotoRecord) =>
+    photo.layer3?.siglipActionScore == null &&
+    (!isPhotoBlurry(photo, portfolioConfig.minSharpnessGate) || photo.operatorDecision === "pick");
 
-  return partitionIntoChunks(pendingAction, chunkSize);
+  if (!options || ((options.alreadyScoredNonPicks ?? 0) === 0 && !options.priorityPhotoIds?.size)) {
+    return partitionIntoChunks(layer3Candidates.filter(isPendingSharpOrPick), chunkSize);
+  }
+
+  const maxCandidates = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
+  const alreadyScoredNonPicks = Math.max(0, Math.floor(options.alreadyScoredNonPicks ?? 0));
+  let remainingNonPickBudget = Math.max(0, maxCandidates - alreadyScoredNonPicks);
+  const priorityIds = options.priorityPhotoIds;
+
+  const selected: PhotoRecord[] = [];
+  const selectedIds = new Set<string>();
+
+  for (const photo of layer3Candidates) {
+    if (!isPendingSharpOrPick(photo)) continue;
+    const isPriority =
+      photo.operatorDecision === "pick" || (priorityIds?.has(photo.id) ?? false);
+    if (isPriority) {
+      selected.push(photo);
+      selectedIds.add(photo.id);
+    } else if (remainingNonPickBudget > 0) {
+      selected.push(photo);
+      selectedIds.add(photo.id);
+      remainingNonPickBudget -= 1;
+    }
+  }
+
+  // Ensure any priority reconciled survivor outside the initial candidate list is also scored.
+  if (priorityIds && priorityIds.size > 0) {
+    for (const photo of eligible) {
+      if (selectedIds.has(photo.id) || !priorityIds.has(photo.id)) continue;
+      if (photo.operatorDecision === "reject" || !isPendingSharpOrPick(photo)) continue;
+      if (photo.layer2 != null && photo.layer2.playerCount === 0 && photo.operatorDecision !== "pick") {
+        continue;
+      }
+      selected.push(photo);
+      selectedIds.add(photo.id);
+    }
+  }
+
+  return partitionIntoChunks(selected, chunkSize);
 }
 
 /**

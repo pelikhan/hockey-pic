@@ -395,6 +395,43 @@ describe("filter funnel", () => {
     });
     expect(paused[1]).toMatchObject({ id: "pose", status: "current", done: 20 });
 
+    // Streamed Action progress during scanning promotes Action & Jersey to current,
+    // and pausing mid-scan keeps Captured current rather than marking earlier stages done.
+    const streamedAction = summarizeFunnel([], {
+      ...createInitialProgress(100),
+      phase: "scanning",
+      layer1Completed: 45,
+      layer2Total: 50,
+      layer2Completed: 30,
+      playerSharpTotal: 50,
+      playerSharpCompleted: 26,
+      playerSharpSurvivors: 20,
+      distinctCompleted: 24,
+      distinctSurvivors: 14,
+      distinctDuplicates: 10,
+      layer3Total: 40,
+      layer3Completed: 6,
+    });
+    expect(streamedAction[0]).toMatchObject({ id: "captured", status: "current", done: 45, total: 100 });
+    expect(streamedAction[3]).toMatchObject({ id: "distinct", status: "current", done: 24, total: 100 });
+    expect(streamedAction[4]).toMatchObject({ id: "jersey", status: "current", done: 6, total: 40 });
+
+    const pausedWithStreamedAction = summarizeFunnel([], {
+      ...createInitialProgress(100),
+      phase: "paused",
+      layer1Completed: 45,
+      layer2Total: 50,
+      layer2Completed: 30,
+      playerSharpTotal: 50,
+      playerSharpCompleted: 26,
+      distinctCompleted: 24,
+      layer3Total: 40,
+      layer3Completed: 6,
+    });
+    expect(pausedWithStreamedAction[0]).toMatchObject({ id: "captured", status: "current" });
+    expect(pausedWithStreamedAction[3]).toMatchObject({ id: "distinct", status: "current" });
+    expect(pausedWithStreamedAction[4]).toMatchObject({ id: "jersey", status: "current", done: 6, total: 40 });
+
     // Interrupted/errored/paused mid-scan before Pose finishes any photo must keep Captured current
     // and Pose upcoming even though layer2Total is precomputed at scan start.
     for (const phase of ["idle", "error", "paused"] as const) {

@@ -689,6 +689,163 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(latePickFinal.layer2?.playerSharpnessChecked).toBe(true);
   });
 
+  it("releases completed Distinct scene chunks to Action when widely different scenes arrive while upstream runs", async () => {
+    const params = await syntheticRun(36);
+    const maxActionBudget = 12;
+    // Give each 12-photo block a widely different perceptual dHash & color swatch so Distinct
+    // detects scene transitions (Scene 1 -> Scene 2 -> Scene 3) mid-run.
+    const sceneHashes = [
+      "0000000000000000",
+      "ffffffffffffffff",
+      "0000ffff0000ffff",
+    ];
+    const sceneSwatches = ["#102448", "#e8d2b4", "#1b5e20"];
+
+    let captureCompleted = 0;
+    let lastDistinctCompleted = 0;
+    let distinctCompletedAtFirstSiglip = -1;
+    let captureCompletedAtFirstSiglip = -1;
+    let activeGpu = 0;
+    let peakGpu = 0;
+    let siglipCalls = 0;
+    let vlmStartedBeforePoseFinished = false;
+    let poseCompleted = 0;
+    let siglipCompletedAtVlmStart = -1;
+    const streamedLayer3Progress: Array<{ phase: string; done: number; total: number }> = [];
+
+    const ranked = await runLayeredPipeline({
+      ...params,
+      roster: coverageRoster,
+      pipelineConfig: {
+        ...params.pipelineConfig,
+        maxVlmCandidates: maxActionBudget,
+      },
+      hooks: {
+        ...params.hooks,
+        createMetricsWorker: () => {
+          const base = createFakeMetricsWorker();
+          const wrapped: WorkerLike = {
+            onmessage: null,
+            onerror: null,
+            terminate: () => base.terminate(),
+            postMessage(raw) {
+              const req = raw as MetricsWorkerRequest;
+              base.onmessage = (event) => {
+                const msg = (event as MessageEvent).data as Record<string, unknown>;
+                if (msg.type === "analyze_result" && req.type === "analyze_file") {
+                  const num = Number(req.fileName.slice(4, 8));
+                  const sceneIdx = Math.min(2, Math.floor((num - 1) / 12));
+                  const l1 = msg.layer1 as Record<string, unknown>;
+                  msg.layer1 = {
+                    ...l1,
+                    dHashHex: sceneHashes[sceneIdx],
+                    dominantSwatchHex: sceneSwatches[sceneIdx],
+                  };
+                }
+                wrapped.onmessage?.({ data: msg } as MessageEvent);
+              };
+              if (req.type === "analyze_file") {
+                const num = Number(req.fileName.slice(4, 8));
+                if (num > 24) {
+                  setTimeout(() => base.postMessage(raw), 15);
+                  return;
+                }
+              }
+              base.postMessage(raw);
+            },
+          };
+          return wrapped;
+        },
+        createInferenceWorker: () => {
+          const base = params.hooks.createInferenceWorker();
+          const wrapped: WorkerLike = {
+            onmessage: null,
+            onerror: null,
+            terminate: () => base.terminate(),
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              base.onmessage = (event) => {
+                const msg = (event as MessageEvent).data as Record<string, unknown>;
+                if (
+                  msg.type === "layer2_pose_result" ||
+                  msg.type === "layer3_siglip_result" ||
+                  msg.type === "layer3_vlm_result"
+                ) {
+                  activeGpu -= 1;
+                }
+                wrapped.onmessage?.(event);
+              };
+              if (
+                req.type === "run_layer2_pose" ||
+                req.type === "run_layer3_siglip" ||
+                req.type === "run_layer3_vlm"
+              ) {
+                peakGpu = Math.max(peakGpu, ++activeGpu);
+                if (req.type === "run_layer3_siglip") {
+                  siglipCalls += 1;
+                  if (captureCompletedAtFirstSiglip < 0) {
+                    captureCompletedAtFirstSiglip = captureCompleted;
+                    distinctCompletedAtFirstSiglip = lastDistinctCompleted;
+                  }
+                }
+                if (req.type === "run_layer3_vlm") {
+                  if (poseCompleted < 36) vlmStartedBeforePoseFinished = true;
+                  if (siglipCompletedAtVlmStart < 0) siglipCompletedAtVlmStart = siglipCalls;
+                }
+              }
+              base.postMessage(raw);
+            },
+          };
+          return wrapped;
+        },
+      },
+      onPhotoProcessed: (photo) => {
+        if (photo.stageStatus === "layer1_passed") {
+          captureCompleted += 1;
+        } else if (photo.layer2 && !photo.layer3 && !photo.layer2.playerSharpnessChecked) {
+          poseCompleted += 1;
+        }
+      },
+      onProgress: (p) => {
+        lastDistinctCompleted = p.distinctCompleted;
+        if (p.layer3Total > 0 && (p.phase !== "layer3_vlm" && p.phase !== "roster_recovery")) {
+          streamedLayer3Progress.push({
+            phase: p.phase,
+            done: p.layer3Completed,
+            total: p.layer3Total,
+          });
+        }
+      },
+    });
+
+    // SigLIP Action scoring started before Capture and Distinct finished all 36 photos.
+    expect(captureCompletedAtFirstSiglip).toBeGreaterThanOrEqual(12);
+    expect(captureCompletedAtFirstSiglip).toBeLessThan(36);
+    expect(distinctCompletedAtFirstSiglip).toBeGreaterThan(0);
+    expect(distinctCompletedAtFirstSiglip).toBeLessThan(36);
+
+    // GPU stayed strictly single-flight even while Pose and SigLIP overlapped.
+    expect(peakGpu).toBe(1);
+    // VLM still only ran after Pose and all SigLIP passes completed.
+    expect(vlmStartedBeforePoseFinished).toBe(false);
+    expect(siglipCalls).toBe(maxActionBudget);
+    expect(siglipCompletedAtVlmStart).toBe(maxActionBudget);
+
+    // Live Action progress appeared during pre-Distinct phases and never reset to 0 in layer3_siglip.
+    expect(
+      streamedLayer3Progress.some(
+        (entry) =>
+          entry.phase !== "layer3_siglip" &&
+          entry.phase !== "layer4_ranking" &&
+          entry.phase !== "complete" &&
+          entry.done > 0,
+      ),
+    ).toBe(true);
+    const siglipPhaseStart = streamedLayer3Progress.find((e) => e.phase === "layer3_siglip");
+    expect(siglipPhaseStart?.done).toBeGreaterThan(0);
+    expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
+  });
+
   it("reconciles late EXIF and operator changes against whole-game burst selection", async () => {
     const params = await syntheticRun(36);
     const first = params.photos[0]!;

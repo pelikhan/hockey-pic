@@ -359,6 +359,15 @@ function createInferenceWorker(): WorkerLike {
   }) as unknown as WorkerLike;
 }
 
+interface QueuedInferenceJob {
+  requestId: string;
+  request: InferenceWorkerRequest;
+  resolve: (value: InferenceWorkerResponse) => void;
+  reject: (err: Error) => void;
+  signal?: AbortSignal;
+  cleanup?: () => void;
+}
+
 /**
  * Dedicated single-worker WebGPU inference client for Layer 2 (YOLOv8n-pose)
  * and Layer 3 (SigLIP-2 + Qwen3-VL-2B in-browser WebGPU VLM), ensuring serialized
@@ -366,7 +375,11 @@ function createInferenceWorker(): WorkerLike {
  */
 export class InferenceWorkerClient {
   private worker: WorkerLike | null = null;
-  private readonly pending = new Map<string, PendingTask<InferenceWorkerResponse>>();
+  private readonly queue: QueuedInferenceJob[] = [];
+  private inFlight: {
+    job: QueuedInferenceJob;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
   private nextId = 1;
   private disposed = false;
 
@@ -396,78 +409,125 @@ export class InferenceWorkerClient {
         this.onModelProgress?.(msg.modelId, msg.percent, msg.statusText);
         return;
       }
-      const entry = this.pending.get(msg.requestId);
-      if (!entry) return;
-      clearTimeout(entry.timer);
-      entry.cleanup?.();
-      this.pending.delete(msg.requestId);
+      const active = this.inFlight;
+      if (!active || active.job.requestId !== msg.requestId) return;
+      this.inFlight = null;
+      clearTimeout(active.timer);
+      active.job.cleanup?.();
       if (!msg.ok) {
-        entry.reject(new Error(msg.error || "Inference worker error"));
+        active.job.reject(new Error(msg.error || "Inference worker error"));
       } else {
-        entry.resolve(msg);
+        active.job.resolve(msg);
       }
+      this.pump();
     };
     worker.onerror = (event) => {
       if (this.disposed || this.worker !== worker) return;
       const err = new Error(event?.message || "Inference worker crashed");
-      const pendingEntries = [...this.pending.values()];
-      this.pending.clear();
+      const active = this.inFlight;
+      this.inFlight = null;
+      const queuedJobs = this.queue.splice(0, this.queue.length);
       if (this.worker === worker) {
         this.worker = null;
       }
       detachAndTerminate(worker);
-      for (const entry of pendingEntries) {
-        clearTimeout(entry.timer);
-        entry.cleanup?.();
-        entry.reject(err);
+      if (active) {
+        clearTimeout(active.timer);
+        active.job.cleanup?.();
+        active.job.reject(err);
+      }
+      for (const job of queuedJobs) {
+        job.cleanup?.();
+        job.reject(err);
       }
     };
     this.worker = worker;
     return worker;
   }
 
-  private send<T extends InferenceWorkerResponse>(
-    buildRequest: (requestId: string) => InferenceWorkerRequest,
-    signal?: AbortSignal,
-  ): Promise<T> {
-    if (signal?.aborted) {
-      return Promise.reject(createAbortError("Inference request aborted"));
-    }
-    const worker = this.ensureWorker();
-    const requestId = `i_${this.nextId++}`;
-    const request = buildRequest(requestId);
-    return new Promise<T>((resolve, reject) => {
-      const onAbort = () => {
-        const active = this.pending.get(requestId);
-        if (!active) return;
-        clearTimeout(active.timer);
-        this.pending.delete(requestId);
+  private pump(): void {
+    while (!this.disposed && this.inFlight === null && this.queue.length > 0) {
+      const job = this.queue.shift()!;
+      if (job.signal?.aborted) {
+        job.cleanup?.();
+        job.reject(createAbortError("Inference request aborted"));
+        continue;
+      }
+      let worker: WorkerLike;
+      try {
+        worker = this.ensureWorker();
+      } catch (err) {
+        job.cleanup?.();
+        job.reject(err instanceof Error ? err : new Error(String(err)));
+        continue;
+      }
+      const timer = setTimeout(() => {
+        if (this.inFlight?.job !== job) return;
+        this.inFlight = null;
+        job.cleanup?.();
         if (this.worker === worker) {
           this.worker = null;
         }
         detachAndTerminate(worker);
-        reject(createAbortError("Inference request aborted"));
-      };
-      const cleanup = signal
-        ? () => {
-            signal.removeEventListener("abort", onAbort);
-          }
-        : undefined;
-      const timer = setTimeout(() => {
-        this.pending.delete(requestId);
-        cleanup?.();
-        reject(new Error(`Inference request ${request.type} timed out`));
+        job.reject(new Error(`Inference request ${job.request.type} timed out`));
+        this.pump();
       }, this.timeoutMs);
-      if (signal) {
-        signal.addEventListener("abort", onAbort, { once: true });
-      }
-      this.pending.set(requestId, {
+      this.inFlight = { job, timer };
+      worker.postMessage(job.request);
+      return;
+    }
+  }
+
+  private send<T extends InferenceWorkerResponse>(
+    buildRequest: (requestId: string) => InferenceWorkerRequest,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    if (this.disposed) {
+      return Promise.reject(new Error("InferenceWorkerClient has been terminated"));
+    }
+    if (signal?.aborted) {
+      return Promise.reject(createAbortError("Inference request aborted"));
+    }
+    const requestId = `i_${this.nextId++}`;
+    const request = buildRequest(requestId);
+    return new Promise<T>((resolve, reject) => {
+      const job: QueuedInferenceJob = {
+        requestId,
+        request,
         resolve: resolve as (val: InferenceWorkerResponse) => void,
         reject,
-        timer,
-        cleanup,
-      });
-      worker.postMessage(request);
+        signal,
+      };
+      const onAbort = () => {
+        const queuedIdx = this.queue.indexOf(job);
+        if (queuedIdx >= 0) {
+          this.queue.splice(queuedIdx, 1);
+          job.cleanup?.();
+          reject(createAbortError("Inference request aborted"));
+          return;
+        }
+        if (this.inFlight?.job === job) {
+          const active = this.inFlight;
+          this.inFlight = null;
+          clearTimeout(active.timer);
+          job.cleanup?.();
+          if (this.worker) {
+            const worker = this.worker;
+            this.worker = null;
+            detachAndTerminate(worker);
+          }
+          reject(createAbortError("Inference request aborted"));
+          this.pump();
+        }
+      };
+      if (signal) {
+        job.cleanup = () => {
+          signal.removeEventListener("abort", onAbort);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      this.queue.push(job);
+      this.pump();
     });
   }
 
@@ -602,18 +662,23 @@ export class InferenceWorkerClient {
   terminate(): void {
     if (this.disposed) return;
     this.disposed = true;
-    const pendingEntries = [...this.pending.values()];
-    this.pending.clear();
+    const active = this.inFlight;
+    this.inFlight = null;
+    const queuedJobs = this.queue.splice(0, this.queue.length);
     if (this.worker) {
       const worker = this.worker;
       this.worker = null;
       detachAndTerminate(worker);
     }
     const err = new Error("InferenceWorkerClient terminated");
-    for (const entry of pendingEntries) {
-      clearTimeout(entry.timer);
-      entry.cleanup?.();
-      entry.reject(err);
+    if (active) {
+      clearTimeout(active.timer);
+      active.job.cleanup?.();
+      active.job.reject(err);
+    }
+    for (const job of queuedJobs) {
+      job.cleanup?.();
+      job.reject(err);
     }
   }
 }

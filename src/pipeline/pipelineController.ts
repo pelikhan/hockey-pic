@@ -66,6 +66,7 @@ import {
   CaptureOutputChunker,
   ChunkChannel,
   computeFocusChunkSize,
+  DistinctOutputChunker,
   FocusOutputChunker,
   groupActionOutputsForJersey,
   groupDistinctOutputsForAction,
@@ -707,6 +708,7 @@ export async function runLayeredPipeline(
           layer2Total,
           layer2Completed: layer2Done,
           ...focusCounts(),
+          ...actionStreamCounts(),
           ...(clearModelDownload ? { modelDownloadPercent: null, activeModelLabel: null } : {}),
           message,
         },
@@ -809,13 +811,152 @@ export async function runLayeredPipeline(
       photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
     };
 
-    // Bounded channels connect Capture -> Pose -> Player Sharp with backpressure
-    // so in-memory previewBlobs stay small even on 10,000+ photo cards.
+    const emptyLayer3: Layer3SemanticAnalysis = {
+      siglipActionScore: null,
+      siglipPortraitScore: null,
+      siglipFramingScore: null,
+      vlmAnalyzed: false,
+      detectedPlayers: [],
+      actions: [],
+      caption: "",
+      vlmCoolnessScore: null,
+      vlmFaceEyesVisible: null,
+      needsJerseyReview: false,
+      modelUsed: null,
+    };
+
+    const needsRead = (photo: PhotoRecord) =>
+      needsJerseyRead(photo, portfolioConfig.minSharpnessGate);
+
+    // A model that fails on several photos in a row does not work on this Mac, so the
+    // run stops using it and says so instead of failing on every finalist.
+    let vlmFailuresInARow = 0;
+    let vlmError = "";
+    let unread = 0;
+    const vlmHasStopped = () => vlmFailuresInARow >= MAX_VLM_FAILURES;
+
+    const analyzeWithModel = async (
+      photo: PhotoRecord,
+      model: SemanticModel,
+      prefetchedBlob: Blob | null,
+      activeSignal: AbortSignal,
+    ) => {
+      const previewBlob = prefetchedBlob ?? (await loadPreview(photo.id));
+      throwIfAborted(activeSignal);
+      syncOperatorEdits([photo]);
+      if (!previewBlob || photo.operatorDecision === "reject") return false;
+      if (model === "vlm" && !needsRead(photo)) return false;
+
+      let layer3 = photo.layer3 ?? emptyLayer3;
+      try {
+        if (model === "siglip") {
+          const scores = await inferenceClient.runLayer3Siglip(
+            photo.id,
+            previewBlob,
+            pipelineConfig.siglipModelId,
+            activeSignal,
+          );
+          throwIfAborted(activeSignal);
+          if (scores.siglipFallbackReason) {
+            noteModelProblem("siglip", scores.siglipFallbackReason);
+          }
+          layer3 = { ...layer3, ...scores };
+        } else {
+          const vlmAnchor = selectPanoramicVlmAnchor(photo);
+          const semantic = await inferenceClient.runLayer3Vlm(
+            {
+              photoId: photo.id,
+              imageBlob: previewBlob,
+              jerseyCropBox: vlmAnchor?.box ?? photo.layer2?.jerseyCropBox ?? null,
+              gameJersey: photo.teamJersey
+                ? {
+                    team: photo.teamJersey,
+                    mainPlayer: vlmAnchor?.jerseyColor ?? photo.layer2?.jerseyColor ?? null,
+                  }
+                : null,
+              config: pipelineConfig,
+              rosterHint: roster,
+            },
+            activeSignal,
+          );
+          throwIfAborted(activeSignal);
+          layer3 = { ...layer3, ...semantic };
+          vlmFailuresInARow = 0;
+        }
+      } catch (error) {
+        if (activeSignal.aborted) throw error;
+        // Keep the scores from the other layers if one model fails on a photo.
+        noteModelProblem(model, error);
+        if (model === "vlm") {
+          vlmFailuresInARow += 1;
+          unread += 1;
+          vlmError = error instanceof Error ? error.message : String(error);
+        }
+      }
+
+      photo.layer3 = layer3;
+      if (model === "vlm") {
+        photo.matchedPlayers = matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName);
+      }
+      if (photo.layer2?.groupInteraction) {
+        photo.layer2 = {
+          ...photo.layer2,
+          groupInteraction: fuseGroupSemanticsAndTeam(photo, {
+            targetTeamName: pipelineConfig.targetTeamName,
+            minSharpnessGate: portfolioConfig.minSharpnessGate,
+          }),
+        };
+      }
+      if (photo.layer2) {
+        photo.panoramicAction = evaluatePanoramicAction(photo);
+        photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
+      }
+      photo.stageStatus = "layer3_scored";
+      unflushedById.set(photo.id, photo);
+      onPhotoProcessed?.(photo);
+      return true;
+    };
+
+    const initialScoredNonPicks = workingPhotos.filter(
+      (photo) =>
+        photo.operatorDecision !== "reject" &&
+        photo.operatorDecision !== "pick" &&
+        photo.layer3?.siglipActionScore != null,
+    ).length;
+
+    // Bounded channels connect Capture -> Pose -> Player Sharp -> Distinct -> Action
+    // with backpressure so in-memory previewBlobs stay small even on 10,000+ photo cards.
     const captureToPoseChannel = new ChunkChannel<PhotoChunkItem[]>(2);
     const focusChunkSize = computeFocusChunkSize(metricsPool.size);
     const poseToFocusChannel = new ChunkChannel<PhotoChunkItem[]>(0);
     const focusToDistinctChannel = new ChunkChannel<PhotoRecord[]>(2);
-    const focusChunker = new FocusOutputChunker(workingPhotos, pipelineConfig.burstGapMs);
+    const distinctToActionChannel = new ChunkChannel<PhotoRecord[]>(2);
+    const focusChunker = new FocusOutputChunker(
+      workingPhotos,
+      pipelineConfig.burstGapMs,
+      pipelineConfig.burstHashSplitDistance,
+    );
+    const distinctChunker = new DistinctOutputChunker({
+      totalPhotos: workingPhotos.length,
+      pipelineConfig,
+      portfolioConfig,
+      alreadyScoredNonPicks: initialScoredNonPicks,
+      chunkSize: ACTION_CHUNK_SIZE,
+    });
+    let actionStreamQueued = 0;
+    let actionStreamCompleted = 0;
+    const actionStreamCounts = () => {
+      if (actionStreamQueued === 0 && actionStreamCompleted === 0) return {};
+      const expectedActionTotal = Math.max(
+        actionStreamQueued,
+        actionStreamCompleted,
+        Math.min(getPlayerSharpTotal(), Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates))),
+      );
+      return {
+        layer3Completed: actionStreamCompleted,
+        layer3Total: expectedActionTotal,
+      };
+    };
 
     const stageAbort = new AbortController();
     const forwardAbort = () => stageAbort.abort();
@@ -828,6 +969,7 @@ export async function runLayeredPipeline(
       captureToPoseChannel.fail(err);
       poseToFocusChannel.fail(err);
       focusToDistinctChannel.fail(err);
+      distinctToActionChannel.fail(err);
       stageAbort.abort();
     };
 
@@ -954,6 +1096,7 @@ export async function runLayeredPipeline(
           const deferredIds = new Set(deferred.map((photo) => photo.id));
           workingPhotos = workingPhotos.filter((photo) => !deferredIds.has(photo.id));
           focusChunker.excludeDeferred(deferredIds);
+          distinctChunker.setTotalPhotos(workingPhotos.length);
           progress = { ...progress, capturePaused: true };
           params.onCapturePaused?.(workingPhotos.map((photo) => ({ ...photo })));
         }
@@ -1143,7 +1286,7 @@ export async function runLayeredPipeline(
       else distinctSurvivors++;
     };
 
-    const processDistinctChunk = async (photos: PhotoRecord[]) => {
+    const processDistinctChunk = async (photos: PhotoRecord[], sceneEnded = false) => {
       await waitToDispatch(stageSignal);
       syncOperatorEdits(photos);
       for (const p of photos) preBurstOperatorSigs.set(p.id, burstOperatorSignature(p));
@@ -1160,6 +1303,7 @@ export async function runLayeredPipeline(
         overlappingWindows = true;
       }
       previousEnd = getEffectiveTimestampMs(grouped[grouped.length - 1]!);
+      const chunkStartGroupIndex = distinctGroups.length;
       for (const result of grouped) {
         if (result.burstIndex === 0) distinctGroups.push([]);
         const photo = photoById.get(result.id)!;
@@ -1173,7 +1317,20 @@ export async function runLayeredPipeline(
         countDistinct(photo);
       }
       distinctCompleted += grouped.length;
-      emitProgress({ distinctCompleted, distinctSurvivors, distinctDuplicates });
+      const newGroups = distinctGroups.slice(chunkStartGroupIndex);
+      const releasedActionChunks = distinctChunker.addBurstGroups(newGroups, sceneEnded);
+      for (const actionChunk of releasedActionChunks) {
+        actionStreamQueued += actionChunk.items.length;
+      }
+      emitProgress({
+        distinctCompleted,
+        distinctSurvivors,
+        distinctDuplicates,
+        ...actionStreamCounts(),
+      });
+      for (const actionChunk of releasedActionChunks) {
+        await distinctToActionChannel.push([...actionChunk.items], stageSignal);
+      }
     };
 
     const runDistinctStage = async () => {
@@ -1181,15 +1338,62 @@ export async function runLayeredPipeline(
         while (true) {
           const ready = await focusToDistinctChannel.pull(stageSignal);
           if (ready === null) break;
-          for (const chunk of focusChunker.add(ready)) await processDistinctChunk(chunk);
+          for (const chunk of focusChunker.addChunks(ready)) {
+            await processDistinctChunk(chunk.photos, chunk.sceneEnded);
+          }
         }
         await waitToDispatch(stageSignal);
         emitProgress({
           phase: "grouping_bursts",
           ...focusCounts(),
+          ...actionStreamCounts(),
           message: "Choosing distinct photos from each burst...",
         });
-        for (const chunk of focusChunker.flush()) await processDistinctChunk(chunk);
+        for (const chunk of focusChunker.flushChunks()) {
+          await processDistinctChunk(chunk.photos, chunk.sceneEnded);
+        }
+        distinctToActionChannel.close();
+      } catch (err) {
+        failPreDistinct(err);
+        throw err;
+      }
+    };
+
+    // Stage 5A (streamed): Action Scoring (SigLIP) — consumes completed scene chunks
+    // released by Distinct as soon as a widely different new scene is detected, keeping
+    // the pipeline flowing while Capture, Pose, Player Sharp, and Distinct continue.
+    const runActionStage = async () => {
+      try {
+        while (true) {
+          const chunk = await distinctToActionChannel.pull(stageSignal);
+          if (chunk === null) break;
+          const loaded = await Promise.all(
+            chunk.map(async (photo) => ({
+              photo,
+              previewBlob: await loadPreview(photo.id),
+            })),
+          );
+          for (const item of loaded) {
+            await waitToDispatch(stageSignal);
+            const blob = item.previewBlob;
+            item.previewBlob = null;
+            if (item.photo.layer3?.siglipActionScore != null) continue;
+            const attempted = await analyzeWithModel(item.photo, "siglip", blob, stageSignal);
+            throwIfAborted(stageSignal);
+            if (attempted) {
+              actionStreamCompleted += 1;
+              emitProgress({
+                ...actionStreamCounts(),
+                modelDownloadPercent: null,
+                activeModelLabel: null,
+              });
+            }
+            if (pauseController.isPaused()) await waitToDispatch(stageSignal);
+            if (unflushedById.size >= 12) {
+              await persistCheckpoint([...unflushedById.values()]);
+            }
+          }
+        }
       } catch (err) {
         failPreDistinct(err);
         throw err;
@@ -1202,6 +1406,7 @@ export async function runLayeredPipeline(
         runPoseStage(),
         runFocusStage(),
         runDistinctStage(),
+        runActionStage(),
       ]);
       if (firstStageError) throw firstStageError.error;
       const rejected = stageResults.find(
@@ -1224,6 +1429,7 @@ export async function runLayeredPipeline(
       : distinctGroups;
     let position = 0;
     distinctSurvivors = distinctDuplicates = 0;
+    const reconciledSurvivorIds = new Set<string>();
     for (const [index, group] of groups.entries()) {
       const burstId = burstIdForIndex(index);
       const changed = group.some((p, i) =>
@@ -1241,6 +1447,13 @@ export async function runLayeredPipeline(
       }
       for (const photo of group) {
         if (changed || photo.burstId !== burstId) unflushedById.set(photo.id, photo);
+        if (
+          changed &&
+          photo.stageStatus !== "burst_duplicate" &&
+          photo.layer3?.siglipActionScore == null
+        ) {
+          reconciledSurvivorIds.add(photo.id);
+        }
         photo.burstId = burstId;
         workingPhotos[position++] = photo;
         countDistinct(photo);
@@ -1262,122 +1475,25 @@ export async function runLayeredPipeline(
 
     // -------------------------------------------------------------------------
     // LAYER 3: Distinct -> Action Scoring (SigLIP) -> Jersey Reading (VLM)
-    // Only one large model fits in memory, and loading one evicts the other. Each
-    // stage groups its outputs into chunks for overlapped preview prefetching and
-    // checkpointing while keeping WebGPU model passes strictly serialized.
+    // Pose & SigLIP can stay co-resident in WebGPU memory while Distinct streams
+    // scene chunks; after reconciliation, score the trailing scene / remaining
+    // budget before switching to the large Qwen3-VL jersey reader.
     // -------------------------------------------------------------------------
+    const alreadyScoredNonPicks = workingPhotos.filter(
+      (photo) =>
+        photo.operatorDecision !== "reject" &&
+        photo.operatorDecision !== "pick" &&
+        photo.layer3?.siglipActionScore != null,
+    ).length;
     const actionChunks = groupDistinctOutputsForAction(
       workingPhotos,
       pipelineConfig,
       portfolioConfig,
       ACTION_CHUNK_SIZE,
+      actionStreamCompleted > 0 || reconciledSurvivorIds.size > 0
+        ? { alreadyScoredNonPicks, priorityPhotoIds: reconciledSurvivorIds }
+        : undefined,
     );
-
-    const emptyLayer3: Layer3SemanticAnalysis = {
-      siglipActionScore: null,
-      siglipPortraitScore: null,
-      siglipFramingScore: null,
-      vlmAnalyzed: false,
-      detectedPlayers: [],
-      actions: [],
-      caption: "",
-      vlmCoolnessScore: null,
-      vlmFaceEyesVisible: null,
-      needsJerseyReview: false,
-      modelUsed: null,
-    };
-
-    const needsRead = (photo: PhotoRecord) =>
-      needsJerseyRead(photo, portfolioConfig.minSharpnessGate);
-
-    const analyzeWithModel = async (
-      photo: PhotoRecord,
-      model: SemanticModel,
-      prefetchedBlob: Blob | null,
-      activeSignal: AbortSignal,
-    ) => {
-      const previewBlob = prefetchedBlob ?? (await loadPreview(photo.id));
-      throwIfAborted(activeSignal);
-      syncOperatorEdits([photo]);
-      if (!previewBlob || photo.operatorDecision === "reject") return false;
-      if (model === "vlm" && !needsRead(photo)) return false;
-
-      let layer3 = photo.layer3 ?? emptyLayer3;
-      try {
-        if (model === "siglip") {
-          const scores = await inferenceClient.runLayer3Siglip(
-            photo.id,
-            previewBlob,
-            pipelineConfig.siglipModelId,
-            activeSignal,
-          );
-          throwIfAborted(activeSignal);
-          if (scores.siglipFallbackReason) {
-            noteModelProblem("siglip", scores.siglipFallbackReason);
-          }
-          layer3 = { ...layer3, ...scores };
-        } else {
-          const vlmAnchor = selectPanoramicVlmAnchor(photo);
-          const semantic = await inferenceClient.runLayer3Vlm(
-            {
-              photoId: photo.id,
-              imageBlob: previewBlob,
-              jerseyCropBox: vlmAnchor?.box ?? photo.layer2?.jerseyCropBox ?? null,
-              gameJersey: photo.teamJersey
-                ? {
-                    team: photo.teamJersey,
-                    mainPlayer: vlmAnchor?.jerseyColor ?? photo.layer2?.jerseyColor ?? null,
-                  }
-                : null,
-              config: pipelineConfig,
-              rosterHint: roster,
-            },
-            activeSignal,
-          );
-          throwIfAborted(activeSignal);
-          layer3 = { ...layer3, ...semantic };
-          vlmFailuresInARow = 0;
-        }
-      } catch (error) {
-        if (activeSignal.aborted) throw error;
-        // Keep the scores from the other layers if one model fails on a photo.
-        noteModelProblem(model, error);
-        if (model === "vlm") {
-          vlmFailuresInARow += 1;
-          unread += 1;
-          vlmError = error instanceof Error ? error.message : String(error);
-        }
-      }
-
-      photo.layer3 = layer3;
-      if (model === "vlm") {
-        photo.matchedPlayers = matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName);
-      }
-      if (photo.layer2?.groupInteraction) {
-        photo.layer2 = {
-          ...photo.layer2,
-          groupInteraction: fuseGroupSemanticsAndTeam(photo, {
-            targetTeamName: pipelineConfig.targetTeamName,
-            minSharpnessGate: portfolioConfig.minSharpnessGate,
-          }),
-        };
-      }
-      if (photo.layer2) {
-        photo.panoramicAction = evaluatePanoramicAction(photo);
-        photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
-      }
-      photo.stageStatus = "layer3_scored";
-      unflushedById.set(photo.id, photo);
-      onPhotoProcessed?.(photo);
-      return true;
-    };
-
-    // A model that fails on several photos in a row does not work on this Mac, so the
-    // run stops using it and says so instead of failing on every finalist.
-    let vlmFailuresInARow = 0;
-    let vlmError = "";
-    let unread = 0;
-    const vlmHasStopped = () => vlmFailuresInARow >= MAX_VLM_FAILURES;
 
     const runChunkedModelPass = async (
       model: SemanticModel,
@@ -1385,9 +1501,11 @@ export async function runLayeredPipeline(
       chunks: readonly StageChunk<PhotoRecord>[],
       label: string,
       stillNeeded?: () => boolean,
+      doneOffset = 0,
     ) => {
-      let total = chunks.reduce((sum, chunk) => sum + chunk.items.length, 0);
-      let done = 0;
+      const offset = Math.max(0, Math.floor(doneOffset));
+      let total = offset + chunks.reduce((sum, chunk) => sum + chunk.items.length, 0);
+      let done = offset;
       const describe = (completed: number) =>
         withModelProblem(`${label}: ${completed.toLocaleString()} / ${total.toLocaleString()}`, model);
       const report = (speed?: number) =>
@@ -1404,7 +1522,7 @@ export async function runLayeredPipeline(
         );
       layer3SpeedMeter.reset();
       report();
-      if (total === 0) return 0;
+      if (total === offset) return 0;
 
       const prefetchChannel = new ChunkChannel<PhotoChunkItem[]>(1);
       const passAbort = new AbortController();
@@ -1529,6 +1647,8 @@ export async function runLayeredPipeline(
       "layer3_siglip",
       actionChunks,
       "Scoring action and portraits",
+      undefined,
+      actionStreamCompleted,
     );
     throwIfAborted(signal);
 

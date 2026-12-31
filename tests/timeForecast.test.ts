@@ -79,6 +79,32 @@ describe("time forecast", () => {
     expect(result.totalSeconds).toBe(1 + 80 / speeds.action + 80 / speeds.jersey);
   });
 
+  it("deducts streamed Action progress while earlier stages are still running", () => {
+    const before = forecast({
+      phase: "scanning",
+      layer1Completed: 200,
+      layer2Total: 400,
+      layer2Completed: 120,
+      playerSharpTotal: 400,
+      playerSharpCompleted: 100,
+      distinctCompleted: 90,
+      layer3Total: 0,
+      layer3Completed: 0,
+    })!;
+    const streaming = forecast({
+      phase: "scanning",
+      layer1Completed: 200,
+      layer2Total: 400,
+      layer2Completed: 120,
+      playerSharpTotal: 400,
+      playerSharpCompleted: 100,
+      distinctCompleted: 90,
+      layer3Total: 300,
+      layer3Completed: 75,
+    })!;
+    expect(streaming.seconds.action).toBeLessThan(before.seconds.action);
+  });
+
   it("uses exact counts once a stage starts and drops finished stages", () => {
     const vlm = { phase: "layer3_vlm", layer2Total: 1350, playerSharpTotal: 1000, layer3Total: 300, layer3Completed: 200 } as const;
     expect(forecast(vlm)!.seconds).toEqual({ previews: 0, pose: 0, playerSharp: 0, action: 0, jersey: 400 });
