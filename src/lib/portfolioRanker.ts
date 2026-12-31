@@ -27,6 +27,11 @@ import {
 } from "./roster";
 import { isMainPlayerOpponentByJersey, matchPhotoPlayers } from "./teamJersey";
 import { adjustedScore } from "../learning/ranking";
+import {
+  computeGroupRankingBonus,
+  fuseGroupSemanticsAndTeam,
+  withAppliedGroupRankingBonus,
+} from "./groupInteraction";
 
 const HIGH_INTENSITY_ACTIONS = new Set<HockeyAction>([
   "goal",
@@ -85,6 +90,7 @@ export interface PhotoSubScores {
   editorialSubScore: number;
   finalScore: number;
   isBlurry: boolean;
+  groupRankingBonus: number;
 }
 
 function clamp100(value: number): number {
@@ -245,10 +251,13 @@ export function computePhotoScores(
 
   let moveBase =
     moveWeightTotal > 0 ? moveWeightedSum / moveWeightTotal : 0;
+  let moveActionBoost = 0;
   if (layer3?.actions?.length) {
     if (layer3.actions.some((a) => HIGH_INTENSITY_ACTIONS.has(a))) {
+      moveActionBoost = 6;
       moveBase += 6;
     } else if (layer3.actions.some((a) => ACTIVE_PLAY_ACTIONS.has(a))) {
+      moveActionBoost = 3;
       moveBase += 3;
     }
   }
@@ -292,11 +301,13 @@ export function computePhotoScores(
         break;
     }
   }
+  let portraitActionBoost = 0;
   if (
     layer3?.actions?.includes("portrait") &&
     layer3.siglipPortraitScore !== null &&
     layer3.siglipPortraitScore >= 70
   ) {
+    portraitActionBoost = 5;
     frameBase += 5;
   }
   const framingSubScore = round2(clamp100(frameBase));
@@ -405,6 +416,19 @@ export function computePhotoScores(
     !photo.manualJerseyNumber &&
     !photo.manualPlayerName;
 
+  // Bounded multi-subject group interaction bonus (0..6.0) with anti-double-counting & 8 guardrails
+  const alreadyCreditedBoost =
+    shotWeights.movement * moveActionBoost + shotWeights.framing * portraitActionBoost;
+  const groupRankingBonus =
+    !isBlurry && !isEmptyNoSubject
+      ? computeGroupRankingBonus(
+          photo,
+          layer2?.groupInteraction,
+          portfolioConfig.minSharpnessGate,
+          alreadyCreditedBoost,
+        )
+      : 0;
+
   let finalScore: number;
   if (isBlurry) {
     const blurryOrderMetric = clamp100(
@@ -415,9 +439,9 @@ export function computePhotoScores(
     finalScore = Math.min(24.5, round2((adjustedComposite / 100) * 24.5));
   } else if (adjustedComposite < 35) {
     // Strictly map crisp low-feature frames into 25.0..35.0 so they always outrank blurry (<= 24.9)
-    finalScore = round2(25 + (adjustedComposite / 35) * 10);
+    finalScore = round2(clamp100(25 + (adjustedComposite / 35) * 10 + groupRankingBonus));
   } else {
-    finalScore = round2(adjustedComposite);
+    finalScore = round2(clamp100(adjustedComposite + groupRankingBonus));
   }
 
   return {
@@ -428,6 +452,7 @@ export function computePhotoScores(
     editorialSubScore,
     finalScore,
     isBlurry,
+    groupRankingBonus,
   };
 }
 
@@ -1187,6 +1212,31 @@ export function selectGamePortfolio(
             momentGain = computePoseMomentCue(alt) - bestPoseMoment;
           }
 
+          // Also allow a confirmed peak multi-subject interaction frame to win its burst slot
+          const altGroup = alt.layer2?.groupInteraction;
+          const bestGroup = bestCand.layer2?.groupInteraction;
+          if (
+            altGroup &&
+            altGroup.confirmationState !== "provisional" &&
+            altGroup.subjects.length >= 2 &&
+            altGroup.primaryCategory !== "incidental_group" &&
+            altGroup.primaryCategory !== "unknown" &&
+            altGroup.groupInteractionScore >= 70 &&
+            (altGroup.sharpness.weightedSharpness ?? altSharp) >=
+              portfolioConfig.minSharpnessGate + 10
+          ) {
+            const bestGroupScore =
+              bestGroup &&
+              bestGroup.primaryCategory !== "incidental_group" &&
+              bestGroup.primaryCategory !== "unknown"
+                ? bestGroup.groupInteractionScore
+                : 0;
+            const groupGain = altGroup.groupInteractionScore - bestGroupScore;
+            if (groupGain >= 14 && (momentGain === null || groupGain > momentGain)) {
+              momentGain = groupGain;
+            }
+          }
+
           if (
             momentGain !== null &&
             momentGain >= PASS3_BURST_MOMENT_MIN_GAIN &&
@@ -1286,20 +1336,46 @@ export function scoreAndRankAllPhotos(
 ): RankedGameOutput {
   const blurryIds = new Set<string>();
 
+  const effectiveTeamForGroup =
+    targetTeamName || (roster[0]?.team ?? "");
+
   const scored: PhotoRecord[] = photos.map((photo) => {
     const matchedPlayers = syncMatchedPlayers(
       photo,
       roster,
-      targetTeamName ||
-        (roster[0]?.team ?? ""),
+      effectiveTeamForGroup,
     );
-    const sub = computePhotoScores(photo, weights, portfolioConfig);
+    const withMatched: PhotoRecord = { ...photo, matchedPlayers };
+    const refreshedGroup = withMatched.layer2?.groupInteraction
+      ? fuseGroupSemanticsAndTeam(withMatched, {
+          targetTeamName: effectiveTeamForGroup,
+          minSharpnessGate: portfolioConfig.minSharpnessGate,
+        })
+      : withMatched.layer2?.groupInteraction;
+    const withGroup: PhotoRecord =
+      withMatched.layer2 && refreshedGroup !== withMatched.layer2.groupInteraction
+        ? {
+            ...withMatched,
+            layer2: {
+              ...withMatched.layer2,
+              groupInteraction: refreshedGroup,
+            },
+          }
+        : withMatched;
+    const sub = computePhotoScores(withGroup, weights, portfolioConfig);
     if (sub.isBlurry) {
-      blurryIds.add(photo.id);
+      blurryIds.add(withGroup.id);
     }
+    const syncedGroup = withGroup.layer2?.groupInteraction
+      ? withAppliedGroupRankingBonus(withGroup.layer2.groupInteraction, sub.groupRankingBonus)
+      : withGroup.layer2?.groupInteraction;
+    const finalLayer2 =
+      withGroup.layer2 && syncedGroup !== withGroup.layer2.groupInteraction
+        ? { ...withGroup.layer2, groupInteraction: syncedGroup }
+        : withGroup.layer2;
     return {
-      ...photo,
-      matchedPlayers,
+      ...withGroup,
+      ...(finalLayer2 !== withGroup.layer2 ? { layer2: finalLayer2 } : {}),
       sharpnessSubScore: sub.sharpnessSubScore,
       faceEyeSubScore: sub.faceEyeSubScore,
       movementSubScore: sub.movementSubScore,

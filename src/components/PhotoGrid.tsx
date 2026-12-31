@@ -32,6 +32,7 @@ import { FUNNEL_LABELS } from "./filterFunnel";
 import { HistoryControls, type OperatorHistoryControls } from "./HistoryControls";
 import {
   countByFilter,
+  formatGroupBadge,
   formatTimeRange,
   displayRank,
   filterAndSortPhotos,
@@ -40,6 +41,7 @@ import {
   FRAMING_LABELS,
   isRejected,
   formatPlayerFocus,
+  photoMatchesGroupFilter,
   POSE_ARCHETYPE_LABELS,
   primaryAction,
   resolvePhotoPlayer,
@@ -47,6 +49,7 @@ import {
   type GallerySort,
   type GalleryTab,
   type GalleryView,
+  type GroupFilter,
   type LoadPhotoImage,
 } from "./photoPresentation";
 import { PhotoImage } from "./PhotoImage";
@@ -80,7 +83,17 @@ const SORTS: Array<{ value: GallerySort; label: string }> = [
   { value: "face_eyes", label: "Face and eyes" },
   { value: "movement", label: "Motion" },
   { value: "framing", label: "Framing" },
+  { value: "group_interaction", label: "Group interaction" },
   { value: "file_name", label: "File name" },
+];
+
+const GROUP_FILTERS: Array<{ value: GroupFilter; label: string }> = [
+  { value: "all", label: "All shots" },
+  { value: "groups_only", label: "Groups only" },
+  { value: "celebrations", label: "Celebrations" },
+  { value: "portraits", label: "Shared portraits" },
+  { value: "teammates", label: "Teammates" },
+  { value: "duels", label: "Duels & battles" },
 ];
 
 const FUNNEL_FILTER_LABELS: Partial<Record<GalleryFilter, string>> = {
@@ -139,11 +152,15 @@ export function PhotoGrid({
   const id = useId();
   const scrollRef = useRef<HTMLDivElement>(null);
   const deferredQuery = useDeferredValue(view.query);
-  const { filter, sort, player, time } = view;
+  const { filter, sort, player, time, group = "all" } = view;
 
   const visible = useMemo(
-    () => filterAndSortPhotos(photos, { filter, sort, player, time, query: deferredQuery }),
-    [photos, filter, sort, player, time, deferredQuery],
+    () => filterAndSortPhotos(photos, { filter, sort, player, time, group, query: deferredQuery }),
+    [photos, filter, sort, player, time, group, deferredQuery],
+  );
+  const groupCount = useMemo(
+    () => photos.filter((p) => photoMatchesGroupFilter(p, "groups_only")).length,
+    [photos],
   );
   const counts = useMemo(() => countByFilter(photos, player, time), [photos, player, time]);
   const indexById = useMemo(
@@ -180,7 +197,7 @@ export function PhotoGrid({
     return () => observer.disconnect();
   }, []);
 
-  const viewKey = `${filter}|${sort}|${player}|${time?.startMs}|${deferredQuery}`;
+  const viewKey = `${filter}|${sort}|${player}|${time?.startMs}|${group}|${deferredQuery}`;
   const previousViewKey = useRef(viewKey);
   useLayoutEffect(() => {
     if (previousViewKey.current === viewKey) return;
@@ -457,6 +474,24 @@ export function PhotoGrid({
               Portrait 4:5
             </ActionButton>
           )}
+          {(groupCount > 0 || group !== "all") && (
+            <>
+              <label htmlFor={`${id}-group`}>Groups</label>
+              <select
+                id={`${id}-group`}
+                value={group}
+                onChange={(e) =>
+                  onViewChange({ ...view, group: e.target.value as GroupFilter })
+                }
+              >
+                {GROUP_FILTERS.map(({ value, label }) => (
+                  <option key={value} value={value}>
+                    {value === "groups_only" ? `${label} (${groupCount})` : label}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
           <label htmlFor={`${id}-sort`}>Sort</label>
           <select
             id={`${id}-sort`}
@@ -619,6 +654,7 @@ const PhotoCard = memo(function PhotoCard({
 }: PhotoCardProps) {
   const player = resolvePhotoPlayer(photo);
   const action = primaryAction(photo);
+  const groupBadge = formatGroupBadge(photo);
   const exif = formatExif(photo.exif);
   const verdict = operatorVerdict(photo);
   const activeCrop = effectivePhotoAutoCrop(photo);
@@ -704,6 +740,14 @@ const PhotoCard = memo(function PhotoCard({
                 Crop off
               </span>
             ) : null}
+            {groupBadge && (
+              <span
+                className="chip chip--group"
+                title={`Multi-player interaction (${Math.round(photo.layer2?.groupInteraction?.groupInteractionScore ?? 0)}/100)`}
+              >
+                {groupBadge}
+              </span>
+            )}
             {photo.layer2 && (
               <span className="chip">{FRAMING_LABELS[photo.layer2.framingType]}</span>
             )}

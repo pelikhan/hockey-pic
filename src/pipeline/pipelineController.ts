@@ -18,6 +18,10 @@ import {
   type ComputeWorkerClient,
 } from "../lib/computeWorkerClient";
 import { inspectPhotoContainer } from "../lib/canonContainer";
+import {
+  applyGroupSubjectSharpness,
+  fuseGroupSemanticsAndTeam,
+} from "../lib/groupInteraction";
 import { orientEmbeddedJpeg } from "../lib/imageMetrics";
 import { livePhotoFields, type OperatorFields } from "../lib/operatorEdits";
 import { hasPreview, isPhotoBlurry, isSameFile } from "../lib/photoAnalysis";
@@ -698,6 +702,17 @@ export async function runLayeredPipeline(
         previewBlob
       ) {
         try {
+          const groupSubjects =
+            l2.groupInteraction && l2.groupInteraction.subjects.length >= 2
+              ? l2.groupInteraction.subjects.map((sub) => ({
+                  subjectId: sub.subjectId,
+                  box: sub.box,
+                  eyeFocusBox: sub.eyeFocusBox,
+                  keypoints: sub.keypoints,
+                  eyesVisible: sub.visibility.eyesVisible,
+                  framingType: sub.visibility.framingType,
+                }))
+              : undefined;
           const measured = await metricsPool.measurePlayerSharpness({
             photoId: photo.id,
             imageBlob: previewBlob,
@@ -706,11 +721,18 @@ export async function runLayeredPipeline(
             primaryKeypoints: l2.primaryKeypoints,
             eyesVisible: l2.eyesVisible,
             framingType: l2.framingType,
+            ...(groupSubjects ? { groupSubjects } : {}),
             signal,
           });
           throwIfAborted(signal);
+          const updatedGroup = applyGroupSubjectSharpness(
+            l2.groupInteraction,
+            measured.groupSubjectSharpness,
+            portfolioConfig.minSharpnessGate,
+          );
           photo.layer2 = {
             ...l2,
+            ...(updatedGroup ? { groupInteraction: updatedGroup } : {}),
             subjectSharpnessScore: measured.subjectSharpnessScore,
             subjectBackgroundBlurRatio: measured.subjectBackgroundBlurRatio,
             playerSharpnessScore: measured.playerSharpnessScore,
@@ -935,11 +957,20 @@ export async function runLayeredPipeline(
       }
 
       photo.layer3 = layer3;
-      if (photo.layer2) {
-        photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
-      }
       if (model === "vlm") {
         photo.matchedPlayers = matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName);
+      }
+      if (photo.layer2?.groupInteraction) {
+        photo.layer2 = {
+          ...photo.layer2,
+          groupInteraction: fuseGroupSemanticsAndTeam(photo, {
+            targetTeamName: pipelineConfig.targetTeamName,
+            minSharpnessGate: portfolioConfig.minSharpnessGate,
+          }),
+        };
+      }
+      if (photo.layer2) {
+        photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
       }
       photo.stageStatus = "layer3_scored";
       unflushedById.set(photo.id, photo);

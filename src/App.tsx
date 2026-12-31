@@ -1125,16 +1125,44 @@ export function App() {
     (step: OperatorHistoryStep, direction: "apply" | "undo" | "redo" = "apply") => {
       learning.capture(step, direction, photoByIdMap, allPhotosRef.current);
       updateHistory(step.history);
-      const photos = applyEdits(allPhotosRef.current, step.edits, (photo) =>
+      const changedIds = new Set(step.edits.map((e) => e.photoId));
+      const groupEditIds = new Set(
+        step.edits
+          .filter(
+            (e) =>
+              "disableGroupAutoCrop" in e.patch ||
+              "manualGroupCategory" in e.patch ||
+              "manualExcludedSubjectIds" in e.patch ||
+              "manualPrimarySubjectId" in e.patch ||
+              "exceptionalGroup" in e.patch,
+          )
+          .map((e) => e.photoId),
+      );
+      const edited = applyEdits(allPhotosRef.current, step.edits, (photo) =>
         matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName),
       );
+      const photos =
+        groupEditIds.size > 0
+          ? edited.map((photo) =>
+              groupEditIds.has(photo.id) && photo.layer2
+                ? { ...photo, autoCrop: computePhotoAutoCrop(photo, enhanceCropMode) }
+                : photo,
+            )
+          : edited;
       updatePhotos(photos);
-      const changedIds = new Set(step.edits.map((e) => e.photoId));
       void savePhotosBatch(photos.filter((p) => changedIds.has(p.id))).catch(() => {
         setAssertiveAnnouncement("Could not save the last decision in this browser.");
       });
     },
-    [learning, photoByIdMap, pipelineConfig.targetTeamName, roster, updateHistory, updatePhotos],
+    [
+      enhanceCropMode,
+      learning,
+      photoByIdMap,
+      pipelineConfig.targetTeamName,
+      roster,
+      updateHistory,
+      updatePhotos,
+    ],
   );
 
   const handleEdit = useCallback(

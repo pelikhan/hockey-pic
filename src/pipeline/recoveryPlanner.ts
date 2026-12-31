@@ -216,9 +216,9 @@ export function selectPreSiglipCandidates(
     usedBurstCounts.set(key, (usedBurstCounts.get(key) ?? 0) + 1);
   }
 
-  // Round-robin action-cue reserve across shootingReach, goalieSave, and celebration
+  // Round-robin action-cue reserve across shootingReach, goalieSave, celebration, and groupMoment
   const cueKeys = ["shootingReach", "goalieSave", "celebration"] as const;
-  const cueQueues = cueKeys.map((cueKey) =>
+  const poseCueQueues = cueKeys.map((cueKey) =>
     nonPinned
       .filter(
         (p) =>
@@ -232,6 +232,26 @@ export function selectPreSiglipCandidates(
         return computePreSemanticPriority(b) - computePreSemanticPriority(a);
       }),
   );
+  const groupMomentQueue = nonPinned
+    .filter((p) => {
+      if (selectedIds.has(p.id) || !hasGenuinePoseCueEvidence(p)) return false;
+      const gi = p.layer2?.groupInteraction;
+      return (
+        gi != null &&
+        gi.subjects.length >= 2 &&
+        gi.primaryCategory !== "incidental_group" &&
+        gi.primaryCategory !== "unknown" &&
+        gi.groupInteractionScore >= 55
+      );
+    })
+    .sort((a, b) => {
+      const diff =
+        (b.layer2?.groupInteraction?.groupInteractionScore ?? 0) -
+        (a.layer2?.groupInteraction?.groupInteractionScore ?? 0);
+      if (diff !== 0) return diff;
+      return computePreSemanticPriority(b) - computePreSemanticPriority(a);
+    });
+  const cueQueues = [...poseCueQueues, groupMomentQueue];
   const queueOffsets = cueQueues.map(() => 0);
 
   let reserveAdded = 0;

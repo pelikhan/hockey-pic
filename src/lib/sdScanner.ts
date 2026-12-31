@@ -417,26 +417,80 @@ export function assignBursts(
     });
 
     // When keeping >= 2 survivors from a sub-burst of >= 3 sharp frames, keep slot 1 as the
-    // sharpest leader; if slot 2 is immediately adjacent (|idx2 - idx1| <= 1), promote the best
-    // non-adjacent sharp frame within 5 player-focus points so downstream action scoring sees
-    // temporally distinct moments from the burst.
+    // sharpest leader; first preserve a qualifying multi-subject group upgrade in slot 2 when
+    // present, otherwise promote the best non-adjacent sharp frame within 5 player-focus points.
     if (kSurvivors >= 2 && eligibleIndices.length >= 3) {
       const slot1Idx = eligibleIndices[0]!;
       const slot2Idx = eligibleIndices[1]!;
-      if (Math.abs(slot2Idx - slot1Idx) <= 1) {
-        const slot2Focus = measuredPlayerSharpness(group[slot2Idx]!);
-        if (slot2Focus !== null) {
-          const minFocus = slot2Focus - 5;
-          const promotedPos = eligibleIndices.findIndex(
-            (candIdx, pos) =>
-              pos >= 2 &&
-              Math.abs(candIdx - slot1Idx) >= 2 &&
-              (measuredPlayerSharpness(group[candIdx]!) ?? -Infinity) >= minFocus,
-          );
-          if (promotedPos >= 2) {
-            const [promotedIdx] = eligibleIndices.splice(promotedPos, 1);
+      const slot1Frame = group[slot1Idx]!;
+      const slot2Focus = measuredPlayerSharpness(group[slot2Idx]!);
+      let promotedGroup = false;
+
+      if (slot2Focus !== null) {
+        const s1Group = slot1Frame.layer2?.groupInteraction ?? null;
+        const s1Subjects = s1Group?.subjects.length ?? 1;
+        const s1SharpFaces = s1Group?.sharpness.sharpVisibleFaceCount ?? (slot1Frame.layer2?.eyesVisible ? 1 : 0);
+        const s1Embrace = s1Group?.geometry.contactEmbraceScore ?? 0;
+
+        let bestGroupPos = -1;
+        let bestGroupScore = -1;
+        for (let pos = 1; pos < eligibleIndices.length; pos++) {
+          const cand = group[eligibleIndices[pos]!]!;
+          const gi = cand.layer2?.groupInteraction;
+          if (
+            !gi ||
+            gi.subjects.length < 2 ||
+            gi.primaryCategory === "incidental_group" ||
+            gi.primaryCategory === "unknown"
+          ) {
+            continue;
+          }
+          const primarySharp = measuredPlayerSharpness(cand);
+          const geoBest = gi.categories[0]?.geometricScore ?? 0;
+          const weightedSharp = gi.sharpness.weightedSharpness ?? primarySharp ?? 0;
+          if (
+            primarySharp === null ||
+            primarySharp < slot2Focus - 6 ||
+            geoBest < 55 ||
+            weightedSharp < 52
+          ) {
+            continue;
+          }
+          const upgradesComposition =
+            gi.subjects.length > s1Subjects ||
+            gi.sharpness.sharpVisibleFaceCount > s1SharpFaces ||
+            gi.geometry.contactEmbraceScore >= s1Embrace + 15 ||
+            !s1Group ||
+            s1Group.primaryCategory === "incidental_group" ||
+            s1Group.primaryCategory === "unknown";
+          if (!upgradesComposition) continue;
+
+          if (gi.groupInteractionScore > bestGroupScore) {
+            bestGroupScore = gi.groupInteractionScore;
+            bestGroupPos = pos;
+          }
+        }
+
+        if (bestGroupPos >= 1) {
+          if (bestGroupPos >= 2) {
+            const [promotedIdx] = eligibleIndices.splice(bestGroupPos, 1);
             eligibleIndices.splice(1, 0, promotedIdx!);
           }
+          promotedGroup = true;
+        }
+      }
+
+      if (!promotedGroup && Math.abs(slot2Idx - slot1Idx) <= 1 && slot2Focus !== null) {
+        const minFocus = slot2Focus - 5;
+        const promotedPos = eligibleIndices.findIndex(
+          (candIdx, pos) =>
+            pos >= 2 &&
+            Math.abs(candIdx - slot1Idx) >= 2 &&
+            (measuredPlayerSharpness(group[candIdx]!) ?? -Infinity) >= minFocus,
+        );
+        if (promotedPos >= 2) {
+          const [promotedIdx] = eligibleIndices.splice(promotedPos, 1);
+          eligibleIndices.splice(1, 0, promotedIdx!);
         }
       }
     }

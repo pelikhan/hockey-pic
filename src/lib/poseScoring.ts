@@ -8,7 +8,9 @@ import type {
   PoseArchetypeScores,
   PoseDetection,
   SecondaryPlayerBox,
+  SubjectSharpnessMetrics,
 } from "../types";
+import { analyzeGroupInteraction, type GroupCandidateInput } from "./groupInteraction";
 import { measurePlayerExposure } from "./playerExposure";
 import { hasRefereeStripes, measureJerseyColor } from "./teamJersey";
 
@@ -2072,6 +2074,7 @@ export function computePoseSubjectSharpness(
   primaryBox: BoundingBoxNormalized,
   keypoints: Keypoint2D[],
   eyeFocusBox: BoundingBoxNormalized | null,
+  excludeBoxes?: BoundingBoxNormalized[],
 ): {
   subjectSharpnessScore: number | null;
   subjectBackgroundBlurRatio: number | null;
@@ -2278,14 +2281,14 @@ export function computePoseSubjectSharpness(
   const poseTenRaw = 0.5 * tenP50 + 0.5 * tenP75;
   const poseRawBalanced = 0.55 * poseLapRaw + 0.45 * poseTenRaw;
 
-  // Measure background sharpness outside the player's bounding box on an 8x8 frame grid
+  // Measure background sharpness outside the player's (and any interacting peers') bounding box on an 8x8 frame grid
   const BG_GRID = 8;
-  const padX = Math.max(0.02, (primaryBox.x2 - primaryBox.x1) * 0.05);
-  const padY = Math.max(0.02, (primaryBox.y2 - primaryBox.y1) * 0.05);
-  const exclX1 = primaryBox.x1 - padX;
-  const exclY1 = primaryBox.y1 - padY;
-  const exclX2 = primaryBox.x2 + padX;
-  const exclY2 = primaryBox.y2 + padY;
+  const boxesToExclude = excludeBoxes && excludeBoxes.length > 0 ? [primaryBox, ...excludeBoxes] : [primaryBox];
+  const exclRegions = boxesToExclude.map((b) => {
+    const px = Math.max(0.02, (b.x2 - b.x1) * 0.05);
+    const py = Math.max(0.02, (b.y2 - b.y1) * 0.05);
+    return { x1: b.x1 - px, y1: b.y1 - py, x2: b.x2 + px, y2: b.y2 + py };
+  });
 
   const outsideAll: RegionSharpnessMeasurement[] = [];
   const outsideNonIce: RegionSharpnessMeasurement[] = [];
@@ -2295,7 +2298,7 @@ export function computePoseSubjectSharpness(
     const ny = (gy + 0.5) / BG_GRID;
     for (let gx = 0; gx < BG_GRID; gx++) {
       const nx = (gx + 0.5) / BG_GRID;
-      if (nx >= exclX1 && nx <= exclX2 && ny >= exclY1 && ny <= exclY2) {
+      if (exclRegions.some((r) => nx >= r.x1 && nx <= r.x2 && ny >= r.y1 && ny <= r.y2)) {
         continue;
       }
       const x0 = Math.floor((gx * w) / BG_GRID);
@@ -2800,6 +2803,7 @@ export function evaluatePlayerSharpnessOnRgba(
   keypoints: Keypoint2D[],
   eyesVisible: boolean,
   framingType: FramingType,
+  excludeBoxes?: BoundingBoxNormalized[],
 ): PlayerSharpnessEvaluation {
   const { subjectSharpnessScore, subjectBackgroundBlurRatio } =
     computePoseSubjectSharpness(
@@ -2809,6 +2813,7 @@ export function evaluatePlayerSharpnessOnRgba(
       primaryBox,
       keypoints,
       eyeFocusBox,
+      excludeBoxes,
     );
 
   const framed = evaluateFramedPlayerSharpness(
@@ -2879,20 +2884,29 @@ export function evaluatePoseAndFraming(
   }
 
   const primary = selectPrimarySubject(players, rgbaOptional, imageWidth, imageHeight);
-  const otherPlayerBoxes: SecondaryPlayerBox[] = players
-    .filter((d) => d !== primary)
-    .map((d) => {
-      const box: BoundingBoxNormalized = {
+  const otherPlayerBoxes: SecondaryPlayerBox[] = [
+    ...players
+      .filter((d) => d !== primary)
+      .map((d) => ({
+        box: {
+          x1: clamp01(d.box.x1),
+          y1: clamp01(d.box.y1),
+          x2: clamp01(d.box.x2),
+          y2: clamp01(d.box.y2),
+        },
+        score: d.score,
+      })),
+    ...[...referees].map((d) => ({
+      box: {
         x1: clamp01(d.box.x1),
         y1: clamp01(d.box.y1),
         x2: clamp01(d.box.x2),
         y2: clamp01(d.box.y2),
-      };
-      return {
-        box,
-        score: d.score,
-      };
-    })
+      },
+      score: d.score,
+      isReferee: true,
+    })),
+  ]
     .sort((a, b) => {
       const areaA = (a.box.x2 - a.box.x1) * (a.box.y2 - a.box.y1);
       const areaB = (b.box.x2 - b.box.x1) * (b.box.y2 - b.box.y1);
@@ -2978,6 +2992,120 @@ export function evaluatePoseAndFraming(
         )
       : { subjectSharpnessScore: null, subjectBackgroundBlurRatio: null };
 
+  // Multi-subject group interaction analysis when 2+ non-referee players are present
+  let groupInteraction = null;
+  if (players.length >= 2) {
+    const allPlayerBoxes = players.map((d) => ({
+      x1: clamp01(d.box.x1),
+      y1: clamp01(d.box.y1),
+      x2: clamp01(d.box.x2),
+      y2: clamp01(d.box.y2),
+    }));
+    const toSubjectSharpness = (ev: PlayerSharpnessEvaluation, checked: boolean): SubjectSharpnessMetrics => ({
+      playerSharpnessScore: ev.playerSharpnessScore ?? null,
+      headSharpnessScore: ev.headSharpnessScore ?? null,
+      eyeDetailScore: ev.eyeDetailScore ?? null,
+      torsoSharpnessScore: ev.torsoSharpnessScore ?? null,
+      subjectSharpnessScore: ev.subjectSharpnessScore ?? null,
+      subjectFocusRatio: ev.subjectFocusRatio ?? null,
+      subjectBackgroundBlurRatio: ev.subjectBackgroundBlurRatio ?? null,
+      playerFocusQuality: ev.playerFocusQuality ?? null,
+      sharpnessChecked: checked,
+    });
+
+    const candidates: GroupCandidateInput[] = players.map((det, detIdx) => {
+      if (det === primary) {
+        return {
+          detectionIndex: detIdx,
+          box: primaryBox,
+          score: det.score,
+          keypoints: normalizedKeypoints,
+          eyeFocusBox,
+          jerseyCropBox,
+          faceEyeScore,
+          eyesVisible,
+          faceOrientation,
+          framingType,
+          poseArchetype,
+          poseMovementScore,
+          poseAestheticScore,
+          jerseyColor,
+          playerExposureScore,
+          sharpness: toSubjectSharpness(sharpnessEval, Boolean(rgbaOptional && includePlayerSharpness)),
+          isPrimary: true,
+        };
+      }
+      const box: BoundingBoxNormalized = {
+        x1: clamp01(det.box.x1),
+        y1: clamp01(det.box.y1),
+        x2: clamp01(det.box.x2),
+        y2: clamp01(det.box.y2),
+      };
+      const kps: Keypoint2D[] = Array.from(
+        { length: NUM_COCO_KEYPOINTS },
+        (_, i) => getKeypoint(det.keypoints, i),
+      );
+      const eyeBox = computeEyeFocusBox(box, kps);
+      const jBox = computeJerseyCropBox(box, kps);
+      const face = evaluateFaceAndEyes(kps, eyeBox, imageWidth, imageHeight, rgbaOptional);
+      const jColor = rgbaOptional ? measureJerseyColor(rgbaOptional, imageWidth, imageHeight, kps) : null;
+      const pExp = rgbaOptional
+        ? measurePlayerExposure(
+            rgbaOptional,
+            imageWidth,
+            imageHeight,
+            kps,
+            face.faceOrientation === "away" ? null : eyeBox,
+          )
+        : null;
+      const kin = evaluateMovementKinematics(box, kps, imageWidth, imageHeight);
+      const arch = evaluateHockeyPoseArchetypes(box, kps, players, imageWidth, imageHeight, kin);
+      const mov = roundScore(0.55 * arch.poseAestheticScore + 0.45 * kin, 0, 100);
+      const fr = evaluateFraming(box, kps, face.faceOrientation);
+      const subSharpEval: PlayerSharpnessEvaluation =
+        rgbaOptional && includePlayerSharpness
+          ? evaluatePlayerSharpnessOnRgba(
+              rgbaOptional,
+              imageWidth,
+              imageHeight,
+              box,
+              eyeBox,
+              kps,
+              face.eyesVisible,
+              fr.framingType,
+              allPlayerBoxes,
+            )
+          : { subjectSharpnessScore: null, subjectBackgroundBlurRatio: null };
+
+      return {
+        detectionIndex: detIdx,
+        box,
+        score: det.score,
+        keypoints: kps,
+        eyeFocusBox: eyeBox,
+        jerseyCropBox: jBox,
+        faceEyeScore: face.faceEyeScore,
+        eyesVisible: face.eyesVisible,
+        faceOrientation: face.faceOrientation,
+        framingType: fr.framingType,
+        poseArchetype: arch.poseArchetype,
+        poseMovementScore: mov,
+        poseAestheticScore: arch.poseAestheticScore,
+        jerseyColor: jColor,
+        playerExposureScore: pExp,
+        sharpness: toSubjectSharpness(subSharpEval, Boolean(rgbaOptional && includePlayerSharpness)),
+        isPrimary: false,
+      };
+    });
+
+    groupInteraction = analyzeGroupInteraction({
+      candidates,
+      refereeCount: referees.size,
+      imageWidth,
+      imageHeight,
+    });
+  }
+
   return {
     playerCount: players.length,
     primarySubjectBox: primaryBox,
@@ -2985,6 +3113,7 @@ export function evaluatePoseAndFraming(
     eyeFocusBox,
     primaryKeypoints: normalizedKeypoints,
     ...(otherPlayerBoxes.length > 0 ? { otherPlayerBoxes } : {}),
+    ...(groupInteraction ? { groupInteraction } : {}),
     ...sharpnessEval,
     faceEyeScore,
     eyesVisible,

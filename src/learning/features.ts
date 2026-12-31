@@ -2,7 +2,8 @@ import { InferenceWorkerClient, type WorkerLike } from "../pipeline/workerClient
 import { DEFAULT_PIPELINE_CONFIG, type Layer2PoseAnalysis, type PhotoRecord } from "../types";
 import type { PhotoFeatures } from "./contracts";
 
-export const FEATURE_VERSION = "hockey-2";
+export const FEATURE_VERSION = "hockey-3";
+export const LEGACY_FEATURE_VERSION = "hockey-2";
 export const ENCODER_ID = DEFAULT_PIPELINE_CONFIG.siglipModelId;
 const DEFAULT_PADDING = 0.2;
 const preprocessingVersion = (padding: number) => `rgb256-pooler-fp32-l2-v1-pad${padding}`;
@@ -33,6 +34,13 @@ function measurements(source: FeatureSource) {
   const orientation = pose?.faceOrientation === "unknown" ? undefined : pose?.faceOrientation;
   const siglip = semantic?.siglipFallbackReason ? undefined : semantic;
   const vlm = semantic?.vlmAnalyzed ? semantic : undefined;
+  const group = pose?.groupInteraction ?? undefined;
+  const groupModel = group?.modelFeatureSummary;
+  const groupJerseyColors = group
+    ? [...group.subjects, ...(group.excludedSubjects ?? [])]
+        .map((s) => s.team.jerseyColor)
+        .filter((c): c is "white" | "color" => c === "white" || c === "color")
+    : [];
   return {
     shutterSpeed: stops(exif?.exposureTimeSec, 1, -14),
     aperture: stops(exif?.fNumber, 1, 5),
@@ -83,10 +91,75 @@ function measurements(source: FeatureSource) {
     siglipFraming: scale(siglip?.siglipFramingScore),
     vlmCoolness: scale(vlm?.vlmCoolnessScore),
     vlmEyesVisible: indicator(vlm?.vlmFaceEyesVisible),
+    // hockey-3 multi-subject group interaction features (pure model measurements; zero operator-edit or roster leakage)
+    groupSubjectCount: group
+      ? scale(groupModel?.subjectCount ?? group.subjects.length, 3)
+      : undefined,
+    groupCompactness: scale(groupModel?.compactness ?? group?.geometry.groupCompactnessScore),
+    groupScaleRatio: groupModel?.meanScaleRatio ?? group?.geometry.meanScaleRatio,
+    groupMutualFacing: scale(groupModel?.mutualFacing ?? group?.geometry.mutualFacingScore),
+    groupContactEmbrace: scale(groupModel?.contactEmbrace ?? group?.geometry.contactEmbraceScore),
+    groupSameTeam:
+      groupModel !== undefined
+        ? (groupModel.sameTeamByColor ?? undefined)
+        : groupJerseyColors.length >= 2
+          ? Number(groupJerseyColors.every((c) => c === groupJerseyColors[0]))
+          : undefined,
+    groupMixedTeams:
+      groupModel !== undefined
+        ? (groupModel.mixedTeamsByColor ?? undefined)
+        : groupJerseyColors.length >= 2
+          ? Number(groupJerseyColors.includes("color") && groupJerseyColors.includes("white"))
+          : undefined,
+    groupWeightedSharpness: scale(
+      groupModel !== undefined ? groupModel.weightedSharpness : group?.sharpness.weightedSharpness,
+    ),
+    groupMinSubjectSharpness: scale(
+      groupModel !== undefined
+        ? groupModel.minSubjectSharpness
+        : group?.sharpness.minSubjectSharpness,
+    ),
+    groupSharpVisibleFaces: group
+      ? (groupModel?.sharpVisibleFaceRatio ??
+          group.sharpness.sharpVisibleFaceCount / Math.max(1, group.subjects.length))
+      : undefined,
+    groupInteractionScore: scale(
+      groupModel?.groupInteractionScore ?? group?.groupInteractionScore,
+    ),
+    siglipCelebrationGroup: scale(siglip?.siglipGroup?.celebrationGroupScore),
+    siglipSharedPortrait: scale(siglip?.siglipGroup?.sharedPortraitScore),
+    siglipConnectionGroup: scale(siglip?.siglipGroup?.connectionGroupScore),
+    siglipDuelGroup: scale(siglip?.siglipGroup?.duelGroupScore),
   };
 }
 
 export const NUMERICAL_FEATURE_NAMES = Object.freeze(Object.keys(measurements({})));
+
+/**
+ * Backward-compatibly align a persisted `hockey-2` feature record to `hockey-3` by
+ * marking appended multi-subject group columns as missing (`missingFeatures[i] = 1`).
+ */
+export function migratePhotoFeatures(features: PhotoFeatures): PhotoFeatures {
+  if (features.featureVersion === FEATURE_VERSION) return features;
+  if (
+    features.featureVersion !== LEGACY_FEATURE_VERSION ||
+    features.numericalFeatures.length >= NUMERICAL_FEATURE_NAMES.length
+  ) {
+    return features;
+  }
+  const total = NUMERICAL_FEATURE_NAMES.length;
+  const padded = new Float32Array(total);
+  padded.set(features.numericalFeatures);
+  const missing = new Uint8Array(total);
+  missing.fill(1);
+  missing.set(features.missingFeatures);
+  return {
+    ...features,
+    featureVersion: FEATURE_VERSION,
+    numericalFeatures: padded,
+    missingFeatures: missing,
+  };
+}
 
 function assemble(source: FeatureSource, padding = DEFAULT_PADDING): PhotoFeatures {
   const values = measurements(source);

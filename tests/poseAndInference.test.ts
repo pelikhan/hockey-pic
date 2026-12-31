@@ -270,10 +270,19 @@ describe("Player selection around officials", () => {
     expect(player.eyeFocusBox).not.toBeNull();
     expect(player.jerseyCropBox).not.toBeNull();
     expect(player.playerSharpnessScore).toBeGreaterThan(44);
-    expect(evaluatePoseAndFraming(poses, width, height, striped)).toEqual(player);
+    const withOfficialFirst = evaluatePoseAndFraming(poses, width, height, striped);
+    expect(withOfficialFirst.otherPlayerBoxes).toEqual([
+      { box: official.box, score: official.score, isReferee: true },
+    ]);
+    const { otherPlayerBoxes: _ref1, ...skaterFields1 } = withOfficialFirst;
+    expect(skaterFields1).toEqual(player);
     const deferred = { includePlayerSharpness: false };
-    expect(evaluatePoseAndFraming([skater, official], width, height, striped, deferred))
-      .toEqual(evaluatePoseAndFraming([skater], width, height, striped, deferred));
+    const withOfficialDeferred = evaluatePoseAndFraming([skater, official], width, height, striped, deferred);
+    expect(withOfficialDeferred.otherPlayerBoxes).toEqual([
+      { box: official.box, score: official.score, isReferee: true },
+    ]);
+    const { otherPlayerBoxes: _ref2, ...skaterFields2 } = withOfficialDeferred;
+    expect(skaterFields2).toEqual(evaluatePoseAndFraming([skater], width, height, striped, deferred));
   });
 
   it("returns the normal no-subject result for an official alone", () => {

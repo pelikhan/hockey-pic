@@ -23,9 +23,18 @@ import {
   Star,
 } from "lucide-react";
 import {
+  GROUP_CATEGORY_LABELS,
+  groupCategoryLabel,
+} from "../lib/groupInteraction";
+import {
   autoCropEdit,
   burstEdits,
   decisionEdit,
+  groupAutoCropEdit,
+  groupCategoryEdit,
+  groupExceptionalEdit,
+  groupExcludeSubjectEdit,
+  groupSetPrimaryEdit,
   operatorVerdict,
   ratingEdit,
   VERDICT_LABELS,
@@ -41,12 +50,17 @@ import {
   resolveOrientedFullDimensions,
 } from "../lib/smartCrop";
 import { readScopedLocalStorage, writeScopedLocalStorage } from "../lib/storage";
-import type {
-  BoundingBoxNormalized,
-  Keypoint2D,
-  PhotoRecord,
-  RosterCoverageSummary,
-  RosterPlayer,
+import {
+  GROUP_INTERACTION_CATEGORIES,
+  type BoundingBoxNormalized,
+  type GroupConfirmationState,
+  type GroupInteractionAnalysis,
+  type GroupInteractionCategory,
+  type Keypoint2D,
+  type PhotoRecord,
+  type RosterCoverageSummary,
+  type RosterPlayer,
+  type SecondaryPlayerBox,
 } from "../types";
 import { ActionButton } from "./ActionButton";
 import { blocksButtonKey, decisionGuard } from "./decisionGuard";
@@ -172,6 +186,12 @@ const FACE_LABELS = {
   away: "Facing away",
   unknown: "Not detected",
 } as const;
+
+const GROUP_CONFIRMATION_LABELS: Record<GroupConfirmationState, string> = {
+  provisional: "Provisional (pose only)",
+  confirmed: "Confirmed (semantic + team)",
+  operator_override: "Operator confirmed",
+};
 
 export function LoupeModal({
   photos,
@@ -537,6 +557,10 @@ export function LoupeModal({
               eyes={layer2.eyeFocusBox}
               jersey={layer2.jerseyCropBox}
               keypoints={layer2.primaryKeypoints}
+              groupInteraction={layer2.groupInteraction}
+              excludedSubjectIds={photo.manualExcludedSubjectIds}
+              primarySubjectId={photo.manualPrimarySubjectId}
+              otherPlayerBoxes={layer2.otherPlayerBoxes}
               cropBox={autoCrop?.applied ? autoCrop.rect : null}
               cropDisabled={Boolean(photo.disableAutoCrop)}
               viewportBox={showCropped && activeCrop ? activeCrop.rect : null}
@@ -912,6 +936,30 @@ export function LoupeModal({
               />
               Disable auto-crop on this photo
             </label>
+            {((layer2?.groupInteraction?.subjects.length ?? 0) >= 2 ||
+              Boolean(photo.disableGroupAutoCrop)) && (
+              <label className="review-advance">
+                <input
+                  type="checkbox"
+                  checked={Boolean(photo.disableGroupAutoCrop)}
+                  onChange={(event) => {
+                    const disabled = event.target.checked;
+                    onEdit(
+                      disabled
+                        ? `Disabled group auto-crop on ${photo.fileName}`
+                        : `Enabled group auto-crop on ${photo.fileName}`,
+                      [groupAutoCropEdit(photo, disabled)],
+                    );
+                    setStatus(
+                      disabled
+                        ? "Group auto-crop disabled (cropping P1 solo)"
+                        : "Group auto-crop enabled",
+                    );
+                  }}
+                />
+                Disable group auto-crop (crop P1 solo)
+              </label>
+            )}
             {autoCrop && (
               <dl className="facts">
                 <dt>Status</dt>
@@ -961,6 +1009,211 @@ export function LoupeModal({
                 )}
               </dl>
             )}
+          </section>
+        )}
+
+        {layer2?.groupInteraction && (
+          <section aria-labelledby={`${id}-group`}>
+            <h3 id={`${id}-group`}>Group interaction</h3>
+            {(() => {
+              const gi = layer2.groupInteraction;
+              const activeCategory = photo.manualGroupCategory ?? gi.primaryCategory;
+              const excludedSet = new Set(photo.manualExcludedSubjectIds ?? []);
+              return (
+                <>
+                  <Meter label="Group interaction" value={gi.groupInteractionScore} />
+                  <dl className="facts">
+                    <dt>Category</dt>
+                    <dd>
+                      {groupCategoryLabel(activeCategory)}
+                      {photo.exceptionalGroup ? " · Exceptional" : ""}
+                    </dd>
+                    <dt>Status</dt>
+                    <dd>{GROUP_CONFIRMATION_LABELS[gi.confirmationState]}</dd>
+                    <dt>Confidence</dt>
+                    <dd className="num">{Math.round(gi.interactionConfidence * 100)}%</dd>
+                    <dt>Ranking bonus</dt>
+                    <dd className="num">
+                      {gi.appliedRankingBonus > 0
+                        ? `+${gi.appliedRankingBonus.toFixed(1)} pts`
+                        : "0 pts (not boosted)"}
+                    </dd>
+                    {gi.sharpness.weightedSharpness !== null && (
+                      <>
+                        <dt>Group sharpness</dt>
+                        <dd className="num">
+                          {Math.round(gi.sharpness.weightedSharpness)}
+                          {gi.sharpness.minSubjectSharpness !== null
+                            ? ` (min ${Math.round(gi.sharpness.minSubjectSharpness)})`
+                            : ""}
+                        </dd>
+                      </>
+                    )}
+                    <dt>Team mix</dt>
+                    <dd>
+                      {gi.sameTeamConfirmedCount} ours ·{" "}
+                      {gi.opponentCount} opp ·{" "}
+                      {gi.unknownTeamCount} unknown
+                    </dd>
+                  </dl>
+                  <ul className="group-subjects" role="list" aria-label="Participating players">
+                    {[...gi.subjects, ...(gi.excludedSubjects ?? [])].map((subj, idx) => {
+                      const tag = `P${idx + 1}`;
+                      const isExcluded = excludedSet.has(subj.subjectId);
+                      const isPrimary =
+                        !isExcluded &&
+                        (photo.manualPrimarySubjectId ?? gi.subjects[0]?.subjectId) ===
+                          subj.subjectId;
+                      const teamLabel =
+                        subj.team.affiliation === "target"
+                          ? "Ours"
+                          : subj.team.affiliation === "opponent"
+                            ? "Opp"
+                            : "Unknown";
+                      return (
+                        <li
+                          key={subj.subjectId}
+                          className="group-subject-row"
+                          data-excluded={isExcluded || undefined}
+                        >
+                          <span className="group-subject-row__info">
+                            <strong>{tag}</strong>
+                            <span>
+                              {subj.team.jerseyNumber ? `#${subj.team.jerseyNumber}` : teamLabel}
+                              {subj.sharpness.playerSharpnessScore !== null
+                                ? ` · ${Math.round(subj.sharpness.playerSharpnessScore)} sharp`
+                                : ""}
+                              {subj.visibility.eyesVisible ? " · Eyes" : ""}
+                            </span>
+                          </span>
+                          <span className="group-subject-row__actions">
+                            {!isPrimary && !isExcluded && (
+                              <button
+                                type="button"
+                                className="pill"
+                                onClick={() => {
+                                  onEdit(`Set ${tag} as primary on ${photo.fileName}`, [
+                                    groupSetPrimaryEdit(photo, subj.subjectId),
+                                  ]);
+                                  setStatus(`Set ${tag} as primary subject`);
+                                }}
+                              >
+                                Make P1
+                              </button>
+                            )}
+                            {(isExcluded || !isPrimary) && (
+                              <button
+                                type="button"
+                                className="pill"
+                                onClick={() => {
+                                  onEdit(
+                                    isExcluded
+                                      ? `Restored ${tag} to group on ${photo.fileName}`
+                                      : `Removed ${tag} from group on ${photo.fileName}`,
+                                    [groupExcludeSubjectEdit(photo, subj.subjectId, !isExcluded)],
+                                  );
+                                  setStatus(
+                                    isExcluded
+                                      ? `Restored ${tag} to group`
+                                      : `Excluded ${tag} from group`,
+                                  );
+                                }}
+                              >
+                                {isExcluded ? "Restore" : "Exclude"}
+                              </button>
+                            )}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  <div className="field">
+                    <label htmlFor={`${id}-group-cat`}>Group label</label>
+                    <select
+                      id={`${id}-group-cat`}
+                      value={photo.manualGroupCategory ?? ""}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const nextCat = raw ? (raw as GroupInteractionCategory) : null;
+                        onEdit(
+                          nextCat
+                            ? `Relabeled group as ${groupCategoryLabel(nextCat)} on ${photo.fileName}`
+                            : `Reset group label on ${photo.fileName}`,
+                          [
+                            groupCategoryEdit(
+                              photo,
+                              nextCat,
+                              nextCat === "incidental_group" ? "group_reject" : "group_relabel",
+                            ),
+                          ],
+                        );
+                        setStatus(
+                          nextCat
+                            ? `Group relabeled as ${groupCategoryLabel(nextCat)}`
+                            : "Using automatic group label",
+                        );
+                      }}
+                    >
+                      <option value="">
+                        Automatic ({groupCategoryLabel(gi.primaryCategory)})
+                      </option>
+                      {GROUP_INTERACTION_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {GROUP_CATEGORY_LABELS[cat]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="group-actions">
+                    <button
+                      type="button"
+                      className="pill"
+                      onClick={() => {
+                        const confirmedCat: GroupInteractionCategory =
+                          activeCategory === "incidental_group" || activeCategory === "unknown"
+                            ? "player_connection"
+                            : activeCategory;
+                        onEdit(`Confirmed group on ${photo.fileName}`, [
+                          groupCategoryEdit(photo, confirmedCat, "group_confirm"),
+                        ]);
+                        setStatus(`Confirmed as ${groupCategoryLabel(confirmedCat)}`);
+                      }}
+                    >
+                      Confirm group
+                    </button>
+                    <button
+                      type="button"
+                      className="pill"
+                      onClick={() => {
+                        onEdit(`Marked not a group on ${photo.fileName}`, [
+                          groupCategoryEdit(photo, "incidental_group", "group_reject"),
+                        ]);
+                        setStatus("Marked as not a group");
+                      }}
+                    >
+                      Not a group
+                    </button>
+                    <button
+                      type="button"
+                      className="pill"
+                      aria-pressed={Boolean(photo.exceptionalGroup)}
+                      onClick={() => {
+                        const next = !photo.exceptionalGroup;
+                        onEdit(
+                          next
+                            ? `Marked exceptional group on ${photo.fileName}`
+                            : `Cleared exceptional group on ${photo.fileName}`,
+                          [groupExceptionalEdit(photo, next)],
+                        );
+                        setStatus(next ? "Marked exceptional group" : "Cleared exceptional group");
+                      }}
+                    >
+                      {photo.exceptionalGroup ? "Exceptional ★" : "Exceptional"}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
           </section>
         )}
 
@@ -1182,6 +1435,10 @@ function PoseOverlay({
   eyes,
   jersey,
   keypoints,
+  groupInteraction,
+  excludedSubjectIds,
+  primarySubjectId,
+  otherPlayerBoxes,
   cropBox,
   cropDisabled = false,
   viewportBox = null,
@@ -1193,6 +1450,10 @@ function PoseOverlay({
   eyes: BoundingBoxNormalized | null;
   jersey: BoundingBoxNormalized | null;
   keypoints: Keypoint2D[] | null;
+  groupInteraction?: GroupInteractionAnalysis | null;
+  excludedSubjectIds?: string[];
+  primarySubjectId?: string | null;
+  otherPlayerBoxes?: SecondaryPlayerBox[];
   cropBox?: BoundingBoxNormalized | null;
   cropDisabled?: boolean;
   viewportBox?: BoundingBoxNormalized | null;
@@ -1206,9 +1467,9 @@ function PoseOverlay({
   const isVisible = (k: Keypoint2D | undefined): k is Keypoint2D =>
     k !== undefined && k.score >= MIN_KEYPOINT_SCORE;
 
-  const box = (value: BoundingBoxNormalized | null, kind: string, label: string) =>
+  const box = (value: BoundingBoxNormalized | null, kind: string, label: string, key?: string) =>
     value && (
-      <g className={`overlay__box overlay__box--${kind}`}>
+      <g key={key} className={`overlay__box overlay__box--${kind}`}>
         <rect
           x={value.x1 * width}
           y={value.y1 * height}
@@ -1230,6 +1491,18 @@ function PoseOverlay({
   const cy1 = cropBox ? cropBox.y1 * height : 0;
   const cw = cropBox ? (cropBox.x2 - cropBox.x1) * width : 0;
   const ch = cropBox ? (cropBox.y2 - cropBox.y1) * height : 0;
+  const excludedSet = new Set(excludedSubjectIds ?? []);
+  const rawActiveSubjects = (groupInteraction?.subjects ?? []).filter(
+    (s) => !excludedSet.has(s.subjectId),
+  );
+  const groupSubjects = primarySubjectId
+    ? [
+        ...rawActiveSubjects.filter((s) => s.subjectId === primarySubjectId),
+        ...rawActiveSubjects.filter((s) => s.subjectId !== primarySubjectId),
+      ]
+    : rawActiveSubjects;
+  const hasMultiGroup = groupSubjects.length >= 2;
+  const referees = (otherPlayerBoxes ?? []).filter((b) => b.isReferee);
 
   return (
     <svg
@@ -1250,7 +1523,23 @@ function PoseOverlay({
           cropDisabled ? "crop-disabled" : "crop",
           cropDisabled ? "Auto-crop (off)" : "Auto-crop",
         )}
-      {box(subject, "subject", "Player")}
+      {hasMultiGroup
+        ? groupSubjects.map((subj, idx) => {
+            const kind = idx === 0 ? "subject" : idx === 1 ? "secondary" : "tertiary";
+            const teamTag =
+              subj.team.affiliation === "target"
+                ? " · Ours"
+                : subj.team.affiliation === "opponent"
+                  ? " · Opp"
+                  : "";
+            const sharpTag =
+              subj.sharpness.playerSharpnessScore !== null
+                ? ` · ${Math.round(subj.sharpness.playerSharpnessScore)}`
+                : "";
+            return box(subj.box, kind, `P${idx + 1}${teamTag}${sharpTag}`, subj.subjectId);
+          })
+        : box(subject, "subject", "Player")}
+      {referees.map((ref, idx) => box(ref.box, "referee", "Ref", `ref-${idx}`))}
       {box(jersey, "jersey", "Jersey")}
       {box(eyes, "eyes", "Eyes")}
       {keypoints && (
