@@ -37,6 +37,8 @@ export interface VitPoseRefinementOptions {
   modelId?: string;
   /** Maximum number of prominent skaters to refine per photo (default 3). */
   maxDetections?: number;
+  /** Optional prioritized detection indices (e.g., panoramic shooter + goalie) refined first. */
+  priorityIndices?: number[];
   /** Expansion factor around each Stage-1 person box before fitting 3:4 aspect (default 1.25). */
   paddingScale?: number;
   /** Minimum refined keypoint confidence required to overwrite a Stage-1 keypoint (default 0.15). */
@@ -315,9 +317,23 @@ export function decodeVitPoseHeatmaps(
 export function selectDetectionsForVitPoseRefinement(
   detections: PoseDetection[],
   maxDetections = 3,
+  priorityIndices?: number[],
 ): number[] {
   const limit = Math.max(0, Math.floor(maxDetections));
   if (limit === 0 || detections.length === 0) return [];
+
+  const selected: number[] = [];
+  const seen = new Set<number>();
+  if (Array.isArray(priorityIndices)) {
+    for (const rawIdx of priorityIndices) {
+      const idx = Math.floor(rawIdx);
+      if (idx >= 0 && idx < detections.length && !seen.has(idx)) {
+        seen.add(idx);
+        selected.push(idx);
+        if (selected.length >= limit) return selected;
+      }
+    }
+  }
 
   const ranked = detections.map((det, idx) => {
     const bw = Math.max(0, det.box.x2 - det.box.x1);
@@ -332,7 +348,13 @@ export function selectDetectionsForVitPoseRefinement(
   });
 
   ranked.sort((a, b) => b.prominence - a.prominence);
-  return ranked.slice(0, limit).map((item) => item.idx);
+  for (const item of ranked) {
+    if (seen.has(item.idx)) continue;
+    seen.add(item.idx);
+    selected.push(item.idx);
+    if (selected.length >= limit) break;
+  }
+  return selected;
 }
 
 /**
@@ -481,7 +503,11 @@ export async function refineDetectionsWithVitPose(
   const minRefinedScore = options.minRefinedScore ?? 0.15;
   const gpuOnly = options.gpuOnly ?? false;
 
-  const targetIndices = selectDetectionsForVitPoseRefinement(detections, maxDetections);
+  const targetIndices = selectDetectionsForVitPoseRefinement(
+    detections,
+    maxDetections,
+    options.priorityIndices,
+  );
   if (targetIndices.length === 0) {
     return { detections, refinedCount: 0, error: null };
   }

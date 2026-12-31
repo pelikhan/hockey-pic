@@ -117,6 +117,8 @@ export interface SmartCropInput {
   actions?: HockeyAction[];
   iso?: number | null;
   foregroundObstructionRatio?: number;
+  panoramicAction?: PanoramicActionAnalysis | null;
+  panoramicOverride?: PanoramicOperatorOverride | null;
 }
 
 export interface AutoCropResult {
@@ -214,6 +216,138 @@ export type PlayerFocusQuality =
   | "back_focused"
   | "blurry";
 
+export type PanoramicActionType =
+  | "shot_on_goal"
+  | "breakaway"
+  | "one_timer"
+  | "cross_ice_pass"
+  | "goalie_save"
+  | "goal_scored"
+  | "offensive_rush"
+  | "unknown";
+
+export type ShotOnGoalPhase =
+  | "approach"
+  | "windup"
+  | "release"
+  | "puck_in_flight"
+  | "deflection"
+  | "goalie_reaction"
+  | "save"
+  | "goal"
+  | "aftermath"
+  | "unknown";
+
+export type PanoramicNarrativePerspective =
+  | "offensive"
+  | "defensive"
+  | "neutral"
+  | "opponent_only";
+
+export type JointSharpnessMethod =
+  | "weighted_mean"
+  | "harmonic_mean"
+  | "min_gated";
+
+/**
+ * Compact per-player pose summary retained from RTMO-l inside Layer2PoseAnalysis
+ * so both Panoramic Action and future Group Interaction share multi-player poses without re-running GPU inference.
+ */
+export interface CandidatePlayerPose {
+  detectionIndex: number;
+  box: BoundingBoxNormalized;
+  score: number;
+  isReferee?: boolean;
+  keypoints?: Keypoint2D[];
+  jerseyColor?: JerseyColor | null;
+  shootingReachScore?: number;
+  goalieSaveScore?: number;
+  facingDirX?: number;
+  sharpnessPreview?: number | null;
+  sharpnessHiRes?: number | null;
+}
+
+export interface PanoramicAnchor {
+  role: "shooter" | "goalie" | "goal_structure" | "defender" | "puck";
+  detectionIndex?: number | null;
+  box: BoundingBoxNormalized;
+  confidence: number;
+  directionX?: number;
+  jerseyColor?: JerseyColor | null;
+  isTargetTeam?: boolean | null;
+  sharpnessPreview?: number | null;
+  sharpnessHiRes?: number | null;
+  effectiveHeightPx?: number | null;
+  roleScore?: number;
+  source: "pose_geometry" | "color_geometry" | "specialized_detector" | "operator";
+}
+
+export interface ActionCorridor {
+  bounds: BoundingBoxNormalized;
+  start: { x: number; y: number };
+  end: { x: number; y: number };
+  playDirection: 1 | -1;
+  horizontalSpan: number;
+  slopeRatio: number;
+  defenderIndices: number[];
+  openIceRatio: number | null;
+  corridorQualityScore: number;
+}
+
+export interface PanoramicSiglipSignals {
+  panoShotOnGoalScore: number | null;
+  panoActionStoryScore: number | null;
+  inferenceMode: "full_frame" | "pano_band" | "both" | "none";
+  bandDelta?: number | null;
+}
+
+export interface PanoramicScoreBreakdown {
+  shooterQuality: number | null;
+  goalieQuality: number | null;
+  shootingPosture: number | null;
+  goalieReaction: number | null;
+  corridorSpatial: number | null;
+  decisiveMoment: number | null;
+  compositionQuality: number | null;
+  puckEvidence: number | null;
+  jointSharpness: number | null;
+  jointSharpnessMethod: JointSharpnessMethod;
+  effectiveWeightCoverage: number;
+  panoramicScore: number;
+}
+
+export interface PanoramicActionAnalysis {
+  version: number;
+  isCandidate: boolean;
+  geomScore?: number;
+  type: PanoramicActionType;
+  confidence: number;
+  phase: ShotOnGoalPhase;
+  phaseConfidence: number;
+  perspective: PanoramicNarrativePerspective;
+  shooter: PanoramicAnchor | null;
+  goalie: PanoramicAnchor | null;
+  goalStructure: PanoramicAnchor | null;
+  puck: PanoramicAnchor | null;
+  corridor: ActionCorridor | null;
+  siglip?: PanoramicSiglipSignals;
+  hiResVerified: boolean;
+  scoreBreakdown?: PanoramicScoreBreakdown;
+  recommendedCrop?: AutoCropResult | null;
+}
+
+export interface PanoramicOperatorOverride {
+  status?: "confirmed" | "rejected";
+  shooterDetectionIndex?: number | null;
+  shooterBox?: BoundingBoxNormalized | null;
+  goalieDetectionIndex?: number | null;
+  goalieBox?: BoundingBoxNormalized | null;
+  preferredAspect?: number | "auto" | null;
+  verticalOffset?: number;
+  heightScale?: number;
+  disablePanoramicCrop?: boolean;
+}
+
 export interface Layer2PoseAnalysis {
   playerCount: number;
   primarySubjectBox: BoundingBoxNormalized | null;
@@ -222,6 +356,8 @@ export interface Layer2PoseAnalysis {
   primaryKeypoints: Keypoint2D[] | null;
   /** Up to 6 non-primary person detections (including officials) for battle union cropping & edge cleanliness. */
   otherPlayerBoxes?: SecondaryPlayerBox[];
+  /** Up to 8 non-referee candidate poses retained for Panoramic Action and multi-player analysis. */
+  candidatePoses?: CandidatePlayerPose[];
   /** 0..100 sharpness measured directly on the detected player pose region (null when pixel data is unavailable or no player is found). */
   subjectSharpnessScore?: number | null;
   /** >1 when the player pose is sharper than the surrounding background; <1 when back-focused on boards/crowd. */
@@ -356,6 +492,10 @@ export interface SiglipMomentScores {
   netActionScore: number;
   /** Goal celebration / raised arms / bench cheer vs line change / referee signal (0..100). */
   reactionScore: number;
+  /** Panoramic shot-on-goal contrast axis (0..100; SigLIP prompt version >= 3). */
+  panoShotOnGoalScore?: number;
+  /** Panoramic complete-play story vs routine wide rink (0..100; SigLIP prompt version >= 3). */
+  panoActionStoryScore?: number;
 }
 
 export interface Layer3SemanticAnalysis {
@@ -417,6 +557,10 @@ export interface PhotoRecord {
   layer3: Layer3SemanticAnalysis | null;
   /** Pipeline-computed player-aware auto-crop recommendation (visible in previews & Enhance). */
   autoCrop?: AutoCropResult | null;
+  /** Pipeline-computed panoramic action detection, anchors, scoring, and crop recommendation. */
+  panoramicAction?: PanoramicActionAnalysis | null;
+  /** Reversible operator overrides for panoramic classification, anchor assignment, and crop tuning. */
+  panoramicOverride?: PanoramicOperatorOverride;
 
   /** What the operator's team wears in this game. Missing when the operator has not set it. */
   teamJersey?: JerseyColor;
@@ -727,9 +871,26 @@ export interface MetricsWorkerPlayerSharpRequest {
   maxDim?: number; // Default 1024
 }
 
+export interface MetricsWorkerPanoramicFocusRequest {
+  type: "verify_panoramic_focus";
+  requestId: string;
+  photoId: string;
+  /** Original file (RAW/JPEG) or high-res preview blob to decode on the worker. */
+  file?: Blob;
+  fileName?: string;
+  imageBlob?: Blob;
+  shooterBox: BoundingBoxNormalized | null;
+  shooterKeypoints?: Keypoint2D[] | null;
+  goalieBox: BoundingBoxNormalized | null;
+  goalieKeypoints?: Keypoint2D[] | null;
+  /** Default 2048px longest edge so small distant anchors are measured sharply. */
+  maxDim?: number;
+}
+
 export type MetricsWorkerRequest =
   | MetricsWorkerAnalyzeRequest
-  | MetricsWorkerPlayerSharpRequest;
+  | MetricsWorkerPlayerSharpRequest
+  | MetricsWorkerPanoramicFocusRequest;
 
 export interface MetricsWorkerAnalyzeSuccess {
   type: "analyze_result";
@@ -775,11 +936,33 @@ export interface MetricsWorkerPlayerSharpError {
   error: string;
 }
 
+export interface MetricsWorkerPanoramicFocusSuccess {
+  type: "panoramic_focus_result";
+  requestId: string;
+  photoId: string;
+  ok: true;
+  shooterSharpnessHiRes: number | null;
+  goalieSharpnessHiRes: number | null;
+  goalStructure: PanoramicAnchor | null;
+  measuredWidth: number;
+  measuredHeight: number;
+}
+
+export interface MetricsWorkerPanoramicFocusError {
+  type: "panoramic_focus_result";
+  requestId: string;
+  photoId: string;
+  ok: false;
+  error: string;
+}
+
 export type MetricsWorkerResponse =
   | MetricsWorkerAnalyzeSuccess
   | MetricsWorkerAnalyzeError
   | MetricsWorkerPlayerSharpSuccess
-  | MetricsWorkerPlayerSharpError;
+  | MetricsWorkerPlayerSharpError
+  | MetricsWorkerPanoramicFocusSuccess
+  | MetricsWorkerPanoramicFocusError;
 
 export interface SiglipEmbeddingRequest {
   photoId: string;

@@ -9,6 +9,7 @@
  */
 import { inspectPhotoContainer } from "../src/lib/canonContainer";
 import { injectOrientedExifApp1 } from "../src/lib/enhancePicks";
+import { evaluatePanoramicAction } from "../src/lib/panoramicDetection";
 import {
   computeSmartCrop,
   formatCropAspectLabel,
@@ -17,6 +18,7 @@ import {
 } from "../src/lib/smartCrop";
 import type {
   BoundingBoxNormalized,
+  CandidatePlayerPose,
   EnhanceCropMode,
   Keypoint2D,
   Layer2PoseAnalysis,
@@ -469,6 +471,173 @@ const cases: BenchmarkCase[] = [
       return errs;
     },
   },
+  (() => {
+    const shooter = makeSkaterPose(0.20, 0.56, 0.24, 1, 0.36);
+    const goalie = makeSkaterPose(0.80, 0.57, 0.22, -1, 0.52);
+    const candidatePoses: CandidatePlayerPose[] = [
+      {
+        detectionIndex: 0,
+        box: shooter.box,
+        score: 0.94,
+        keypoints: shooter.keypoints,
+        jerseyColor: "red",
+        shootingReachScore: 86,
+        goalieSaveScore: 18,
+        facingDirX: 1,
+        sharpnessPreview: 84,
+      },
+      {
+        detectionIndex: 1,
+        box: goalie.box,
+        score: 0.92,
+        keypoints: goalie.keypoints,
+        jerseyColor: "blue",
+        shootingReachScore: 22,
+        goalieSaveScore: 88,
+        facingDirX: -1,
+        sharpnessPreview: 82,
+      },
+    ];
+    const layer2 = makeLayer2({
+      playerCount: 5,
+      primarySubjectBox: shooter.box,
+      eyeFocusBox: shooter.eyeFocusBox,
+      primaryKeypoints: shooter.keypoints,
+      otherPlayerBoxes: [
+        { box: goalie.box, score: 0.92, isReferee: false },
+        { box: { x1: 0.45, y1: 0.48, x2: 0.52, y2: 0.68 }, score: 0.85, isReferee: false },
+      ],
+      candidatePoses,
+      poseArchetype: "shot_follow_through",
+    });
+    const pano = evaluatePanoramicAction(
+      {
+        exif: { width: 6000, height: 4000, iso: 1600, shutterSpeed: null, aperture: null, focalLength: null, capturedAt: null, orientation: 1 },
+        layer1: {
+          width: 6000,
+          height: 4000,
+          sharpnessScore: 84,
+          subjectSharpnessScore: 84,
+          exposureScore: 86,
+          noiseScore: 84,
+          contrastScore: 80,
+          motionBlurRisk: 10,
+          highlightClipPct: 1,
+          shadowClipPct: 1,
+          layer1Score: 84,
+        },
+        layer2,
+        actions: ["shooting", "save"],
+      },
+      { targetJerseyColor: "red" },
+    );
+    return {
+      id: "panoramic-shot-on-goal-ultrawide",
+      description: "Wide shooter+goalie shot-on-goal yields 3.56:1–5.33:1 panoramic crop enclosing both anchors",
+      width: 6000,
+      height: 4000,
+      input: {
+        mode: "adaptive",
+        layer2,
+        actions: ["shooting", "save"],
+        iso: 1600,
+        panoramicAction: pano,
+      },
+      check: (r, px) => {
+        const errs: string[] = [];
+        if (!r.applied) errs.push(`expected applied panoramic crop, got ${r.reason}`);
+        if (r.profile !== "panoramic_action") errs.push(`expected panoramic_action, got ${r.profile}`);
+        if (r.aspectRatio < 3.4) errs.push(`expected ultra-wide aspect >= 3.4, got ${r.aspectRatio}`);
+        if (r.rect.x1 > shooter.box.x1 || r.rect.x2 < goalie.box.x2) {
+          errs.push(`anchors clipped horizontally: rect=[${r.rect.x1.toFixed(3)},${r.rect.x2.toFixed(3)}]`);
+        }
+        if (r.rect.y1 > shooter.box.y1 || r.rect.y2 < shooter.box.y2) {
+          errs.push(`shooter clipped vertically: rectY=[${r.rect.y1.toFixed(3)},${r.rect.y2.toFixed(3)}]`);
+        }
+        if (px.sw < 2400 || px.sh < 720) {
+          errs.push(`panoramic output ${px.sw}x${px.sh} below 2400x720 floor`);
+        }
+        return errs;
+      },
+    } satisfies BenchmarkCase;
+  })(),
+  (() => {
+    const shooter = makeSkaterPose(0.22, 0.56, 0.25, 1, 0.36);
+    const goalie = makeSkaterPose(0.78, 0.56, 0.24, -1, 0.50);
+    const candidatePoses: CandidatePlayerPose[] = [
+      {
+        detectionIndex: 0,
+        box: shooter.box,
+        score: 0.94,
+        keypoints: shooter.keypoints,
+        jerseyColor: "red",
+        shootingReachScore: 84,
+        goalieSaveScore: 20,
+        facingDirX: 1,
+        sharpnessPreview: 83,
+      },
+      {
+        detectionIndex: 1,
+        box: goalie.box,
+        score: 0.91,
+        keypoints: goalie.keypoints,
+        jerseyColor: "white",
+        shootingReachScore: 18,
+        goalieSaveScore: 86,
+        facingDirX: -1,
+        sharpnessPreview: 80,
+      },
+    ];
+    const layer2 = makeLayer2({
+      playerCount: 2,
+      primarySubjectBox: shooter.box,
+      eyeFocusBox: shooter.eyeFocusBox,
+      primaryKeypoints: shooter.keypoints,
+      otherPlayerBoxes: [{ box: goalie.box, score: 0.91, isReferee: false }],
+      candidatePoses,
+    });
+    const pano = evaluatePanoramicAction(
+      {
+        exif: { width: 6000, height: 4000, iso: 10000, shutterSpeed: null, aperture: null, focalLength: null, capturedAt: null, orientation: 1 },
+        layer1: {
+          width: 6000,
+          height: 4000,
+          sharpnessScore: 80,
+          subjectSharpnessScore: 80,
+          exposureScore: 84,
+          noiseScore: 76,
+          contrastScore: 78,
+          motionBlurRisk: 12,
+          highlightClipPct: 1,
+          shadowClipPct: 1,
+          layer1Score: 80,
+        },
+        layer2,
+        actions: ["shooting", "save"],
+      },
+      { targetJerseyColor: "red" },
+    );
+    return {
+      id: "panoramic-high-iso-horizontal-cap",
+      description: "High ISO 10000 caps panoramic horizontal zoom <= 1.10x and height >= 800px",
+      width: 6000,
+      height: 4000,
+      input: {
+        mode: "original",
+        layer2,
+        actions: ["shooting", "save"],
+        iso: 10000,
+        panoramicAction: pano,
+      },
+      check: (r, px) => {
+        const errs: string[] = [];
+        if (!r.applied) errs.push(`expected applied panoramic crop, got ${r.reason}`);
+        if (r.zoomFactor > 1.11) errs.push(`horizontal zoom ${r.zoomFactor} exceeded ISO 10000 cap (1.10x)`);
+        if (px.sh < 800) errs.push(`high-ISO height ${px.sh}px below 800px floor`);
+        return errs;
+      },
+    } satisfies BenchmarkCase;
+  })(),
 ];
 
 const results: EvalResult[] = [];

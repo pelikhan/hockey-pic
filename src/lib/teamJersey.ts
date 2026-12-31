@@ -7,6 +7,7 @@ import type {
   RosterPlayer,
 } from "../types";
 import { resolvePhotoPlayers } from "./roster";
+import { hasTargetTeamPanoramicAnchor } from "./panoramicDetection";
 
 export const OPPONENT = "Opponent";
 const LEFT_SHOULDER = 5;
@@ -209,10 +210,18 @@ export function parseJerseyColor(description: string): JerseyColor | null {
   return main === "white" ? "white" : "color";
 }
 
-type JerseyEvidence = Pick<PhotoRecord, "teamJersey" | "layer2" | "layer3">;
+type JerseyEvidence = Pick<
+  PhotoRecord,
+  "teamJersey" | "layer2" | "layer3" | "panoramicAction" | "panoramicOverride" | "matchedPlayers"
+>;
 
-/** The main player wears the other team's jersey, by the operator's setting. */
+/**
+ * The main player wears the other team's jersey, by the operator's setting.
+ * Panoramic action frames where either principal anchor (shooter OR goalie)
+ * belongs to the target team are never suppressed as opponent-only.
+ */
 export function isMainPlayerOpponentByJersey(photo: JerseyEvidence): boolean {
+  if (hasTargetTeamPanoramicAnchor(photo)) return false;
   const observed = photo.layer2?.jerseyColor;
   return Boolean(photo.teamJersey && observed && observed !== photo.teamJersey);
 }

@@ -55,6 +55,7 @@ import { LearningWorkspace, LearningDetails } from "./components/LearningWorkspa
 import { LearningSession } from "./learning/session";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
 import { computePhotoAutoCrop } from "./lib/smartCrop";
+import { evaluatePanoramicAction } from "./lib/panoramicDetection";
 import { photosToSave } from "./lib/metadataSave";
 import { downloadPhotosImport } from "./lib/applePhotos";
 import {
@@ -1125,16 +1126,25 @@ export function App() {
     (step: OperatorHistoryStep, direction: "apply" | "undo" | "redo" = "apply") => {
       learning.capture(step, direction, photoByIdMap, allPhotosRef.current);
       updateHistory(step.history);
-      const photos = applyEdits(allPhotosRef.current, step.edits, (photo) =>
+      const changedIds = new Set(step.edits.map((e) => e.photoId));
+      const patched = applyEdits(allPhotosRef.current, step.edits, (photo) =>
         matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName),
       );
+      const photos = patched.map((photo) => {
+        if (!changedIds.has(photo.id) || !photo.layer2) return photo;
+        const panoramicAction = evaluatePanoramicAction(photo);
+        const nextPhoto: PhotoRecord = { ...photo, panoramicAction };
+        return {
+          ...nextPhoto,
+          autoCrop: computePhotoAutoCrop(nextPhoto, enhanceCropMode),
+        };
+      });
       updatePhotos(photos);
-      const changedIds = new Set(step.edits.map((e) => e.photoId));
       void savePhotosBatch(photos.filter((p) => changedIds.has(p.id))).catch(() => {
         setAssertiveAnnouncement("Could not save the last decision in this browser.");
       });
     },
-    [learning, photoByIdMap, pipelineConfig.targetTeamName, roster, updateHistory, updatePhotos],
+    [enhanceCropMode, learning, photoByIdMap, pipelineConfig.targetTeamName, roster, updateHistory, updatePhotos],
   );
 
   const handleEdit = useCallback(

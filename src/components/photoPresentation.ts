@@ -1,15 +1,19 @@
 import { isPhotoBlurry } from "../lib/photoAnalysis";
+import { isActivePanoramicPhoto } from "../lib/panoramicDetection";
 import { isConfirmedMatch } from "../lib/roster";
 import { captureTime, droppedAt, keptAt, type DroppableStepId, type TimeRange } from "./filterFunnel";
 import type {
   ExifMetadata,
   FramingType,
   HockeyPoseArchetype,
+  PanoramicActionType,
+  PanoramicNarrativePerspective,
   PhotoRecord,
   PlayerFocusQuality,
   PoseArchetypeScores,
   RosterCoverageSummary,
   RosterPlayer,
+  ShotOnGoalPhase,
 } from "../types";
 
 /** "all", "unassigned", or a key from `playerKey`. */
@@ -28,19 +32,51 @@ export function missingFramingText({
 
 export type PlayerFilter = string;
 
-export type GalleryTab = "selected" | "all" | "favorites" | "rejected";
+export type GalleryTab = "selected" | "panoramic" | "all" | "favorites" | "rejected";
 
 /** A step shows survivors; `dropped:` shows only photos that left at that step. */
 export type GalleryFilter = GalleryTab | DroppableStepId | `dropped:${DroppableStepId}`;
 
 export type GallerySort =
   | "rank"
+  | "panoramic"
   | "capture_time"
   | "sharpness"
   | "face_eyes"
   | "movement"
   | "framing"
   | "file_name";
+
+export const PANORAMIC_TYPE_LABELS: Record<PanoramicActionType, string> = {
+  shot_on_goal: "Shot on Goal",
+  breakaway: "Breakaway",
+  one_timer: "One-Timer",
+  cross_ice_pass: "Cross-Ice Pass",
+  goalie_save: "Goalie Save",
+  goal_scored: "Goal Scored",
+  offensive_rush: "Offensive Rush",
+  unknown: "Panoramic",
+};
+
+export const PANORAMIC_PHASE_LABELS: Record<ShotOnGoalPhase, string> = {
+  approach: "Approach",
+  windup: "Windup",
+  release: "Release",
+  puck_in_flight: "Puck in Flight",
+  deflection: "Deflection",
+  goalie_reaction: "Goalie Reaction",
+  save: "Save",
+  goal: "Goal",
+  aftermath: "Aftermath",
+  unknown: "Action",
+};
+
+export const PANORAMIC_PERSPECTIVE_LABELS: Record<PanoramicNarrativePerspective, string> = {
+  offensive: "Offensive (Our Shot)",
+  defensive: "Defensive (Our Save)",
+  neutral: "Neutral",
+  opponent_only: "Opponent Play",
+};
 
 export interface GalleryView {
   filter: GalleryFilter;
@@ -198,6 +234,8 @@ function matchesFilter(photo: PhotoRecord, filter: GalleryFilter): boolean {
   switch (filter) {
     case "selected":
       return photo.selectedForGame;
+    case "panoramic":
+      return isActivePanoramicPhoto(photo) && !isRejected(photo);
     case "favorites":
       return photo.operatorDecision === "pick";
     case "rejected":
@@ -231,7 +269,13 @@ export function countByFilter(
   player: PlayerFilter = "all",
   time: TimeRange | null = null,
 ): Record<GalleryTab, number> {
-  const counts: Record<GalleryTab, number> = { selected: 0, all: 0, favorites: 0, rejected: 0 };
+  const counts: Record<GalleryTab, number> = {
+    selected: 0,
+    panoramic: 0,
+    all: 0,
+    favorites: 0,
+    rejected: 0,
+  };
   for (const photo of photos) {
     if (!photoMatchesPlayer(photo, player) || !isInRange(photo, time)) continue;
     for (const key of Object.keys(counts) as GalleryTab[]) {
@@ -273,6 +317,9 @@ export function filterAndSortPhotos(
         : "",
       ...(photo.layer3?.actions ?? []),
       photo.layer3?.caption ?? "",
+      isActivePanoramicPhoto(photo) && photo.panoramicAction
+        ? `panoramic pano ${photo.panoramicAction.type} ${PANORAMIC_TYPE_LABELS[photo.panoramicAction.type]} ${photo.panoramicAction.phase} ${PANORAMIC_PHASE_LABELS[photo.panoramicAction.phase]} ${photo.panoramicAction.perspective}`
+        : "",
     ]
       .join(" ")
       .replace(/_/g, " ")
@@ -285,6 +332,9 @@ export function filterAndSortPhotos(
     displayRank(a, view.filter) - displayRank(b, view.filter);
   const compare: Record<GallerySort, (a: PhotoRecord, b: PhotoRecord) => number> = {
     rank: byRank,
+    panoramic: (a, b) =>
+      (b.panoramicAction?.scoreBreakdown?.panoramicScore ?? 0) -
+      (a.panoramicAction?.scoreBreakdown?.panoramicScore ?? 0),
     capture_time: (a, b) => captureTime(a) - captureTime(b),
     sharpness: (a, b) => b.sharpnessSubScore - a.sharpnessSubScore,
     face_eyes: (a, b) => b.faceEyeSubScore - a.faceEyeSubScore,

@@ -122,6 +122,14 @@ export function applyLabels(
     const id = key(gameId, photoId);
     const row = byId.get(id);
     if (!row) continue;
+    if (
+      action === "confirm_panoramic" ||
+      action === "reject_panoramic" ||
+      action === "disable_panoramic_crop" ||
+      action === "adjust_panoramic_crop"
+    ) {
+      continue;
+    }
     if (action === "restore") {
       verdicts.delete(id);
       ratings.delete(id);

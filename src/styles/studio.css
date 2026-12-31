@@ -1492,6 +1492,21 @@ button.timeline__slot:focus-visible {
   color: var(--accent);
 }
 
+.chip--panoramic {
+  color: #f59e0b;
+  border-color: rgb(245 158 11 / 0.45);
+  background: rgb(245 158 11 / 0.10);
+  font-weight: 600;
+}
+
+.card--panoramic {
+  border-color: rgb(245 158 11 / 0.35);
+}
+
+.card--panoramic .card__frame {
+  aspect-ratio: var(--pano-card-ratio, 3.56);
+}
+
 .chip--fail {
   color: var(--fail);
 }
@@ -2160,6 +2175,60 @@ button.timeline__slot:focus-visible {
 .overlay__box--crop-disabled rect {
   stroke-dasharray: 5 5;
   opacity: 0.75;
+}
+
+.overlay__box--shooter {
+  color: #f59e0b;
+}
+
+.overlay__box--goalie {
+  color: #22d3ee;
+}
+
+.overlay__box--goal {
+  color: #f87171;
+}
+
+.overlay__box--goal rect {
+  stroke-dasharray: 6 4;
+}
+
+.overlay__box--corridor {
+  color: #a78bfa;
+}
+
+.overlay__box--corridor rect {
+  stroke-dasharray: 10 6;
+  opacity: 0.8;
+}
+
+.pano-controls {
+  display: grid;
+  gap: 8px;
+  margin-block: 8px 10px;
+}
+
+.pano-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pano-presets button {
+  padding: 3px 8px;
+  border: 1px solid var(--line-specular);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text-1);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.pano-presets button[aria-pressed="true"] {
+  border-color: #f59e0b;
+  background: rgb(245 158 11 / 0.18);
+  color: #fbbf24;
+  font-weight: 600;
 }
 
 .overlay__crop-scrim {
