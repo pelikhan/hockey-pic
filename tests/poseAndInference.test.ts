@@ -29,6 +29,7 @@ import {
   parseVlmJsonResponse,
 } from "../src/lib/vlmPrompt";
 import {
+  buildCachedSiglipTextBank,
   capSiglipTokenizerLength,
   configureTransformersEnv,
   decodePoseModelOutputs,
@@ -949,6 +950,32 @@ describe("Athletic skating kinematics & framing classification", () => {
     const tiny = check("none", { x1: 0.48, y1: 0.17, x2: 0.52, y2: 0.21 });
     expect(tiny.eyeDetailScore).toBeUndefined();
     expect(tiny.playerFocusQuality).toBe("sharp");
+
+    // Medium head (48x48px < 56px) on a whole-body skater must NOT be capped at 50.0 when cage wires
+    // soften tiny eye patches while helmet shell and jersey crest remain tack-sharp (>80).
+    const mediumHead = { x1: 0.4, y1: 0.1, x2: 0.6, y2: 0.3 };
+    const pixels = new Uint8ClampedArray(size * size * 4).fill(180);
+    const grid = (x: number, y: number) =>
+      (Math.floor(x / 6) + Math.floor(y / 6)) % 2 ? 236 : 16;
+    for (let y = 12; y < 228; y++) {
+      for (let x = 54; x < 186; x++) {
+        const value = Math.abs(x - 120) < 25 && Math.abs(y - 46) < 13 ? 126 : grid(x, y);
+        const offset = (y * size + x) * 4;
+        pixels.fill(value, offset, offset + 3);
+      }
+    }
+    const wholeBodyCage = evaluateFramedPlayerSharpness(
+      pixels, size, size, box, mediumHead, points, true, "whole_body",
+    )!;
+    const closeupCage = evaluateFramedPlayerSharpness(
+      pixels, size, size, box, mediumHead, points, true, "portrait_closeup",
+    )!;
+    expect(wholeBodyCage.eyeDetailScore).toBeUndefined();
+    expect(wholeBodyCage.playerSharpnessScore!).toBeGreaterThan(75);
+    expect(wholeBodyCage.playerFocusQuality).toBe("tack_sharp");
+    expect(closeupCage.eyeDetailScore).toBeLessThan(25);
+    expect(closeupCage.playerSharpnessScore!).toBeLessThanOrEqual(50);
+    expect(closeupCage.playerFocusQuality).toBe("soft");
   });
 
   it("measures framed-player optical sharpness, detects AF back-focus on rink boards, and rejects high-ISO noisy blur", () => {
@@ -1218,6 +1245,64 @@ describe("Athletic skating kinematics & framing classification", () => {
     );
     expect(fallback.siglipMoments).toBeUndefined();
     expect(fallback.siglipPromptVersion).toBeUndefined();
+  });
+
+  it("caches SigLIP2 text embeddings and recovers exact logit scale and bias", async () => {
+    const dim = 4;
+    const scaleTrue = 11.75;
+    const biasTrue = -9.85;
+    const fakeTokenizer = vi.fn((labels: string[]) => ({
+      input_ids: { dims: [labels.length, 8], dispose: vi.fn() },
+    }));
+    const fakeProcessor = vi.fn(async () => ({
+      pixel_values: { dims: [1, 3, 256, 256], dispose: vi.fn() },
+    }));
+    let cachedLabelsCount = 0;
+    let textEmbedData = new Float32Array(0);
+    const fakeModel = Object.assign(
+      vi.fn(async (inputs: { input_ids?: { dims: number[] }; pixel_values?: unknown }) => {
+        const numLabels = inputs.input_ids?.dims[0] ?? cachedLabelsCount;
+        cachedLabelsCount = numLabels;
+        if (textEmbedData.length !== numLabels * dim) {
+          textEmbedData = new Float32Array(numLabels * dim);
+          for (let i = 0; i < numLabels; i++) {
+            const a = (i + 1) * 0.17;
+            const v = [Math.cos(a), Math.sin(a), Math.cos(2 * a) * 0.5, Math.sin(2 * a) * 0.5];
+            const norm = Math.hypot(...v);
+            for (let d = 0; d < dim; d++) textEmbedData[i * dim + d] = v[d]! / norm;
+          }
+        }
+        const imgRaw = [0.6, -0.3, 0.5, 0.54];
+        const imgNorm = Math.hypot(...imgRaw);
+        const imageEmbedData = new Float32Array(imgRaw.map((x) => x / imgNorm));
+        const logits = new Float32Array(numLabels);
+        for (let i = 0; i < numLabels; i++) {
+          let dot = 0;
+          for (let d = 0; d < dim; d++) dot += imageEmbedData[d]! * textEmbedData[i * dim + d]!;
+          logits[i] = dot * scaleTrue + biasTrue;
+        }
+        return {
+          text_embeds: { dims: [numLabels, dim], data: textEmbedData, dispose: vi.fn() },
+          image_embeds: { dims: [1, dim], data: imageEmbedData, dispose: vi.fn() },
+          logits_per_image: { dims: [1, numLabels], data: logits, dispose: vi.fn() },
+        };
+      }),
+      { config: { model_type: "siglip" } },
+    );
+
+    const bank = await buildCachedSiglipTextBank({
+      model: fakeModel,
+      tokenizer: fakeTokenizer,
+      processor: fakeProcessor,
+    } as never);
+    expect(bank).not.toBeNull();
+    // 1 batch call for all labels + 1 single-label call for singleTextInputs
+    expect(fakeTokenizer).toHaveBeenCalledTimes(2);
+    expect(fakeModel).toHaveBeenCalledTimes(1);
+    expect(bank!.logitScale).toBeCloseTo(scaleTrue, 4);
+    expect(bank!.logitBias).toBeCloseTo(biasTrue, 4);
+    expect(bank!.embedDim).toBe(dim);
+    expect(bank!.textEmbeds.length).toBe(cachedLabelsCount * dim);
   });
 });
 

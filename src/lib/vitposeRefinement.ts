@@ -50,12 +50,19 @@ export interface VitPoseRefinementOptions {
 
 const FRONT_FACE_VISIBILITY_FLOOR = 0.12;
 
+export type VitPoseRuntimeDevice = "webgpu" | "wasm" | "cpu";
+
 interface VitPoseSession {
   modelId: string;
-  device: "webgpu" | "wasm";
+  device: VitPoseRuntimeDevice;
   dtype: "fp16" | "fp32" | "q8" | "q4f16";
   model: PreTrainedModel;
   processor: Processor;
+}
+
+function defaultCpuFallbackDevice(): "wasm" | "cpu" {
+  const proc = (globalThis as { process?: { release?: { name?: string } } }).process;
+  return proc?.release?.name === "node" ? "cpu" : "wasm";
 }
 
 let activeVitPoseSession: VitPoseSession | null = null;
@@ -111,10 +118,11 @@ export function selectVitPoseLoadCandidates(
   webgpuAvailable: boolean,
   fp16Supported: boolean,
   gpuOnly = false,
-): Array<{ device: "webgpu" | "wasm"; dtype: "fp16" | "fp32" | "q8" | "q4f16" }> {
+  cpuDevice: "wasm" | "cpu" = "wasm",
+): Array<{ device: VitPoseRuntimeDevice; dtype: "fp16" | "fp32" | "q8" | "q4f16" }> {
   const isBrokenHugeFp16 = /vitpose-plus-huge/i.test(modelId);
   const candidates: Array<{
-    device: "webgpu" | "wasm";
+    device: VitPoseRuntimeDevice;
     dtype: "fp16" | "fp32" | "q8" | "q4f16";
   }> = [];
 
@@ -131,10 +139,10 @@ export function selectVitPoseLoadCandidates(
 
   if (!gpuOnly) {
     if (isBrokenHugeFp16) {
-      candidates.push({ device: "wasm", dtype: "q8" });
+      candidates.push({ device: cpuDevice, dtype: "q8" });
     } else {
-      candidates.push({ device: "wasm", dtype: "q8" });
-      candidates.push({ device: "wasm", dtype: "fp32" });
+      candidates.push({ device: cpuDevice, dtype: "q8" });
+      candidates.push({ device: cpuDevice, dtype: "fp32" });
     }
   }
 
@@ -444,6 +452,7 @@ async function ensureVitPoseSession(
     caps.webgpuAvailable,
     caps.fp16Supported,
     gpuOnly,
+    defaultCpuFallbackDevice(),
   );
   if (candidates.length === 0) {
     const msg = "ViTPose GPU refinement skipped (WebGPU unavailable)";
@@ -519,6 +528,13 @@ export async function refineDetectionsWithVitPose(
     const updated = detections.slice();
     let refinedCount = 0;
 
+    const validCrops: Array<{
+      detIndex: number;
+      det: PoseDetection;
+      cropInfo: VitPoseCropResult;
+      cropImage: RawImage;
+    }> = [];
+
     for (const detIndex of targetIndices) {
       const det = detections[detIndex];
       if (!det) continue;
@@ -534,37 +550,97 @@ export async function refineDetectionsWithVitPose(
       const cropImage = cropRawImagePixelRect(rawImage, cropInfo.pixelRect);
       if (!cropImage) continue;
 
-      let inputs: Record<string, unknown> | null = null;
-      let outputs: Record<string, unknown> | null = null;
+      validCrops.push({ detIndex, det, cropInfo, cropImage });
+    }
+
+    if (validCrops.length === 0) {
+      return { detections: updated, refinedCount: 0, error: null };
+    }
+
+    let batchedSucceeded = false;
+    if (validCrops.length > 1) {
+      let batchInputs: Record<string, unknown> | null = null;
+      let batchOutputs: Record<string, unknown> | null = null;
       try {
-        inputs = (await session.processor(cropImage)) as Record<string, unknown>;
-        // onnx-community/vitpose-plus-*-ONNX bakes dataset_index=0 into the graph; only pixel_values is passed
-        outputs = (await session.model({
-          pixel_values: inputs.pixel_values,
+        batchInputs = (await session.processor(
+          validCrops.map((item) => item.cropImage),
+        )) as Record<string, unknown>;
+        batchOutputs = (await session.model({
+          pixel_values: batchInputs.pixel_values,
         })) as Record<string, unknown>;
 
-        const heatmaps = (outputs.heatmaps ?? Object.values(outputs)[0]) as
+        const heatmaps = (batchOutputs.heatmaps ?? Object.values(batchOutputs)[0]) as
           | { dims?: number[]; data?: Float32Array | number[] }
           | undefined;
 
-        if (!heatmaps?.dims || heatmaps.dims.length !== 4 || !heatmaps.data) {
-          continue;
+        if (
+          heatmaps?.dims &&
+          heatmaps.dims.length === 4 &&
+          heatmaps.dims[0] === validCrops.length &&
+          heatmaps.data
+        ) {
+          const [, numKps, hh, hw] = heatmaps.dims;
+          for (let b = 0; b < validCrops.length; b += 1) {
+            const item = validCrops[b]!;
+            const refinedKps = decodeVitPoseHeatmaps(
+              heatmaps.data,
+              numKps,
+              hh,
+              hw,
+              item.cropInfo.cropBox,
+              b,
+            );
+            updated[item.detIndex] = mergeRefinedKeypoints(
+              item.det,
+              refinedKps,
+              minRefinedScore,
+            );
+            refinedCount += 1;
+          }
+          batchedSucceeded = true;
         }
-
-        const [, numKps, hh, hw] = heatmaps.dims;
-        const refinedKps = decodeVitPoseHeatmaps(
-          heatmaps.data,
-          numKps,
-          hh,
-          hw,
-          cropInfo.cropBox,
-          0,
-        );
-        updated[detIndex] = mergeRefinedKeypoints(det, refinedKps, minRefinedScore);
-        refinedCount += 1;
+      } catch {
+        // Fall back to sequential single-crop execution for static-batch-1 models.
       } finally {
-        disposeTensorBag(inputs);
-        disposeTensorBag(outputs);
+        disposeTensorBag(batchInputs);
+        disposeTensorBag(batchOutputs);
+      }
+    }
+
+    if (!batchedSucceeded) {
+      for (const { detIndex, det, cropInfo, cropImage } of validCrops) {
+        let inputs: Record<string, unknown> | null = null;
+        let outputs: Record<string, unknown> | null = null;
+        try {
+          inputs = (await session.processor(cropImage)) as Record<string, unknown>;
+          // onnx-community/vitpose-plus-*-ONNX bakes dataset_index=0 into the graph; only pixel_values is passed
+          outputs = (await session.model({
+            pixel_values: inputs.pixel_values,
+          })) as Record<string, unknown>;
+
+          const heatmaps = (outputs.heatmaps ?? Object.values(outputs)[0]) as
+            | { dims?: number[]; data?: Float32Array | number[] }
+            | undefined;
+
+          if (!heatmaps?.dims || heatmaps.dims.length !== 4 || !heatmaps.data) {
+            continue;
+          }
+
+          const [, numKps, hh, hw] = heatmaps.dims;
+          const refinedKps = decodeVitPoseHeatmaps(
+            heatmaps.data,
+            numKps,
+            hh,
+            hw,
+            cropInfo.cropBox,
+            0,
+          );
+          updated[detIndex] = mergeRefinedKeypoints(det, refinedKps, minRefinedScore);
+          refinedCount += 1;
+        } finally {
+          disposeTensorBag(inputs);
+          disposeTensorBag(outputs);
+        }
       }
     }
 

@@ -65,3 +65,12 @@ node scripts/eval-ranking.mjs \
 ```
 
 Pass `--refine none` to compare Stage-1 pose alone, `--min-sharpness <n>` to sweep blur gates, or `--json /tmp/report.json` to save aggregate metrics outside the repository.
+
+### Synthetic auto-crop, panoramic crop & panoramic action benchmarks
+
+```sh
+node scripts/eval-auto-crop.ts
+node scripts/eval-panoramic-crop.mjs --synthetic
+node scripts/eval-panoramic-action.mjs --synthetic
+```
+

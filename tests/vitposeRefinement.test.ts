@@ -287,4 +287,90 @@ describe("ViTPose Stage-2 session lifecycle and refinement runner", () => {
     expect(r2.refinedCount).toBe(0);
     expect(procSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("supports Node cpuDevice selection, batches multi-crop ViTPose calls, and falls back to batch-1 when needed", async () => {
+    await unloadVitPoseRefinementSession();
+    expect(
+      selectVitPoseLoadCandidates(DEFAULT_VITPOSE_REFINEMENT_MODEL_ID, false, false, false, "cpu"),
+    ).toEqual([
+      { device: "cpu", dtype: "q8" },
+      { device: "cpu", dtype: "fp32" },
+    ]);
+    expect(
+      selectVitPoseLoadCandidates(DEFAULT_VITPOSE_REFINEMENT_MODEL_ID, false, false, false, "wasm"),
+    ).toEqual([
+      { device: "wasm", dtype: "q8" },
+      { device: "wasm", dtype: "fp32" },
+    ]);
+
+    vi.stubGlobal("navigator", {});
+    await probeWebGpuCapabilities();
+
+    const procSpy = vi.fn(async (crops: unknown) => {
+      const b = Array.isArray(crops) ? crops.length : 1;
+      return { pixel_values: { dims: [b, 3, 256, 192], dispose: vi.fn() } };
+    });
+    vi.spyOn(AutoProcessor, "from_pretrained").mockResolvedValue(procSpy as never);
+
+    const hmPlane = 17 * 64 * 48;
+    const makeBatchHeatmaps = (batch: number, noseY: number[]) => {
+      const data = new Float32Array(batch * hmPlane);
+      for (let b = 0; b < batch; b++) {
+        data[b * hmPlane + 0 * 64 * 48 + noseY[b]! * 48 + 24] = 0.93;
+      }
+      return { dims: [batch, 17, 64, 48], data, dispose: vi.fn() };
+    };
+
+    let rejectBatchAboveOne = false;
+    const modelSpy = vi.fn(async ({ pixel_values }: { pixel_values: { dims: number[] } }) => {
+      const b = pixel_values.dims[0]!;
+      if (rejectBatchAboveOne && b > 1) {
+        throw new Error("Got invalid dimensions for input: batch must be 1");
+      }
+      return { heatmaps: makeBatchHeatmaps(b, b === 2 ? [14, 22] : [18]) };
+    });
+    vi.spyOn(AutoModel, "from_pretrained").mockResolvedValue(
+      Object.assign(modelSpy, { dispose: vi.fn() }) as never,
+    );
+
+    const img = new RawImage(new Uint8ClampedArray(120 * 100 * 3).fill(128), 120, 100, 3);
+    const twoPlayers: PoseDetection[] = [
+      {
+        box: { x1: 0.08, y1: 0.15, x2: 0.42, y2: 0.85 },
+        score: 0.94,
+        keypoints: makeKeypoints({ 0: { x: 0.25, y: 0.28, score: 0.5 } }),
+      },
+      {
+        box: { x1: 0.58, y1: 0.18, x2: 0.92, y2: 0.86 },
+        score: 0.91,
+        keypoints: makeKeypoints({ 0: { x: 0.75, y: 0.30, score: 0.5 } }),
+      },
+    ];
+
+    // 1. Batched [2, 3, 256, 192] single model call refines both crops
+    const batched = await refineDetectionsWithVitPose(img, twoPlayers, {
+      modelId: DEFAULT_VITPOSE_REFINEMENT_MODEL_ID,
+      maxDetections: 2,
+    });
+    expect(batched.error).toBeNull();
+    expect(batched.refinedCount).toBe(2);
+    expect(modelSpy).toHaveBeenCalledTimes(1);
+    expect(batched.detections[0].keypoints[0].score).toBeCloseTo(0.93, 2);
+    expect(batched.detections[1].keypoints[0].score).toBeCloseTo(0.93, 2);
+
+    // 2. Static-batch-1 ONNX graph falls back cleanly to sequential [1, 3, 256, 192] calls
+    modelSpy.mockClear();
+    rejectBatchAboveOne = true;
+    const sequential = await refineDetectionsWithVitPose(img, twoPlayers, {
+      modelId: DEFAULT_VITPOSE_REFINEMENT_MODEL_ID,
+      maxDetections: 2,
+    });
+    expect(sequential.error).toBeNull();
+    expect(sequential.refinedCount).toBe(2);
+    // 1 failed batch-2 attempt + 2 sequential batch-1 calls = 3 invocations
+    expect(modelSpy).toHaveBeenCalledTimes(3);
+
+    await unloadVitPoseRefinementSession();
+    vi.unstubAllGlobals();
+  });
 });

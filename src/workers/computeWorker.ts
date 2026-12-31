@@ -110,12 +110,19 @@ export async function handleComputeWorkerRequest(
       }
 
       case "enhance_pick": {
-        const result = await enhancePick(request.source, request.destination);
+        const result = await enhancePick(
+          request.source,
+          request.destination,
+          request.organizePanoramicSubfolders !== undefined
+            ? { organizePanoramicSubfolders: request.organizePanoramicSubfolders }
+            : undefined,
+        );
         emit({
           type: "enhance_pick_result",
           requestId: request.requestId,
           ok: true,
           cropped: result.cropped,
+          panoramic: result.panoramic,
         });
         return;
       }

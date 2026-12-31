@@ -59,10 +59,14 @@ async function main() {
   const [
     transformers,
     types,
+    canonContainer,
     imageMetrics,
     inferenceStack,
     poseScoring,
     vitposeHelpers,
+    groupInteraction,
+    panoramicDetection,
+    smartCrop,
     sdScanner,
     recoveryPlanner,
     portfolioRanker,
@@ -70,17 +74,21 @@ async function main() {
   ] = await Promise.all([
     import("@huggingface/transformers"),
     import("../src/types.ts"),
+    import("../src/lib/canonContainer.ts"),
     import("../src/lib/imageMetrics.ts"),
     import("../src/lib/inferenceStack.ts"),
     import("../src/lib/poseScoring.ts"),
     import("../src/lib/vitposeRefinement.ts"),
+    import("../src/lib/groupInteraction.ts"),
+    import("../src/lib/panoramicDetection.ts"),
+    import("../src/lib/smartCrop.ts"),
     import("../src/lib/sdScanner.ts"),
     import("../src/pipeline/recoveryPlanner.ts"),
     import("../src/lib/portfolioRanker.ts"),
     import("../src/lib/photoAnalysis.ts"),
   ]);
 
-  const { AutoModel, AutoModelForPoseEstimation, AutoProcessor } = transformers;
+  const { AutoModel, AutoProcessor, RawImage } = transformers;
   const limit = Math.max(1, Number(args.limit) || 200);
   const maxDim = Math.max(256, Number(args["max-dim"]) || 768);
   const dtype = String(args.dtype || "fp16");
@@ -89,6 +97,7 @@ async function main() {
   const refineModelId =
     rawRefine && String(rawRefine).toLowerCase() !== "none" ? String(rawRefine) : null;
   const runSiglip = Boolean(args.siglip);
+  const sharpMod = runSiglip ? (await import("sharp")).default : null;
 
   const portfolioConfig = {
     ...types.DEFAULT_PORTFOLIO_CONFIG,
@@ -116,37 +125,64 @@ async function main() {
   const poseProcessor = await AutoProcessor.from_pretrained(poseModelId);
   const poseModel = await AutoModel.from_pretrained(poseModelId, { dtype });
 
-  let vitProcessor = null;
-  let vitModel = null;
   if (refineModelId) {
-    vitProcessor = await AutoProcessor.from_pretrained(refineModelId);
-    vitModel = await AutoModelForPoseEstimation.from_pretrained(refineModelId, { dtype });
+    const warmImg = new RawImage(new Uint8ClampedArray(64 * 64 * 3), 64, 64, 3);
+    await vitposeHelpers.refineDetectionsWithVitPose(
+      warmImg,
+      [
+        {
+          box: { x1: 0.2, y1: 0.1, x2: 0.8, y2: 0.9 },
+          score: 0.9,
+          keypoints: Array.from({ length: 17 }, () => ({ x: 0.5, y: 0.5, score: 0.5 })),
+        },
+      ],
+      { modelId: refineModelId, maxDetections: 1, gpuOnly: false },
+    );
   }
+  if (runSiglip && sharpMod) {
+    const warmBuf = await sharpMod({
+      create: { width: 64, height: 64, channels: 3, background: { r: 180, g: 190, b: 200 } },
+    })
+      .jpeg({ quality: 85 })
+      .toBuffer();
+    await inferenceStack.runSiglipZeroShot(
+      new Blob([warmBuf], { type: "image/jpeg" }),
+      types.DEFAULT_PIPELINE_CONFIG.siglipModelId,
+    );
+  }
+
+  let totalLayer1Ms = 0;
+  let totalLayer2Ms = 0;
+  let totalSiglipMs = 0;
+  let siglipFallbackCount = 0;
 
   const photos = [];
   for (let i = 0; i < sampled.length; i++) {
     const filePath = sampled[i];
+    const fileBytes = readFileSync(filePath);
+    const fileBlob = new Blob([fileBytes], { type: "image/jpeg" });
     const decoded = await decodeLocalImage(filePath, maxDim);
     const id = `eval_${String(i + 1).padStart(5, "0")}`;
     const ext = path.extname(filePath);
+    const container = await canonContainer.inspectPhotoContainer(
+      fileBlob,
+      path.basename(filePath),
+    );
     const exif = {
-      captureTimestampMs: decoded.mtimeMs,
-      iso: null,
-      exposureTimeSec: null,
-      fNumber: null,
-      focalLengthMm: null,
-      orientation: 1,
-      cameraModel: null,
-      lensModel: null,
+      ...container.exif,
+      captureTimeMs: container.exif.captureTimeMs ?? decoded.mtimeMs,
     };
 
+    const tL1 = performance.now();
     const layer1 = imageMetrics.computeLayer1MetricsFromRgba(
       decoded.rgba,
       decoded.width,
       decoded.height,
       exif,
     );
+    totalLayer1Ms += performance.now() - tL1;
 
+    const tL2 = performance.now();
     const inputs = await poseProcessor(decoded.rawImage);
     const pixelValues = inputs.pixel_values;
     const reshaped = inputs.reshaped_input_sizes?.[0];
@@ -171,39 +207,28 @@ async function main() {
       if (v && typeof v === "object" && typeof v.dispose === "function") v.dispose();
     }
 
-    if (vitModel && vitProcessor && detections.length > 0) {
-      const topIndices = vitposeHelpers.selectDetectionsForVitPoseRefinement(detections, 2);
-      for (const idx of topIndices) {
-        const det = detections[idx];
-        const cropInfo = vitposeHelpers.computeVitPoseCropBox(
-          det.box,
-          decoded.width,
-          decoded.height,
-        );
-        if (!cropInfo) continue;
-        const cropped = vitposeHelpers.cropRawImagePixelRect(decoded.rawImage, cropInfo.pixelRect);
-        if (!cropped) continue;
-        const vitIn = await vitProcessor(cropped);
-        const vitOut = await vitModel({ pixel_values: vitIn.pixel_values });
-        const heatmaps = vitOut.heatmaps ?? Object.values(vitOut)[0];
-        if (heatmaps && Array.isArray(heatmaps.dims) && heatmaps.dims.length === 4 && heatmaps.data) {
-          const [, numKps, hh, hw] = heatmaps.dims;
-          const kps = vitposeHelpers.decodeVitPoseHeatmaps(
-            heatmaps.data,
-            numKps,
-            hh,
-            hw,
-            cropInfo.cropBox,
-            0,
-          );
-          detections = detections.map((d, j) =>
-            j === idx ? vitposeHelpers.mergeRefinedKeypoints(d, kps) : d,
-          );
-        }
-        for (const v of Object.values(vitOut)) {
-          if (v && typeof v === "object" && typeof v.dispose === "function") v.dispose();
-        }
-      }
+    if (refineModelId && detections.length > 0) {
+      const dynamicMax = groupInteraction.selectVitPoseMaxDetections(
+        detections,
+        decoded.width,
+        decoded.height,
+      );
+      const priorityIndices = panoramicDetection.selectPanoramicVitPosePriorityIndices(
+        detections,
+        decoded.width,
+        decoded.height,
+      );
+      const refined = await vitposeHelpers.refineDetectionsWithVitPose(
+        decoded.rawImage,
+        detections,
+        {
+          modelId: refineModelId,
+          maxDetections: dynamicMax,
+          priorityIndices,
+          gpuOnly: false,
+        },
+      );
+      detections = refined.detections;
     }
 
     const pose = poseScoring.evaluatePoseAndFraming(
@@ -224,8 +249,33 @@ async function main() {
           pose.framingType,
         )
       : {};
+
+    let updatedGroup = pose.groupInteraction ?? null;
+    if (updatedGroup && updatedGroup.subjects.length > 0) {
+      const groupOutputs = updatedGroup.subjects.map((sub) => ({
+        subjectId: sub.subjectId,
+        sharpness: poseScoring.evaluatePlayerSharpnessOnRgba(
+          decoded.rgba,
+          decoded.width,
+          decoded.height,
+          sub.box,
+          sub.eyeFocusBox,
+          sub.keypoints ?? [],
+          sub.eyesVisible,
+          pose.framingType,
+        ),
+      }));
+      updatedGroup = groupInteraction.applyGroupSubjectSharpness(
+        updatedGroup,
+        groupOutputs,
+        portfolioConfig.minSharpnessGate,
+      );
+    }
+    totalLayer2Ms += performance.now() - tL2;
+
     const layer2 = {
       ...pose,
+      groupInteraction: updatedGroup,
       playerSharpnessScore: sharp.playerSharpnessScore,
       headSharpnessScore: sharp.headSharpnessScore,
       eyeDetailScore: sharp.eyeDetailScore,
@@ -271,17 +321,26 @@ async function main() {
       selectionReason: "not_selected",
     };
 
-    if (runSiglip) {
-      const blob = new Blob([readFileSync(filePath)], { type: "image/jpeg" });
+    if (runSiglip && sharpMod) {
+      const previewJpeg = await sharpMod(decoded.rgba, {
+        raw: { width: decoded.width, height: decoded.height, channels: 4 },
+      })
+        .jpeg({ quality: 88 })
+        .toBuffer();
+      const previewBlob = new Blob([previewJpeg], { type: "image/jpeg" });
+      const tSig = performance.now();
       const siglip = await inferenceStack.runSiglipZeroShot(
-        blob,
+        previewBlob,
         types.DEFAULT_PIPELINE_CONFIG.siglipModelId,
       );
+      totalSiglipMs += performance.now() - tSig;
+      if (siglip.siglipFallbackReason) siglipFallbackCount++;
       record.layer3 = {
         siglipActionScore: siglip.siglipActionScore,
         siglipPortraitScore: siglip.siglipPortraitScore,
         siglipFramingScore: siglip.siglipFramingScore,
         siglipMoments: siglip.siglipMoments,
+        siglipGroup: siglip.siglipGroup ?? null,
         siglipPromptVersion: siglip.siglipPromptVersion,
         siglipFallbackReason: siglip.siglipFallbackReason ?? null,
         vlmAnalyzed: false,
@@ -300,14 +359,16 @@ async function main() {
   }
 
   if (typeof poseModel.dispose === "function") await poseModel.dispose();
-  if (vitModel && typeof vitModel.dispose === "function") await vitModel.dispose();
   await inferenceStack.unloadAllModels();
 
+  const tRank = performance.now();
   sdScanner.assignBursts(
     photos,
     types.DEFAULT_PIPELINE_CONFIG.burstGapMs,
     types.DEFAULT_PIPELINE_CONFIG.burstHashSplitDistance,
     types.DEFAULT_PIPELINE_CONFIG.maxSurvivorsPerSubBurst,
+    types.DEFAULT_PIPELINE_CONFIG.burstSelectionPolicy,
+    { minSharpnessGate: portfolioConfig.minSharpnessGate },
   );
 
   const ranked = portfolioRanker.scoreAndRankAllPhotos(
@@ -317,6 +378,10 @@ async function main() {
     portfolioConfig,
     types.DEFAULT_PIPELINE_CONFIG.targetTeamName,
   );
+  for (const p of ranked.photos) {
+    p.autoCrop = smartCrop.computePhotoAutoCrop(p);
+  }
+  const totalRankMs = performance.now() - tRank;
 
   const halfCap = Math.max(1, Math.round(ranked.photos.length * 0.5));
   const preSiglip50 = new Set(
@@ -358,27 +423,41 @@ async function main() {
 
   const corrSharpFinal = pearsonCorrelation(sharpValues, finalValues);
   const corrSharpPreSem = pearsonCorrelation(sharpValues, preSemValues);
+  const n = Math.max(1, ranked.photos.length);
+  const panoramicCount = ranked.photos.filter((p) => p.panoramicAction?.isCandidate).length;
+  const groupCount = ranked.photos.filter(
+    (p) =>
+      p.layer2?.groupInteraction != null &&
+      p.layer2.groupInteraction.confirmationState !== "rejected",
+  ).length;
 
   console.log("\n## Summary Metrics\n");
-  console.log(
-    formatMarkdownTable(
-      ["Metric", "Value"],
-      [
-        ["Sampled photos", ranked.photos.length],
-        [
-          `Blurry gated (gate=${portfolioConfig.minSharpnessGate})`,
-          `${blurryCount} (${formatNumber((blurryCount / ranked.photos.length) * 100, 1)}%)`,
-        ],
-        [
-          "back_focused flagged",
-          `${backFocusedCount} (${formatNumber((backFocusedCount / ranked.photos.length) * 100, 1)}%)`,
-        ],
-        ["corr(playerSharpness, finalScore)", formatNumber(corrSharpFinal, 3)],
-        ["corr(playerSharpness, preSemPriority)", formatNumber(corrSharpPreSem, 3)],
-        ["Median finalScore", formatNumber(median(ranked.photos.map((p) => p.finalScore)), 1)],
-      ],
-    ),
-  );
+  const summaryRows = [
+    ["Sampled photos", ranked.photos.length],
+    ["Layer 1 avg latency", `${formatNumber(totalLayer1Ms / n, 2)} ms/photo`],
+    ["Layer 2 avg latency", `${formatNumber(totalLayer2Ms / n, 2)} ms/photo`],
+    ...(runSiglip
+      ? [
+          ["SigLIP2 avg latency", `${formatNumber(totalSiglipMs / n, 2)} ms/photo`],
+          ["SigLIP2 fallbacks", `${siglipFallbackCount} / ${ranked.photos.length}`],
+        ]
+      : []),
+    ["Burst + Rank total", `${formatNumber(totalRankMs, 2)} ms`],
+    [
+      `Blurry gated (gate=${portfolioConfig.minSharpnessGate})`,
+      `${blurryCount} (${formatNumber((blurryCount / n) * 100, 1)}%)`,
+    ],
+    [
+      "back_focused flagged",
+      `${backFocusedCount} (${formatNumber((backFocusedCount / n) * 100, 1)}%)`,
+    ],
+    ["Panoramic candidates", `${panoramicCount} (${formatNumber((panoramicCount / n) * 100, 1)}%)`],
+    ["Group interaction candidates", `${groupCount} (${formatNumber((groupCount / n) * 100, 1)}%)`],
+    ["corr(playerSharpness, finalScore)", formatNumber(corrSharpFinal, 3)],
+    ["corr(playerSharpness, preSemPriority)", formatNumber(corrSharpPreSem, 3)],
+    ["Median finalScore", formatNumber(median(ranked.photos.map((p) => p.finalScore)), 1)],
+  ];
+  console.log(formatMarkdownTable(["Metric", "Value"], summaryRows));
 
   console.log("\n## Framing Breakdown\n");
   const framingRows = [...byFraming.entries()]
@@ -436,8 +515,15 @@ async function main() {
           refineModelId,
           runSiglip,
           minSharpnessGate: portfolioConfig.minSharpnessGate,
+          avgLayer1Ms: totalLayer1Ms / n,
+          avgLayer2Ms: totalLayer2Ms / n,
+          avgSiglipMs: runSiglip ? totalSiglipMs / n : null,
+          siglipFallbackCount: runSiglip ? siglipFallbackCount : null,
+          totalRankMs,
           blurryCount,
           backFocusedCount,
+          panoramicCount,
+          groupCount,
           corrSharpFinal,
           corrSharpPreSem,
           framingBreakdown: framingRows,
