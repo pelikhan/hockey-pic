@@ -866,5 +866,125 @@ describe("burstSelection — review regression cases", () => {
     expect(out.find((p) => p.id === "S1")?.isBurstLeader).toBe(true);
     expect(out.find((p) => p.id === "S3")?.stageStatus).toBe("burst_duplicate");
     expect(out.find((p) => p.id === "S2_SOFT")?.isBurstLeader).toBe(false);
+    expect(out.find((p) => p.id === "S2_SOFT")?.stageStatus).toBe("rejected_blur");
+  });
+
+  it("does not grant repeat-swap focus/margin relaxation or different_pose reason to a challenger that is still a repeat", () => {
+    const identicalKps = makeKeypoints({ cx: 0.5, cy: 0.52 });
+    const f0 = makeBurstFrame({
+      id: "R0",
+      captureTimeMs: 150_000,
+      focus: 96,
+      poseArchetype: "skating_stride",
+      poseAestheticScore: 99,
+      faceOrientation: "frontal",
+      eyesVisible: true,
+      faceEyeScore: 99,
+      keypoints: identicalKps,
+    });
+    // Control runner-up: sharper than R2, repeat of R0.
+    const f1 = makeBurstFrame({
+      id: "R1",
+      captureTimeMs: 150_100,
+      focus: 90,
+      poseArchetype: "skating_stride",
+      poseAestheticScore: 76,
+      faceOrientation: "frontal",
+      eyesVisible: true,
+      faceEyeScore: 75,
+      keypoints: identicalKps,
+    });
+    // Challenger: 10 points softer (exceeds non-repeat maxDrop=8 when focus < 82) AND still an identical repeat pose.
+    const f2 = makeBurstFrame({
+      id: "R2",
+      captureTimeMs: 150_200,
+      focus: 80,
+      poseArchetype: "skating_stride",
+      poseAestheticScore: 95,
+      faceOrientation: "frontal",
+      eyesVisible: true,
+      faceEyeScore: 95,
+      keypoints: identicalKps,
+    });
+
+    const group = [f0, f1, f2];
+    const eligible = getControlEligibleIndices(group);
+    const decision = selectBurstSurvivors(group, eligible, 2, "distinct-v1");
+
+    expect(decision.keptIndices).toEqual([0, 1]);
+    expect(decision.runnerUpSwap).toBeNull();
+    expect(decision.reason).toBe("no_safe_alternative");
+    expect(decision.trace.candidates[0]?.isRepeat).toBe(true);
+    expect(decision.trace.candidates[0]?.rejectionReason).toBe("below_focus_margin");
+
+    // Marginal repeat challenger within focus margin (< +1.5 aesthetic gain) must also be rejected.
+    const f2Marginal = makeBurstFrame({
+      id: "R2_MARGINAL",
+      captureTimeMs: 150_200,
+      focus: 88,
+      poseArchetype: "skating_stride",
+      poseAestheticScore: 81,
+      faceOrientation: "frontal",
+      eyesVisible: true,
+      faceEyeScore: 79,
+      keypoints: identicalKps,
+    });
+    const marginalGroup = [f0, f1, f2Marginal];
+    const marginalDecision = selectBurstSurvivors(
+      marginalGroup,
+      getControlEligibleIndices(marginalGroup),
+      2,
+      "distinct-v1",
+    );
+    expect(marginalDecision.keptIndices).toEqual([0, 1]);
+    expect(marginalDecision.reason).toBe("no_safe_alternative");
+    expect(marginalDecision.trace.candidates[0]?.isRepeat).toBe(true);
+
+    // Even when within non-repeat maxDrop and beating the +1.5 aesthetic margin,
+    // a repeat-to-repeat swap must report hockey_aesthetic rather than different_pose.
+    const f2SharpAesthetic = makeBurstFrame({
+      id: "R2_SHARP",
+      captureTimeMs: 150_200,
+      focus: 86,
+      poseArchetype: "skating_stride",
+      poseAestheticScore: 98,
+      faceOrientation: "frontal",
+      eyesVisible: true,
+      faceEyeScore: 98,
+      keypoints: identicalKps,
+    });
+    const aestheticGroup = [f0, f1, f2SharpAesthetic];
+    const aestheticDecision = selectBurstSurvivors(
+      aestheticGroup,
+      getControlEligibleIndices(aestheticGroup),
+      2,
+      "distinct-v1",
+    );
+    expect(aestheticDecision.keptIndices).toEqual([0, 2]);
+    expect(aestheticDecision.reason).toBe("hockey_aesthetic");
+    expect(aestheticDecision.trace.candidates[0]?.isRepeat).toBe(true);
+  });
+
+  it("reconciles rejected_blur stageStatus when assignBursts runs with a changed minSharpnessGate", () => {
+    const prevBlurry1 = makeBurstFrame({ id: "PB1", captureTimeMs: 160_000, focus: 52 });
+    prevBlurry1.stageStatus = "rejected_blur";
+    const prevBlurry2 = makeBurstFrame({ id: "PB2", captureTimeMs: 160_100, focus: 48 });
+    prevBlurry2.stageStatus = "rejected_blur";
+    const loweredGate = assignBursts([prevBlurry1, prevBlurry2], 450, 28, 1, "distinct-v1", {
+      minSharpnessGate: 44,
+    });
+    expect(loweredGate.find((p) => p.id === "PB1")?.isBurstLeader).toBe(true);
+    expect(loweredGate.find((p) => p.id === "PB1")?.stageStatus).toBe("layer2_scored");
+    expect(loweredGate.find((p) => p.id === "PB2")?.stageStatus).toBe("burst_duplicate");
+
+    const sharp = makeBurstFrame({ id: "RG1", captureTimeMs: 161_000, focus: 80 });
+    sharp.stageStatus = "layer2_scored";
+    const newlyBlurry = makeBurstFrame({ id: "RG2", captureTimeMs: 161_100, focus: 52 });
+    newlyBlurry.stageStatus = "burst_duplicate";
+    const raisedGate = assignBursts([sharp, newlyBlurry], 450, 28, 1, "distinct-v1", {
+      minSharpnessGate: 60,
+    });
+    expect(raisedGate.find((p) => p.id === "RG1")?.isBurstLeader).toBe(true);
+    expect(raisedGate.find((p) => p.id === "RG2")?.stageStatus).toBe("rejected_blur");
   });
 });

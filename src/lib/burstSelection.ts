@@ -782,6 +782,7 @@ export function selectBurstSurvivors(
   let slot2Comparison: PoseComparisonResult | null = null;
   let slot2RunnerUpQuality: BurstCandidateQuality | null = null;
   let slot2RepeatDetected = false;
+  let slot2RepeatResolved = false;
   let slot2OperatorProtected = false;
   let runnerUpSwap: { outIndex: number; inIndex: number } | null = null;
   let additionalSlotSwapped = false;
@@ -906,9 +907,11 @@ export function selectBurstSurvivors(
       const removesDefect = focusNextQ.defectReasons.some(
         (defect) => !candQ.defectReasons.includes(defect),
       );
+      const evaluated = evalCandidate(candIdx);
+      const resolvesRepeat = baseline.isRepeat && !evaluated.isRepeat;
       const maxDrop = removesDefect
         ? 14
-        : baseline.isRepeat
+        : resolvesRepeat
           ? candQ.focus >= 82
             ? 12
             : 10
@@ -923,10 +926,10 @@ export function selectBurstSurvivors(
             controlRank: candQ.controlRank,
             photoId: candQ.photoId,
             quality: candQ,
-            comparisonToLeader: null,
-            distinctnessBonus: 0,
-            isRepeat: false,
-            combinedScore: null,
+            comparisonToLeader: evaluated.comparisonToLeader,
+            distinctnessBonus: evaluated.bonus,
+            isRepeat: evaluated.isRepeat,
+            combinedScore: evaluated.combinedScore,
             eligibleForSwap: false,
             rejectionReason: "below_focus_margin",
           });
@@ -934,8 +937,7 @@ export function selectBurstSurvivors(
         continue;
       }
 
-      const evaluated = evalCandidate(candIdx);
-      const requiredMargin = !baseline.isRepeat && !removesDefect ? 1.5 : 0.01;
+      const requiredMargin = !resolvesRepeat && !removesDefect ? 1.5 : 0.01;
       const beatsBaseline =
         evaluated.combinedScore !== null &&
         baseline.combinedScore !== null &&
@@ -966,11 +968,13 @@ export function selectBurstSurvivors(
     }
 
     if (best.idx !== focusNextIdx) {
+      const resolvedRepeat = baseline.isRepeat && !best.isRepeat;
       if (isSlot2) {
         runnerUpSwap = { outIndex: focusNextIdx, inIndex: best.idx };
+        slot2RepeatResolved = resolvedRepeat;
       } else {
         additionalSlotSwapped = true;
-        if (baseline.isRepeat) {
+        if (resolvedRepeat) {
           additionalSlotRepeatSwapped = true;
         }
       }
@@ -985,7 +989,7 @@ export function selectBurstSurvivors(
   const proposedKeptIndices = proposedOrdered.slice(0, kSurvivors);
 
   let reason: BurstDecisionReason;
-  if ((runnerUpSwap && slot2RepeatDetected) || additionalSlotRepeatSwapped) {
+  if (slot2RepeatResolved || additionalSlotRepeatSwapped) {
     reason = "different_pose";
   } else if (leaderSwap || runnerUpSwap || additionalSlotSwapped) {
     reason = "hockey_aesthetic";

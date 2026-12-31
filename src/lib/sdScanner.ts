@@ -10,6 +10,7 @@ import {
   type BurstSelectionOptions,
 } from "./burstSelection.ts";
 import { hammingDistanceHex } from "./imageMetrics.ts";
+import { hasPreview, isPhotoBlurry } from "./photoAnalysis.ts";
 
 const SKIPPED_NAMES_UPPER = new Set([
   "MISC",
@@ -354,6 +355,14 @@ export function applyBurstSelectionToGroup(
         : frame.layer2
           ? "layer2_scored"
           : "layer1_passed";
+    }
+
+    if (options?.minSharpnessGate !== undefined && hasPreview(frame) && frame.layer2) {
+      if (isPhotoBlurry(frame, options.minSharpnessGate)) {
+        frame.stageStatus = "rejected_blur";
+      } else if (frame.stageStatus === "rejected_blur") {
+        frame.stageStatus = frame.layer3 ? "layer3_scored" : "layer2_scored";
+      }
     }
   }
 
