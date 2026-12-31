@@ -126,7 +126,7 @@ export function createPauseController(): {
       paused = true;
     },
     pauseCapture: () => {
-      // Resume only releases the global pause. A new Run reopens Capture.
+      // Capture closes its output for this run. Resuming it uses a new run.
       capturePaused = true;
     },
     resume: () => {
@@ -966,7 +966,7 @@ export async function runLayeredPipeline(
         await trailing;
         throwIfAborted(stageSignal);
         captureToPoseChannel.close();
-        // Keep unread records in the saved session so Run can resume after a reload.
+        // Keep unread records in the saved session so Capture can resume after a reload.
         if (deferred.length > 0) await persistCheckpoint(deferred);
       } catch (err) {
         failPreDistinct(err);

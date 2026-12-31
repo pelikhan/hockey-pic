@@ -11,11 +11,13 @@ import {
 } from "../src/lib/platformGate";
 import { PlatformGateModal } from "../src/components/PlatformGateModal";
 import { PipelineHeader, type PipelineHeaderProps } from "../src/components/PipelineHeader";
+import { FunnelTelemetry, type FunnelTelemetryProps } from "../src/components/FunnelTelemetry";
 import { SaveStatus } from "../src/components/SaveStatus";
 import { filterAndSortPhotos, DEFAULT_GALLERY_VIEW } from "../src/components/photoPresentation";
 import { normalizeJerseyNumber, parseRosterCsv } from "../src/components/rosterCsv";
 import { updatePortfolio } from "../src/components/WeightControls";
-import { DEFAULT_PORTFOLIO_CONFIG, type PhotoRecord } from "../src/types";
+import { DEFAULT_PORTFOLIO_CONFIG, type PhotoRecord, type PipelineProgress } from "../src/types";
+import { createInitialProgress } from "../src/pipeline/pipelineController";
 
 const MAC_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko)";
@@ -190,6 +192,39 @@ describe("platform gate", () => {
     );
     expect(report.canReadWriteFilesystem).toBe(false);
     expect(report.allRequiredPassed).toBe(false);
+  });
+});
+
+describe("Capture controls", () => {
+  const render = (
+    progress: Partial<PipelineProgress>,
+    state: Partial<Pick<FunnelTelemetryProps, "captureResumeQueued" | "captureResumeBlocked">> = {},
+  ) => renderToStaticMarkup(createElement(FunnelTelemetry, {
+    progress: { ...createInitialProgress(48), layer1Completed: 12, ...progress },
+    onPauseCapture: vi.fn(), onResumeCapture: vi.fn(),
+    captureResumeQueued: false, captureResumeBlocked: null, ...state,
+    targetCount: 8, forecast: null, photos: [], recentPhotos: [],
+    loadImage: vi.fn(), onOpenRecent: vi.fn(),
+    filter: "all", onFilterChange: vi.fn(), timeRange: null, onTimeRangeChange: vi.fn(),
+  }));
+
+  it("offers a separate Resume capture button only when capture was paused with unread photos", () => {
+    for (const phase of ["layer2_pose", "complete", "idle"] as const) {
+      const paused = render({ phase, capturePaused: true });
+      expect(paused).toContain("Paused · 36 left");
+      expect(paused).toMatch(/<button type="button" class="text-button" title="[^"]+">Resume capture<\/button>/);
+    }
+    expect(render({ phase: "scanning" })).not.toContain(">Resume capture<");
+    expect(render({ phase: "complete", capturePaused: true, layer1Completed: 48 }))
+      .not.toContain(">Resume capture<");
+  });
+
+  it("prevents duplicate requests while resume is queued and blocks resume while saving", () => {
+    const paused = { phase: "complete", capturePaused: true } as const;
+    expect(render(paused, { captureResumeQueued: true }))
+      .toMatch(/<button[^>]*disabled=""[^>]*>Capture resume queued<\/button>/);
+    expect(render(paused, { captureResumeBlocked: "Wait for saving to finish." }))
+      .toMatch(/<button[^>]*disabled="" title="Wait for saving to finish\.">Resume capture<\/button>/);
   });
 });
 

@@ -224,6 +224,8 @@ export function App() {
   const [progress, setProgress] = useState<PipelineProgress>(() =>
     createInitialProgress(0),
   );
+  const [runInFlight, setRunInFlight] = useState(false);
+  const [captureResumeQueued, setCaptureResumeQueued] = useState(false);
   const [photosPerSecond, setPhotosPerSecond] = useState<number | undefined>(
     undefined,
   );
@@ -363,6 +365,7 @@ export function App() {
   const changeGame = (start: number | null) => {
     if (progress.capturePaused && detectedGames.length > 1 && start !== gameStart) {
       const game = detectedGames.find((g) => g.startTimeMs === start);
+      setCaptureResumeQueued(false);
       setProgress(createInitialProgress(game?.photoCount ?? allPhotos.length));
     }
     setGameStart(start);
@@ -612,6 +615,7 @@ export function App() {
       setDiagnosticsOpen(true);
       return;
     }
+    setCaptureResumeQueued(false);
     try {
       const dirHandle = await window.showDirectoryPicker({
         id: "hockey-pic-source",
@@ -782,13 +786,20 @@ export function App() {
     const gamePhotos = getActiveGamePhotos();
     if (gamePhotos.length === 0) return;
 
+    setCaptureResumeQueued(false);
     const runId = ++runIdRef.current;
     const abortController = new AbortController();
     const pauseCtrl = createPauseController();
     abortRef.current = abortController;
     pauseRef.current = pauseCtrl;
+    setRunInFlight(true);
     suppressAutoPoseRefilterRef.current = false;
     const isCurrentRun = () => !abortController.signal.aborted && runIdRef.current === runId;
+    const clearRun = () => {
+      abortRef.current = null;
+      pauseRef.current = null;
+      setRunInFlight(false);
+    };
 
     let files = assetMap;
     if (gamePhotos.some((p) => (enhanceAfterRun || !p.layer1) && !files.has(p.id))) {
@@ -796,8 +807,7 @@ export function App() {
         files = (await connectSource(gamePhotos)).files;
       } catch (err) {
         if (!isCurrentRun()) return;
-        abortRef.current = null;
-        pauseRef.current = null;
+        clearRun();
         reportSourceProblem(err, progress);
         return;
       }
@@ -885,8 +895,7 @@ export function App() {
         },
       });
       if (!isCurrentRun()) return;
-      abortRef.current = null;
-      pauseRef.current = null;
+      clearRun();
       if (learningSettings.collect) {
         void learning.prepare(ranked.photos, pipelineConfig.targetTeamName, portfolioConfig.minSharpnessGate,
           (p) => resolvePhotoDisplayBlob(p, "preview", null, memoryBlobsRef.current), learningSettings.autoVisual);
@@ -905,8 +914,8 @@ export function App() {
       if (err instanceof DOMException && err.name === "AbortError") {
         // handleCancel already updated the UI synchronously on click.
         if (runIdRef.current === runId) {
-          abortRef.current = null;
-          pauseRef.current = null;
+          clearRun();
+          setCaptureResumeQueued(false);
           setProgress(createCancelledProgress);
           setActivePhase("idle");
           setPhotosPerSecond(undefined);
@@ -915,8 +924,8 @@ export function App() {
         return;
       }
       if (!isCurrentRun()) return;
-      abortRef.current = null;
-      pauseRef.current = null;
+      clearRun();
+      setCaptureResumeQueued(false);
       const detail = err instanceof Error ? err.message : String(err);
       setProgress((prev) => ({
         ...prev,
@@ -978,6 +987,8 @@ export function App() {
     // Abort terminates workers synchronously and flushes completed frames via onCancelPhotos.
     controller?.abort();
 
+    setRunInFlight(false);
+    setCaptureResumeQueued(false);
     setProgress(createCancelledProgress);
     setActivePhase("idle");
     setPhotosPerSecond(undefined);
@@ -1007,6 +1018,7 @@ export function App() {
   const handleResetProcessing = useCallback(
     async ({ useDefaultScoring }: { useDefaultScoring: boolean }) => {
       setResetModalOpen(false);
+      setCaptureResumeQueued(false);
       let files: Map<string, DiscoveredAsset>;
       try {
         // Checked first, because results without the original photos cannot be made again.
@@ -1428,8 +1440,30 @@ export function App() {
   ]);
 
   const isSaving = saveProgress !== null;
+  const pipelineStopped = ["idle", "complete", "error"].includes(progress.phase);
   const saveReserved = pendingEnhancement !== null ||
-    (enhanceAfterRun && !["idle", "complete", "error"].includes(progress.phase));
+    (enhanceAfterRun && !pipelineStopped);
+  const isSaveBusy = isSaving || saveReserved;
+  const captureResumeBlocked =
+    progress.phase === "scanning" ? "Wait for the current scan to finish." :
+    pipelineStopped && isSaveBusy ? "Wait for saving to finish." :
+    pipelineStopped && runInFlight ? "Wait for the current run to finish." :
+    activeGamePhotos.length === 0 ? "Open a card or folder first." : null;
+  const handleResumeCapture = () => {
+    if (captureResumeBlocked || captureResumeQueued) return;
+    if (pipelineStopped) {
+      void handleRunPipeline();
+    } else {
+      setCaptureResumeQueued(true);
+      setPoliteAnnouncement("Capture will resume after the current analysis finishes.");
+    }
+  };
+  useEffect(() => {
+    if (captureResumeQueued && progress.capturePaused && progress.phase === "complete" && !runInFlight && !isSaveBusy) {
+      void handleRunPipeline();
+    }
+  }, [captureResumeQueued, progress.capturePaused, progress.phase, runInFlight, isSaveBusy, handleRunPipeline]);
+
   useEffect(() => {
     if (!isSaving && !writing) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
@@ -1461,7 +1495,7 @@ export function App() {
         platformReport={platformReport}
         isCheckingPlatform={isCheckingPlatform}
         phase={progress.phase}
-        isSaving={isSaving || saveReserved}
+        isSaving={isSaveBusy}
         sourceName={sourceName}
         photoCount={activeGamePhotos.length}
         selectedCount={rankedOutput.selectedPhotos.length}
@@ -1557,6 +1591,9 @@ export function App() {
       <FunnelTelemetry
         progress={progress}
         onPauseCapture={handlePauseCapture}
+        onResumeCapture={handleResumeCapture}
+        captureResumeQueued={captureResumeQueued}
+        captureResumeBlocked={captureResumeBlocked}
         targetCount={portfolioConfig.targetCount}
         photosPerSecond={photosPerSecond}
         forecast={forecast}

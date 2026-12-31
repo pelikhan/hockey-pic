@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   ChevronDown,
   ChevronUp,
@@ -35,6 +35,9 @@ import {
 export interface FunnelTelemetryProps {
   progress: PipelineProgress;
   onPauseCapture: () => void;
+  onResumeCapture: () => void;
+  captureResumeQueued: boolean;
+  captureResumeBlocked: string | null;
   targetCount: number;
   /** Measured rate of the current layer. */
   photosPerSecond?: number | null;
@@ -107,6 +110,9 @@ function stepSeconds(step: FunnelStepId, forecast: TimeForecast | null): number 
 export function FunnelTelemetry({
   progress: p,
   onPauseCapture,
+  onResumeCapture,
+  captureResumeQueued,
+  captureResumeBlocked,
   targetCount,
   photosPerSecond,
   forecast,
@@ -125,6 +131,20 @@ export function FunnelTelemetry({
   const steps = useMemo(() => summarizeFunnel(photos, p), [photos, p]);
   const canPauseCapture = p.phase === "scanning" && !p.capturePaused &&
     p.layer1Completed > 0 && p.layer1Completed < p.totalDiscovered;
+  const remaining = p.capturePaused ? p.totalDiscovered - p.layer1Completed : 0;
+  const captureAction = remaining > 0 ? (
+    <button
+      type="button"
+      className="text-button"
+      disabled={captureResumeQueued || !!captureResumeBlocked}
+      title={captureResumeBlocked ?? (isRunning || isPaused
+        ? "Read the remaining photos after the current analysis finishes."
+        : "Read the remaining photos and reuse saved results.")}
+      onClick={onResumeCapture}
+    >
+      {captureResumeQueued ? "Capture resume queued" : "Resume capture"}
+    </button>
+  ) : canPauseCapture ? <PauseCaptureButton onPause={onPauseCapture} /> : null;
 
   // Open during a run and closed after it, unless the operator chose otherwise.
   const [choice, setChoice] = useState<boolean | null>(null);
@@ -206,14 +226,14 @@ export function FunnelTelemetry({
             step={step}
             secondsLeft={stepSeconds(step.id, forecast)}
             captured={steps[0]!.kept ?? 0}
-            remaining={step.id === "captured" && p.capturePaused ? p.totalDiscovered - p.layer1Completed : 0}
-            onPauseCapture={step.id === "captured" && canPauseCapture ? onPauseCapture : undefined}
             targetCount={targetCount}
             isRunning={isRunning}
             isPaused={isPaused}
             isError={p.phase === "error"}
             filter={filter}
             onFilterChange={onFilterChange}
+            remaining={step.id === "captured" ? remaining : 0}
+            captureAction={step.id === "captured" ? captureAction : null}
           />
         ))}
       </ol>
@@ -264,7 +284,7 @@ function PauseCaptureButton({ onPause }: { onPause: () => void }) {
       type="button"
       className="text-button"
       disabled={requested}
-      title="Finish active reads and rank the photos captured so far. Run again to read the rest."
+      title="Finish active reads and rank the photos captured so far. Resume capture to read the rest."
       onClick={() => {
         setRequested(true);
         onPause();
@@ -280,7 +300,7 @@ function Step({
   secondsLeft,
   captured,
   remaining,
-  onPauseCapture,
+  captureAction,
   targetCount,
   isRunning,
   isPaused,
@@ -292,7 +312,7 @@ function Step({
   secondsLeft: number;
   captured: number;
   remaining: number;
-  onPauseCapture?: () => void;
+  captureAction: ReactNode;
   targetCount: number;
   isRunning: boolean;
   isPaused: boolean;
@@ -349,12 +369,7 @@ function Step({
       </button>
       <span className="funnel__note num">
         {id === "captured" ? (
-          remaining > 0 ? (
-            <>
-              Paused · {fmt(remaining)} left
-              <span className="funnel__time">Run again to read the rest</span>
-            </>
-          ) : !showsWork && "in this game"
+          remaining > 0 ? `Paused · ${fmt(remaining)} left` : !showsWork && "in this game"
         ) : step.dropped !== null && step.dropped > 0 && step.status === "done" ? (
           <button
             type="button"
@@ -374,10 +389,10 @@ function Step({
           " "
         )}
         {showsWork && ` ${fmt(step.done!)} of ${fmt(step.total!)} checked`}
-        {onPauseCapture ? (
+        {captureAction ? (
           <span className="funnel__capture-actions">
-            {secondsLeft > 0 && `${formatForecast(secondsLeft)} left`}
-            <PauseCaptureButton onPause={onPauseCapture} />
+            {remaining <= 0 && secondsLeft > 0 && `${formatForecast(secondsLeft)} left`}
+            {captureAction}
           </span>
         ) : secondsLeft > 0 && (
           <span className="funnel__time">
