@@ -8,7 +8,7 @@ import {
   type PipelineProgress,
 } from "../src/types";
 
-const speeds = { sharpness: 10, pose: 10, playerSharp: 25, action: 5, jersey: 0.25 };
+const speeds = { previews: 10, pose: 10, playerSharp: 25, action: 5, jersey: 0.25 };
 const unprocessed = Array.from({ length: 14112 }, () => ({}) as PhotoRecord);
 
 function forecast(
@@ -41,9 +41,9 @@ describe("time forecast", () => {
   });
 
   it("covers every remaining stage, not only the current one", () => {
-    const result = forecast({ phase: "layer1_metrics", layer1Completed: 4112, layer1Survivors: 4000 })!;
+    const result = forecast({ phase: "scanning", layer1Completed: 4112 })!;
     expect(result.seconds).toEqual({
-      sharpness: 1000,
+      previews: 1000,
       pose: 135,
       playerSharp: 54,
       action: 90,
@@ -68,7 +68,7 @@ describe("time forecast", () => {
 
   it("uses exact counts once a stage starts and drops finished stages", () => {
     const vlm = { phase: "layer3_vlm", layer2Total: 1350, playerSharpTotal: 1000, layer3Total: 300, layer3Completed: 200 } as const;
-    expect(forecast(vlm)!.seconds).toEqual({ sharpness: 0, pose: 0, playerSharp: 0, action: 0, jersey: 400 });
+    expect(forecast(vlm)!.seconds).toEqual({ previews: 0, pose: 0, playerSharp: 0, action: 0, jersey: 400 });
     expect(forecast({ ...vlm, phase: "paused" }, { activePhase: "layer3_vlm" })!.totalSeconds).toBe(400);
   });
 
@@ -83,13 +83,13 @@ describe("time forecast", () => {
   });
 
   it("does not count saved work again before a resumed run", () => {
-    const done = { layer1: { isBlurry: false } } as PhotoRecord;
+    const done = { layer1: { exposureScore: 80 } } as PhotoRecord;
     const photos = [...Array.from({ length: 100 }, () => done), ...unprocessed.slice(0, 50)];
-    expect(forecast({}, { photos })!.seconds.sharpness).toBe(5);
+    expect(forecast({}, { photos })!.seconds.previews).toBe(5);
   });
 
   it("is rough until each remaining stage was timed, and absent after the run", () => {
-    expect(forecast({ phase: "layer1_metrics" }, { speeds: { sharpness: 10 } })!.isRough).toBe(true);
+    expect(forecast({ phase: "scanning" }, { speeds: { previews: 10 } })!.isRough).toBe(true);
     expect(forecast({ phase: "complete" })).toBeNull();
     expect(parseStageSpeeds('{"pose":0,"jersey":0.2,"x":1}')).toEqual({ jersey: 0.2 });
     expect(parseStageSpeeds("not json")).toEqual({});

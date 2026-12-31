@@ -13,9 +13,8 @@ import {
   type ScoringWeights,
 } from "../types";
 import {
-  effectiveBackgroundBlurRatio,
   effectiveExposureScore,
-  effectivePlayerSharpness,
+  measuredPlayerSharpness,
   isPhotoBlurry,
 } from "./photoAnalysis";
 import {
@@ -100,7 +99,7 @@ function round2(value: number): number {
 
 /**
  * Computes normalized 0..100 sub-scores and composite finalScore for a single photo.
- * Blurry frames (sharpnessSubScore < minSharpnessGate or stageStatus === "rejected_blur")
+ * Photos that fail the player focus gate
  * are capped strictly into 0..24.9 while crisp frames score >= 25.0, guaranteeing
  * blurry photos always rank below crisp photos in deterministic order.
  */
@@ -112,47 +111,11 @@ export function computePhotoScores(
   const { layer1, layer2, layer3 } = photo;
 
   // Keep the blur gate, softness penalty and sharpness sort independent of the sliders.
-  const l1Sharpness = layer1 ? clamp100(layer1.sharpnessScore) : 0;
-  const playerSharpness = clamp100(effectivePlayerSharpness(photo) ?? 0);
-  const hasPlayerSharpness =
-    layer2 !== null &&
-    layer2.playerSharpnessScore !== undefined &&
-    Number.isFinite(layer2.playerSharpnessScore);
-  const playerFocusQuality = layer2?.playerFocusQuality;
-
-  let rawSharpness: number;
-  if (hasPlayerSharpness) {
-    // The framed score already includes the head. Background separation
-    // can reveal a focus miss, but cannot prove sharp player detail.
-    rawSharpness = playerSharpness;
-
-    if (playerFocusQuality === "back_focused") {
-      rawSharpness = Math.max(0, rawSharpness - 14);
-      if (playerSharpness < 50) {
-        rawSharpness = Math.min(
-          rawSharpness,
-          Math.max(0, portfolioConfig.minSharpnessGate - 2),
-        );
-      }
-    }
-  } else {
-    const bgBlurRatio = effectiveBackgroundBlurRatio(photo);
-    rawSharpness = playerSharpness;
-    const failsSharpnessGate =
-      layer1 === null ||
-      layer1.isBlurry ||
-      rawSharpness < portfolioConfig.minSharpnessGate;
-    if (
-      !failsSharpnessGate &&
-      bgBlurRatio !== null &&
-      bgBlurRatio > 1.25
-    ) {
-      // Telephoto shallow-DOF isolation (median ~3.5 on operator picks vs ~3.0 raw)
-      const isolationBonus = Math.min(7, (bgBlurRatio - 1.25) * 2.5);
-      rawSharpness = clamp100(rawSharpness + isolationBonus);
-    }
-  }
-  const sharpnessSubScore = round2(clamp100(rawSharpness));
+  const measured = measuredPlayerSharpness(photo);
+  const playerSharpness = clamp100(measured ?? 0);
+  const sharpnessSubScore = round2(
+    layer2?.playerFocusQuality === "back_focused" ? Math.max(0, playerSharpness - 14) : playerSharpness,
+  );
 
   // 2. Face & Eye visibility sub-score (0..100)
   let faceBase = 0;
@@ -283,18 +246,16 @@ export function computePhotoScores(
   const editorialSubScore = round2(clamp100(editBase));
 
   // Normalize user scoring weights
-  const wSharp = Math.max(0, weights.sharpness);
   const wPlayerSharp = Math.max(0, weights.playerSharpness);
   const wFace = Math.max(0, weights.faceEyes);
   const wMove = Math.max(0, weights.movement);
   const wFrame = Math.max(0, weights.framing);
   const wEdit = Math.max(0, weights.editorial);
-  const wSum = wSharp + wPlayerSharp + wFace + wMove + wFrame + wEdit;
+  const wSum = wPlayerSharp + wFace + wMove + wFrame + wEdit;
 
   const effWeights =
     wSum > 0
       ? {
-          sharpness: wSharp / wSum,
           playerSharpness: wPlayerSharp / wSum,
           faceEyes: wFace / wSum,
           movement: wMove / wSum,
@@ -302,7 +263,6 @@ export function computePhotoScores(
           editorial: wEdit / wSum,
         }
       : {
-          sharpness: DEFAULT_SCORING_WEIGHTS.sharpness / 100,
           playerSharpness: DEFAULT_SCORING_WEIGHTS.playerSharpness / 100,
           faceEyes: DEFAULT_SCORING_WEIGHTS.faceEyes / 100,
           movement: DEFAULT_SCORING_WEIGHTS.movement / 100,
@@ -311,8 +271,7 @@ export function computePhotoScores(
         };
 
   const rawComposite = clamp100(
-    effWeights.sharpness * l1Sharpness +
-      effWeights.playerSharpness * playerSharpness +
+    effWeights.playerSharpness * playerSharpness +
       effWeights.faceEyes * faceEyeSubScore +
       effWeights.movement * movementSubScore +
       effWeights.framing * framingSubScore +
@@ -322,12 +281,11 @@ export function computePhotoScores(
   const isBlurry =
     layer1 === null ||
     isPhotoBlurry(photo, portfolioConfig.minSharpnessGate) ||
-    playerFocusQuality === "blurry" ||
-    sharpnessSubScore < portfolioConfig.minSharpnessGate;
+    (measured !== null && sharpnessSubScore < portfolioConfig.minSharpnessGate);
 
   // Borderline-soft frames lose perceived quality nonlinearly vs tack-sharp framed players
   const softnessGap =
-    !isBlurry && sharpnessSubScore < 64
+    measured !== null && !isBlurry && sharpnessSubScore < 64
       ? Math.min(
           1,
           (64 - sharpnessSubScore) /
@@ -757,8 +715,7 @@ export function selectGamePortfolio(
     return (
       p.layer1 === null ||
       isPhotoBlurry(p, portfolioConfig.minSharpnessGate) ||
-      p.layer2?.playerFocusQuality === "blurry" ||
-      p.sharpnessSubScore < portfolioConfig.minSharpnessGate
+      (measuredPlayerSharpness(p) !== null && p.sharpnessSubScore < portfolioConfig.minSharpnessGate)
     );
   };
 

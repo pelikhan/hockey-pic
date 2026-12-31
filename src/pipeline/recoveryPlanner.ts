@@ -1,30 +1,19 @@
 import type { PhotoRecord, RosterCoverageSummary } from "../types";
-import { effectiveExposureScore, effectivePlayerSharpness, isPhotoBlurry } from "../lib/photoAnalysis";
+import { effectiveExposureScore, hasPreview, measuredPlayerSharpness, isPhotoBlurry } from "../lib/photoAnalysis";
 import { isConfirmedMatch } from "../lib/roster";
 import { isMainPlayerOpponentByJersey } from "../lib/teamJersey";
 
 /** Larger than any quality difference, so the slow model checks our own team first. */
 const OPPONENT_JERSEY_PENALTY = 200;
 
-/**
- * Stage 1 -> Stage 2 funnel selector:
- * Excludes blurry frames and operator-excluded frames, picks up to `maxPerBurst`
- * highest-technical-quality frames from each burst cluster first for full-game
- * temporal coverage, then fills remaining capacity up to `candidateCap`.
- */
+/** Allocate the pose budget without consulting burst membership from earlier runs. */
 export function selectLayer2Candidates(
   photos: readonly PhotoRecord[],
   candidateCap: number,
-  maxPerBurst = 2,
 ): PhotoRecord[] {
-  const sharp = photos.filter(
-    (p) =>
-      p.operatorDecision !== "reject" &&
-      p.layer1 != null &&
-      (!p.layer1.isBlurry || p.operatorDecision === "pick"),
-  );
+  const eligible = photos.filter((p) => p.operatorDecision !== "reject" && hasPreview(p));
 
-  const sorted = [...sharp].sort((a, b) => {
+  const sorted = eligible.sort((a, b) => {
     const pinDiff =
       (b.operatorDecision === "pick" ? 1 : 0) -
       (a.operatorDecision === "pick" ? 1 : 0);
@@ -35,30 +24,9 @@ export function selectLayer2Candidates(
     const scoreB =
       (b.layer1?.technicalQuality ?? 0) * 0.75 +
       (b.layer1?.opticalMotionScore ?? 0) * 0.25;
-    return scoreB - scoreA;
+    return scoreB - scoreA || a.id.localeCompare(b.id);
   });
-
-  const burstCounts = new Map<string, number>();
-  const primaryPass: PhotoRecord[] = [];
-  const overflowPass: PhotoRecord[] = [];
-
-  for (const photo of sorted) {
-    if (photo.operatorDecision === "pick") {
-      primaryPass.push(photo);
-      continue;
-    }
-    const key = photo.burstId || photo.id;
-    const used = burstCounts.get(key) ?? 0;
-    if (used < maxPerBurst) {
-      burstCounts.set(key, used + 1);
-      primaryPass.push(photo);
-    } else {
-      overflowPass.push(photo);
-    }
-  }
-
-  const combined = [...primaryPass, ...overflowPass];
-  return combined.slice(0, Math.max(0, candidateCap));
+  return sorted.slice(0, Math.max(0, candidateCap));
 }
 
 /**
@@ -80,7 +48,7 @@ export function computePreSemanticPriority(photo: PhotoRecord): number {
       ? 6
       : 0;
 
-  const playerSharpness = effectivePlayerSharpness(photo) ?? l1.sharpnessScore;
+  const playerSharpness = measuredPlayerSharpness(photo) ?? 0;
   const effectiveTechQuality =
     0.65 * playerSharpness +
     0.25 * (effectiveExposureScore(photo) ?? l1.exposureScore) +

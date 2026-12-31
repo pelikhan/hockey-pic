@@ -34,7 +34,7 @@ import {
 } from "../src/lib/photoAnalysis";
 import { buildDiscoveryResult, createInitialProgress } from "../src/pipeline/pipelineController";
 
-const sharp = { isBlurry: false } as PhotoRecord["layer1"];
+const sharp = { exposureScore: 80 } as PhotoRecord["layer1"];
 const photo = (id: string, overrides: Partial<PhotoRecord> = {}) =>
   ({
     id,
@@ -81,11 +81,12 @@ describe("shareable gallery links", () => {
     expect(parseGalleryLink("#team=14UAA")).toEqual({
       team: "14UAA", filter: "selected", sort: "rank", game: null, photo: null,
     });
-    for (const filter of ["sharp", "distinct", "pose", "player_sharp", "jersey"]) {
+    for (const filter of ["distinct", "pose", "player_sharp", "jersey"]) {
       expect(parseGalleryLink(`#team=14UAA&filter=${filter}`)?.filter).toBe(filter);
     }
     for (const hash of [
       "", "#photo-gallery-main", "#team=unknown", "#team=18UC&team=14UAA",
+      "#team=18UC&filter=sharp", "#team=18UC&filter=dropped:sharp",
       "#team=18UC&filter=dropped:captured", "#team=18UC&filter=captured", "#team=18UC&sort=constructor",
       "#team=18UC&game=-1", "#team=18UC&game=1e9", "#team=18UC&photo=DCIM%2FABC",
       "#team=18UC&run=true", "#team=18UC&photo=%ZZ",
@@ -244,7 +245,7 @@ describe("operator history", () => {
 });
 
 describe("filter funnel", () => {
-  const pose = { playerSharpnessChecked: true, playerFocusQuality: "sharp" } as PhotoRecord["layer2"];
+  const pose = { playerSharpnessChecked: true, playerSharpnessScore: 80, playerFocusQuality: "sharp" } as PhotoRecord["layer2"];
   it("finds only remeasured top-grade photos when searching for ultra sharp", () => {
     const top = { ...pose!, playerFocusQuality: "tack_sharp" as const };
     const results = filterAndSortPhotos([
@@ -263,12 +264,9 @@ describe("filter funnel", () => {
   } as PhotoRecord["layer2"];
   const semantic = { actions: [], caption: "" } as unknown as PhotoRecord["layer3"];
   const photos = [
-    photo("blurry", {
-      stageStatus: "rejected_blur",
-      layer1: { isBlurry: true } as PhotoRecord["layer1"],
-    }),
+    photo("missingPreview", { stageStatus: "error", layer1: sharp }),
     photo("unreadable", { stageStatus: "error" }),
-    photo("duplicate", { stageStatus: "burst_duplicate", layer1: sharp }),
+    photo("duplicate", { stageStatus: "burst_duplicate", layer1: sharp, layer2: pose }),
     photo("noPose", { stageStatus: "layer1_passed", layer1: sharp }),
     photo("playerBlurry", {
       stageStatus: "rejected_blur",
@@ -292,10 +290,9 @@ describe("filter funnel", () => {
       phase: "complete",
     });
     const expected = [
-      ["blurry", "unreadable", "duplicate", "noPose", "playerBlurry", "posed", "checked", "chosen", "pending"],
-      ["duplicate", "noPose", "playerBlurry", "posed", "checked", "chosen"],
-      ["noPose", "playerBlurry", "posed", "checked", "chosen"],
-      ["playerBlurry", "posed", "checked", "chosen"],
+      ["missingPreview", "unreadable", "duplicate", "noPose", "playerBlurry", "posed", "checked", "chosen", "pending"],
+      ["duplicate", "playerBlurry", "posed", "checked", "chosen"],
+      ["duplicate", "posed", "checked", "chosen"],
       ["posed", "checked", "chosen"],
       ["checked", "chosen"],
       ["chosen"],
@@ -315,7 +312,8 @@ describe("filter funnel", () => {
       ...createInitialProgress(photos.length),
       phase: "complete",
     });
-    expect(steps.map((s) => s.kept)).toEqual([8, 6, 5, 4, 3, 2, 1]);
+    expect(steps.map((s) => s.id)).toEqual(["captured", "pose", "player_sharp", "distinct", "jersey", "selected"]);
+    expect(steps.map((s) => s.kept)).toEqual([8, 5, 4, 3, 2, 1]);
     for (const id of FUNNEL_STEPS.slice(1) as DroppableStepId[]) {
       const listed = filterAndSortPhotos(photos, {
         ...DEFAULT_GALLERY_VIEW,
@@ -330,21 +328,20 @@ describe("filter funnel", () => {
     expect(playerBlurryList.map((p) => p.id)).toEqual(["playerBlurry"]);
   });
 
-  it("uses live progress while the sharpness and player sharp steps run", () => {
+  it("reports preview reads under Captured and groups bursts only after player focus", () => {
     const steps = summarizeFunnel([], {
       ...createInitialProgress(100),
-      phase: "layer1_metrics",
+      phase: "scanning",
       layer1Completed: 40,
-      layer1Survivors: 30,
     });
-    expect(steps[1]).toMatchObject({
+    expect(steps[0]).toMatchObject({
       status: "current",
-      kept: 30,
-      dropped: 10,
+      kept: 100,
+      dropped: null,
       done: 40,
       total: 100,
     });
-    expect(steps[2]).toMatchObject({ status: "upcoming", kept: null });
+    expect(steps[1]).toMatchObject({ id: "pose", status: "upcoming", kept: null });
 
     const paused = summarizeFunnel([], {
       ...createInitialProgress(100),
@@ -354,20 +351,20 @@ describe("filter funnel", () => {
       playerSharpTotal: 50,
       playerSharpCompleted: 18,
     });
-    expect(paused[3]).toMatchObject({ id: "pose", status: "current", done: 20 });
+    expect(paused[1]).toMatchObject({ id: "pose", status: "current", done: 20 });
 
     const playerSharpSteps = summarizeFunnel([], {
       ...createInitialProgress(100),
       phase: "layer2_player_sharp",
       layer1Completed: 100,
-      layer1Survivors: 60,
       layer2Total: 50,
       layer2Completed: 50,
       playerSharpTotal: 50,
       playerSharpCompleted: 30,
       playerSharpSurvivors: 22,
     });
-    expect(playerSharpSteps[4]).toMatchObject({
+    expect(playerSharpSteps[1]).toMatchObject({ id: "pose", status: "done", kept: 50, dropped: 50 });
+    expect(playerSharpSteps[2]).toMatchObject({
       id: "player_sharp",
       status: "current",
       kept: 22,
@@ -375,14 +372,24 @@ describe("filter funnel", () => {
       done: 30,
       total: 50,
     });
-    expect(playerSharpSteps[5]).toMatchObject({ id: "jersey", status: "upcoming", kept: null });
+    expect(playerSharpSteps[3]).toMatchObject({ id: "distinct", status: "upcoming", kept: null });
+    const grouping = summarizeFunnel([], {
+      ...createInitialProgress(100),
+      phase: "grouping_bursts",
+      layer1Completed: 100,
+      playerSharpTotal: 50,
+      playerSharpCompleted: 50,
+      playerSharpSurvivors: 42,
+    });
+    expect(grouping[2]).toMatchObject({ status: "done", kept: 42, dropped: 8 });
+    expect(grouping[3]).toMatchObject({ id: "distinct", status: "current" });
   });
 
   it("places photos on the game timeline and refuses spans of several days", () => {
     const at = (id: string, ms: number, over: Partial<PhotoRecord> = {}) =>
       photo(id, { lastModified: ms, ...over });
     const buckets = bucketByCaptureTime(
-      [at("a", 0), at("b", 950, { layer1: sharp, selectedForGame: true }), at("c", 1000)],
+      [at("a", 0), at("b", 950, { layer1: sharp, layer2: pose, selectedForGame: true }), at("c", 1000, { layer1: sharp })],
       10,
     );
     expect(buckets?.map((b) => b.captured)).toEqual([1, 0, 0, 0, 0, 0, 0, 0, 0, 2]);

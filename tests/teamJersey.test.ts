@@ -118,7 +118,7 @@ describe("Our jerseys setting", () => {
         burstId: id,
         teamJersey: "white",
         operatorDecision: "unreviewed",
-        layer1: { technicalQuality: 70, sharpnessScore: 70, exposureScore: 70, opticalMotionScore: 50 },
+        layer1: { technicalQuality: 70, exposureScore: 70, opticalMotionScore: 50 },
         layer2: {
           jerseyColor: measured,
           playerCount: 1,
