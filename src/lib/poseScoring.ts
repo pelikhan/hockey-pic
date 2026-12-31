@@ -902,11 +902,22 @@ function evaluateFraming(
   const cx = 0.5 * (box.x1 + box.x2);
   const horizontalBalance = clamp01(1 - Math.abs(cx - 0.5) / 0.42);
 
-  // 3. Whole-body framing: head/shoulders + unclipped ankle + box height 0.34..0.92
+  // 3. Whole-body framing: head/shoulders + unclipped ankle (or kneeling goalie butterfly stance on ice) + box height 0.34..0.92
   const hasUpperAnchor = headPts.length > 0 || shoulderPts.length > 0;
+  const bothKneesVisible = lKnee.score >= 0.35 && rKnee.score >= 0.35;
+  const kneeSpanX = bothKneesVisible ? Math.abs(lKnee.x - rKnee.x) : 0;
+  const isGoalieButterflyWholeBody =
+    bothKneesVisible &&
+    unclippedAnkles.length === 0 &&
+    box.y2 <= 0.965 &&
+    boxW / Math.max(0.01, boxH) >= 0.68 &&
+    kneeSpanX >= 0.16 &&
+    maxKneeY !== null &&
+    maxKneeY >= box.y1 + boxH * 0.72;
+
   if (
     hasUpperAnchor &&
-    unclippedAnkles.length >= 1 &&
+    (unclippedAnkles.length >= 1 || isGoalieButterflyWholeBody) &&
     boxH >= 0.34 &&
     boxH <= 0.92
   ) {
@@ -914,7 +925,8 @@ function evaluateFraming(
     const sizeOptimality = clamp01(1 - Math.abs(boxH - 0.68) / 0.38);
     const marginCleanliness =
       box.y1 >= 0.025 && box.y2 <= 0.965 ? 1.0 : 0.55;
-    const bothAnklesBonus = unclippedAnkles.length >= 2 ? 2.5 : 0;
+    const bothAnklesBonus =
+      unclippedAnkles.length >= 2 || isGoalieButterflyWholeBody ? 2.5 : 0;
     const score =
       80 +
       10 * sizeOptimality +

@@ -20,6 +20,7 @@ import {
   transposeYoloOutput,
 } from "../src/lib/poseScoring";
 import {
+  applyHockeyIdentityHeuristics,
   buildHockeyVlmPrompt,
   detectOpponentTorsoFromRgb,
   parseVlmJsonResponse,
@@ -610,6 +611,196 @@ Hope this helps!`;
     expect(detectOpponentTorsoFromRgb(makeSolidRgb(16, 36, 84), 40, 40)).toBe(false);
     expect(detectOpponentTorsoFromRgb(makeSolidRgb(24, 148, 66), 40, 40)).toBe(false);
     expect(detectOpponentTorsoFromRgb(makeSolidRgb(238, 240, 244), 40, 40)).toBe(false);
+  });
+
+  it("handles no-front-number skaters, sole/multi-goalie heuristics, opponent-goalie protection, and butterfly goalie framing", () => {
+    const team = DEFAULT_PIPELINE_CONFIG.targetTeamName;
+    const singleGoalieRoster = [
+      { team, jerseyNumber: "1", playerName: "Chloe L.", position: "G" },
+      { team, jerseyNumber: "14", playerName: "Maya R.", position: "F" },
+    ];
+    const dualGoalieRoster = [
+      { team, jerseyNumber: "1", playerName: "Chloe L.", position: "G" },
+      { team, jerseyNumber: "31", playerName: "Brooke H.", position: "G" },
+      { team, jerseyNumber: "14", playerName: "Maya R.", position: "F" },
+    ];
+
+    const prompt = buildHockeyVlmPrompt(DEFAULT_PIPELINE_CONFIG, dualGoalieRoster, true);
+    expect(prompt).toMatch(/DO NOT HAVE FRONT CHEST NUMBERS/i);
+    expect(prompt).toMatch(/GOALIES ARE ALMOST NEVER SEEN FROM THE BACK/i);
+    expect(prompt).toMatch(/ONLY for roster coverage and must NEVER raise or lower vlmCoolnessScore/i);
+    expect(prompt).toMatch(/Target team roster goalies.*#1.*#31/i);
+
+    const frontGoaliePayload = parseVlmJsonResponse(
+      JSON.stringify({
+        detectedPlayers: [
+          {
+            jerseyColors: "navy and kelly green",
+            team: "target",
+            jerseyNumber: null,
+            confidence: 0.5,
+            isPrimary: true,
+            isGoalie: true,
+          },
+        ],
+        actions: ["goalie_save"],
+        caption: "Target-team goalie drops into a butterfly pad save in the crease.",
+        vlmCoolnessScore: 93,
+        vlmFaceEyesVisible: true,
+        needsJerseyReview: true,
+      }),
+      "onnx-community/Qwen3-VL-2B-Instruct-ONNX",
+      team,
+    );
+
+    // 1. Sole-goalie roster auto-resolves front-facing goalie
+    const soleGoalie = applyHockeyIdentityHeuristics(
+      frontGoaliePayload,
+      DEFAULT_PIPELINE_CONFIG,
+      singleGoalieRoster,
+      { primaryIsGoalie: true },
+    );
+    expect(soleGoalie.detectedPlayers[0].jerseyNumber).toBe("1");
+    expect(soleGoalie.needsJerseyReview).toBe(false);
+
+    // 2. Dual-goalie roster stays unresolved until active goalie is known
+    const dualUnresolved = applyHockeyIdentityHeuristics(
+      frontGoaliePayload,
+      DEFAULT_PIPELINE_CONFIG,
+      dualGoalieRoster,
+      { primaryIsGoalie: true },
+    );
+    expect(dualUnresolved.detectedPlayers[0].jerseyNumber).toBeNull();
+    expect(dualUnresolved.needsJerseyReview).toBe(true);
+
+    const dualResolved = applyHockeyIdentityHeuristics(
+      frontGoaliePayload,
+      DEFAULT_PIPELINE_CONFIG,
+      dualGoalieRoster,
+      { primaryIsGoalie: true, knownActiveGoalieNumber: "31" },
+    );
+    expect(dualResolved.detectedPlayers[0].jerseyNumber).toBe("31");
+    expect(dualResolved.needsJerseyReview).toBe(false);
+
+    // 3. Opponent goalie must never be mapped to target team's sole goalie
+    const oppGoalie = applyHockeyIdentityHeuristics(
+      parseVlmJsonResponse(
+        JSON.stringify({
+          detectedPlayers: [
+            {
+              jerseyColors: "red and white",
+              team: "opponent",
+              jerseyNumber: null,
+              confidence: 0.6,
+              isPrimary: true,
+              isGoalie: true,
+            },
+          ],
+          actions: ["goalie_save"],
+          caption: "Opposing goalie makes a glove save.",
+          vlmCoolnessScore: 80,
+          vlmFaceEyesVisible: true,
+          needsJerseyReview: true,
+        }),
+        "onnx-community/Qwen3-VL-2B-Instruct-ONNX",
+        team,
+      ),
+      DEFAULT_PIPELINE_CONFIG,
+      singleGoalieRoster,
+      { primaryIsGoalie: true },
+    );
+    expect(oppGoalie.detectedPlayers[0].team).toBe("Opponent");
+    expect(oppGoalie.detectedPlayers[0].jerseyNumber).toBeNull();
+
+    // 4. Forward-facing skater inherits unanimous burst-sibling number, rejects conflicts/goalie mismatch
+    const frontSkaterPayload = parseVlmJsonResponse(
+      JSON.stringify({
+        detectedPlayers: [
+          {
+            jerseyColors: "navy and kelly green",
+            team: "target",
+            jerseyNumber: null,
+            confidence: 0.45,
+            isPrimary: true,
+            isGoalie: false,
+          },
+        ],
+        actions: ["skating", "stickhandling"],
+        caption: "Skater drives forward facing the camera with crest visible.",
+        vlmCoolnessScore: 91,
+        vlmFaceEyesVisible: true,
+        needsJerseyReview: true,
+      }),
+      "onnx-community/Qwen3-VL-2B-Instruct-ONNX",
+      team,
+    );
+
+    const propagated = applyHockeyIdentityHeuristics(
+      frontSkaterPayload,
+      DEFAULT_PIPELINE_CONFIG,
+      dualGoalieRoster,
+      {
+        primaryIsGoalie: false,
+        burstSiblingNumbers: [
+          { jerseyNumber: "14", team, confidence: 0.9 },
+          { jerseyNumber: "14", team, confidence: 0.85 },
+        ],
+      },
+    );
+    expect(propagated.detectedPlayers[0].jerseyNumber).toBe("14");
+    expect(propagated.needsJerseyReview).toBe(false);
+
+    const conflicting = applyHockeyIdentityHeuristics(
+      frontSkaterPayload,
+      DEFAULT_PIPELINE_CONFIG,
+      dualGoalieRoster,
+      {
+        primaryIsGoalie: false,
+        burstSiblingNumbers: [
+          { jerseyNumber: "14", team, confidence: 0.9 },
+          { jerseyNumber: "21", team, confidence: 0.88 },
+        ],
+      },
+    );
+    expect(conflicting.detectedPlayers[0].jerseyNumber).toBeNull();
+
+    const goalieOnSkater = applyHockeyIdentityHeuristics(
+      frontSkaterPayload,
+      DEFAULT_PIPELINE_CONFIG,
+      dualGoalieRoster,
+      {
+        primaryIsGoalie: false,
+        burstSiblingNumbers: [{ jerseyNumber: "31", team, confidence: 0.92 }],
+      },
+    );
+    expect(goalieOnSkater.detectedPlayers[0].jerseyNumber).toBeNull();
+
+    // 5. Kneeling butterfly goalie crease stance classifies as whole_body framing
+    const butterflyGoalie: PoseDetection = {
+      box: { x1: 0.25, y1: 0.34, x2: 0.72, y2: 0.88 },
+      score: 0.94,
+      keypoints: makeKeypoints({
+        0: { x: 0.48, y: 0.42, score: 0.92 },
+        1: { x: 0.45, y: 0.4, score: 0.85 },
+        2: { x: 0.51, y: 0.4, score: 0.86 },
+        5: { x: 0.4, y: 0.51, score: 0.92 },
+        6: { x: 0.57, y: 0.51, score: 0.92 },
+        7: { x: 0.32, y: 0.58, score: 0.88 },
+        8: { x: 0.65, y: 0.56, score: 0.88 },
+        9: { x: 0.28, y: 0.54, score: 0.84 },
+        10: { x: 0.69, y: 0.49, score: 0.86 },
+        11: { x: 0.42, y: 0.69, score: 0.9 },
+        12: { x: 0.55, y: 0.69, score: 0.9 },
+        13: { x: 0.36, y: 0.84, score: 0.9 },
+        14: { x: 0.6, y: 0.84, score: 0.9 },
+        15: { x: 0.3, y: 0.86, score: 0.1 },
+        16: { x: 0.66, y: 0.86, score: 0.1 },
+      }),
+    };
+    const framingRes = evaluatePoseAndFraming([butterflyGoalie], 1000, 1000);
+    expect(framingRes.framingType).toBe("whole_body");
+    expect(framingRes.framingScore).toBeGreaterThanOrEqual(80);
+    expect(framingRes.eyesVisible).toBe(true);
   });
 });
 

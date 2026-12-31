@@ -19,6 +19,103 @@ const OPPONENT_ONLY_COLOR_REGEX =
 
 const SNOKING_GREEN_CUE_REGEX = /\b(?:kelly|green|thunderbird|snoking|sno[\s-]?king)\b/i;
 
+const GOALIE_CAPTION_REGEX =
+  /\b(?:goalie|goaltender|netminder|goal\s+crease|butterfly\s+save|pad\s+save|leg\s+pads?|blocker|trapper|catcher\s+glove|catching\s+glove|goalie\s+mask|goalie\s+stick)\b/i;
+
+const OPPONENT_CAPTION_REGEX =
+  /\b(?:opponent|opposing\s+goalie|other\s+team(?:'s)?\s+goalie)\b/i;
+
+export interface BurstSiblingJerseyRead {
+  jerseyNumber: string;
+  team?: string | null;
+  confidence: number;
+  isGoalie?: boolean;
+}
+
+export interface HockeyIdentityHeuristicContext {
+  /** Explicit goalie signal from VLM metadata or upstream pose/equipment detection */
+  primaryIsGoalie?: boolean;
+  /** Active target-team goalie jersey number already confirmed in this game/period */
+  knownActiveGoalieNumber?: string | null;
+  /** High-confidence jersey number reads from sibling frames in the same burst (for forward-facing skaters) */
+  burstSiblingNumbers?: BurstSiblingJerseyRead[];
+}
+
+export interface ParsedVlmResponseWithMeta {
+  payload: VlmSemanticPayload;
+  primaryIsGoalie: boolean;
+}
+
+/**
+ * Returns true when a roster position string represents a hockey goaltender.
+ */
+export function isGoaliePosition(position: string | null | undefined): boolean {
+  if (!position) {
+    return false;
+  }
+  const normalized = position.trim().toLowerCase();
+  return (
+    normalized === "g" ||
+    normalized === "gk" ||
+    normalized === "goalie" ||
+    normalized === "goaltender" ||
+    normalized === "netminder"
+  );
+}
+
+function normalizeTeamKey(name: string): string {
+  return name
+    .toLowerCase()
+    .split(":")[0]
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function teamsLikelyMatch(
+  candidate: string | null | undefined,
+  reference: string | null | undefined,
+): boolean {
+  if (!candidate || !reference) {
+    return false;
+  }
+  const a = normalizeTeamKey(candidate);
+  const b = normalizeTeamKey(reference);
+  if (!a || !b) {
+    return false;
+  }
+  if (a === b || a.includes(b) || b.includes(a)) {
+    return true;
+  }
+  const tokensA = new Set(a.split(" ").filter((t) => t.length >= 3));
+  const tokensB = new Set(b.split(" ").filter((t) => t.length >= 3));
+  if (tokensA.size === 0 || tokensB.size === 0) {
+    return false;
+  }
+  let shared = 0;
+  for (const tok of tokensA) {
+    if (tokensB.has(tok)) {
+      shared++;
+    }
+  }
+  return shared >= Math.min(2, Math.min(tokensA.size, tokensB.size));
+}
+
+/**
+ * Returns true if the VLM semantic output indicates the primary subject is a hockey goalie.
+ */
+export function isGoalieVisualCue(
+  payload: VlmSemanticPayload,
+  explicitPrimaryIsGoalie = false,
+): boolean {
+  if (explicitPrimaryIsGoalie) {
+    return true;
+  }
+  if (payload.actions.includes("goalie_save")) {
+    return true;
+  }
+  return GOALIE_CAPTION_REGEX.test(payload.caption);
+}
+
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) {
     return min;
@@ -212,6 +309,7 @@ function parseDetectedPlayers(
 ): {
   players: DetectedJerseyPlayer[];
   uncertain: boolean;
+  primaryIsGoalie: boolean;
 } {
   const rawList = Array.isArray(data.detectedPlayers)
     ? data.detectedPlayers
@@ -221,6 +319,7 @@ function parseDetectedPlayers(
 
   let uncertain = false;
   const players: DetectedJerseyPlayer[] = [];
+  const playerIsGoalieFlags: boolean[] = [];
   const checkSnoKingColors = isSnoKingTargetTeam(targetTeamName);
 
   for (const entry of rawList) {
@@ -285,8 +384,12 @@ function parseDetectedPlayers(
     }
 
     const isPrimary = Boolean(rec.isPrimary ?? rec.primary ?? false);
+    const entryGoalie =
+      parseOptionalBoolean(rec.isGoalie ?? rec.is_goalie) === true ||
+      (typeof rec.role === "string" && isGoaliePosition(rec.role)) ||
+      (typeof rec.position === "string" && isGoaliePosition(rec.position));
 
-    if (!team && !finalJersey && !isPrimary && confidence === 0) {
+    if (!team && !finalJersey && !isPrimary && !entryGoalie && confidence === 0) {
       continue;
     }
 
@@ -296,6 +399,7 @@ function parseDetectedPlayers(
       confidence,
       isPrimary,
     });
+    playerIsGoalieFlags.push(entryGoalie);
   }
 
   // Enforce at most one primary player (keep highest confidence if multiple marked)
@@ -303,6 +407,7 @@ function parseDetectedPlayers(
     .map((p, idx) => (p.isPrimary ? idx : -1))
     .filter((idx) => idx >= 0);
 
+  let primaryIdx = primaryIndices.length > 0 ? primaryIndices[0] : -1;
   if (primaryIndices.length > 1) {
     uncertain = true;
     let bestIdx = primaryIndices[0];
@@ -311,14 +416,25 @@ function parseDetectedPlayers(
         bestIdx = idx;
       }
     }
+    primaryIdx = bestIdx;
     for (const idx of primaryIndices) {
       players[idx] = { ...players[idx], isPrimary: idx === bestIdx };
     }
   } else if (primaryIndices.length === 0 && players.length === 1) {
     players[0] = { ...players[0], isPrimary: true };
+    primaryIdx = 0;
   }
 
-  return { players, uncertain };
+  const topLevelGoalie =
+    parseOptionalBoolean(
+      data.primaryIsGoalie ?? data.primary_is_goalie ?? data.isGoalie ?? data.is_goalie,
+    ) === true;
+
+  const primaryIsGoalie =
+    topLevelGoalie ||
+    (primaryIdx >= 0 && Boolean(playerIsGoalieFlags[primaryIdx]));
+
+  return { players, uncertain, primaryIsGoalie };
 }
 
 function parseHockeyActions(rawActions: unknown): HockeyAction[] {
@@ -450,18 +566,19 @@ export function detectOpponentTorsoFromRgb(
 
 /**
  * Parses a raw text or markdown-fenced JSON response from the in-browser WebGPU
- * Qwen3-VL model into a sanitized Layer 3 semantic payload.
+ * Qwen3-VL model into a sanitized Layer 3 semantic payload plus parsed goalie metadata.
  */
-export function parseVlmJsonResponse(
+export function parseVlmJsonWithMeta(
   rawText: string,
   modelUsed: string | null = null,
   targetTeamName?: string,
-): VlmSemanticPayload {
+): ParsedVlmResponseWithMeta {
   const data = extractFirstJsonObject(rawText);
-  const { players: detectedPlayers, uncertain } = parseDetectedPlayers(
-    data,
-    targetTeamName,
-  );
+  const {
+    players: detectedPlayers,
+    uncertain,
+    primaryIsGoalie,
+  } = parseDetectedPlayers(data, targetTeamName);
   const actions = parseHockeyActions(data.actions);
 
   const rawCaption = data.caption ?? data.description ?? "";
@@ -498,14 +615,245 @@ export function parseVlmJsonResponse(
       : modelUsed;
 
   return {
-    vlmAnalyzed: true,
-    detectedPlayers,
+    payload: {
+      vlmAnalyzed: true,
+      detectedPlayers,
+      actions,
+      caption,
+      vlmCoolnessScore,
+      vlmFaceEyesVisible,
+      needsJerseyReview,
+      modelUsed: resolvedModel ?? null,
+    },
+    primaryIsGoalie,
+  };
+}
+
+/**
+ * Parses a raw text or markdown-fenced JSON response from the in-browser WebGPU
+ * Qwen3-VL model into a sanitized Layer 3 semantic payload.
+ */
+export function parseVlmJsonResponse(
+  rawText: string,
+  modelUsed: string | null = null,
+  targetTeamName?: string,
+): VlmSemanticPayload {
+  return parseVlmJsonWithMeta(rawText, modelUsed, targetTeamName).payload;
+}
+
+/**
+ * Applies ice-hockey domain heuristics for two structural realities:
+ * 1. Goalies face the camera and almost never show their back number — resolve target-team
+ *    goalies via sole-goalie roster deduction or a previously confirmed active game goalie.
+ * 2. Forward-facing skaters do not have chest numbers — propagate unanimous high-confidence
+ *    jersey reads from adjacent frames in the same Canon burst or tight temporal window.
+ */
+export function applyHockeyIdentityHeuristics(
+  payload: VlmSemanticPayload,
+  config: PipelineConfig,
+  rosterHint: RosterPlayer[],
+  context?: HockeyIdentityHeuristicContext,
+): VlmSemanticPayload {
+  const targetTeam = config.targetTeamName.trim();
+  const targetRoster = targetTeam
+    ? rosterHint.filter((r) => teamsLikelyMatch(r.team, targetTeam))
+    : rosterHint;
+  const targetGoalies = targetRoster.filter((r) => isGoaliePosition(r.position));
+  const targetGoalieNumbers = new Set(
+    targetGoalies.map((g) => g.jerseyNumber.trim()),
+  );
+
+  const players = payload.detectedPlayers.map((p) => ({ ...p }));
+  let primaryIdx = players.findIndex((p) => p.isPrimary);
+  if (primaryIdx === -1 && players.length > 0) {
+    primaryIdx = 0;
+  }
+  const primary = primaryIdx >= 0 ? players[primaryIdx] : null;
+  const primaryIsGoalie = isGoalieVisualCue(
+    payload,
+    Boolean(context?.primaryIsGoalie),
+  );
+
+  const primaryMatchesOpponent = Boolean(
+    primary?.team &&
+      targetTeam &&
+      !teamsLikelyMatch(primary.team, targetTeam),
+  );
+
+  const opponentTeamNames = config.teamDescriptions
+    .map((desc) => desc.split(":")[0]?.trim() ?? "")
+    .filter((name) => name && targetTeam && !teamsLikelyMatch(name, targetTeam));
+
+  const captionMentionsOpponent =
+    OPPONENT_CAPTION_REGEX.test(payload.caption) ||
+    opponentTeamNames.some(
+      (opp) =>
+        normalizeTeamKey(opp).length >= 3 &&
+        normalizeTeamKey(payload.caption).includes(normalizeTeamKey(opp)),
+    );
+
+  const primaryCanBeTargetTeam =
+    !primaryMatchesOpponent &&
+    (Boolean(primary?.team && teamsLikelyMatch(primary.team, targetTeam)) ||
+      (!primary?.team && !captionMentionsOpponent));
+
+  let actions = [...payload.actions];
+  let resolvedByHeuristic = false;
+
+  // 1. Goalie attribution heuristic (goalies are almost never photographed from the back)
+  if (
+    primaryIsGoalie &&
+    primaryCanBeTargetTeam &&
+    (!primary || primary.jerseyNumber === null)
+  ) {
+    if (actions.length === 1 && actions[0] === "unknown") {
+      actions = ["goalie_save"];
+    }
+
+    let resolvedGoalie: RosterPlayer | null = null;
+    let heuristicConfidence = 0.78;
+
+    if (targetGoalies.length === 1) {
+      resolvedGoalie = targetGoalies[0];
+      heuristicConfidence = 0.78;
+    } else if (
+      targetGoalies.length >= 2 &&
+      context?.knownActiveGoalieNumber?.trim()
+    ) {
+      const activeNum = cleanJerseyNumber(context.knownActiveGoalieNumber).value;
+      if (activeNum) {
+        resolvedGoalie =
+          targetGoalies.find((g) => g.jerseyNumber.trim() === activeNum) ?? null;
+        heuristicConfidence = 0.74;
+      }
+    }
+
+    if (resolvedGoalie) {
+      const resolvedEntry: DetectedJerseyPlayer = {
+        team: resolvedGoalie.team,
+        jerseyNumber: resolvedGoalie.jerseyNumber.trim(),
+        confidence:
+          Math.round(
+            Math.max(primary?.confidence ?? 0, heuristicConfidence) * 1000,
+          ) / 1000,
+        isPrimary: true,
+      };
+      if (primaryIdx >= 0) {
+        players[primaryIdx] = resolvedEntry;
+      } else {
+        players.unshift(resolvedEntry);
+        primaryIdx = 0;
+      }
+      resolvedByHeuristic = true;
+    } else if (primaryIdx === -1 && targetTeam) {
+      // Preserve target-team goalie placeholder so downstream multi-goalie propagation sees it
+      players.unshift({
+        team: targetTeam,
+        jerseyNumber: null,
+        confidence: 0.5,
+        isPrimary: true,
+      });
+      primaryIdx = 0;
+    }
+  }
+
+  // 2. Burst-sibling identity propagation for forward-facing skaters with no front chest number
+  const currentPrimary = primaryIdx >= 0 ? players[primaryIdx] : null;
+  if (
+    !resolvedByHeuristic &&
+    primaryCanBeTargetTeam &&
+    (!currentPrimary || currentPrimary.jerseyNumber === null) &&
+    Array.isArray(context?.burstSiblingNumbers) &&
+    context.burstSiblingNumbers.length > 0
+  ) {
+    const qualifying = context.burstSiblingNumbers
+      .map((item) => {
+        const cleaned = cleanJerseyNumber(item.jerseyNumber);
+        return {
+          jerseyNumber: cleaned.value,
+          team: item.team ?? null,
+          confidence: Number.isFinite(item.confidence)
+            ? clamp(item.confidence, 0, 1)
+            : 0,
+          isGoalie: item.isGoalie,
+        };
+      })
+      .filter(
+        (
+          item,
+        ): item is {
+          jerseyNumber: string;
+          team: string | null;
+          confidence: number;
+          isGoalie: boolean | undefined;
+        } => {
+          if (!item.jerseyNumber || item.confidence < 0.65) {
+            return false;
+          }
+          if (
+            item.team &&
+            targetTeam &&
+            !teamsLikelyMatch(item.team, targetTeam)
+          ) {
+            return false;
+          }
+          // Prevent propagating a goalie number onto a non-goalie skater or vice versa
+          const siblingIsGoalie =
+            item.isGoalie ?? targetGoalieNumbers.has(item.jerseyNumber);
+          if (primaryIsGoalie && targetGoalieNumbers.size > 0 && !siblingIsGoalie) {
+            return false;
+          }
+          if (!primaryIsGoalie && siblingIsGoalie) {
+            return false;
+          }
+          return true;
+        },
+      );
+
+    const uniqueNumbers = Array.from(
+      new Set(qualifying.map((q) => q.jerseyNumber)),
+    );
+
+    if (uniqueNumbers.length === 1) {
+      const agreedNumber = uniqueNumbers[0];
+      const maxConf = Math.max(...qualifying.map((q) => q.confidence));
+      const rosterHit = targetRoster.find(
+        (r) => r.jerseyNumber.trim() === agreedNumber,
+      );
+      const propagatedConf =
+        Math.round(Math.min(0.82, maxConf * 0.9) * 1000) / 1000;
+      const resolvedEntry: DetectedJerseyPlayer = {
+        team: rosterHit?.team ?? currentPrimary?.team ?? (targetTeam || null),
+        jerseyNumber: agreedNumber,
+        confidence: Math.max(currentPrimary?.confidence ?? 0, propagatedConf),
+        isPrimary: true,
+      };
+      if (primaryIdx >= 0) {
+        players[primaryIdx] = resolvedEntry;
+      } else {
+        players.unshift(resolvedEntry);
+        primaryIdx = 0;
+      }
+      resolvedByHeuristic = true;
+    }
+  }
+
+  // Recompute needsJerseyReview cleanly based on the updated primary/detected players
+  const hasIncompletePrimary =
+    primaryIdx < 0 ||
+    !players[primaryIdx]?.jerseyNumber ||
+    !players[primaryIdx]?.team ||
+    players[primaryIdx].confidence < 0.65;
+
+  const needsJerseyReview = resolvedByHeuristic
+    ? hasIncompletePrimary
+    : payload.needsJerseyReview;
+
+  return {
+    ...payload,
+    detectedPlayers: players,
     actions,
-    caption,
-    vlmCoolnessScore,
-    vlmFaceEyesVisible,
     needsJerseyReview,
-    modelUsed: resolvedModel ?? null,
   };
 }
 
@@ -524,17 +872,34 @@ export function buildHockeyVlmPrompt(
       ? config.teamDescriptions.map((t) => `- ${t}`).join("\n")
       : `- ${config.targetTeamName}`;
 
-  const rosterNumbers = rosterHint
+  const targetTeam = config.targetTeamName.trim();
+  const goalieRoster = rosterHint.filter(
+    (r) =>
+      isGoaliePosition(r.position) &&
+      (!targetTeam || teamsLikelyMatch(r.team, targetTeam)),
+  );
+  const skaterRoster = rosterHint.filter((r) => !goalieRoster.includes(r));
+
+  const goalieNumbersLine =
+    goalieRoster.length > 0
+      ? `Target team roster goalies (face play, rarely show back numbers): ${goalieRoster
+          .map((r) => `#${r.jerseyNumber} (${r.team}, G)`)
+          .join(", ")}`
+      : "";
+
+  const rosterNumbers = skaterRoster
     .slice(0, 40)
-    .map((r) => `#${r.jerseyNumber} (${r.team}${r.position ? `, ${r.position}` : ""})`)
+    .map(
+      (r) => `#${r.jerseyNumber} (${r.team}${r.position ? `, ${r.position}` : ""})`,
+    )
     .join(", ");
 
   const [frameName, cropName] = cropIsStacked
     ? ["The upper picture", "the lower picture"]
     : ["Image 1", "Image 2"];
   const cropNote = hasJerseyCrop
-    ? `${frameName} shows the full hockey frame; ${cropName} shows a high-resolution crop of the primary player's helmet, sleeves, and torso to read front/side/back helmet number decals, sleeve numbers, or chest/back numbers.`
-    : "Analyze the full hockey frame, checking chest, back, sleeve numbers, and front/side/back helmet number decals.";
+    ? `${frameName} shows the full hockey frame; ${cropName} shows a high-resolution crop of the primary player's helmet, upper sleeves/shoulders, and torso to read sleeve numbers, front/side helmet number decals, or back numbers.`
+    : "Analyze the full hockey frame, checking upper sleeve/shoulder numbers, front/side helmet number decals, pant leg numbers, and back numbers when turned.";
 
   return `Analyze this youth ice hockey photograph (Sno-King 14UAA girls / 18UC boys). Return ONLY a single valid JSON object with no markdown commentary.
 ${cropNote}
@@ -542,7 +907,7 @@ ${cropNote}
 Target team ("target"): ${config.targetTeamName}
 Team uniform descriptions:
 ${teamLines}
-${rosterNumbers ? `Valid target-team roster numbers for reference ONLY (DO NOT guess if obscured): ${rosterNumbers}` : ""}
+${goalieNumbersLine ? `${goalieNumbersLine}\n` : ""}${rosterNumbers ? `Valid target-team skater roster numbers for reference ONLY (DO NOT guess if obscured): ${rosterNumbers}` : ""}
 
 Allowed actions: ${ALLOWED_HOCKEY_ACTIONS.join(", ")}
 
@@ -552,14 +917,15 @@ Required JSON schema:
     {
       "jerseyColors": "actual observed jersey primary and stripe colors, e.g. 'navy and kelly green', 'white and red', 'black and orange'",
       "team": "target | opponent | null",
-      "jerseyNumber": "exact 1-2 digit string ONLY if the full number is clearly readable on chest, back, sleeves, or helmet decal, otherwise null",
+      "jerseyNumber": "exact 1-2 digit string ONLY if clearly readable on upper sleeves, front helmet decal, pant leg, or back, otherwise null",
       "numberComplete": true,
       "confidence": 0.0,
-      "isPrimary": true
+      "isPrimary": true,
+      "isGoalie": false
     }
   ],
   "actions": ["skating"],
-  "caption": "One concise factual sentence describing the hockey action and framing without guessing player names.",
+  "caption": "One concise factual sentence describing the hockey action, framing, and for goalies any distinctive pad/mask colors without guessing player names.",
   "vlmCoolnessScore": 0,
   "vlmFaceEyesVisible": true,
   "needsJerseyReview": false
@@ -567,8 +933,11 @@ Required JSON schema:
 
 Rules:
 1. First observe jerseyColors honestly. Set "team" to "target" ONLY if the player clearly wears the target team uniform (navy/white with kelly green stripes or Thunderbirds crest). Set "team" to "opponent" for any contrasting jersey colors (red, orange, yellow/gold, purple, maroon, ice-blue/teal, etc.) or different crest. Set "team" to null if unclear. NEVER label opponents as "target".
-2. Check chest numbers, back numbers, sleeve numbers, AND front/side/back helmet number decals. Set numberComplete to true ONLY when clear fabric margin is visible on BOTH sides of the full number. NEVER guess partially obscured, folded, or cut-off digits — especially do NOT turn a partial digit, stick, or stripe into "1". Set jerseyNumber to null and needsJerseyReview to true whenever uncertain.
-3. Mark at most one player with isPrimary: true (the main focal subject).
-4. Youth players wear mandatory black wire helmet cages (facemasks): treat eyes/face visible through the black wire cage bars as POSITIVE visible eyes (vlmFaceEyesVisible: true), while pure back-of-helmet / back-of-jersey shots facing away have vlmFaceEyesVisible: false and lower coolness.
-5. vlmCoolnessScore (0-100) rates peak hockey intensity, skating drive, puck interaction, visible eyes through the helmet cage, and visual impact (penalize static back-of-jersey shots or empty dasher-board/ice shots).`;
+2. HOCKEY JERSEYS DO NOT HAVE FRONT CHEST NUMBERS — the front chest only displays the team logo/crest. NEVER invent digits from a front jersey logo. For forward-facing skaters, check BOTH upper sleeves/shoulders, the front helmet forehead number decal, and hockey pant leg numbers (plus back numbers when turned sideways or away).
+3. If a forward-facing skater has no visible sleeve/helmet/back number, still return their matched "team" (by jersey colors/crest), "jerseyNumber": null, "isPrimary": true, and "needsJerseyReview": true — do NOT penalize vlmCoolnessScore for a missing front number.
+4. GOALIES ARE ALMOST NEVER SEEN FROM THE BACK: detect goalies visually by thick leg pads, blocker, catching glove (trapper), wide goalie stick, goalie mask, or painted blue crease/net. Set "isGoalie": true, include "goalie_save" in actions when defending or saving in the crease, and read any visible sleeve/mask/cuff number (or set "jerseyNumber": null and describe pad/mask colors in caption if unreadable).
+5. Set numberComplete to true ONLY when clear fabric margin is visible on BOTH sides of the full number. NEVER guess partially obscured, folded, or cut-off digits — especially do NOT turn a partial digit, stick, or stripe into "1". Set jerseyNumber to null and needsJerseyReview to true whenever uncertain.
+6. Mark at most one player with isPrimary: true (the main focal subject).
+7. Youth players wear mandatory black wire helmet cages (or goalie mask cages): treat eyes/face visible through the wire cage bars as POSITIVE visible eyes (vlmFaceEyesVisible: true), while pure back-of-helmet / back-of-jersey shots facing away have vlmFaceEyesVisible: false and lower coolness.
+8. vlmCoolnessScore (0-100) is strictly a photographic quality and impact score (peak hockey intensity, skating drive, goalie saves, puck interaction, visible eyes through the helmet cage, and framing). Jersey number visibility is ONLY for roster coverage and must NEVER raise or lower vlmCoolnessScore — a sharp, exciting unnumbered front-facing shot deserves 85-100, while static back-of-jersey shots score lower even when the back number is large and legible.`;
 }

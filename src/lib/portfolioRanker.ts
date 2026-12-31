@@ -713,9 +713,13 @@ export function selectGamePortfolio(
           extraBeyondPreferred * 3.5 + extraBeyondSoftMax * 6.5;
       }
     } else {
-      // Unidentified target/visitor action shot: still eligible, slight preference for identified target-team players
+      // Unnumbered photos compete purely on photographic quality (jersey numbers
+      // govern minimum player representation, not quality). Only gently deprioritize
+      // frames explicitly confirmed to feature opponent-only players.
       const hasAnyTargetTeam = cand.matchedPlayers.some((mp) => mp.isTargetTeam);
-      if (!hasAnyTargetTeam && targetRosterByJersey.size > 0) {
+      const isConfirmedOpponentOnly =
+        cand.matchedPlayers.length > 0 && !hasAnyTargetTeam;
+      if (isConfirmedOpponentOnly && targetRosterByJersey.size > 0) {
         playerPenalty = 1.5;
       }
     }

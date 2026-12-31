@@ -32,6 +32,10 @@ import {
   type DetectedGameSession,
 } from "./gameSessions";
 import {
+  propagateCrossFrameHockeyIdentities,
+  selectBurstIdentityAnchorCandidates,
+} from "./identityPropagation";
+import {
   selectLayer2Candidates,
   selectLayer3VlmCandidates,
   selectUnderQuotaRecoveryCandidates,
@@ -737,6 +741,32 @@ export async function runLayeredPipeline(
     await runModelPass("siglip", "layer3_siglip", layer3Candidates, "Scoring action and portraits");
     await runModelPass("vlm", "layer3_vlm", layer3Candidates, "Reading jersey numbers");
 
+    // Burst-anchor VLM pass + cross-frame identity propagation:
+    // Forward-facing hockey skaters have no front chest numbers, and goalies rarely show backs.
+    if (!vlmHasStopped()) {
+      const anchorCandidates = selectBurstIdentityAnchorCandidates(
+        workingPhotos,
+        pipelineConfig.targetTeamName,
+        roster,
+      );
+      if (anchorCandidates.length > 0) {
+        await runModelPass(
+          "vlm",
+          "layer3_vlm",
+          anchorCandidates,
+          "Reading burst anchor jerseys",
+        );
+      }
+    }
+    const propagatedAfterL3 = propagateCrossFrameHockeyIdentities(
+      workingPhotos,
+      pipelineConfig,
+      roster,
+    );
+    if (propagatedAfterL3.length > 0) {
+      await persistCheckpoint(propagatedAfterL3);
+    }
+
     // -------------------------------------------------------------------------
     // ROSTER RECOVERY PASS: Ensure every 14UAA player gets >= 1 (ideally 2+)
     // -------------------------------------------------------------------------
@@ -765,6 +795,15 @@ export async function runLayeredPipeline(
               vlm: "Roster recovery, reading jerseys",
             }[model],
           );
+        }
+
+        const propagatedAfterRecovery = propagateCrossFrameHockeyIdentities(
+          workingPhotos,
+          pipelineConfig,
+          roster,
+        );
+        if (propagatedAfterRecovery.length > 0) {
+          await persistCheckpoint(propagatedAfterRecovery);
         }
       }
     }

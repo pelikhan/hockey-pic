@@ -23,10 +23,13 @@ import type {
   WebGpuCapabilityReport,
 } from "../types";
 import {
+  applyHockeyIdentityHeuristics,
   buildHockeyVlmPrompt,
   detectOpponentTorsoFromRgb,
+  isGoaliePosition,
   isSnoKingTargetTeam,
-  parseVlmJsonResponse,
+  parseVlmJsonWithMeta,
+  type VlmSemanticPayload,
 } from "./vlmPrompt";
 import {
   evaluatePoseAndFraming,
@@ -70,13 +73,13 @@ const SIGLIP_CANDIDATE_LABELS = {
   actionNeg:
     "static hockey players standing upright during a stoppage whistle or sitting still on the bench",
   portraitPos1:
-    "sharp close-up sports portrait of a youth hockey player facing the camera with eyes clearly visible through a black wire helmet facemask cage",
+    "sharp close-up sports portrait of a youth hockey player or goalie facing the camera with eyes clearly visible through a black wire helmet cage or goalie mask",
   portraitPos2:
     "frontal hockey player face and helmet cage with visible eyes in crisp focus",
   portraitNeg:
     "back of a hockey player's helmet and back jersey numbers turned completely away from the camera",
   framingPos1:
-    "well-framed full-body ice hockey photograph showing a skater cleanly from helmet crown down to skate blades on the ice",
+    "well-framed full-body ice hockey photograph showing a skater cleanly from helmet crown down to skate blades or a goalie in a dynamic crease stance",
   framingPos2:
     "cinematic tightly framed sports portrait or clean action shot of a prominent main hockey player",
   framingNeg:
@@ -122,6 +125,77 @@ let poseSession: PoseModelSession | null = null;
 let siglipSession: SiglipModelSession | null = null;
 let vlmSession: VlmModelSession | null = null;
 const failedModelLoads = new Map<string, string>();
+// Tracks a confirmed active target-team goalie number seen during the current game session
+// so subsequent front-facing goalie frames (where back numbers are never visible) inherit it.
+const inferredActiveGoalieByTeam = new Map<string, string>();
+
+function normalizeGoalieTeamKey(teamName: string): string {
+  return teamName
+    .toLowerCase()
+    .split(":")[0]
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function getKnownActiveGoalie(config: PipelineConfig): string | null {
+  const key = normalizeGoalieTeamKey(config.targetTeamName);
+  if (!key) {
+    return null;
+  }
+  return inferredActiveGoalieByTeam.get(key) ?? null;
+}
+
+function recordConfirmedActiveGoalie(
+  payload: VlmSemanticPayload,
+  config: PipelineConfig,
+  rosterHint: RosterPlayer[],
+): void {
+  const targetKey = normalizeGoalieTeamKey(config.targetTeamName);
+  if (!targetKey || rosterHint.length === 0) {
+    return;
+  }
+  const targetGoalieNumbers = new Set(
+    rosterHint
+      .filter((r) => {
+        if (!isGoaliePosition(r.position)) {
+          return false;
+        }
+        const rKey = normalizeGoalieTeamKey(r.team);
+        return (
+          !rKey ||
+          rKey === targetKey ||
+          rKey.includes(targetKey) ||
+          targetKey.includes(rKey)
+        );
+      })
+      .map((r) => r.jerseyNumber.trim()),
+  );
+  if (targetGoalieNumbers.size === 0) {
+    return;
+  }
+  for (const player of payload.detectedPlayers) {
+    if (!player.jerseyNumber || player.confidence < 0.7) {
+      continue;
+    }
+    const num = player.jerseyNumber.trim();
+    if (!targetGoalieNumbers.has(num)) {
+      continue;
+    }
+    if (player.team) {
+      const pKey = normalizeGoalieTeamKey(player.team);
+      if (
+        pKey &&
+        pKey !== targetKey &&
+        !pKey.includes(targetKey) &&
+        !targetKey.includes(pKey)
+      ) {
+        continue;
+      }
+    }
+    inferredActiveGoalieByTeam.set(targetKey, num);
+    return;
+  }
+}
 
 function modelFailureKey(stage: ModelStage, modelId: string): string {
   return `${stage}:${modelId}`;
@@ -294,6 +368,7 @@ async function unloadVlmSession(): Promise<void> {
 export async function unloadAllModels(): Promise<void> {
   await serializeInference(async () => {
     failedModelLoads.clear();
+    inferredActiveGoalieByTeam.clear();
     await Promise.all([
       unloadPoseSession(),
       unloadSiglipSession(),
@@ -1260,14 +1335,16 @@ export async function runVlmInference(
       });
 
       const responseText = Array.isArray(decoded) ? decoded[0] ?? "" : String(decoded);
-      const parsed = parseVlmJsonResponse(
+      const parsedWithMeta = parseVlmJsonWithMeta(
         responseText,
         modelId,
         config.targetTeamName,
       );
+      let payload = parsedWithMeta.payload;
 
       // Deterministic pixel check on the primary player's torso crop prevents the 2B VLM
       // from mislabeling contrasting opponent jerseys (red/orange/gold/purple/teal) as Sno-King.
+      // Run BEFORE goalie/skater identity heuristics so opponent goalies are never attributed to Sno-King.
       if (
         rawCrop &&
         isSnoKingTargetTeam(config.targetTeamName) &&
@@ -1278,7 +1355,7 @@ export async function runVlmInference(
         )
       ) {
         let reclassified = false;
-        const correctedPlayers = parsed.detectedPlayers.map((player) => {
+        const correctedPlayers = payload.detectedPlayers.map((player) => {
           if (player.isPrimary && isSnoKingTargetTeam(player.team)) {
             reclassified = true;
             return { ...player, team: "Opponent" };
@@ -1286,15 +1363,25 @@ export async function runVlmInference(
           return player;
         });
         if (reclassified) {
-          return {
-            ...parsed,
+          payload = {
+            ...payload,
             detectedPlayers: correctedPlayers,
             needsJerseyReview: true,
           };
         }
       }
 
-      return parsed;
+      const enriched = applyHockeyIdentityHeuristics(
+        payload,
+        config,
+        rosterHint,
+        {
+          primaryIsGoalie: parsedWithMeta.primaryIsGoalie,
+          knownActiveGoalieNumber: getKnownActiveGoalie(config),
+        },
+      );
+      recordConfirmedActiveGoalie(enriched, config, rosterHint);
+      return enriched;
     } finally {
       disposeTensors(inputs);
       disposeTensors(generatedIds);

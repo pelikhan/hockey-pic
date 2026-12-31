@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_EXPORT_OPTIONS,
+  DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
   type DiscoveredAsset,
@@ -11,6 +12,10 @@ import {
   type HockeyAction,
   type PhotoRecord,
 } from "../src/types";
+import {
+  propagateCrossFrameHockeyIdentities,
+  selectBurstIdentityAnchorCandidates,
+} from "../src/pipeline/identityPropagation";
 import {
   DEFAULT_14UAA_ROSTER_CSV,
   normalizeJerseyNumber,
@@ -1183,6 +1188,230 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(
       teamsFuzzyMatch("Sno-King Jr. Thunderbirds 18UC", "Seattle Jr. Kraken"),
     ).toBe(false);
+  });
+
+  it("ranks unnumbered great photos purely on photographic quality without penalty once minimum quotas are satisfied", () => {
+    const team = "Sno-King Jr. Thunderbirds 14UAA";
+    const roster = parseRosterCsv(
+      `team,jersey_number,player_name,position\n${team},14,Claire Tremblay,F\n`,
+    );
+
+    // Two quota shots for #14 (score ~82), one extra numbered shot for #14 (score ~80),
+    // and one unnumbered frontal action shot with NO matchedPlayers at all (score ~81.5 -> beats the 3rd #14 shot!).
+    const baseTime = Date.UTC(2025, 10, 15, 18, 0, 0);
+    const makeScored = (
+      id: string,
+      burstId: string,
+      offsetSec: number,
+      quality: number,
+      jerseyNumber: string | null,
+      includeTeam = true,
+    ) =>
+      makePhotoRecord({
+        id,
+        burstId,
+        exif: { ...DEFAULT_EXIF, captureTimeMs: baseTime + offsetSec * 1_000 },
+        layer1: {
+          width: 6000,
+          height: 4000,
+          sharpnessScore: quality,
+          globalSharpnessScore: quality,
+          backgroundBlurRatio: 1.5,
+          opticalMotionScore: quality,
+          exposureScore: quality,
+          technicalQuality: quality,
+          dHashHex: "abcdef0123456789",
+          dominantSwatchHex: "#1b2d59",
+          isBlurry: false,
+        },
+        layer2: {
+          playerCount: 1,
+          primarySubjectBox: { x1: 0.2, y1: 0.1, x2: 0.8, y2: 0.9 },
+          jerseyCropBox: null,
+          eyeFocusBox: null,
+          primaryKeypoints: null,
+          faceEyeScore: quality,
+          eyesVisible: true,
+          faceOrientation: "frontal",
+          poseMovementScore: quality,
+          framingType: "whole_body",
+          framingScore: quality,
+        },
+        layer3: {
+          siglipActionScore: quality,
+          siglipPortraitScore: quality,
+          siglipFramingScore: quality,
+          vlmAnalyzed: true,
+          detectedPlayers: includeTeam
+            ? [{ team, jerseyNumber, confidence: jerseyNumber ? 0.92 : 0.4, isPrimary: true }]
+            : [],
+          actions: ["skating"],
+          caption: "Frontal hockey action shot.",
+          vlmCoolnessScore: quality,
+          vlmFaceEyesVisible: true,
+          needsJerseyReview: jerseyNumber === null,
+          modelUsed: "Qwen3-VL-2B-Instruct",
+        },
+      });
+
+    const photos = [
+      makeScored("p14-1", "b1", 10, 86, "14"),
+      makeScored("p14-2", "b2", 20, 85, "14"),
+      // Numbered #14 photo (slightly lower quality than unnumbered photo, same timeline bucket)
+      makeScored("p14-3", "b3", 30, 82, "14"),
+      // Unnumbered photo with NO matchedPlayers at all — slightly higher quality than p14-3
+      makeScored("unnumbered-great", "b4", 31, 83, null, false),
+    ];
+
+    const out = scoreAndRankAllPhotos(
+      photos,
+      DEFAULT_SCORING_WEIGHTS,
+      roster,
+      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 3, preferredMinPerPlayer: 2 },
+      team,
+    );
+
+    const selectedIds = new Set(out.selectedPhotos.map((p) => p.id));
+    expect(selectedIds.has("p14-1")).toBe(true);
+    expect(selectedIds.has("p14-2")).toBe(true);
+    expect(selectedIds.has("unnumbered-great")).toBe(true);
+    expect(selectedIds.has("p14-3")).toBe(false);
+  });
+
+  it("selects turned/away burst anchors and propagates skater + retroactive goalie identities across frames", () => {
+    const team = DEFAULT_PIPELINE_CONFIG.targetTeamName;
+    const roster = [
+      { team, jerseyNumber: "1", playerName: "Chloe Lindqvist", position: "G" },
+      { team, jerseyNumber: "31", playerName: "Brooke Halvorsen", position: "G" },
+      { team, jerseyNumber: "14", playerName: "Claire Tremblay", position: "F" },
+    ];
+    const t0 = Date.UTC(2025, 10, 15, 18, 0, 0);
+
+    const frontalSkater = makePhotoRecord({
+      id: "skater-frontal",
+      burstId: "burst-skater",
+      exif: { ...DEFAULT_EXIF, captureTimeMs: t0 },
+      layer2: {
+        playerCount: 1,
+        primarySubjectBox: { x1: 0.25, y1: 0.12, x2: 0.72, y2: 0.88 },
+        jerseyCropBox: null,
+        eyeFocusBox: null,
+        primaryKeypoints: null,
+        faceEyeScore: 92,
+        eyesVisible: true,
+        faceOrientation: "frontal",
+        poseMovementScore: 86,
+        framingType: "whole_body",
+        framingScore: 90,
+      },
+      layer3: {
+        siglipActionScore: 88,
+        siglipPortraitScore: 90,
+        siglipFramingScore: 86,
+        vlmAnalyzed: true,
+        detectedPlayers: [{ team, jerseyNumber: null, confidence: 0.45, isPrimary: true }],
+        actions: ["skating"],
+        caption: "Skater drives forward with front crest visible.",
+        vlmCoolnessScore: 91,
+        vlmFaceEyesVisible: true,
+        needsJerseyReview: true,
+        modelUsed: "Qwen3-VL-2B-Instruct",
+      },
+    });
+
+    const turnedSibling = makePhotoRecord({
+      id: "skater-turned-anchor",
+      burstId: "burst-skater",
+      exif: { ...DEFAULT_EXIF, captureTimeMs: t0 + 300 },
+      layer2: {
+        playerCount: 1,
+        primarySubjectBox: { x1: 0.25, y1: 0.12, x2: 0.72, y2: 0.88 },
+        jerseyCropBox: null,
+        eyeFocusBox: null,
+        primaryKeypoints: null,
+        faceEyeScore: 55,
+        eyesVisible: false,
+        faceOrientation: "three_quarter",
+        poseMovementScore: 80,
+        framingType: "whole_body",
+        framingScore: 84,
+      },
+      layer3: null,
+    });
+
+    // Period 1 front-facing goalie (unresolved before period 3 reveals #31)
+    const earlyGoalie = makePhotoRecord({
+      id: "goalie-p1",
+      burstId: "burst-g1",
+      exif: { ...DEFAULT_EXIF, captureTimeMs: t0 + 60_000 },
+      layer3: {
+        siglipActionScore: 85,
+        siglipPortraitScore: 82,
+        siglipFramingScore: 84,
+        vlmAnalyzed: true,
+        detectedPlayers: [{ team, jerseyNumber: null, confidence: 0.5, isPrimary: true }],
+        actions: ["goalie_save"],
+        caption: "Goalie drops into butterfly pad save.",
+        vlmCoolnessScore: 92,
+        vlmFaceEyesVisible: true,
+        needsJerseyReview: true,
+        modelUsed: "Qwen3-VL-2B-Instruct",
+      },
+    });
+
+    // Period 3 goalie frame where sleeve #31 is confirmed
+    const lateGoalie = makePhotoRecord({
+      id: "goalie-p3",
+      burstId: "burst-g3",
+      exif: { ...DEFAULT_EXIF, captureTimeMs: t0 + 35 * 60_000 },
+      layer3: {
+        siglipActionScore: 82,
+        siglipPortraitScore: 80,
+        siglipFramingScore: 80,
+        vlmAnalyzed: true,
+        detectedPlayers: [{ team, jerseyNumber: "31", confidence: 0.9, isPrimary: true }],
+        actions: ["goalie_save"],
+        caption: "Goalie #31 tracks puck in crease.",
+        vlmCoolnessScore: 86,
+        vlmFaceEyesVisible: true,
+        needsJerseyReview: false,
+        modelUsed: "Qwen3-VL-2B-Instruct",
+      },
+    });
+
+    const photos = [frontalSkater, turnedSibling, earlyGoalie, lateGoalie];
+
+    // 1. Anchor selector picks the sharp turned sibling from the unresolved frontal skater's burst
+    const anchors = selectBurstIdentityAnchorCandidates(photos, team, roster);
+    expect(anchors.map((a) => a.id)).toEqual(["skater-turned-anchor"]);
+
+    // Simulate VLM reading #14 on the turned anchor sibling
+    turnedSibling.layer3 = {
+      siglipActionScore: null,
+      siglipPortraitScore: null,
+      siglipFramingScore: null,
+      vlmAnalyzed: true,
+      detectedPlayers: [{ team, jerseyNumber: "14", confidence: 0.91, isPrimary: true }],
+      actions: ["skating"],
+      caption: "Skater #14 turning up ice with sleeve number visible.",
+      vlmCoolnessScore: 78,
+      vlmFaceEyesVisible: false,
+      needsJerseyReview: false,
+      modelUsed: "Qwen3-VL-2B-Instruct",
+    };
+
+    // 2. Cross-frame propagation resolves both frontalSkater -> #14 AND earlyGoalie -> #31 retroactively
+    const updated = propagateCrossFrameHockeyIdentities(
+      photos,
+      DEFAULT_PIPELINE_CONFIG,
+      roster,
+    );
+    expect(updated.map((p) => p.id).sort()).toEqual(["goalie-p1", "skater-frontal"]);
+    expect(frontalSkater.layer3?.detectedPlayers[0].jerseyNumber).toBe("14");
+    expect(frontalSkater.layer3?.siglipActionScore).toBe(88);
+    expect(frontalSkater.matchedPlayers[0].jerseyNumber).toBe("14");
+    expect(earlyGoalie.layer3?.detectedPlayers[0].jerseyNumber).toBe("31");
+    expect(earlyGoalie.matchedPlayers[0].jerseyNumber).toBe("31");
   });
 });
 
