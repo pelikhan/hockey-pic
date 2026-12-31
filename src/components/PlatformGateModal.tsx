@@ -3,7 +3,6 @@ import { deleteDB } from "idb";
 import {
   AlertTriangle,
   CheckCircle2,
-  Copy,
   DatabaseZap,
   LoaderCircle,
   RefreshCw,
@@ -18,6 +17,7 @@ import { deleteLearningDatabase } from "../learning/library";
 import { deleteStudioDatabase } from "../lib/storage";
 import { MODEL_DB_NAME } from "../pipeline/storageNamespace";
 import { ActionButton } from "./ActionButton";
+import { CopyButton } from "./CopyButton";
 import { ModalDialog } from "./ModalDialog";
 
 const STATUS_TEXT: Record<PlatformCheckStatus, string> = {
@@ -183,44 +183,6 @@ function CheckRow({ check }: { check: PlatformCheckItem }) {
         {STATUS_TEXT[check.status]}
       </span>
     </li>
-  );
-}
-
-function CopyButton({
-  value,
-  what,
-  showValue,
-}: {
-  value: string;
-  what: string;
-  showValue: boolean;
-}) {
-  const [result, setResult] = useState<"idle" | "copied" | "failed">("idle");
-
-  const copy = async () => {
-    try {
-      // `navigator.clipboard` is undefined in insecure contexts.
-      await navigator.clipboard.writeText(value);
-      setResult("copied");
-    } catch {
-      setResult("failed");
-    }
-  };
-
-  return (
-    <div className="copy-row">
-      {showValue && <code>{value}</code>}
-      <button type="button" className="button button--small" onClick={() => void copy()}>
-        <Copy size={14} />
-        <span>
-          Copy<span className="sr-only"> {what}</span>
-        </span>
-      </button>
-      <span role="status" className="muted">
-        {result === "copied" && "Copied"}
-        {result === "failed" && "Copy failed. Select the text instead."}
-      </span>
-    </div>
   );
 }
 

@@ -670,14 +670,25 @@ input[type="range"]::-webkit-slider-thumb {
   font-size: 0.75rem;
 }
 
-.app-header__links a {
+.app-header__links button {
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.app-header__links a,
+.app-header__links button {
   color: var(--text-2);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
 .app-header__links a:hover,
-.app-header__links a:focus-visible {
+.app-header__links a:focus-visible,
+.app-header__links button:hover,
+.app-header__links button:focus-visible {
   color: var(--text-1);
 }
 
