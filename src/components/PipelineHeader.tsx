@@ -17,6 +17,9 @@ import { ActionButton } from "./ActionButton";
 import { PlatformStatusBar } from "./PlatformGateModal";
 import { useLatestCallback } from "./useLatestCallback";
 
+export const GITHUB_REPO_URL = "https://github.com/pelikhan/hockey-pic";
+export const PRIVACY_URL = "./privacy.html";
+
 export interface DetectedGame {
   id: string;
   label: string;
@@ -153,6 +156,14 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             "Insert a Canon card (EOS_DIGITAL) or choose a folder"
           )}
         </p>
+        <nav className="app-header__links" aria-label="About">
+          <a href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer">
+            GitHub
+          </a>
+          <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">
+            Privacy
+          </a>
+        </nav>
       </div>
 
       <div className="app-header__picker">
