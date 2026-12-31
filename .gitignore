@@ -5,4 +5,6 @@ coverage/
 .vite/
 roster.csv
 data/
+HockeyPic-Library/
+hockey-pic-model-*.json
 

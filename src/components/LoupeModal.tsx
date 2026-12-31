@@ -21,8 +21,10 @@ import {
   Star,
 } from "lucide-react";
 import {
+  burstEdits,
   decisionEdit,
   operatorVerdict,
+  ratingEdit,
   VERDICT_LABELS,
   type OperatorEdit,
   type OperatorVerdict,
@@ -77,6 +79,7 @@ export interface LoupeModalProps {
   onClose: () => void;
   /** All edits in one call are undone together. */
   onEdit: (label: string, edits: OperatorEdit[]) => void;
+  learningDetails?: (photo: PhotoRecord) => React.ReactNode;
 }
 
 const ADVANCE_KEY = "review-auto-advance";
@@ -176,6 +179,7 @@ export function LoupeModal({
   onSave,
   onClose,
   onEdit,
+  learningDetails,
 }: LoupeModalProps) {
   const id = useId();
   const [showOverlay, setShowOverlay] = useState(true);
@@ -184,6 +188,7 @@ export function LoupeModal({
   const [warning, setWarning] = useState("");
   const [sizes, setSizes] = useState<ReadonlyMap<string, ImageSize | null>>(new Map());
   const [alternative, setAlternative] = useState<{ queueId: string; photoId: string } | null>(null);
+  const [checked, setChecked] = useState<string[]>([]);
   const [finished, setFinished] = useState(false);
   const [autoAdvance, setAutoAdvance] = useState(
     () => readScopedLocalStorage(ADVANCE_KEY) !== "off",
@@ -214,6 +219,7 @@ export function LoupeModal({
   useEffect(() => {
     setFinished(false);
     setAlternative(null);
+    setChecked([]);
   }, [photoId, revealCount]);
 
   // An unmounted image has to decode again before it counts as seen.
@@ -244,6 +250,8 @@ export function LoupeModal({
   const next = photos[index + 1];
   const eyeBox = layer2?.eyeFocusBox ?? null;
   const verdict = operatorVerdict(photo);
+  const surface = isAlternative ? "burst" : "loupe";
+  const selectedFrames = burst.filter((p) => checked.includes(p.id));
   const decidedCount = photos.filter((p) => p.operatorDecision !== "auto").length;
   const nextUndecided =
     photos.slice(index + 1).find((p) => p.operatorDecision === "auto") ??
@@ -280,24 +288,25 @@ export function LoupeModal({
 
   const decide = (decision: OperatorVerdict) => {
     const verb = VERDICT_LABELS[decision];
-    onEdit(`${verb} ${photo.fileName}`, [decisionEdit(photo, decision)]);
+    onEdit(`${verb} ${photo.fileName}`, [decisionEdit(photo, decision, surface)]);
     setWarning("");
     if (decision !== "auto" && autoAdvance && !isAlternative) goForward(`${verb}. `);
     else setStatus(verb);
   };
-  const swap = () => {
-    onEdit(`Swapped ${queued.fileName} for ${photo.fileName}`, [
-      decisionEdit(photo, "pick"),
-      decisionEdit(queued, operatorVerdict(queued) === "blurry" ? "blurry" : "reject"),
-    ]);
+  const compare = (label: string, edits: OperatorEdit[]) => {
+    onEdit(label, edits);
+    setChecked([]);
     setWarning("");
+    setStatus(label);
+  };
+  const swap = () => {
+    compare(`Swapped ${queued.fileName} for ${photo.fileName}`, burstEdits("replace", [photo, queued]));
     if (autoAdvance) goForward("Swapped. ");
-    else setStatus("Swapped");
   };
   const rate = (rating: number) => {
     onEdit(
       rating === 0 ? `Cleared the stars on ${photo.fileName}` : `Rated ${photo.fileName} ${rating} of 5`,
-      [{ photoId: photo.id, patch: { starRating: rating } }],
+      [ratingEdit(photo, rating, surface)],
     );
     setStatus(rating === 0 ? "Rating cleared" : `Rated ${rating} of 5`);
   };
@@ -575,6 +584,7 @@ export function LoupeModal({
               icon={<ArrowLeftRight size={16} />}
               shortcut="S"
               aria-keyshortcuts="S"
+              title="Replace the queued photo with this alternative"
               disabledReason={
                 isAlternative
                   ? null
@@ -685,11 +695,65 @@ export function LoupeModal({
                     <DecisionBadge verdict={operatorVerdict(p)} />
                     <span className="thumb__score num">{Math.round(p.finalScore)}</span>
                   </button>
+                  {learningDetails && <label className="review-advance">
+                    <input
+                      type="checkbox"
+                      aria-label={`Compare ${p.fileName}`}
+                      checked={checked.includes(p.id)}
+                      onChange={() => setChecked((ids) =>
+                        ids.includes(p.id) ? ids.filter((key) => key !== p.id) : [...ids, p.id],
+                      )}
+                    />
+                    #{p.globalRank}
+                  </label>}
                 </li>
               ))}
             </ul>
+            {learningDetails && <>
+            <p className="hint">
+              Best and Tie compare only the {burst.length} frames shown without changing favorites.
+              Check frames to keep several or record a tie.
+            </p>
+            <div className="loupe__group" data-decision="">
+              <ActionButton
+                title="Prefer the current frame over the others shown"
+                onClick={() => compare(
+                  `Chose ${photo.fileName} as best of ${burst.length}`,
+                  burstEdits("best", [photo, ...burst.filter((p) => p.id !== photo.id)]),
+                )}
+              >
+                Best of shown
+              </ActionButton>
+              <ActionButton
+                disabledReason={selectedFrames.length < 2 ? "Check at least two frames." : null}
+                onClick={() => compare(`Tied ${selectedFrames.length} frames`, burstEdits("tie", selectedFrames))}
+              >
+                Tie checked
+              </ActionButton>
+              <ActionButton
+                disabledReason={!selectedFrames.length ? "Check one or more frames." : null}
+                onClick={() => compare(`Kept ${selectedFrames.length} frames`, burstEdits("keep", selectedFrames))}
+              >
+                Keep checked
+              </ActionButton>
+              <ActionButton
+                title="Exclude the current frame as a duplicate"
+                onClick={() => compare(`Marked ${photo.fileName} as a duplicate`, burstEdits("duplicate", [photo]))}
+              >
+                Duplicate
+              </ActionButton>
+              <ActionButton
+                title={`Exclude all ${burst.length} frames shown`}
+                onClick={() => compare(`Excluded ${burst.length} frames`, burstEdits("none", burst))}
+              >
+                None usable
+              </ActionButton>
+            </div>
+            </>}
           </section>
         )}
+
+        {learningDetails?.(photo)}
 
         <section aria-labelledby={`${id}-player`}>
           <h3 id={`${id}-player`}>Player</h3>

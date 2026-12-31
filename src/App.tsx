@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import "./styles/studio.css";
 import {
@@ -48,6 +49,8 @@ import {
 } from "./components";
 import { linkedPhoto } from "./components/galleryLink";
 import { useGalleryLink } from "./components/useGalleryLink";
+import { LearningWorkspace, LearningDetails } from "./components/LearningWorkspace";
+import { LearningSession } from "./learning/session";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
 import { photosToSave } from "./lib/metadataSave";
 import { downloadPhotosImport } from "./lib/applePhotos";
@@ -157,6 +160,14 @@ function progressFromResults(photos: readonly PhotoRecord[]): PipelineProgress {
 }
 
 export function App() {
+  const [learning] = useState(() => new LearningSession());
+  const { settings: learningSettings, results, corpus, writing } = useSyncExternalStore(
+    learning.subscribe, learning.snapshot,
+  );
+  useEffect(() => {
+    void learning.initialize();
+    return () => learning.cancel();
+  }, [learning]);
   const { report: platformReport, isChecking: isCheckingPlatform, recheck } =
     usePlatformGate();
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -187,7 +198,9 @@ export function App() {
   }, []);
   const loadPhotos = useCallback(
     (photos: PhotoRecord[]) => {
-      updatePhotos(photos);
+      // A temporary identity lets decisions made before Layer 1 finishes be
+      // resolved later, without treating a reused card path as a training ID.
+      updatePhotos(photos.map((p) => p.learningKey ? p : { ...p, learningKey: crypto.randomUUID() }));
       updateHistory(EMPTY_OPERATOR_HISTORY);
       setRecentPhotos([]);
     },
@@ -396,6 +409,21 @@ export function App() {
     () => getActiveGamePhotos(allPhotos),
     [allPhotos, getActiveGamePhotos],
   );
+  const learningIds = useMemo(() => activeGamePhotos.flatMap((p) => p.learningId && p.layer1
+    ? [p.learningId] : []).join(","), [activeGamePhotos]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void learning.predict(new Set(learningIds ? learningIds.split(",") : []), controller.signal);
+    return () => controller.abort();
+  }, [learning, learningIds, learningSettings.mode, learningSettings.history, learningSettings.burst, corpus]);
+  const rankInputs = useMemo(() => {
+    const { mode, strength } = learningSettings;
+    if (mode === "off" || !results.size) return activeGamePhotos;
+    return activeGamePhotos.map((p) => {
+      const result = p.layer1 && p.learningId && results.get(p.learningId);
+      return result ? { ...p, personalization: { prediction: result.prediction, mode, strength } } : p;
+    });
+  }, [activeGamePhotos, learningSettings, results]);
 
   // Automatic off-main-thread pose learning & re-filtering when a session ran
   // without learned player poses (e.g. restored from cache, reopened folder, or
@@ -523,14 +551,14 @@ export function App() {
 
   useEffect(() => {
     const seq = ++rankRequestSeqRef.current;
-    if (activeGamePhotos.length === 0) {
+    if (rankInputs.length === 0) {
       setRankedOutput(EMPTY_RANKED_OUTPUT);
       return;
     }
     let cancelled = false;
     void getSharedComputeWorkerClient()
       .scoreAndRankLatest({
-        photos: activeGamePhotos,
+        photos: rankInputs,
         weights,
         roster,
         portfolioConfig,
@@ -548,7 +576,7 @@ export function App() {
       cancelled = true;
     };
   }, [
-    activeGamePhotos,
+    rankInputs,
     gameStart,
     weights,
     roster,
@@ -805,6 +833,7 @@ export function App() {
 
     try {
       const ranked = await runLayeredPipeline({
+        collectIdentity: learningSettings.collect,
         sessionId,
         sourceName: sourceName ?? "Hockey Game",
         photos: gamePhotos,
@@ -862,6 +891,10 @@ export function App() {
       if (!isCurrentRun()) return;
       abortRef.current = null;
       pauseRef.current = null;
+      if (learningSettings.collect) {
+        void learning.prepare(ranked.photos, pipelineConfig.targetTeamName, portfolioConfig.minSharpnessGate,
+          (p) => resolvePhotoDisplayBlob(p, "preview", null, memoryBlobsRef.current), learningSettings.autoVisual);
+      }
       const updatedMeta = await loadSessionMeta(sessionId).catch(() => null);
       if (!isCurrentRun()) return;
       setPoseCorpusMeta({
@@ -901,6 +934,9 @@ export function App() {
     assetMap,
     connectSource,
     getActiveGamePhotos,
+    learning,
+    learningSettings.collect,
+    learningSettings.autoVisual,
     pipelineConfig,
     portfolioConfig,
     progress,
@@ -1100,7 +1136,8 @@ export function App() {
   );
 
   const applyHistoryStep = useCallback(
-    (step: OperatorHistoryStep) => {
+    (step: OperatorHistoryStep, direction: "apply" | "undo" | "redo" = "apply") => {
+      learning.capture(step, direction, photoByIdMap, allPhotosRef.current);
       updateHistory(step.history);
       const photos = applyEdits(allPhotosRef.current, step.edits, (photo) =>
         matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName),
@@ -1111,7 +1148,7 @@ export function App() {
         setAssertiveAnnouncement("Could not save the last decision in this browser.");
       });
     },
-    [pipelineConfig.targetTeamName, roster, updateHistory, updatePhotos],
+    [learning, photoByIdMap, pipelineConfig.targetTeamName, roster, updateHistory, updatePhotos],
   );
 
   const handleEdit = useCallback(
@@ -1131,7 +1168,7 @@ export function App() {
     (direction: "undo" | "redo") => {
       const step = (direction === "undo" ? undoEdits : redoEdits)(historyRef.current);
       if (!step) return;
-      applyHistoryStep(step);
+      applyHistoryStep(step, direction);
       setPoliteAnnouncement(
         `${direction === "undo" ? "Undid" : "Redid"}: ${step.entry.label}.`,
       );
@@ -1258,11 +1295,11 @@ export function App() {
 
   const isSaving = saveProgress !== null;
   useEffect(() => {
-    if (!isSaving) return;
+    if (!isSaving && !writing) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [isSaving]);
+  }, [isSaving, writing]);
 
   const handlePlayerFilterChange = useCallback((playerFilter: PlayerFilter) => {
     setGalleryView((prev) => ({ ...prev, player: playerFilter }));
@@ -1357,6 +1394,21 @@ export function App() {
         }}
       />
 
+      <LearningWorkspace
+        session={learning}
+        comparison={rankedOutput.learningComparison}
+        source={sourceDirHandle}
+        team={pipelineConfig.targetTeamName}
+        gate={portfolioConfig.minSharpnessGate}
+        photos={rankedOutput.photos}
+        busy={busy}
+        loadImage={handleLoadImage}
+        confirm={() => handleEdit("Confirm final selection", rankedOutput.selectedPhotos
+          .filter((p) => p.operatorDecision === "auto")
+          .map((p) => ({ photoId: p.id, patch: {}, intents: [{ surface: "gallery", action: "confirm" }] })))}
+        review={(orderedIds) => setLoupeState({ photoId: orderedIds[0], orderedIds })}
+      />
+
       <FunnelTelemetry
         progress={progress}
         targetCount={portfolioConfig.targetCount}
@@ -1422,6 +1474,8 @@ export function App() {
 
       {loupeState ? (
         <LoupeModal
+          learningDetails={learningSettings.collect ? (p) =>
+            <LearningDetails key={p.id} session={learning} photo={p} /> : undefined}
           photos={loupePhotos}
           allPhotos={rankedOutput.photos}
           photoId={loupeState.photoId}
@@ -1443,6 +1497,7 @@ export function App() {
             void handleSave();
           }}
           onClose={() => {
+            learning.beginReview();
             // Focus returns to the latest results when the photo was opened there.
             if (!loupeState.recent) revealPhoto(loupeState.photoId);
             setLoupeState(null);

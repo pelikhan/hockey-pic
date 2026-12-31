@@ -11,6 +11,7 @@ import {
   decodeBlobToRgba,
 } from "../lib/imageMetrics.ts";
 import { evaluatePlayerSharpnessOnRgba } from "../lib/poseScoring.ts";
+import { photoIdentity } from "../learning/identity";
 
 export async function handleMetricsWorkerRequest(
   request: MetricsWorkerRequest,
@@ -50,13 +51,19 @@ export async function handleMetricsWorkerRequest(
   }
 
   try {
-    const [fingerprint, inspection] = await Promise.all([
+    const [fingerprint, inspection, identity] = await Promise.all([
       computeFastFingerprint(
         request.file,
         request.relativePath,
         request.lastModified,
       ),
       inspectPhotoContainer(request.file, request.fileName),
+      request.collectIdentity
+        ? photoIdentity(request.file, request.fileName).then(
+            (learningId) => ({ learningId }),
+            (error: unknown) => ({ identityError: String(error) }),
+          )
+        : undefined,
     ]);
 
     const applyOuterOrientation =
@@ -80,6 +87,7 @@ export async function handleMetricsWorkerRequest(
       requestId: request.requestId,
       ok: true,
       fingerprint,
+      ...identity,
       containerKind: inspection.kind,
       exif,
       layer1,

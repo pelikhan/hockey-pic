@@ -5,6 +5,7 @@ import type {
 import {
   probeWebGpuCapabilities,
   runPoseInference,
+  runSiglipEmbeddings,
   runSiglipZeroShot,
   runVlmInference,
   unloadAllModels,
@@ -52,6 +53,18 @@ export async function handleInferenceWorkerRequest(
           photoId: request.photoId,
           ok: true,
           analysis,
+        });
+        return;
+      }
+
+      case "run_siglip_embeddings": {
+        const result = await runSiglipEmbeddings(request, onProgress);
+        emit({
+          type: "siglip_embeddings_result",
+          requestId: request.requestId,
+          photoId: request.photoId,
+          ok: true,
+          result,
         });
         return;
       }

@@ -177,6 +177,7 @@ export class ComputeWorkerClient {
   async scanDirectory(
     dirHandle: FileSystemDirectoryHandle,
     onProgress?: (count: number) => void,
+    verifyCached?: Extract<ComputeWorkerRequest, { type: "scan_directory" }>["verifyCached"],
   ): Promise<DiscoveredAsset[]> {
     const res = await this.send<
       Extract<ComputeWorkerResponse, { type: "scan_directory_result" }>
@@ -185,6 +186,7 @@ export class ComputeWorkerClient {
         type: "scan_directory",
         requestId,
         dirHandle,
+        verifyCached,
       }),
       { onScanProgress: onProgress },
     );

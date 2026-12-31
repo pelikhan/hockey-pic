@@ -710,6 +710,36 @@ describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
 });
 
 describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
+  it("keeps shadow identical and constrains assisted scoring before portfolio selection", () => {
+    const frames = ["a", "b", "pick", "reject", "blur"].map((id) => makePhotoRecord({ id }));
+    frames[2].operatorDecision = "pick";
+    frames[3].operatorDecision = "reject";
+    frames[4].layer1!.isBlurry = true;
+    const rank = (photos: PhotoRecord[]) => scoreAndRankAllPhotos(
+      photos, DEFAULT_SCORING_WEIGHTS, [], { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 2 }, "",
+    );
+    const baseline = rank(frames);
+    const automatic = baseline.selectedPhotos.find((p) => p.operatorDecision === "auto")!.id;
+    const personalize = (mode: "shadow" | "assisted") => rank(frames.map((p) => ({
+      ...p, personalization: { mode, strength: 1, prediction: {
+        modelId: "synthetic", confidence: 1, novelty: 0, contribution: p.id === automatic ? -100 : 100,
+      } },
+    })));
+    const shadow = personalize("shadow");
+    expect(shadow.photos.map(({ id, globalRank, finalScore, selectedForGame }) =>
+      [id, globalRank, finalScore, selectedForGame])).toEqual(baseline.photos.map(
+      ({ id, globalRank, finalScore, selectedForGame }) => [id, globalRank, finalScore, selectedForGame]));
+    const assisted = personalize("assisted");
+    expect(assisted.selectedPhotos.map((p) => p.id).sort()).toEqual([automatic === "a" ? "b" : "a", "pick"]);
+    for (const photo of assisted.photos) {
+      const before = baseline.photos.find((p) => p.id === photo.id)!;
+      expect(photo.personalization?.baselineRank).toBe(before.globalRank);
+      expect(photo.globalRank).toBe(shadow.photos.find((p) => p.id === photo.id)?.personalization?.personalizedRank);
+      expect(Math.abs(photo.finalScore - before.finalScore)).toBeLessThanOrEqual(8.001);
+      if (photo.operatorDecision !== "auto" || photo.layer1?.isBlurry) expect(photo.finalScore).toBe(before.finalScore);
+    }
+  });
+
   it("uses player lighting for model priority and ranking, without vetoing an operator pick", () => {
     const shadow = makePhotoRecord({ id: "shadow", burstId: "same" });
     const lit = makePhotoRecord({ id: "lit", burstId: "same" });

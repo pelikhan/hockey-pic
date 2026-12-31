@@ -172,6 +172,7 @@ export function matchPhotoFiles(
   const files = new Map<string, DiscoveredAsset>();
   for (const photo of photos) {
     const asset = assets.get(photo.id);
+    if (asset?.cachedIdentityMismatch) continue;
     if (asset && isSameFile(asset, photo)) files.set(photo.id, asset);
   }
   return files;
