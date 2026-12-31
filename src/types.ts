@@ -625,10 +625,12 @@ export interface SaveProgress {
   completed: number;
   total: number;
   currentFile?: string;
+  enhancedFolder?: string;
 }
 
 export interface SaveSummary {
   saved: number;
+  enhancedFolder?: string;
   /** Confirmed by the optional macOS Finder helper, including existing Red tags. */
   finderTagged?: number;
   finderError?: string;
@@ -873,6 +875,13 @@ export type ComputeWorkerRequest =
       roster: RosterPlayer[];
     }
   | {
+      type: "enhance_picks";
+      requestId: string;
+      destination: FileSystemDirectoryHandle;
+      photos: PhotoRecord[];
+      assets: DiscoveredAsset[];
+    }
+  | {
       type: "save_metadata";
       requestId: string;
       sourceDir?: FileSystemDirectoryHandle;
@@ -925,7 +934,7 @@ export type ComputeWorkerResponse =
       savedFile: SavedFile | null;
     }
   | {
-      type: "save_metadata_result";
+      type: "save_metadata_result" | "enhance_picks_result";
       requestId: string;
       ok: true;
       summary: SaveSummary;

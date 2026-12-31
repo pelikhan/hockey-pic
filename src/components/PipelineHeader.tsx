@@ -2,6 +2,7 @@ import { useEffect, useId } from "react";
 import {
   FileDown,
   HardDrive,
+  ImagePlus,
   Images,
   Pause,
   Play,
@@ -52,6 +53,11 @@ export interface PipelineHeaderProps {
   onOpenReset: () => void;
   onOpenRoster: () => void;
   onSave: () => void;
+  enhancedFolder: string | null;
+  enhanceAfterRun: boolean;
+  onChooseEnhancedFolder: () => void;
+  onEnhanceAfterRun: (enabled: boolean) => void;
+  onEnhanceNow: () => void;
   onDownloadPhotosImport: () => void;
   onOpenDiagnostics: () => void;
 }
@@ -63,6 +69,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const jerseySelectId = useId();
   const finderId = useId();
   const photosId = useId();
+  const enhanceId = useId();
 
   const isPaused = phase === "paused";
   const isStopped = phase === "idle" || phase === "complete" || phase === "error";
@@ -78,6 +85,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const saving = isSaving ? "Wait for saving to finish." : null;
   const busy = isActive ? "Cancel the current run first." : saving;
   const openReason = fsBlocked ?? busy;
+  const enhanceReason = openReason ?? (!props.enhancedFolder ? "Choose an output folder first." : null);
   const runReason = isStopped
     ? saving ?? (photoCount === 0 ? "Open a card or folder first." : null)
     : null;
@@ -245,6 +253,42 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         >
           Reset
         </ActionButton>
+        <ActionButton
+          icon={<ImagePlus size={16} />}
+          popoverTarget={enhanceId}
+          disabledReason={openReason}
+          title={props.enhanceAfterRun ? `After Run, export to "${props.enhancedFolder}"` : undefined}
+        >
+          {props.enhanceAfterRun ? "Enhance picks: On" : "Enhance picks"}
+        </ActionButton>
+        <section id={enhanceId} popover="auto" className="finder-help" aria-label="Enhance picks">
+          <h2>Export enhanced JPEGs</h2>
+          <p>
+            Balance rink colors and contrast on selected photos only. Full-size processing
+            can take several minutes. Originals stay unchanged.
+          </p>
+          <p>Choose a folder outside the source. RAW-only picks use the camera’s embedded JPEG.</p>
+          <p>
+            <ActionButton onClick={props.onChooseEnhancedFolder} disabledReason={openReason}>
+              {props.enhancedFolder ? "Change folder" : "Choose output folder"}
+            </ActionButton>{" "}
+            <strong>{props.enhancedFolder}</strong>
+          </p>
+          <p>
+            <label>
+              <input type="checkbox" checked={props.enhanceAfterRun} disabled={!!enhanceReason}
+                onChange={(event) => props.onEnhanceAfterRun(event.target.checked)} />{" "}
+              Export automatically after each Run
+            </label>
+          </p>
+          <p>
+            <ActionButton variant="primary" disabledReason={enhanceReason ?? saveReason}
+              onClick={props.onEnhanceNow} popoverTarget={enhanceId} popoverTargetAction="hide">
+              Export now ({selectedCount.toLocaleString("en-US")} selected)
+            </ActionButton>{" "}
+            <ActionButton popoverTarget={enhanceId} popoverTargetAction="hide">Close</ActionButton>
+          </p>
+        </section>
       </div>
 
       <div className="app-header__actions" role="group" aria-label="Roster and save">

@@ -10,7 +10,7 @@ Hosted statically on **GitHub Pages** and executed locally inside **Google Chrom
 - **All-Worker Architecture (60 fps UI)**: Every heavy stage runs off the UI main thread:
   - **`MetricsWorkerPool`** (parallel Dedicated Web Workers + `OffscreenCanvas`): Canon EXIF parsing, fingerprinting, oriented 768 px/320 px preview rendering, subject sharpness, exposure, motion, and 64-bit `dHash`.
   - **`InferenceWorker`** (serialized WebGPU Web Worker + `OffscreenCanvas`): YOLOv8n-pose, SigLIP-2 zero-shot scoring, and Qwen3-VL-2B in-browser WebGPU VLM inference.
-  - **`ComputeWorker`** (Dedicated Web Worker): 14,000+ file SD card directory scanning, burst deduplication, live portfolio scoring/re-ranking (with latest-wins coalescing while dragging sliders), and full-resolution saving of XMP metadata into the original JPEGs.
+  - **`ComputeWorker`** (Dedicated Web Worker): 14,000+ file SD card directory scanning, burst deduplication, live portfolio scoring/re-ranking (with latest-wins coalescing while dragging sliders), saving XMP metadata into the original JPEGs, and optional enhanced JPEG export.
 - **GitHub Pages Shared-Origin Storage Safety**: Because all repositories published under `https://<owner>.github.io/<repo>/` share one browser origin, every IndexedDB database name and `localStorage` key is prefixed with the repository namespace (e.g., `pelikhan__hockey-pic:idb:...` on GitHub Pages, `hockey-pic:idb:...` locally) so studio checkpoints never collide with other sites on the same GitHub Pages account.
 - **Real Canon `EOS_DIGITAL` Card Compatibility**: Empirically calibrated against multi-game Canon EOS 7D Mark II SD cards (`14,112` frames spanning `DCIM/100EOS7D`..`102EOS7D` at 10 fps, `f/2.8`, `1/1000s`, `ISO 2000–2500`, `70–200mm`): automatic multi-game session splitting across camera `9999 → 0001` rollovers, `minSharpnessGate = 36`, `burstHashSplitDistance = 28`, empty dasher-board/QR-code suppression, and automatic skipping of macOS AppleDouble (`._*`) resource forks and `EOSMISC/*.CTG` catalogs.
 
@@ -27,6 +27,7 @@ flowchart LR
   L2 --> L3["Layer 3 (WebGPU)\nSigLIP-2 Zero-Shot Aesthetics\nQwen3-VL-2B Jersey & Action\nTargeted Roster Recovery"]
   L3 --> L4["Layer 4 (Optimizer)\nRank All 4k–8k Photos\nExtract ~200 Game Picks\n>=1 (Target >=2) per Player"]
   L4 --> F["Save to Folder\nRatings, Players & Rank\nin the Original JPEGs"]
+  L4 -.-> E["Enhance picks (optional)\nCorrected JPEG copies\nin a separate folder"]
 ```
 
 For proposed improvements to shot, save, puck and referee detection, see the [photo ranking research](docs/hockey-photo-ranking.md) and [evaluation and rollout plan](docs/hockey-ranking-plan.md). These experiments are not part of the current pipeline.
@@ -89,6 +90,14 @@ Learning is optional. **Before the next game**, open **Learning → Library**, t
 The versioned manifest references immutable, checksum-named JSONL and binary parts grouped by game. The manifest is published last, so an interrupted update can be retried. A pair of 768-dimensional embeddings uses 3,072 bytes in binary16 before record overhead. Allow additional space for numerical features, historical preview thumbnails and reproducibility snapshots. No original files are required in the library. Keep the library, backups and exported models private and outside source control. Use one writing browser at a time; merging another library is not a distributed conflict-resolution system.
 
 **Interpreting results:** evaluation holds out complete games, rinks or teams, or uses a chronological cutoff. Preprocessing and model fitting use the training fold only. Frozen scores are recorded before feedback on previously unseen frames; later reranking does not rewrite them. Held-out comparisons are distinct from inspecting two fitted models on the current game. Recall is relative to known keepers, precision counts judged frames only, and coverage and game-level intervals describe the available evidence. The targets are research goals, not guarantees. Loupe time and inspection counts do not measure time browsing the gallery. Benchmark gains on synthetic games do not establish real-world review-time savings.
+
+## Enhance picks (optional)
+
+Open **Enhance picks → Choose output folder** and choose a folder **outside the source folder**. Check **Export automatically after each Run** to write the final picks there. Leave it off to skip the extra work, or use **Export now** to export the current selection after manual review without running analysis again. Automatic export starts off and resets when you reload the page or switch sources.
+
+The worker processes one selected photo at a time, locally. It estimates white balance from bright, nearly neutral areas such as ice, applies a limited percentile contrast stretch and lifts dark midtones with gamma correction. It uses the original image at its oriented dimensions, not the small analysis preview. RAW+JPEG pairs use the JPEG; RAW-only picks use the camera’s embedded JPEG, which can be smaller than the sensor image.
+
+The output is a new high-quality JPEG named by rank and source, such as `R0001_IMG_1234.jpg`. If the name is taken, the new copy gets a numeric suffix. Camera metadata and roster names are not added. Originals, rankings and gallery previews stay unchanged. **Stop** ends the export after the current file and keeps completed copies.
 
 ## Save to Folder
 

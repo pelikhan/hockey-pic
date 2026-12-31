@@ -20,6 +20,13 @@ interface ProgressCallbacks {
   onSaveProgress?: (progress: SaveProgress, savedFile: SavedFile | null) => void;
 }
 
+interface SaveOptions {
+  photos: PhotoRecord[];
+  assets: DiscoveredAsset[];
+  signal: AbortSignal;
+  onProgress: (progress: SaveProgress, savedFile: SavedFile | null) => void;
+}
+
 interface PendingRequest extends ProgressCallbacks {
   resolve: (response: ComputeWorkerResponse) => void;
   reject: (err: Error) => void;
@@ -307,18 +314,25 @@ export class ComputeWorkerClient {
       });
   }
 
+  saveMetadata(params: SaveOptions & { sourceDir?: FileSystemDirectoryHandle }) {
+    return this.save(params, { type: "save_metadata", sourceDir: params.sourceDir });
+  }
+
+  enhancePicks(params: SaveOptions & { destination: FileSystemDirectoryHandle }) {
+    return this.save(params, { type: "enhance_picks", destination: params.destination });
+  }
+
   /** Aborting the signal stops after the current file. The summary still arrives. */
-  async saveMetadata(params: {
-    photos: PhotoRecord[];
-    assets: DiscoveredAsset[];
-    sourceDir?: FileSystemDirectoryHandle;
-    signal: AbortSignal;
-    onProgress: (progress: SaveProgress, savedFile: SavedFile | null) => void;
-  }): Promise<SaveSummary> {
+  private async save(
+    params: SaveOptions,
+    target: { type: "save_metadata"; sourceDir?: FileSystemDirectoryHandle }
+      | { type: "enhance_picks"; destination: FileSystemDirectoryHandle },
+  ): Promise<SaveSummary> {
+    params.signal.throwIfAborted();
     let cancel = () => {};
     params.signal.addEventListener("abort", () => cancel(), { once: true });
     const res = await this.send<
-      Extract<ComputeWorkerResponse, { type: "save_metadata_result" }>
+      Extract<ComputeWorkerResponse, { type: "save_metadata_result" | "enhance_picks_result" }>
     >(
       (requestId) => {
         cancel = () => {
@@ -328,9 +342,8 @@ export class ComputeWorkerClient {
           void handleComputeWorkerRequest(request, () => {});
         };
         return {
-          type: "save_metadata",
+          ...target,
           requestId,
-          sourceDir: params.sourceDir,
           photos: params.photos,
           assets: params.assets,
         };
