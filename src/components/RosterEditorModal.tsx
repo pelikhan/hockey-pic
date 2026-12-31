@@ -126,7 +126,7 @@ export function RosterEditorModal({
   return (
     <ModalDialog
       className="sheet--roster"
-      title={`${team.id} roster`}
+      title={`${team.label} roster`}
       description="Players are matched by team color and jersey number, never by face. Changes stay in this browser."
       onClose={onClose}
       statusMessage={status}

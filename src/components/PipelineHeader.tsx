@@ -28,7 +28,7 @@ export interface PipelineHeaderProps {
   sourceName?: string | null;
   photoCount: number;
   selectedCount: number;
-  teams: ReadonlyArray<{ id: string; teamName: string }>;
+  teams: ReadonlyArray<{ id: string; label?: string; teamName: string }>;
   selectedTeamId: string;
   onSelectTeam: (teamId: string) => void;
   rosterCount: number;
@@ -138,7 +138,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         >
           {props.teams.map((team) => (
             <option key={team.id} value={team.id} title={team.teamName}>
-              {team.id}
+              {team.label ?? team.teamName}
             </option>
           ))}
         </select>

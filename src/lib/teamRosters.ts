@@ -4,11 +4,15 @@ import {
   normalizeTeamName,
   parseRosterCsv,
   serializeRosterCsv,
+  teamsFuzzyMatch,
 } from "./roster";
 
 export interface TeamRoster {
-  /** The file name without its extension, for example "14UAA". Also the label in the app. */
+  /** The file name without its extension, for example "14UAA". Used as the stable storage key. */
   id: string;
+  /** Compact picker label shown in the app header/dialog, e.g. "14UAA Girls" or "18C Szabo". */
+  label: string;
+  /** Full canonical team name written into roster rows, e.g. "Sno-King Jr. Thunderbirds 14UAA Girls". */
   teamName: string;
   players: RosterPlayer[];
 }
@@ -22,18 +26,32 @@ const files = import.meta.glob<string>("../../rosters/*.csv", {
   eager: true,
 });
 
+function deriveTeamLabel(id: string, teamName: string): string {
+  const short = teamName
+    .replace(/^Sno[\s-]?King\s+Jr\.?\s+Thunderbirds\s+/i, "")
+    .trim();
+  return short || id;
+}
+
 export const TEAM_ROSTERS: readonly TeamRoster[] = Object.entries(files).flatMap(
   ([path, csv]) => {
     const players = parseRosterCsv(csv);
     const teamName = players[0]?.team;
     if (!teamName) return [];
-    return [{ id: path.split("/").pop()!.replace(/\.csv$/, ""), teamName, players }];
+    const id = path.split("/").pop()!.replace(/\.csv$/, "");
+    return [{ id, label: deriveTeamLabel(id, teamName), teamName, players }];
   },
 );
 
 function teamNamed(teamName: string): TeamRoster | undefined {
   const name = normalizeTeamName(teamName);
-  return TEAM_ROSTERS.find((team) => normalizeTeamName(team.teamName) === name);
+  if (!name) return undefined;
+  return (
+    TEAM_ROSTERS.find((team) => normalizeTeamName(team.teamName) === name) ??
+    TEAM_ROSTERS.find((team) => normalizeTeamName(team.label) === name) ??
+    TEAM_ROSTERS.find((team) => normalizeTeamName(team.id) === name) ??
+    TEAM_ROSTERS.find((team) => teamsFuzzyMatch(teamName, team.teamName))
+  );
 }
 
 /** The team with this name, or the default team when no file has it. */

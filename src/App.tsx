@@ -591,7 +591,7 @@ export function App() {
       setRosterEdits(nextEdits);
       setRosterModalOpen(false);
       void saveUserSettings({ rosterEdits: nextEdits }).catch(() => {});
-      setPoliteAnnouncement(`Saved the ${team.id} roster with ${nextRoster.length} players.`);
+      setPoliteAnnouncement(`Saved the ${team.label} roster with ${nextRoster.length} players.`);
     },
     [rosterEdits, team],
   );
@@ -606,7 +606,7 @@ export function App() {
       setGalleryView((prev) => ({ ...prev, player: DEFAULT_GALLERY_VIEW.player }));
       void saveUserSettings({ pipelineConfig: nextConfig }).catch(() => {});
       setPoliteAnnouncement(
-        `Switched to ${next.id}, ${playersForTeam(next, rosterEdits).length} players.`,
+        `Switched to ${next.label}, ${playersForTeam(next, rosterEdits).length} players.`,
       );
     },
     [pipelineConfig, rosterEdits],

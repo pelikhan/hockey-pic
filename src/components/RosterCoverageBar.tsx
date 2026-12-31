@@ -36,7 +36,7 @@ export function RosterCoverageBar({
   };
 
   return (
-    <nav className="roster-bar" aria-label="14UAA roster coverage filter">
+    <nav className="roster-bar" aria-label="Team roster coverage filter">
       <ul role="list">
         <li>
           <button

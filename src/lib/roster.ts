@@ -109,9 +109,31 @@ function extractDistinctiveTeamTokens(normalizedTeam: string): string[] {
     .filter((tok) => tok.length >= 2 && !DIVISION_ONLY_TOKENS.has(tok));
 }
 
+function classifySnoKingClubTeam(
+  stripped: string,
+): { division: "14uaa" | "18c" | null } | null {
+  const hasSnoKingBrand = /\b(?:snoking|thunderbirds?)\b/i.test(stripped);
+  const is14uaaPreset = /^14u\s*aa\s+girls$/i.test(stripped);
+  const is18cSzaboPreset = /\bszabo\b/i.test(stripped);
+  if (!hasSnoKingBrand && !is14uaaPreset && !is18cSzaboPreset) {
+    return null;
+  }
+  if (is14uaaPreset || /\b14u\s*aa\b/i.test(stripped)) {
+    return { division: "14uaa" };
+  }
+  if (is18cSzaboPreset || /\b18u?\s*c\b/i.test(stripped)) {
+    return { division: "18c" };
+  }
+  // Mentioned another explicit age division -> keep separate from 14UAA / 18C
+  if (/\b(?:10u|12u|14u|16u|18u|19u)\b/i.test(stripped)) {
+    return null;
+  }
+  return { division: null };
+}
+
 /**
  * Fuzzy team matcher handling VLM team descriptions (e.g. "Sno-King Jr. Thunderbirds 14UAA: navy...")
- * and shortened club/mascot aliases (e.g. "Sno-King", "SnoKing", "Jr. Thunderbirds").
+ * and shortened club/mascot aliases (e.g. "Sno-King", "SnoKing", "Jr. Thunderbirds", "14UAA Girls", "18C Szabo").
  */
 export function teamsFuzzyMatch(
   detectedTeam: string | null | undefined,
@@ -136,6 +158,12 @@ export function teamsFuzzyMatch(
   }
   if (a === b) {
     return true;
+  }
+
+  const skA = classifySnoKingClubTeam(a);
+  const skB = classifySnoKingClubTeam(b);
+  if (skA && skB) {
+    return skA.division === null || skB.division === null || skA.division === skB.division;
   }
 
   if (a.length >= 3 && b.length >= 3) {

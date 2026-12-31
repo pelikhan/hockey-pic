@@ -125,7 +125,9 @@ function clamp(value: number, min: number, max: number): number {
 
 export function isSnoKingTargetTeam(targetTeamName?: string | null): boolean {
   if (!targetTeamName) return false;
-  return /\b(?:sno[\s-]?king|thunderbirds?)\b/i.test(targetTeamName);
+  return /\b(?:sno[\s-]?king|thunderbirds?|14u\s*aa\s+girls|18u?\s*c\s+szabo)\b/i.test(
+    targetTeamName,
+  );
 }
 
 function extractFirstJsonObject(rawText: string): Record<string, unknown> {
@@ -901,7 +903,7 @@ export function buildHockeyVlmPrompt(
     ? `${frameName} shows the full hockey frame; ${cropName} shows a high-resolution crop of the primary player's helmet, upper sleeves/shoulders, and torso to read sleeve numbers, front/side helmet number decals, or back numbers.`
     : "Analyze the full hockey frame, checking upper sleeve/shoulder numbers, front/side helmet number decals, pant leg numbers, and back numbers when turned.";
 
-  return `Analyze this youth ice hockey photograph (Sno-King 14UAA girls / 18UC boys). Return ONLY a single valid JSON object with no markdown commentary.
+  return `Analyze this youth ice hockey photograph (Sno-King 14UAA Girls / 18C Szabo). Return ONLY a single valid JSON object with no markdown commentary.
 ${cropNote}
 
 Target team ("target"): ${config.targetTeamName}

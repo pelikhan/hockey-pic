@@ -562,23 +562,35 @@ describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
     const serialized = serializeRosterCsv(players);
     expect(parseRosterCsv(serialized)).toEqual(players);
 
-    // Sprocket Sports tab-separated roster paste without a team column defaults to Sno-King 14UAA
+    // Sprocket Sports tab-separated roster paste without a team column defaults to Sno-King 14UAA Girls
     const sprocketPaste = "#\tName\tPos\n#14\tClaire Tremblay\tF\n31\tBrooke Halvorsen\tG\n";
     const sprocketParsed = parseRosterCsv(sprocketPaste);
     expect(sprocketParsed).toEqual([
       {
-        team: "Sno-King Jr. Thunderbirds 14UAA",
+        team: "Sno-King Jr. Thunderbirds 14UAA Girls",
         jerseyNumber: "14",
         playerName: "Claire Tremblay",
         position: "F",
       },
       {
-        team: "Sno-King Jr. Thunderbirds 14UAA",
+        team: "Sno-King Jr. Thunderbirds 14UAA Girls",
         jerseyNumber: "31",
         playerName: "Brooke Halvorsen",
         position: "G",
       },
     ]);
+    expect(
+      teamsFuzzyMatch("Sno-King Jr. Thunderbirds 14UAA Girls", "Sno-King Jr. Thunderbirds"),
+    ).toBe(true);
+    expect(
+      teamsFuzzyMatch("Sno-King Jr. Thunderbirds 18C Szabo", "Sno-King Jr. Thunderbirds"),
+    ).toBe(true);
+    expect(
+      teamsFuzzyMatch("Sno-King Jr. Thunderbirds 14UAA Girls", "Sno-King Jr. Thunderbirds 18C Szabo"),
+    ).toBe(false);
+    expect(
+      teamsFuzzyMatch("North Stars 14UAA", "Sno-King Jr. Thunderbirds 14UAA Girls"),
+    ).toBe(false);
   });
 
   it("normalizes team names and jersey numbers including 0, 00, #07 -> 7", () => {
