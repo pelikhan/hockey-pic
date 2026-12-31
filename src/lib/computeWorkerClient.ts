@@ -14,10 +14,27 @@ import type {
 } from "../types";
 import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
+import { selectPhotosForExportScope } from "./exporter";
 
 interface ProgressCallbacks {
   onScanProgress?: (count: number) => void;
   onSaveProgress?: (progress: SaveProgress, savedFile: SavedFile | null) => void;
+}
+
+interface SaveOptions {
+  photos: PhotoRecord[];
+  signal: AbortSignal;
+  onProgress: (progress: SaveProgress, savedFile: SavedFile | null) => void;
+}
+
+// Each full-size decode needs a bitmap, a canvas and a pixel buffer.
+function enhancementConcurrency(): number {
+  const device = globalThis.navigator;
+  const cores = device?.hardwareConcurrency ?? 2;
+  const memory = device && "deviceMemory" in device ? device.deviceMemory : undefined;
+  if (cores < 2 || (typeof memory === "number" && memory <= 2)) return 1;
+  if (cores >= 6 && typeof memory === "number" && memory > 4) return 3;
+  return 2;
 }
 
 interface PendingRequest extends ProgressCallbacks {
@@ -307,14 +324,66 @@ export class ComputeWorkerClient {
       });
   }
 
+  async enhancePicks({
+    photos, assetMap, destination, signal, onProgress,
+  }: SaveOptions & {
+    assetMap: ReadonlyMap<string, DiscoveredAsset>;
+    destination: FileSystemDirectoryHandle;
+  }): Promise<SaveSummary> {
+    signal.throwIfAborted();
+    const picks = selectPhotosForExportScope(photos, "selected_only");
+    const summary: SaveSummary = {
+      enhancedFolder: destination.name, saved: 0, unchanged: 0, skippedNoJpeg: 0,
+      skippedOtherEdits: 0, failedFiles: [], stopped: false, error: null,
+    };
+    let next = 0;
+    let consecutiveFailures = 0;
+
+    // Pull only after the previous JPEG has been encoded and closed on disk.
+    const runLane = async (client: ComputeWorkerClient) => {
+      while (next < picks.length && !signal.aborted && !summary.stopped && !this.disposed) {
+        const photo = picks[next++];
+        try {
+          const asset = assetMap.get(photo.id);
+          const original = asset?.primaryHandle ?? asset?.primaryFile;
+          if (!asset || !original) throw new Error("Original not found. Reopen the source folder.");
+          const { fileSize, lastModified } = asset;
+          await client.send((requestId) => ({
+            type: "enhance_pick", requestId, destination,
+            source: { original, fileSize, lastModified, rank: photo.selectionRank ?? photo.globalRank },
+          }));
+          summary.saved++;
+          consecutiveFailures = 0;
+        } catch (error) {
+          summary.failedFiles.push(photo.fileName);
+          summary.error = error instanceof Error ? error.message : String(error);
+          if (++consecutiveFailures >= 3) summary.stopped = true;
+        }
+        onProgress({
+          completed: summary.saved + summary.failedFiles.length,
+          total: picks.length, currentFile: photo.fileName, enhancedFolder: destination.name,
+        }, null);
+      }
+    };
+
+    if (!picks.length) return summary;
+    const count = this.ensureWorker() ? Math.min(picks.length, enhancementConcurrency()) : 1;
+    const extra = Array.from({ length: count - 1 }, () => new ComputeWorkerClient(this.createWorker));
+    try {
+      await Promise.all([this, ...extra].map(runLane));
+      summary.stopped ||= next < picks.length;
+      return summary;
+    } finally {
+      for (const client of extra) client.terminate();
+    }
+  }
+
   /** Aborting the signal stops after the current file. The summary still arrives. */
-  async saveMetadata(params: {
-    photos: PhotoRecord[];
+  async saveMetadata(params: SaveOptions & {
     assets: DiscoveredAsset[];
     sourceDir?: FileSystemDirectoryHandle;
-    signal: AbortSignal;
-    onProgress: (progress: SaveProgress, savedFile: SavedFile | null) => void;
   }): Promise<SaveSummary> {
+    params.signal.throwIfAborted();
     let cancel = () => {};
     params.signal.addEventListener("abort", () => cancel(), { once: true });
     const res = await this.send<

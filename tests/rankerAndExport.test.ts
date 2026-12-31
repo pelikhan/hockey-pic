@@ -29,6 +29,8 @@ import {
   teamsFuzzyMatch,
 } from "../src/lib/roster";
 import { photosToSave, saveMetadataToOriginals } from "../src/lib/metadataSave";
+import { rebalancePixels } from "../src/lib/enhancePicks";
+import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { buildPhotosImportScript } from "../src/lib/applePhotos";
 import { computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
 import { selectLayer3VlmCandidates } from "../src/pipeline/recoveryPlanner";
@@ -500,7 +502,7 @@ class MockDirectoryHandle {
       this.files.set(fileName, created);
       return created as unknown as FileSystemFileHandle;
     }
-    throw new Error(`File not found: ${fileName}`);
+    throw new DOMException(`File not found: ${fileName}`, "NotFoundError");
   }
 
   async removeEntry(entryName: string): Promise<void> {
@@ -542,6 +544,93 @@ class MockDirectoryHandle {
 }
 
 /* ---------------- Test Suites ---------------- */
+
+describe("Enhanced picks", () => {
+  it("neutralizes cool ice, expands contrast and protects white and black", () => {
+    const data = new Uint8ClampedArray([
+      ...Array(50).fill([160, 180, 200, 255]).flat(),
+      ...Array(50).fill([54, 60, 66, 255]).flat(),
+      0, 0, 0, 255, 255, 255, 255, 255,
+    ]);
+    rebalancePixels(data);
+    const ice = data.slice(0, 3);
+    expect(Math.max(...ice) - Math.min(...ice)).toBeLessThan(3);
+    expect(data[1] - data[201]).toBeGreaterThan(120);
+    expect([...data.slice(-8)]).toEqual([0, 0, 0, 255, 255, 255, 255, 255]);
+  });
+
+  it("leaves a flat saturated jersey alone and lifts dark midtones in a full-range image", () => {
+    const jersey = new Uint8ClampedArray([200, 30, 10, 255, 201, 31, 11, 255]);
+    const before = jersey.slice();
+    rebalancePixels(jersey);
+    expect(jersey).toEqual(before);
+    const image = new Uint8ClampedArray([0, 0, 0, 255, 50, 50, 50, 255, 255, 255, 255, 255]);
+    rebalancePixels(image);
+    expect(image[4]).toBeGreaterThan(50);
+    expect(image[4]).toEqual(image[6]);
+  });
+
+  it("exports only picks in order, keeps existing files and stops between photos", async () => {
+    const destination = new MockDirectoryHandle("Prints");
+    const photo = makePhotoRecord({ id: "first", selectedForGame: true, selectionRank: 1 });
+    const name = "R0001_IMG_0001.jpg";
+    const existing = new MockFileHandle(name, new Uint8Array([10]));
+    destination.files.set(name, existing);
+    const source = new MockFileHandle(photo.fileName, buildSyntheticCanonJpeg({}).jpegBytes);
+    const file = await source.getFile();
+    const controller = new AbortController();
+    const pixels = new Uint8ClampedArray([160, 180, 200, 255]);
+    const decode = vi.fn(async () => ({ width: 1, height: 1, close() {} }));
+    vi.stubGlobal("createImageBitmap", decode);
+    vi.stubGlobal("OffscreenCanvas", class {
+      getContext() {
+        return { setTransform() {}, drawImage() {}, getImageData: () => ({ data: pixels }), putImageData() {} };
+      }
+      convertToBlob() { return new Blob([pixels]); }
+    });
+    try {
+      const result = await new ComputeWorkerClient().enhancePicks({
+        photos: [
+          makePhotoRecord({ id: "unselected" }),
+          makePhotoRecord({ id: "second", selectedForGame: true, selectionRank: 2 }),
+          photo,
+        ],
+        assetMap: new Map([[photo.id, {
+          id: photo.id, fileName: photo.fileName, stemKey: photo.stemKey, relativePath: photo.relativePath,
+          fileSize: file.size, lastModified: file.lastModified,
+          primaryHandle: source as unknown as FileSystemFileHandle,
+        }]]),
+        destination: destination.asHandle(),
+        signal: controller.signal,
+        onProgress: (progress, savedFile) => {
+          expect(progress).toMatchObject({ completed: 1, total: 2, currentFile: photo.fileName });
+          expect(savedFile).toBeNull();
+          controller.abort();
+        },
+      });
+      expect(result).toMatchObject({ saved: 1, stopped: true, failedFiles: [], error: null });
+      expect(decode).toHaveBeenCalledTimes(1);
+      const output = destination.files.get("R0001_IMG_0001-2.jpg")!.getRawBytes();
+      expect(output[2] - output[0]).toBeLessThan(3);
+      expect(existing.createWritableOptionsLog).toHaveLength(0);
+      expect(source.createWritableOptionsLog).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reports a missing pick without substituting a preview or writing a file", async () => {
+    const destination = new MockDirectoryHandle("Prints");
+    const photo = makePhotoRecord({ id: "missing", selectedForGame: true });
+    const result = await new ComputeWorkerClient().enhancePicks({
+      photos: [photo], assetMap: new Map(), destination: destination.asHandle(),
+      signal: new AbortController().signal, onProgress: vi.fn(),
+    });
+    expect(result).toMatchObject({ saved: 0, failedFiles: [photo.fileName] });
+    expect(result.error).toMatch(/original not found/i);
+    expect(destination.files.size).toBe(0);
+  });
+});
 
 describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
   it("parses both DEFAULT_14UAA_ROSTER_CSV and Sno-King roster.example.csv cleanly", () => {

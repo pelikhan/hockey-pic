@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatForecast, forecastRun, parseStageSpeeds, SpeedMeter } from "../src/lib/timeForecast";
+import { formatForecast, forecastRun, forecastSave, parseStageSpeeds, SpeedMeter } from "../src/lib/timeForecast";
 import { createInitialProgress } from "../src/pipeline/pipelineController";
 import {
   DEFAULT_PIPELINE_CONFIG,
@@ -29,6 +29,17 @@ function forecast(
 }
 
 describe("time forecast", () => {
+  it("predicts the finish from remaining photos and updates when export speed changes", () => {
+    const meter = new SpeedMeter();
+    const progress = { total: 10, completed: 0 };
+    expect(forecastSave(progress, meter.add(0, 0), 0)).toBeUndefined();
+    expect(forecastSave({ ...progress, completed: 1 }, meter.add(1, 2000), 2000))
+      .toEqual({ secondsLeft: 18, finishAtMs: 20000 });
+    expect(forecastSave({ ...progress, completed: 4 }, meter.add(4, 4000), 4000))
+      .toEqual({ secondsLeft: 6, finishAtMs: 10000 });
+    expect(forecastSave({ ...progress, completed: 10 }, 1, 10000)).toBeUndefined();
+  });
+
   it("covers every remaining stage, not only the current one", () => {
     const result = forecast({ phase: "layer1_metrics", layer1Completed: 4112, layer1Survivors: 4000 })!;
     expect(result.seconds).toEqual({

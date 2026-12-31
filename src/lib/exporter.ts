@@ -1288,7 +1288,7 @@ interface StreamableJpegSource {
   originalJpegName: string | null;
 }
 
-async function writeChunksToNewFile(
+export async function writeChunksToNewFile(
   dirHandle: FileSystemDirectoryHandle,
   fileName: string,
   chunks: Array<Uint8Array | Blob | string>,

@@ -11,6 +11,7 @@ import {
 } from "../src/lib/platformGate";
 import { PlatformGateModal } from "../src/components/PlatformGateModal";
 import { PipelineHeader, type PipelineHeaderProps } from "../src/components/PipelineHeader";
+import { SaveStatus } from "../src/components/SaveStatus";
 import { filterAndSortPhotos, DEFAULT_GALLERY_VIEW } from "../src/components/photoPresentation";
 import { normalizeJerseyNumber, parseRosterCsv } from "../src/components/rosterCsv";
 import { updatePortfolio } from "../src/components/WeightControls";
@@ -193,7 +194,24 @@ describe("platform gate", () => {
 });
 
 describe("Save and import actions", () => {
-  const header = (platformReport: PlatformGateReport, phase: PipelineHeaderProps["phase"], selectedCount = 2, isSaving = false) => {
+  it("labels the progress bar with the local finish time once export speed is known", () => {
+    const render = (completed: number, estimate?: { secondsLeft: number; finishAtMs: number }) =>
+      renderToStaticMarkup(createElement(SaveStatus, {
+        progress: { completed, total: 200, enhancedFolder: "Prints", estimate },
+        summary: null, error: null, onStop: vi.fn(), onDismiss: vi.fn(),
+      }));
+    expect(render(0)).toContain("Estimating finish time...");
+    const finishAtMs = new Date(2026, 0, 2, 15, 45, 33).getTime();
+    const midway = render(100, { secondsLeft: 120, finishAtMs });
+    expect(midway).toContain("Enhancing 100 of 200");
+    expect(midway).toMatch(/role="progressbar"[^>]*aria-valuenow="50"/);
+    expect(midway).toContain("About 2 min left · Finish around 3:45 PM");
+    const last = render(199, { secondsLeft: 3, finishAtMs });
+    expect(last).toContain("3 sec left · Finish around 3:45:33 PM");
+    expect(last).toContain('aria-valuenow="99"');
+  });
+
+  const header = (platformReport: PlatformGateReport, phase: PipelineHeaderProps["phase"], selectedCount = 2, isSaving = false, enhancedFolder: string | null = null) => {
     const noop = vi.fn();
     return renderToStaticMarkup(createElement(PipelineHeader, {
       platformReport, phase, selectedCount, isSaving, photoCount: 10, rosterCount: 0,
@@ -201,8 +219,23 @@ describe("Save and import actions", () => {
       onSelectTeam: noop, onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
       onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
       onOpenRoster: noop, onSave: noop, onDownloadPhotosImport: noop, onOpenDiagnostics: noop,
+      enhancedFolder, enhanceAfterRun: false, onChooseEnhancedFolder: noop,
+      onEnhanceAfterRun: noop, onEnhanceNow: noop,
     }));
   };
+
+  it("requires a destination and an explicit opt-in to enhance picks", async () => {
+    const report = await runPlatformPreflight(chromeScope());
+    const markup = header(report, "complete");
+    expect(markup).toMatch(/<input type="checkbox" disabled=""/);
+    const configured = header(report, "complete", 2, false, "Prints");
+    expect(configured).toContain("Prints");
+    expect(configured).not.toContain('checked=""');
+    const exportButton = (html: string) => html.match(/<button[^>]*><span>Export now /)?.[0];
+    expect(exportButton(markup)).toContain('aria-disabled="true"');
+    expect(exportButton(configured)).not.toContain('aria-disabled="true"');
+    expect(exportButton(header(report, "complete", 0, false, "Prints"))).toContain('aria-disabled="true"');
+  });
 
   it("allows saving a selection during analysis or pause, but not during a folder switch or another save", async () => {
     const platformReport = await runPlatformPreflight(chromeScope());

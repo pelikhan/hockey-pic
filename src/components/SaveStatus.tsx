@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { Square, X } from "lucide-react";
 import type { SaveProgress, SaveSummary } from "../types";
+import { formatClock, formatForecast } from "../lib/timeForecast";
 import { ActionButton } from "./ActionButton";
 
 export interface SaveStatusProps {
@@ -18,12 +19,22 @@ const MAX_LISTED_FILES = 5;
 const count = (n: number, one: string, many: string) =>
   `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
+function describeEstimate(estimate: SaveProgress["estimate"]): string {
+  if (!estimate) return "Estimating finish time...";
+  const { secondsLeft, finishAtMs } = estimate;
+  const short = secondsLeft < 60;
+  const duration = short ? `${secondsLeft} sec` : formatForecast(secondsLeft);
+  return `About ${duration} left · Finish around ${formatClock(finishAtMs, short)}`;
+}
+
 export function describeSave(summary: SaveSummary): { title: string; notes: string[] } {
   const { saved, unchanged, skippedNoJpeg, skippedOtherEdits, failedFiles } = summary;
   const names = failedFiles.slice(0, MAX_LISTED_FILES).join(", ");
   const more = failedFiles.length - MAX_LISTED_FILES;
   return {
-    title: `${summary.stopped ? "Stopped. " : ""}Saved ${count(saved, "photo", "photos")}.`,
+    title: (summary.stopped ? "Stopped. " : "") + (summary.enhancedFolder
+      ? `Saved ${count(saved, "enhanced JPEG", "enhanced JPEGs")} to "${summary.enhancedFolder}".`
+      : `Saved ${count(saved, "photo", "photos")}.`),
     notes: [
       summary.finderTagged !== undefined &&
         `Finder: ${count(summary.finderTagged, "selected photo has", "selected photos have")} the Red tag.`,
@@ -45,12 +56,15 @@ export function SaveStatus({ progress, summary, error, onStop, onDismiss }: Save
   const id = useId();
 
   if (progress) {
-    const { completed, total, currentFile } = progress;
-    const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
+    const { completed, total, currentFile, estimate } = progress;
+    const percent = total > 0 ? Math.floor((completed / total) * 100) : 0;
     return (
-      <section className="save-status" aria-label="Save to Folder">
+      <section className="save-status" aria-label={progress.enhancedFolder ? "Enhance picks" : "Save to Folder"}>
         <p id={id} className="save-status__title num">
-          Saving {completed.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
+          {progress.enhancedFolder ? "Enhancing" : "Saving"} {completed.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
+          {completed < total && (
+            <span className="save-status__estimate hint">{describeEstimate(estimate)}</span>
+          )}
         </p>
         <div
           className="bar bar--large"
@@ -73,13 +87,14 @@ export function SaveStatus({ progress, summary, error, onStop, onDismiss }: Save
   const report = error ? { title: error, notes: [] } : summary && describeSave(summary);
   if (!report) return null;
   const hasFailed = Boolean(error || summary?.failedFiles.length || summary?.finderError);
-  const showHelper = summary && summary.saved + summary.unchanged > 0 &&
+  const savedMetadata = summary && !summary.enhancedFolder && summary.saved + summary.unchanged > 0;
+  const showHelper = savedMetadata &&
     summary.finderTagged === undefined && !summary.finderError &&
     typeof navigator !== "undefined" && navigator.platform?.startsWith("Mac");
   return (
     <section
       className={`save-status ${hasFailed ? "save-status--fail" : "save-status--pass"}`}
-      aria-label="Save to Folder"
+      aria-label={summary?.enhancedFolder ? "Enhance picks" : "Save to Folder"}
     >
       <div className="save-status__report">
         <p className="save-status__title">{report.title}</p>
@@ -87,7 +102,7 @@ export function SaveStatus({ progress, summary, error, onStop, onDismiss }: Save
           <p key={note}>{note}</p>
         ))}
         {showHelper && <p>No Finder tags added. Open Finder Tags to set up the Mac helper, then save again.</p>}
-        {summary && summary.saved + summary.unchanged > 0 ? (
+        {savedMetadata ? (
           <p>In Finder, search the source folder for the Selected-Top-200 keyword. Sort by Date Modified to see recently saved files, not rank.</p>
         ) : null}
       </div>

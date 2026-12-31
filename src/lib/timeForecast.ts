@@ -1,5 +1,5 @@
 import { isPhotoBlurry } from "./photoAnalysis";
-import type { PhotoRecord, PipelineConfig, PipelineProgress, PortfolioConfig } from "../types";
+import type { PhotoRecord, PipelineConfig, PipelineProgress, PortfolioConfig, SaveProgress } from "../types";
 
 /** The parts of a run that take noticeable time, in order. */
 export type TimedStage = "sharpness" | "pose" | "playerSharp" | "action" | "jersey";
@@ -170,6 +170,22 @@ export class SpeedMeter {
     const elapsed = at - first.at;
     return elapsed > 0 && done > first.done ? ((done - first.done) * 1000) / elapsed : undefined;
   }
+}
+
+export function forecastSave(
+  { completed, total }: SaveProgress,
+  photosPerSecond: number | undefined,
+  now = Date.now(),
+): SaveProgress["estimate"] {
+  if (!photosPerSecond || completed >= total) return undefined;
+  const secondsLeft = Math.ceil((total - completed) / photosPerSecond);
+  return { secondsLeft, finishAtMs: now + secondsLeft * 1000 };
+}
+
+export function formatClock(ms: number, showSeconds = false): string {
+  return new Date(ms).toLocaleTimeString("en-US", {
+    hour: "numeric", minute: "2-digit", second: showSeconds ? "2-digit" : undefined,
+  });
 }
 
 export function formatForecast(seconds: number): string {

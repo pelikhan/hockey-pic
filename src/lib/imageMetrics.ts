@@ -693,7 +693,7 @@ function createCanvasSurface(width: number, height: number): CanvasSurface {
   );
 }
 
-async function encodeSurfaceToJpeg(
+export async function encodeSurfaceToJpeg(
   canvas: OffscreenCanvas | HTMLCanvasElement,
   quality: number,
 ): Promise<Blob> {
@@ -748,19 +748,26 @@ function applyExifOrientationTransform(
   }
 }
 
-/** Some RAW files store the orientation outside the camera-rendered JPEG. */
-export async function orientEmbeddedJpeg(blob: Blob, orientation: number): Promise<Blob> {
-  const bitmap = await createImageBitmap(blob, { imageOrientation: "none" });
+/** Apply an outer RAW orientation only when the embedded image lacks its own. */
+export async function drawOrientedImage(blob: Blob, orientation: number): Promise<CanvasSurface> {
+  const bitmap = await createImageBitmap(blob, {
+    imageOrientation: orientation > 1 ? "none" : "from-image",
+  });
   try {
     const { width, height } = bitmap;
     const swap = orientation >= 5 && orientation <= 8;
     const surface = createCanvasSurface(swap ? height : width, swap ? width : height);
     applyExifOrientationTransform(surface.ctx, orientation, width, height);
     surface.ctx.drawImage(bitmap, 0, 0);
-    return await encodeSurfaceToJpeg(surface.canvas, 0.98);
+    return surface;
   } finally {
     bitmap.close();
   }
+}
+
+export async function orientEmbeddedJpeg(blob: Blob, orientation: number): Promise<Blob> {
+  const { canvas } = await drawOrientedImage(blob, orientation);
+  return encodeSurfaceToJpeg(canvas, 0.98);
 }
 
 /**

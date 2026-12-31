@@ -21,7 +21,7 @@ import {
 } from "./filterFunnel";
 import { PhotoImage } from "./PhotoImage";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
-import { formatForecast, type TimeForecast } from "../lib/timeForecast";
+import { formatClock, formatForecast, type TimeForecast } from "../lib/timeForecast";
 import {
   formatPlayer,
   formatTimeRange,
@@ -87,9 +87,6 @@ function formatElapsed(ms: number): string {
   const s = String(total % 60).padStart(2, "0");
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
-
-const formatClock = (ms: number) =>
-  new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 
 const formatFinish = (secondsLeft: number) => formatClock(Date.now() + secondsLeft * 1000);
 
