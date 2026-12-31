@@ -224,6 +224,12 @@ describe("Save and import actions", () => {
     }));
   };
 
+  it("links to the GitHub repository and the privacy page", async () => {
+    const markup = header(await runPlatformPreflight(chromeScope()), "idle");
+    expect(markup).toContain('href="https://github.com/pelikhan/hockey-pic"');
+    expect(markup).toContain('href="./privacy.html"');
+  });
+
   it("requires a destination and an explicit opt-in to enhance picks", async () => {
     const report = await runPlatformPreflight(chromeScope());
     const markup = header(report, "complete");

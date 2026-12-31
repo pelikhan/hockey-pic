@@ -1,6 +1,7 @@
 import { useEffect, useId } from "react";
 import {
   FileDown,
+  Github,
   HardDrive,
   ImagePlus,
   Images,
@@ -16,6 +17,9 @@ import type { PlatformGateReport } from "../lib/platformGate";
 import { ActionButton } from "./ActionButton";
 import { PlatformStatusBar } from "./PlatformGateModal";
 import { useLatestCallback } from "./useLatestCallback";
+
+export const GITHUB_REPO_URL = "https://github.com/pelikhan/hockey-pic";
+export const PRIVACY_URL = "./privacy.html";
 
 export interface DetectedGame {
   id: string;
@@ -141,7 +145,19 @@ export function PipelineHeader(props: PipelineHeaderProps) {
       </a>
 
       <div className="app-header__brand">
-        <h1>Hockey Pic Studio</h1>
+        <div className="app-header__title">
+          <h1>Hockey Pic Studio</h1>
+          <a
+            className="app-header__github"
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Source code on GitHub"
+            title="Source code on GitHub"
+          >
+            <Github size={14} aria-hidden="true" />
+          </a>
+        </div>
         <p className="muted">
           {props.sourceName ? (
             <>
@@ -153,6 +169,11 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             "Insert a Canon card (EOS_DIGITAL) or choose a folder"
           )}
         </p>
+        <nav className="app-header__links" aria-label="About">
+          <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">
+            Privacy
+          </a>
+        </nav>
       </div>
 
       <div className="app-header__picker">

@@ -646,6 +646,41 @@ input[type="range"]::-webkit-slider-thumb {
   font-size: 0.75rem;
 }
 
+.app-header__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.app-header__github {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--radius-s);
+  color: var(--text-2);
+}
+
+.app-header__github:hover,
+.app-header__github:focus-visible {
+  color: var(--text-1);
+}
+
+.app-header__links {
+  display: flex;
+  gap: 10px;
+  font-size: 0.75rem;
+}
+
+.app-header__links a {
+  color: var(--text-2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.app-header__links a:hover,
+.app-header__links a:focus-visible {
+  color: var(--text-1);
+}
+
 .app-header__actions {
   display: flex;
   flex-wrap: wrap;
