@@ -1976,8 +1976,8 @@ button.timeline__slot:focus-visible {
 }
 
 .loupe__player-input {
-  inline-size: 18ch;
-  max-inline-size: 220px;
+  inline-size: 24ch;
+  max-inline-size: 260px;
   min-block-size: 30px;
   padding: 4px 28px 4px 9px;
   border: 1px solid var(--control-line);
