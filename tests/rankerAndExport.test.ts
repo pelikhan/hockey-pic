@@ -29,7 +29,12 @@ import {
   teamsFuzzyMatch,
 } from "../src/lib/roster";
 import { photosToSave, saveMetadataToOriginals } from "../src/lib/metadataSave";
-import { measureRinkWhiteBalance, rebalancePixels } from "../src/lib/enhancePicks";
+import {
+  injectOrientedExifApp1,
+  measureRinkWhiteBalance,
+  rebalancePixels,
+} from "../src/lib/enhancePicks";
+import { inspectPhotoContainer } from "../src/lib/canonContainer";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { buildPhotosImportScript } from "../src/lib/applePhotos";
 import { computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
@@ -748,6 +753,114 @@ describe("Enhanced picks", () => {
       expect(exportedDims[0]!.width).toBeLessThan(3000);
       expect(exportedDims[0]!.width).toBeGreaterThanOrEqual(1600);
       expect(exportedDims[1]).toEqual({ width: 3000, height: 2000 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("writes upright portrait EXIF orientation and dimensions when adaptive mode crops to 4:5", async () => {
+    // Direct binary test: replace existing EXIF APP1 with upright 4:5 portrait EXIF (Orientation 1, 2160x2700)
+    const baseJpeg = buildSyntheticCanonJpeg({}).jpegBytes;
+    const patched = injectOrientedExifApp1(baseJpeg, 2160, 2700);
+    const inspectedDirect = await inspectPhotoContainer(
+      new Blob([patched as BlobPart], { type: "image/jpeg" }),
+      "portrait.jpg",
+    );
+    expect(inspectedDirect.exif.orientation).toBe(1);
+    expect(inspectedDirect.exif.width).toBe(2160);
+    expect(inspectedDirect.exif.height).toBe(2700);
+
+    // End-to-end adaptive enhancePicks export writes a portrait JPEG whose EXIF reflects it
+    const destination = new MockDirectoryHandle("InstagramPortrait");
+    const layer2 = {
+      playerCount: 1,
+      primarySubjectBox: { x1: 0.44, y1: 0.34, x2: 0.56, y2: 0.76 },
+      jerseyCropBox: null,
+      eyeFocusBox: { x1: 0.47, y1: 0.36, x2: 0.53, y2: 0.41 },
+      primaryKeypoints: Array.from({ length: 17 }, (_, i) => {
+        if (i === 0) return { x: 0.50, y: 0.39, score: 0.95 };
+        if (i === 1) return { x: 0.49, y: 0.38, score: 0.92 };
+        if (i === 2) return { x: 0.51, y: 0.38, score: 0.92 };
+        if (i === 5) return { x: 0.46, y: 0.45, score: 0.92 };
+        if (i === 6) return { x: 0.54, y: 0.45, score: 0.92 };
+        if (i === 11) return { x: 0.47, y: 0.58, score: 0.92 };
+        if (i === 12) return { x: 0.53, y: 0.58, score: 0.92 };
+        if (i === 15) return { x: 0.47, y: 0.73, score: 0.90 };
+        if (i === 16) return { x: 0.53, y: 0.73, score: 0.90 };
+        return { x: 0, y: 0, score: 0 };
+      }),
+      faceEyeScore: 88,
+      eyesVisible: true,
+      faceOrientation: "frontal" as const,
+      poseMovementScore: 76,
+      framingType: "whole_body" as const,
+      framingScore: 74,
+      poseArchetype: "skating_stride" as const,
+      playerSharpnessScore: 88,
+    };
+    const photo = makePhotoRecord({
+      id: "ig-portrait",
+      fileName: "IMG_0020.JPG",
+      selectedForGame: true,
+      selectionRank: 1,
+      exif: { ...DEFAULT_EXIF, width: 3000, height: 2000, iso: 800 },
+      layer2,
+    });
+    const sourceJpeg = buildSyntheticCanonJpeg({}).jpegBytes;
+    const src = new MockFileHandle(photo.fileName, sourceJpeg);
+    const file = await src.getFile();
+
+    const exportedDims: Array<{ width: number; height: number }> = [];
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 3000, height: 2000, close() {} })));
+    vi.stubGlobal("OffscreenCanvas", class {
+      width: number;
+      height: number;
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+      }
+      getContext() {
+        return {
+          setTransform() {},
+          drawImage() {},
+          getImageData: () => ({ data: new Uint8ClampedArray([180, 180, 180, 255]) }),
+          putImageData() {},
+        };
+      }
+      convertToBlob() {
+        exportedDims.push({ width: this.width, height: this.height });
+        return new Blob([sourceJpeg as BlobPart], { type: "image/jpeg" });
+      }
+    });
+    try {
+      const summary = await new ComputeWorkerClient().enhancePicks({
+        photos: [photo],
+        assetMap: new Map([
+          [photo.id, {
+            id: photo.id, fileName: photo.fileName, stemKey: photo.stemKey,
+            relativePath: photo.relativePath, fileSize: file.size, lastModified: file.lastModified,
+            primaryHandle: src as unknown as FileSystemFileHandle,
+          }],
+        ]),
+        destination: destination.asHandle(),
+        cropMode: "adaptive",
+        signal: new AbortController().signal,
+        onProgress: vi.fn(),
+      });
+      expect(summary).toMatchObject({ saved: 1, cropped: 1, failedFiles: [], error: null });
+      expect(exportedDims).toHaveLength(1);
+      const { width, height } = exportedDims[0]!;
+      expect(width).toBeLessThan(height);
+      expect(width / height).toBeCloseTo(0.8, 2);
+
+      const savedBytes = destination.files.get("R0001_IMG_0020.jpg")!.getRawBytes();
+      const inspected = await inspectPhotoContainer(
+        new Blob([savedBytes as BlobPart], { type: "image/jpeg" }),
+        "R0001_IMG_0020.jpg",
+      );
+      expect(inspected.exif.orientation).toBe(1);
+      expect(inspected.exif.width).toBe(width);
+      expect(inspected.exif.height).toBe(height);
     } finally {
       vi.unstubAllGlobals();
     }

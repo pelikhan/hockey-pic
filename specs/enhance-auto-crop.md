@@ -116,16 +116,24 @@ Positive `dirX` = facing/moving right (extra space on the **right**); negative =
 
 Allocate horizontal slack `leadRatio = 0.50 + 0.18 * |dirX|` (`50/50` centered up to `68/32` directional), enforcing a hard trailing minimum (`>= 6–8%` of `cropW`) and targeting `>= 12–18%` ahead of the leading edge when frame bounds allow.
 
-### 5.3 Aspect Ratio Policy
-Lock to standard photographic ratios to keep galleries and prints uniform:
+### 5.3 Aspect Ratio Policy (Instagram-Optimized Adaptive Landscape & Portrait)
+Lock to standard photographic and Instagram feed ratios so galleries, prints, and social posts stay clean:
 
 1. **`"original"` (Default):** Preserve the source image's native aspect ratio (`3:2` landscape or `2:3` portrait).
-2. **`"adaptive"` (Smart Orientation):**
-   - Allow switching landscape `3:2` → portrait **`4:5`** only when: single isolated player (no close interacting peers), vertical subject (`boxAspect < 0.65`, not `goalie_save`/`flying`/`falling`/`multi_player`), low lateral lead demand (`|dirX| < 0.45`), and the `4:5` crop trims `>= 30%` horizontal dead space while passing resolution and zoom floors.
-   - Allow **`4:3`** when a tall full-body skater with moderate lead demand fits significantly better than `3:2`.
+2. **`"adaptive"` (Allow Portrait — Best Landscape or Instagram 4:5):**
+   - Evaluates the best ratio per photo across **native landscape (`3:2`), tight landscape (`4:3`), and Instagram portrait (`4:5`, `0.8`)** using unified vertical + horizontal fill efficiency (`60%` vertical fill + `40%` horizontal fill) alongside eye-line, lead-room, margin safety, and edge-cleanliness scores.
+   - **Instagram `4:5` portrait** is eligible for solo subjects (`interactingPeers.length === 0`, not `multi_player`/`flying`/`falling`, safety hull aspect `< 0.95`) and uses Instagram's high-resolution portrait floor (`>= 1080 × 1350 px`). Tall upright skaters, celebrations, portraits, and tight vertical subjects naturally win `4:5` by eliminating dead side ice/boards.
+   - **Landscape (`3:2` or `4:3`)** naturally wins for fast lateral action requiring generous skating/gaze lead room, sprawling goalie dives, and multi-player battles. Wide horizontal subjects inside native portrait frames can also switch to `4:3` landscape.
 3. **`"none"`:** Bypass cropping; run rink color and contrast rebalancing only.
 
-### 5.4 Horizon & Rink-Board Straightening
+### 5.4 Exported JPEG Metadata (EXIF Orientation & Dimensions)
+- Because `enhancePicks.ts` renders oriented pixels onto an upright canvas before cropping (`sw × sh`, where `sw < sh` for portrait crops), every exported JPEG receives a standards-compliant **EXIF APP1 (`Exif\0\0`)** segment (replacing any stale EXIF APP1 while preserving JFIF APP0):
+  - `ImageWidth (0x0100)` = `sw` and `ImageLength (0x0101)` = `sh`
+  - `Orientation (0x0112)` = `1` (Top-left / upright — matching the physical SOF0 pixel layout)
+  - `ExifVersion (0x9000)` = `"0232"`, `PixelXDimension (0xA002)` = `sw`, `PixelYDimension (0xA003)` = `sh`
+- No camera serial numbers, roster names, or stale landscape orientation flags are carried into shareable exports; macOS Finder, Apple Photos, Lightroom, and Instagram all read consistent portrait or landscape dimensions.
+
+### 5.5 Horizon & Rink-Board Straightening
 - **Critical Hockey Pitfall:** Never auto-level using horizontal edge detectors on **dasher boards, blue lines, or red lines**. From rink corners, portals, or elevated stands, boards are diagonal perspective vanishing lines; leveling them tilts players and goal posts sideways.
 - **v1 Policy:** Axis-aligned pixel slicing only (no rotation). Avoids both diagonal-board false tilts and interpolation softness.
 - **Future v2 Consideration:** If roll straightening is added later, measure only near-vertical plexiglass stanchions/goal posts (`±8°` of vertical), ignore `< 0.8°`, cap at `±4.0°`, and re-solve the inscribed crop box before safety checks.

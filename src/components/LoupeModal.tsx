@@ -36,6 +36,7 @@ import { measuredPlayerSharpness } from "../lib/photoAnalysis";
 import {
   cropProfileLabel,
   effectivePhotoAutoCrop,
+  formatCropAspectLabel,
   normalizedRectToPixelRect,
   resolveOrientedFullDimensions,
 } from "../lib/smartCrop";
@@ -548,6 +549,7 @@ export function LoupeModal({
           {showCropped && activeCrop && (
             <p>
               Auto-crop · {cropProfileLabel(activeCrop.profile)} ·{" "}
+              {formatCropAspectLabel(activeCrop.aspectRatio)} ·{" "}
               {activeCrop.zoomFactor.toFixed(2)}×
             </p>
           )}
@@ -924,6 +926,12 @@ export function LoupeModal({
                 <dd>{cropProfileLabel(autoCrop.profile)}</dd>
                 {autoCrop.applied && (
                   <>
+                    <dt>Aspect</dt>
+                    <dd>
+                      {Math.abs(autoCrop.aspectRatio - 0.8) < 0.03
+                        ? "4:5 portrait (Instagram)"
+                        : formatCropAspectLabel(autoCrop.aspectRatio)}
+                    </dd>
                     <dt>Zoom</dt>
                     <dd className="num">{autoCrop.zoomFactor.toFixed(2)}×</dd>
                     {cropOutputDims && (
@@ -932,6 +940,12 @@ export function LoupeModal({
                         <dd className="num">
                           {cropOutputDims.sw.toLocaleString("en-US")} ×{" "}
                           {cropOutputDims.sh.toLocaleString("en-US")} px
+                        </dd>
+                        <dt>EXIF</dt>
+                        <dd>
+                          {cropOutputDims.sw < cropOutputDims.sh
+                            ? "Portrait (upright, Orientation 1)"
+                            : "Landscape (upright, Orientation 1)"}
                         </dd>
                       </>
                     )}

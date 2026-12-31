@@ -1577,6 +1577,8 @@ export function App() {
           history={historyControls}
           reveal={reveal}
           hasRanking={rankedOutput.photos.some((photo) => photo.layer1)}
+          enhanceCropMode={enhanceCropMode}
+          onEnhanceCropMode={handleEnhanceCropModeChange}
         />
       </div>
 

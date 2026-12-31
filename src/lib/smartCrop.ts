@@ -87,8 +87,18 @@ const KP_RIGHT_ANKLE = 16;
 
 const MIN_SHORT_EDGE_PX = 1200;
 const MIN_LONG_EDGE_PX = 1600;
+/** Instagram's official high-res 4:5 portrait feed standard (1080×1350). */
+const MIN_PORTRAIT_SHORT_EDGE_PX = 1080;
+const MIN_PORTRAIT_LONG_EDGE_PX = 1350;
+const INSTAGRAM_PORTRAIT_ASPECT = 0.8; // 4:5 portrait
 const KP_CONF = 0.30;
 const FULL_FRAME: BoundingBoxNormalized = { x1: 0, y1: 0, x2: 1, y2: 1 };
+
+function resolutionFloorForAspect(aspect: number): { shortEdge: number; longEdge: number } {
+  return aspect < 0.95
+    ? { shortEdge: MIN_PORTRAIT_SHORT_EDGE_PX, longEdge: MIN_PORTRAIT_LONG_EDGE_PX }
+    : { shortEdge: MIN_SHORT_EDGE_PX, longEdge: MIN_LONG_EDGE_PX };
+}
 
 interface ForbiddenBand {
   yMin: number;
@@ -806,37 +816,48 @@ function getAllowedAspectRatios(
   mode: SmartCropInput["mode"],
   nativeAspect: number,
   profile: CropShotProfile,
-  primaryBox: BoundingBoxNormalized,
-  leadDirection: number,
+  hull: BoundingBoxNormalized,
   interactingPeers: SecondaryPlayerBox[],
   layer2: Layer2PoseAnalysis,
 ): number[] {
   if (mode === "original") return [nativeAspect];
 
   const ratios = [nativeAspect];
-  const pBoxAspect = (boxWidth(primaryBox) * nativeAspect) / Math.max(boxHeight(primaryBox), 1e-4);
+  const pushUnique = (ratio: number) => {
+    if (!ratios.some((r) => Math.abs(r - ratio) < 0.03)) {
+      ratios.push(ratio);
+    }
+  };
 
-  // Adaptive 4:5 portrait switch from landscape ONLY for isolated, vertical, low-lateral shots
-  const canSwitchToPortrait =
-    nativeAspect > 1.15 &&
+  const hullPixelAspect = (boxWidth(hull) * nativeAspect) / Math.max(boxHeight(hull), 1e-4);
+
+  // Instagram-optimized 4:5 portrait candidate for solo subjects whose safety hull fits vertically
+  // without sprawling horizontally (keeps goalie crease saves, battles, and dives in landscape).
+  const canUseInstagramPortrait =
     interactingPeers.length === 0 &&
     profile !== "goalie_save" &&
     profile !== "multi_player" &&
     layer2.poseArchetype !== "flying" &&
     layer2.poseArchetype !== "falling" &&
-    pBoxAspect < 0.65 &&
-    Math.abs(leadDirection) < 0.45;
+    hullPixelAspect < 0.95;
 
-  if (canSwitchToPortrait) {
-    ratios.push(0.8); // 4:5 portrait
+  if (canUseInstagramPortrait) {
+    pushUnique(INSTAGRAM_PORTRAIT_ASPECT);
   }
 
-  // Adaptive 4:3 for tall action frames in wider 3:2 landscape
-  if (nativeAspect > 1.42 && profile !== "portrait") {
-    ratios.push(4 / 3);
+  // Tight Instagram-friendly 4:3 landscape for wide 3:2 action or wide horizontal subjects in portrait frames
+  if (
+    (nativeAspect > 1.42 && profile !== "portrait") ||
+    (nativeAspect < 0.95 && hullPixelAspect >= 1.1)
+  ) {
+    pushUnique(4 / 3);
   }
 
   return ratios;
+}
+
+function effectiveEyeLineForAspect(targets: ProfileTargets, aspect: number): number {
+  return aspect < 0.95 ? Math.min(0.34, targets.targetEyeY + 0.06) : targets.targetEyeY;
 }
 
 function placeAndClampRect(
@@ -846,6 +867,7 @@ function placeAndClampRect(
   eyeAnchorY: number,
   leadDirection: number,
   targets: ProfileTargets,
+  targetEyeY: number,
   nudgeX: number,
   nudgeY: number,
   anchorBottomToFrame: boolean,
@@ -887,7 +909,7 @@ function placeAndClampRect(
   if (anchorBottomToFrame && hull.y2 >= 0.96) {
     y1 = 1 - ch;
   } else {
-    const idealY1FromEye = eyeAnchorY - targets.targetEyeY * ch;
+    const idealY1FromEye = eyeAnchorY - targetEyeY * ch;
     const minTopByHeadroom = hull.y1 - targets.headroomRatio * ch;
     // Blend eye-line target with headroom preference
     y1 = Math.min(idealY1FromEye, minTopByHeadroom) + nudgeY * ch;
@@ -940,6 +962,7 @@ function snapAwayFromForbiddenJoints(
       geom.eyeAnchorY,
       leadDirection,
       targets,
+      effectiveEyeLineForAspect(targets, aspect),
       0,
       0,
       anchorBottomToFrame,
@@ -1026,6 +1049,7 @@ function scoreCandidate(
   nativeAspect: number,
   aspect: number,
   maxZoom: number,
+  mode: SmartCropInput["mode"],
 ): number {
   const cw = boxWidth(rect);
   const ch = boxHeight(rect);
@@ -1041,11 +1065,31 @@ function scoreCandidate(
       : fillH > targets.maxFillH
         ? (fillH - targets.maxFillH) * 1.8
         : 0;
-  const fillScore = clamp01(1 - fillDelta * 2.2 - fillBandPenalty);
+  const fillHScore = clamp01(1 - fillDelta * 2.2 - fillBandPenalty);
+
+  // In adaptive mode, also evaluate horizontal fill efficiency so tall solo players naturally
+  // prefer Instagram 4:5 portrait while wide lateral action / battles stay landscape.
+  let fillScore = fillHScore;
+  if (mode === "adaptive") {
+    const fillW = hullW / cw;
+    const needsWideLead = Math.abs(leadDirection) >= 0.45 || targets.preferLandscape;
+    const targetFillW = needsWideLead ? 0.50 : 0.58;
+    const minFillW = needsWideLead ? 0.34 : 0.36;
+    const maxFillW = needsWideLead ? 0.80 : 0.86;
+    const fillWBandPenalty =
+      fillW < minFillW
+        ? (minFillW - fillW) * 1.8
+        : fillW > maxFillW
+          ? (fillW - maxFillW) * 2.2
+          : 0;
+    const fillWScore = clamp01(1 - Math.abs(fillW - targetFillW) * 1.6 - fillWBandPenalty);
+    fillScore = 0.55 * fillHScore + 0.45 * fillWScore;
+  }
 
   // 2. Eye-line & directional lead room alignment (25%)
   const relEyeY = (geom.eyeAnchorY - rect.y1) / ch;
-  const eyeScore = clamp01(1 - Math.abs(relEyeY - targets.targetEyeY) / 0.18);
+  const targetEyeY = effectiveEyeLineForAspect(targets, aspect);
+  const eyeScore = clamp01(1 - Math.abs(relEyeY - targetEyeY) / 0.18);
 
   const leftMargin = (geom.hull.x1 - rect.x1) / cw;
   const rightMargin = (rect.x2 - geom.hull.x2) / cw;
@@ -1060,20 +1104,24 @@ function scoreCandidate(
   const leadScore = clamp01(1 - Math.abs(actualRightShare - desiredRightShare) / 0.35);
   const compositionScore = 0.55 * eyeScore + 0.45 * leadScore;
 
-  // 3. Margin & joint safety (20%)
+  // 3. Margin & joint safety (20%) — 1.0 whenever safe clearance is met; steep penalty when too tight (clipping risk)
   const headroom = (geom.helmetTopY - rect.y1) / ch;
   const headroomScore =
-    headroom < 0.04 && geom.helmetTopY > 0.02
-      ? 0.2
-      : clamp01(1 - Math.abs(headroom - targets.headroomRatio) / 0.12);
+    headroom >= targets.headroomRatio
+      ? 1.0
+      : headroom < 0.04 && geom.helmetTopY > 0.02
+        ? 0.2
+        : clamp01(1 - (targets.headroomRatio - headroom) / Math.max(targets.headroomRatio, 0.06));
 
   let footroomScore = 1.0;
   if (geom.hasUnclippedAnkle && geom.bladeBottomY !== null) {
     const footroom = (rect.y2 - geom.bladeBottomY) / ch;
     footroomScore =
-      footroom < 0.03 && geom.bladeBottomY < 0.97
-        ? 0.2
-        : clamp01(1 - Math.abs(footroom - targets.footroomRatio) / 0.12);
+      footroom >= targets.footroomRatio
+        ? 1.0
+        : footroom < 0.03 && geom.bladeBottomY < 0.97
+          ? 0.2
+          : clamp01(1 - (targets.footroomRatio - footroom) / Math.max(targets.footroomRatio, 0.06));
   }
   const trailingMargin = leadDirection >= 0 ? leftMargin : rightMargin;
   const trailingScore =
@@ -1086,16 +1134,10 @@ function scoreCandidate(
   // 4. Edge cleanliness (15%)
   const edgeScore = 1 - edgeBisectionPenalty(rect, geom.bystanderBoxes);
 
-  // 5. Resolution preservation & aspect conservatism (5%)
+  // 5. Resolution preservation & gentle native-ratio tie-breaker (5%)
   const zoom = Math.min(1 / cw, 1 / ch);
   const resScore = clamp01(1 - Math.max(0, zoom - 1) / Math.max(maxZoom, 1));
-  const aspectChangeBonus =
-    Math.abs(aspect - nativeAspect) > 0.05
-      ? // Only switch to 4:5 portrait when it removes >= 30% horizontal dead space
-        1 - cw >= 0.30
-        ? 0.02
-        : -0.20
-      : 0;
+  const aspectSwitchTieBreaker = Math.abs(aspect - nativeAspect) > 0.05 ? -0.01 : 0;
 
   return (
     0.35 * fillScore +
@@ -1103,7 +1145,7 @@ function scoreCandidate(
     0.20 * safetyScore +
     0.15 * edgeScore +
     0.05 * resScore +
-    aspectChangeBonus
+    aspectSwitchTieBreaker
   );
 }
 
@@ -1154,11 +1196,15 @@ export function computeSmartCrop(
   }
 
   // Resolution floor check on actual decoded pixels
+  const sourceFloor =
+    input.mode === "adaptive"
+      ? { shortEdge: MIN_PORTRAIT_SHORT_EDGE_PX, longEdge: MIN_PORTRAIT_LONG_EDGE_PX }
+      : { shortEdge: MIN_SHORT_EDGE_PX, longEdge: MIN_LONG_EDGE_PX };
   if (
     !Number.isFinite(imageWidth) ||
     !Number.isFinite(imageHeight) ||
-    Math.min(imageWidth, imageHeight) < MIN_SHORT_EDGE_PX ||
-    Math.max(imageWidth, imageHeight) < MIN_LONG_EDGE_PX
+    Math.min(imageWidth, imageHeight) < sourceFloor.shortEdge ||
+    Math.max(imageWidth, imageHeight) < sourceFloor.longEdge
   ) {
     return skipDecision("below_resolution_floor", imageWidth, imageHeight);
   }
@@ -1217,8 +1263,7 @@ export function computeSmartCrop(
     input.mode,
     nativeAspect,
     profile,
-    pBox,
-    leadDirection,
+    geom.hull,
     interactingPeers,
     layer2,
   );
@@ -1247,14 +1292,15 @@ export function computeSmartCrop(
   for (const aspect of allowedAspects) {
     const wRatio = aspect / nativeAspect; // w = h * wRatio
     const maxH = Math.min(1, 1 / wRatio);
+    const { shortEdge, longEdge } = resolutionFloorForAspect(aspect);
 
     // Minimum normalized height satisfying hull, headroom/footroom, resolution floor, and max zoom
     const minHForHull = Math.max(hullH, hullW / wRatio);
     const minHForMargins = hullH / Math.max(targets.maxFillH, 0.5);
     const minHForPx =
       aspect >= 1
-        ? Math.max(MIN_SHORT_EDGE_PX / imageHeight, MIN_LONG_EDGE_PX / (imageWidth * wRatio))
-        : Math.max(MIN_LONG_EDGE_PX / imageHeight, MIN_SHORT_EDGE_PX / (imageWidth * wRatio));
+        ? Math.max(shortEdge / imageHeight, longEdge / (imageWidth * wRatio))
+        : Math.max(longEdge / imageHeight, shortEdge / (imageWidth * wRatio));
     const minHForZoom = Math.min(1 / maxZoom, 1 / (maxZoom * wRatio));
 
     const minValidH = Math.max(minHForHull, minHForPx, minHForZoom);
@@ -1271,8 +1317,8 @@ export function computeSmartCrop(
       const cropPxW = w * imageWidth;
       const cropPxH = h * imageHeight;
       if (
-        Math.min(cropPxW, cropPxH) < MIN_SHORT_EDGE_PX - 0.5 ||
-        Math.max(cropPxW, cropPxH) < MIN_LONG_EDGE_PX - 0.5
+        Math.min(cropPxW, cropPxH) < shortEdge - 0.5 ||
+        Math.max(cropPxW, cropPxH) < longEdge - 0.5
       ) {
         continue;
       }
@@ -1287,6 +1333,7 @@ export function computeSmartCrop(
           geom.eyeAnchorY,
           leadDirection,
           targets,
+          effectiveEyeLineForAspect(targets, aspect),
           nx,
           ny,
           anchorBottomToFrame,
@@ -1310,8 +1357,8 @@ export function computeSmartCrop(
         const rPxW = rW * imageWidth;
         const rPxH = rH * imageHeight;
         if (
-          Math.min(rPxW, rPxH) < MIN_SHORT_EDGE_PX - 0.5 ||
-          Math.max(rPxW, rPxH) < MIN_LONG_EDGE_PX - 0.5
+          Math.min(rPxW, rPxH) < shortEdge - 0.5 ||
+          Math.max(rPxW, rPxH) < longEdge - 0.5
         ) {
           continue;
         }
@@ -1333,6 +1380,7 @@ export function computeSmartCrop(
           nativeAspect,
           aspect,
           maxZoom,
+          input.mode,
         );
         if (score > bestScore) {
           bestScore = score;
@@ -1356,6 +1404,7 @@ export function computeSmartCrop(
     nativeAspect,
     nativeAspect,
     maxZoom,
+    input.mode,
   );
 
   // Already well-framed / do-no-harm gate
@@ -1407,6 +1456,20 @@ export const CROP_PROFILE_LABELS: Record<CropShotProfile, string> = {
 export function cropProfileLabel(profile: string | null | undefined): string {
   if (!profile) return "Full frame";
   return (CROP_PROFILE_LABELS as Record<string, string>)[profile] ?? profile;
+}
+
+/** Human-readable crop aspect ratio label (e.g. "4:5 portrait", "3:2 landscape"). */
+export function formatCropAspectLabel(aspectRatio: number): string {
+  if (!Number.isFinite(aspectRatio) || aspectRatio <= 0) return "Original";
+  if (Math.abs(aspectRatio - 0.8) < 0.03) return "4:5 portrait";
+  if (Math.abs(aspectRatio - 2 / 3) < 0.03) return "2:3 portrait";
+  if (Math.abs(aspectRatio - 0.75) < 0.03) return "3:4 portrait";
+  if (Math.abs(aspectRatio - 4 / 3) < 0.03) return "4:3 landscape";
+  if (Math.abs(aspectRatio - 1.5) < 0.03) return "3:2 landscape";
+  if (Math.abs(aspectRatio - 16 / 9) < 0.03) return "16:9 landscape";
+  if (Math.abs(aspectRatio - 1) < 0.03) return "1:1 square";
+  const orient = aspectRatio < 1 ? "portrait" : "landscape";
+  return `${aspectRatio.toFixed(2)}:1 ${orient}`;
 }
 
 /**

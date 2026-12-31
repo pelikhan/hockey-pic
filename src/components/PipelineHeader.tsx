@@ -289,7 +289,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
                 }
               >
                 <option value="original">Player crop (keep original ratio)</option>
-                <option value="adaptive">Player crop (adaptive 4:5 portrait)</option>
+                <option value="adaptive">Allow portrait (best landscape or Instagram 4:5)</option>
                 <option value="none">Off (full frame only)</option>
               </select>
             </p>

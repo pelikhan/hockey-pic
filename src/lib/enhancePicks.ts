@@ -101,6 +101,155 @@ export function rebalancePixels(
   }
 }
 
+const EXIF_APP1_PREFIX = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00] as const; // "Exif\0\0"
+
+function buildOrientedExifApp1Segment(width: number, height: number): Uint8Array {
+  const w = Math.max(1, Math.round(width));
+  const h = Math.max(1, Math.round(height));
+  // TIFF payload: 8-byte header + IFD0 (4 entries = 54B) + ExifIFD (3 entries = 42B) = 104B
+  const tiffLen = 104;
+  const app1PayloadLen = 2 + EXIF_APP1_PREFIX.length + tiffLen; // 112B
+  const out = new Uint8Array(2 + app1PayloadLen); // 114B
+  out[0] = 0xff;
+  out[1] = 0xe1; // APP1
+  out[2] = (app1PayloadLen >> 8) & 0xff;
+  out[3] = app1PayloadLen & 0xff;
+  out.set(EXIF_APP1_PREFIX, 4);
+
+  const tiffStart = 10;
+  const view = new DataView(out.buffer, out.byteOffset + tiffStart, tiffLen);
+  // Little-endian ("II") TIFF header
+  out[tiffStart] = 0x49;
+  out[tiffStart + 1] = 0x49;
+  view.setUint16(2, 42, true);
+  view.setUint32(4, 8, true); // IFD0 offset
+
+  const writeEntry = (
+    offset: number,
+    tag: number,
+    type: number,
+    count: number,
+    value: number,
+    shortValue = false,
+  ) => {
+    view.setUint16(offset, tag, true);
+    view.setUint16(offset + 2, type, true);
+    view.setUint32(offset + 4, count, true);
+    if (shortValue) {
+      view.setUint16(offset + 8, value, true);
+      view.setUint16(offset + 10, 0, true);
+    } else {
+      view.setUint32(offset + 8, value, true);
+    }
+  };
+
+  // IFD0 @ offset 8 (tags strictly ascending per TIFF 6.0)
+  const exifIfdOffset = 62;
+  view.setUint16(8, 4, true);
+  writeEntry(10, 0x0100, 4, 1, w); // ImageWidth (LONG)
+  writeEntry(22, 0x0101, 4, 1, h); // ImageLength (LONG)
+  writeEntry(34, 0x0112, 3, 1, 1, true); // Orientation = 1 (Top-left / upright)
+  writeEntry(46, 0x8769, 4, 1, exifIfdOffset); // ExifIFDPointer (LONG)
+  view.setUint32(58, 0, true); // Next IFD = 0
+
+  // ExifIFD @ offset 62 (tags strictly ascending)
+  view.setUint16(62, 3, true);
+  // ExifVersion 0x9000 (UNDEFINED, count 4, "0232")
+  view.setUint16(64, 0x9000, true);
+  view.setUint16(66, 7, true);
+  view.setUint32(68, 4, true);
+  out[tiffStart + 72] = 0x30;
+  out[tiffStart + 73] = 0x32;
+  out[tiffStart + 74] = 0x33;
+  out[tiffStart + 75] = 0x32;
+  writeEntry(76, 0xa002, 4, 1, w); // PixelXDimension (LONG)
+  writeEntry(88, 0xa003, 4, 1, h); // PixelYDimension (LONG)
+  view.setUint32(100, 0, true); // Next IFD = 0
+
+  return out;
+}
+
+/**
+ * Splice an upright EXIF APP1 header (`Orientation = 1`, `ImageWidth`, `ImageLength`,
+ * `PixelXDimension`, `PixelYDimension`) into an encoded JPEG so portrait or landscape
+ * crops always carry matching orientation and dimension metadata.
+ * Non-JPEG inputs are returned unchanged.
+ */
+export function injectOrientedExifApp1(
+  jpegBytes: Uint8Array,
+  width: number,
+  height: number,
+): Uint8Array {
+  if (jpegBytes.length < 4 || jpegBytes[0] !== 0xff || jpegBytes[1] !== 0xd8) {
+    return jpegBytes;
+  }
+
+  const leading: Uint8Array[] = [];
+  let offset = 2;
+
+  while (offset + 4 <= jpegBytes.length && jpegBytes[offset] === 0xff) {
+    let markerPos = offset + 1;
+    while (markerPos < jpegBytes.length && jpegBytes[markerPos] === 0xff) markerPos++;
+    if (markerPos + 2 >= jpegBytes.length) break;
+    const marker = jpegBytes[markerPos]!;
+    if (marker === 0xda || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      break;
+    }
+    const segLen = (jpegBytes[markerPos + 1]! << 8) | jpegBytes[markerPos + 2]!;
+    const segEnd = markerPos + 1 + segLen;
+    if (segLen < 2 || segEnd > jpegBytes.length) return jpegBytes;
+
+    if (marker === 0xe0) {
+      // Preserve JFIF APP0 immediately after SOI
+      leading.push(jpegBytes.subarray(offset, segEnd));
+      offset = segEnd;
+      continue;
+    }
+    if (marker === 0xe1) {
+      const payloadStart = markerPos + 3;
+      const isExif =
+        payloadStart + EXIF_APP1_PREFIX.length <= segEnd &&
+        EXIF_APP1_PREFIX.every((b, idx) => jpegBytes[payloadStart + idx] === b);
+      if (isExif) {
+        // Drop any stale EXIF APP1 before inserting updated orientation & dimensions
+        offset = segEnd;
+        continue;
+      }
+    }
+    break;
+  }
+
+  const exifApp1 = buildOrientedExifApp1Segment(width, height);
+  const rest = jpegBytes.subarray(offset);
+  let totalLen = 2 + exifApp1.length + rest.length;
+  for (const seg of leading) totalLen += seg.length;
+
+  const result = new Uint8Array(totalLen);
+  result[0] = 0xff;
+  result[1] = 0xd8;
+  let cursor = 2;
+  for (const seg of leading) {
+    result.set(seg, cursor);
+    cursor += seg.length;
+  }
+  result.set(exifApp1, cursor);
+  cursor += exifApp1.length;
+  result.set(rest, cursor);
+  return result;
+}
+
+async function encodeOrientedJpeg(
+  canvas: OffscreenCanvas | HTMLCanvasElement,
+  width: number,
+  height: number,
+  quality = 0.95,
+): Promise<Blob> {
+  const rawBlob = await encodeSurfaceToJpeg(canvas, quality);
+  const rawBytes = new Uint8Array(await rawBlob.arrayBuffer());
+  const withExif = injectOrientedExifApp1(rawBytes, width, height);
+  return withExif === rawBytes ? rawBlob : new Blob([withExif as BlobPart], { type: "image/jpeg" });
+}
+
 async function enhancedJpeg(
   source: EnhancementSource,
 ): Promise<{ blob: Blob; cropped: boolean }> {
@@ -131,7 +280,7 @@ async function enhancedJpeg(
         const target = createCanvasSurface(sw, sh);
         try {
           target.ctx.putImageData(cropped, 0, 0);
-          return { blob: await encodeSurfaceToJpeg(target.canvas, 0.95), cropped: true };
+          return { blob: await encodeOrientedJpeg(target.canvas, sw, sh, 0.95), cropped: true };
         } finally {
           target.canvas.width = 0;
         }
@@ -140,7 +289,10 @@ async function enhancedJpeg(
 
     rebalancePixels(fullFrame.data, whiteBalance);
     ctx.putImageData(fullFrame, 0, 0);
-    return { blob: await encodeSurfaceToJpeg(canvas, 0.95), cropped: false };
+    return {
+      blob: await encodeOrientedJpeg(canvas, canvas.width, canvas.height, 0.95),
+      cropped: false,
+    };
   } finally {
     canvas.width = 0;
   }

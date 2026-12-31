@@ -20,8 +20,12 @@ import {
   type OperatorVerdict,
 } from "../lib/operatorEdits";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
-import { cropProfileLabel, effectivePhotoAutoCrop } from "../lib/smartCrop";
-import type { PhotoRecord } from "../types";
+import {
+  cropProfileLabel,
+  effectivePhotoAutoCrop,
+  formatCropAspectLabel,
+} from "../lib/smartCrop";
+import type { EnhanceCropMode, PhotoRecord } from "../types";
 import { ActionButton } from "./ActionButton";
 import { blocksButtonKey, decisionGuard } from "./decisionGuard";
 import { FUNNEL_LABELS } from "./filterFunnel";
@@ -64,6 +68,9 @@ export interface PhotoGridProps {
   /** Shown when no photos are loaded. */
   /** False until the first photos are scored, when there is nothing to filter yet. */
   hasRanking: boolean;
+  /** Current global auto-crop framing mode. */
+  enhanceCropMode?: EnhanceCropMode;
+  onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
 }
 
 const SORTS: Array<{ value: GallerySort; label: string }> = [
@@ -128,6 +135,8 @@ export function PhotoGrid({
   history,
   reveal,
   hasRanking,
+  enhanceCropMode,
+  onEnhanceCropMode,
 }: PhotoGridProps) {
   const id = useId();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -436,6 +445,20 @@ export function PhotoGrid({
           >
             Crop preview
           </ActionButton>
+          {onEnhanceCropMode && (
+            <ActionButton
+              aria-pressed={enhanceCropMode === "adaptive"}
+              disabledReason={
+                enhanceCropMode === "none" ? "Auto-crop is turned off in Enhance picks." : null
+              }
+              title="Allow cropping to the best Instagram-optimized ratio — landscape (3:2 / 4:3) or 4:5 portrait — with updated EXIF orientation and dimensions"
+              onClick={() =>
+                onEnhanceCropMode(enhanceCropMode === "adaptive" ? "original" : "adaptive")
+              }
+            >
+              Portrait 4:5
+            </ActionButton>
+          )}
           <label htmlFor={`${id}-sort`}>Sort</label>
           <select
             id={`${id}-sort`}
@@ -688,9 +711,13 @@ const PhotoCard = memo(function PhotoCard({
             {activeCrop ? (
               <span
                 className="chip chip--crop"
-                title={`Auto-crop (${cropProfileLabel(activeCrop.profile)}, ${activeCrop.zoomFactor.toFixed(2)}×)`}
+                title={`Auto-crop (${cropProfileLabel(activeCrop.profile)}, ${formatCropAspectLabel(activeCrop.aspectRatio)}, ${activeCrop.zoomFactor.toFixed(2)}×)`}
               >
-                Crop {activeCrop.zoomFactor.toFixed(1)}×
+                {activeCrop.aspectRatio < 0.95
+                  ? activeCrop.zoomFactor >= 1.05
+                    ? `4:5 · ${activeCrop.zoomFactor.toFixed(1)}×`
+                    : "4:5 portrait"
+                  : `Crop ${activeCrop.zoomFactor.toFixed(1)}×`}
               </span>
             ) : photo.autoCrop?.applied && photo.disableAutoCrop ? (
               <span className="chip" title="Auto-crop disabled on this photo">

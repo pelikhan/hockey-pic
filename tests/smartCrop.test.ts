@@ -3,6 +3,7 @@ import {
   computePhotoAutoCrop,
   computeSmartCrop,
   effectivePhotoAutoCrop,
+  formatCropAspectLabel,
   normalizedRectToPixelRect,
   resolveOrientedFullDimensions,
 } from "../src/lib/smartCrop";
@@ -375,5 +376,69 @@ describe("Player-aware hockey smart crop solver", () => {
 
     expect(effectivePhotoAutoCrop(record)).toEqual(autoCrop);
     expect(effectivePhotoAutoCrop({ ...record, disableAutoCrop: true })).toBeNull();
+  });
+
+  it("picks the best Instagram-optimized ratio (4:5 portrait vs landscape) in adaptive mode", () => {
+    // 1. Upright solo skater in wide 3:2 rink frame → 4:5 Instagram portrait wins
+    const soloPose = makeSkaterPose(0.5, 0.56, 0.44, 0);
+    const portraitPick = computeSmartCrop(
+      baseCropInput(
+        {
+          primarySubjectBox: soloPose.box,
+          eyeFocusBox: soloPose.eyeFocusBox,
+          primaryKeypoints: soloPose.keypoints,
+        },
+        { mode: "adaptive" },
+      ),
+      6000,
+      4000,
+    );
+    expect(portraitPick.applied).toBe(true);
+    expect(portraitPick.aspectRatio).toBeCloseTo(0.8, 2);
+    expect(formatCropAspectLabel(portraitPick.aspectRatio)).toBe("4:5 portrait");
+    const px = normalizedRectToPixelRect(portraitPick.rect, 6000, 4000);
+    expect(px.sw).toBeLessThan(px.sh);
+    expect(px.sw / px.sh).toBeCloseTo(0.8, 2);
+
+    // 2. Embedded 2400x1600 preview still meets Instagram's 1080x1350 portrait floor
+    const previewPortrait = computeSmartCrop(
+      baseCropInput(
+        {
+          primarySubjectBox: soloPose.box,
+          eyeFocusBox: soloPose.eyeFocusBox,
+          primaryKeypoints: soloPose.keypoints,
+        },
+        { mode: "adaptive" },
+      ),
+      2400,
+      1600,
+    );
+    expect(previewPortrait.applied).toBe(true);
+    expect(previewPortrait.aspectRatio).toBeCloseTo(0.8, 2);
+    const previewPx = normalizedRectToPixelRect(previewPortrait.rect, 2400, 1600);
+    expect(previewPx.sw).toBeGreaterThanOrEqual(1080);
+    expect(previewPx.sh).toBeGreaterThanOrEqual(1350);
+
+    // 3. Multi-player battle in adaptive mode stays landscape rather than crushing into portrait
+    const leftSkater = makeSkaterPose(0.38, 0.56, 0.40, 1);
+    const battlePick = computeSmartCrop(
+      baseCropInput(
+        {
+          playerCount: 2,
+          primarySubjectBox: leftSkater.box,
+          eyeFocusBox: leftSkater.eyeFocusBox,
+          primaryKeypoints: leftSkater.keypoints,
+          otherPlayerBoxes: [
+            { box: { x1: 0.48, y1: 0.34, x2: 0.64, y2: 0.78 }, score: 0.91, isReferee: false },
+          ],
+        },
+        { mode: "adaptive", actions: ["battle"] },
+      ),
+      6000,
+      4000,
+    );
+    expect(battlePick.applied).toBe(true);
+    expect(battlePick.aspectRatio).toBeGreaterThan(1.2);
+    expect(formatCropAspectLabel(battlePick.aspectRatio)).toContain("landscape");
   });
 });
