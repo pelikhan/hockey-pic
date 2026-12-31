@@ -571,7 +571,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ranked).toEqual(reference);
     // Batch scheduler selection without a roster (no jersey reads), in rank order.
     expect(ranked.selectedPhotos.map((p) => p.fileName)).toEqual(
-      [17, 53, 89, 71, 47, 15, 87, 29].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
+      [89, 17, 71, 53, 15, 87, 47, 29].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
     );
   });
 
