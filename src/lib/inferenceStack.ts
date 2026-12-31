@@ -44,6 +44,8 @@ import {
 import { applyTeamJersey } from "./teamJersey";
 import { defaultExifMetadata } from "./canonContainer";
 import { computeLayer1MetricsFromRgba } from "./imageMetrics";
+import { createModelCache } from "./modelCache";
+import { MODEL_DB_NAME } from "../pipeline/storageNamespace";
 
 /**
  * Configure ONNX Runtime / Transformers.js for static hosting (e.g. GitHub Pages)
@@ -51,8 +53,10 @@ import { computeLayer1MetricsFromRgba } from "./imageMetrics";
  */
 export function configureTransformersEnv(): void {
   env.allowLocalModels = false;
-  if (typeof caches !== "undefined") {
-    env.useBrowserCache = true;
+  if ("indexedDB" in globalThis) {
+    const name = typeof DedicatedWorkerGlobalScope !== "undefined" ? self.name : MODEL_DB_NAME;
+    env.customCache ??= createModelCache(name);
+    env.useCustomCache = true;
   }
   if (!globalThis.crossOriginIsolated && env.backends?.onnx?.wasm) {
     env.backends.onnx.wasm.numThreads = 1;

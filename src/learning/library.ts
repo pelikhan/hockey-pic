@@ -1,4 +1,4 @@
-import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import { deleteDB, openDB, type DBSchema, type IDBPDatabase } from "idb";
 import { buildRepoIndexedDbName } from "../pipeline/storageNamespace";
 
 const kinds = ["games", "historical", "features", "decisions", "models", "evaluations", "snapshots"] as const;
@@ -30,9 +30,10 @@ interface LibraryDB extends DBSchema {
   state: { key: string; value: State };
 }
 
+const LIBRARY_DB_NAME = buildRepoIndexedDbName("learning-v1");
 let connection: Promise<IDBPDatabase<LibraryDB>> | undefined;
 function database() {
-  return connection ??= openDB<LibraryDB>(buildRepoIndexedDbName("learning-v1"), 1, {
+  return connection ??= openDB<LibraryDB>(LIBRARY_DB_NAME, 1, {
     upgrade(db) {
       const records = db.createObjectStore("records", { keyPath: "key" });
       records.createIndex("group", "group");
@@ -44,6 +45,12 @@ function database() {
     connection = undefined;
     throw error;
   });
+}
+
+export async function deleteLearningDatabase(blocked: () => void) {
+  (await connection)?.close();
+  connection = undefined;
+  await deleteDB(LIBRARY_DB_NAME, { blocked });
 }
 
 function initial(): State {

@@ -272,6 +272,15 @@ describe("PlatformGateModal", () => {
       createElement(PlatformGateModal, { report, onRecheck: () => {} }),
     );
 
+  it("offers database clearing in diagnostics but prevents it during active work", async () => {
+    const report = await runPlatformPreflight(chromeScope());
+    const diagnostics = (storageBusy: boolean) => renderToStaticMarkup(
+      createElement(PlatformGateModal, { report, diagnosticsOpen: true, storageBusy, onRecheck: vi.fn() }),
+    );
+    expect(diagnostics(false)).toContain("Clear all databases");
+    expect(diagnostics(true)).toMatch(/<button[^>]*aria-disabled="true"[^>]*>[^]*?Clear all databases/);
+  });
+
   it("blocks without a close button, and states each result in text", async () => {
     const html = render(await runPlatformPreflight(withNavigator({ gpu: undefined })));
     expect(html).toContain('aria-modal="true"');

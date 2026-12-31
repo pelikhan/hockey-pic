@@ -315,12 +315,6 @@ function defaultCreateMetricsWorker(): WorkerLike {
   }) as unknown as WorkerLike;
 }
 
-function defaultCreateInferenceWorker(): WorkerLike {
-  return new Worker(new URL("../workers/inferenceWorker.ts", import.meta.url), {
-    type: "module",
-  }) as unknown as WorkerLike;
-}
-
 function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) {
     throw new DOMException("Pipeline cancelled", "AbortError");
@@ -468,7 +462,7 @@ export async function runLayeredPipeline(
     hooks?.createMetricsWorker ?? defaultCreateMetricsWorker,
   );
   const inferenceClient = new InferenceWorkerClient(
-    hooks?.createInferenceWorker ?? defaultCreateInferenceWorker,
+    hooks?.createInferenceWorker,
     (modelId, percent, statusText) => {
       emitProgress({
         modelDownloadPercent: Math.round(percent),

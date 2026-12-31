@@ -17,6 +17,7 @@ import type {
   SiglipEmbeddingResult,
   WebGpuCapabilityReport,
 } from "../types";
+import { MODEL_DB_NAME } from "./storageNamespace";
 
 export interface WorkerLike {
   postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -304,6 +305,14 @@ export class MetricsWorkerPool {
   }
 }
 
+function createInferenceWorker(): WorkerLike {
+  return new Worker(new URL("../workers/inferenceWorker.ts", import.meta.url), {
+    type: "module",
+    // The worker's own pathname starts with /src or /assets on root deployments.
+    name: MODEL_DB_NAME,
+  }) as unknown as WorkerLike;
+}
+
 /**
  * Dedicated single-worker WebGPU inference client for Layer 2 (YOLOv8n-pose)
  * and Layer 3 (SigLIP-2 + Qwen3-VL-2B in-browser WebGPU VLM), ensuring serialized
@@ -316,7 +325,7 @@ export class InferenceWorkerClient {
   private disposed = false;
 
   constructor(
-    private readonly createWorker: () => WorkerLike,
+    private readonly createWorker: () => WorkerLike = createInferenceWorker,
     private readonly onModelProgress?: (
       modelId: string,
       percent: number,
