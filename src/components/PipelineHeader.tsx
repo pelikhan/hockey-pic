@@ -27,6 +27,9 @@ export interface PipelineHeaderProps {
   sourceName?: string | null;
   photoCount: number;
   selectedCount: number;
+  teams: ReadonlyArray<{ id: string; teamName: string }>;
+  selectedTeamId: string;
+  onSelectTeam: (teamId: string) => void;
   rosterCount: number;
   /** Games found on the opened card. The picker appears when there are two or more. */
   detectedGames?: DetectedGame[];
@@ -45,6 +48,7 @@ export interface PipelineHeaderProps {
 export function PipelineHeader(props: PipelineHeaderProps) {
   const { platformReport, phase, photoCount, selectedCount, detectedGames = [] } = props;
   const gameSelectId = useId();
+  const teamSelectId = useId();
 
   const isPaused = phase === "paused";
   const isStopped = phase === "idle" || phase === "complete" || phase === "error";
@@ -115,8 +119,25 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         </p>
       </div>
 
+      <div className="app-header__picker">
+        <label htmlFor={teamSelectId}>Team</label>
+        <select
+          id={teamSelectId}
+          value={props.selectedTeamId}
+          disabled={isActive}
+          title={isActive ? "Cancel the current run first." : undefined}
+          onChange={(event) => props.onSelectTeam(event.target.value)}
+        >
+          {props.teams.map((team) => (
+            <option key={team.id} value={team.id} title={team.teamName}>
+              {team.id}
+            </option>
+          ))}
+        </select>
+      </div>
+
       {detectedGames.length > 1 && (
-        <div className="app-header__game">
+        <div className="app-header__picker">
           <label htmlFor={gameSelectId}>Game</label>
           <select
             id={gameSelectId}

@@ -1736,10 +1736,6 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     expect(updatedSettings.scoringWeights.sharpness).toBe(30);
     expect((await loadUserSettings()).scoringWeights.faceEyes).toBe(30);
 
-    // The invented example roster must not come back from settings saved by older versions.
-    await saveUserSettings({ rosterCsv: DEFAULT_14UAA_ROSTER_CSV });
-    expect((await loadUserSettings()).rosterCsv).toBe("");
-
     await clearSession("sess-a");
     expect(await loadSessionPhotos("sess-a")).toEqual([]);
     expect(await loadPhotoThumbnail("sa-1")).toBeNull();

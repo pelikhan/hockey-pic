@@ -2,7 +2,7 @@
 
 Browser-sandboxed **WebGPU + File System Access API** culling and ranking studio for youth ice hockey photography (calibrated on real **Sno-King Jr. Thunderbirds 14UAA Girls & 18UC Boys** games shot on Canon EOS 7D Mark II cameras and culled on an Apple Silicon MacBook Pro M5 24 GB).
 
-Hosted statically on **GitHub Pages** and executed 100% locally inside **Google Chrome or Microsoft Edge**. Photos and roster names never leave your Mac.
+Hosted statically on **GitHub Pages** and executed 100% locally inside **Google Chrome or Microsoft Edge**. Your photos and roster edits never leave your computer. The team rosters in [`rosters/`](rosters) are part of the published site, so anyone who can open the site can read them.
 
 ## Platform Requirements & Origin Isolation
 
@@ -52,7 +52,7 @@ flowchart LR
 4. **Layer 3 — WebGPU Semantic Reranking & Roster Jersey Identification**
    - **Stage 3A (`onnx-community/siglip2-base-patch16-256-ONNX`)**: Fast WebGPU zero-shot scoring for hockey action intensity, close-up eye/portrait impact, and clean framing.
    - **Stage 3B (`onnx-community/Qwen3-VL-2B-Instruct-ONNX` `q4f16` on WebGPU)**: Reads visible team colors and jersey numbers using high-resolution player torso/sleeve crops, classifies hockey actions (`skating`, `shooting`, `goalie_save`, `celebration`, `portrait`, etc.), and runs a **Targeted Roster Recovery Pass** to find underrepresented roster players.
-   - **Privacy by Design**: Players are matched strictly by **team + jersey number** against your local `roster.csv` — never by biometric facial recognition.
+   - **Privacy by Design**: Players are matched strictly by **team + jersey number** against the selected team's roster — never by biometric facial recognition.
 
 5. **Layer 4 — Global Ranking & Constrained 200-Photo Player-Quota Optimizer**
    - Ranks **every** photo in the game (`1..N`) with live-adjustable sliders (re-ranking 8,000 photos in `<20 ms`).
@@ -79,7 +79,9 @@ Hockey Pic Studio loads, losslessly tags, and writes photos back to a local fold
 ### Use on GitHub Pages (Zero Install)
 
 1. Open the deployed GitHub Pages site in **Google Chrome or Microsoft Edge 124+** (designed for macOS, not required; Apple Silicon M-series recommended; WebGPU enabled by default).
-2. Click **Roster** to paste or upload your team's `roster.csv` — or copy-paste a tab-separated roster table directly from Sprocket Sports for [Sno-King 14UAA Girls](https://snokinghockey.sprocketsports.com/team/100318/program/20027/overview?navigationTeamID=29834) or [Sno-King 18UC Boys](https://snokinghockey.sprocketsports.com/team/62931/program/15064/overview?navigationTeamID=29863) (both share Dark Navy, Kelly Green, White, and Grey/Silver Sno-King Jr. Thunderbirds jerseys with black wire helmet cages; see [`roster.example.csv`](roster.example.csv)).
+2. Pick your **Team** in the header: **14UAA** (girls) or **18UC** (boys). Click **Roster** to correct players or import a CSV. Changes are saved per team in your browser, and **Restore Original** brings back the roster from the repo.
+   - To add or update a team for everyone, put a CSV with the columns `team,jersey_number,player_name,position` in [`rosters/`](rosters). The file name becomes the name in the picker.
+   - The two included rosters come from the club's public pages for [14UAA](https://snokinghockey.sprocketsports.com/team/100318/program/20027/roster?navigationTeamID=29834) and [18UC](https://snokinghockey.sprocketsports.com/team/62931/program/15064/roster?navigationTeamID=29863), which show first names and last initials only. Please don't add full names of minors.
 3. Insert your Canon microSD/SD card (e.g., `/Volumes/EOS_DIGITAL`) or choose a local game folder and click **Open Folder / Canon SD Card**, then select the game session you want to rank.
 4. Review the automated Top 200 in the culling grid or Loupe (`←`/`→` navigate, `P` pick, `X` reject, `1`–`5` stars, **Zoom to Eyes**), then click **Save to Drive**.
 

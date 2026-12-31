@@ -11,7 +11,7 @@ import {
   type PortfolioConfig,
   type ScoringWeights,
 } from "../types";
-import { DEFAULT_14UAA_ROSTER_CSV } from "./roster";
+import { migrateSingleRoster, type RosterEdits } from "./teamRosters";
 
 export const DEFAULT_REPO_SLUG = "hockey-pic";
 export const STUDIO_DB_VERSION = 1;
@@ -152,7 +152,7 @@ export interface UserSettingsRecord {
   scoringWeights: ScoringWeights;
   portfolioConfig: PortfolioConfig;
   exportOptions: ExportOptions;
-  rosterCsv: string;
+  rosterEdits: RosterEdits;
   updatedAtMs: number;
 }
 
@@ -257,7 +257,7 @@ export function createDefaultUserSettings(): UserSettingsRecord {
     scoringWeights: { ...DEFAULT_SCORING_WEIGHTS },
     portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG },
     exportOptions: { ...DEFAULT_EXPORT_OPTIONS },
-    rosterCsv: "",
+    rosterEdits: {},
     updatedAtMs: Date.now(),
   };
 }
@@ -409,7 +409,7 @@ export async function loadDirectoryHandle(
 export async function loadUserSettings(): Promise<UserSettingsRecord> {
   const defaults = createDefaultUserSettings();
   const settingsKey = scopedStorageKey("settings:default");
-  let stored: Partial<UserSettingsRecord> | undefined;
+  let stored: (Partial<UserSettingsRecord> & { rosterCsv?: string }) | undefined;
 
   if (!hasIndexedDbSupport()) {
     stored = memoryStore.settings.get(settingsKey);
@@ -442,11 +442,7 @@ export async function loadUserSettings(): Promise<UserSettingsRecord> {
       ...defaults.exportOptions,
       ...(stored.exportOptions ?? {}),
     },
-    rosterCsv:
-      // Older versions saved the invented example roster as the default.
-      typeof stored.rosterCsv === "string" && stored.rosterCsv !== DEFAULT_14UAA_ROSTER_CSV
-        ? stored.rosterCsv
-        : defaults.rosterCsv,
+    rosterEdits: stored.rosterEdits ?? migrateSingleRoster(stored.rosterCsv),
     updatedAtMs: stored.updatedAtMs ?? defaults.updatedAtMs,
   };
 }
@@ -474,10 +470,7 @@ export async function saveUserSettings(
     exportOptions: settings.exportOptions
       ? { ...current.exportOptions, ...settings.exportOptions }
       : current.exportOptions,
-    rosterCsv:
-      typeof settings.rosterCsv === "string"
-        ? settings.rosterCsv
-        : current.rosterCsv,
+    rosterEdits: settings.rosterEdits ?? current.rosterEdits,
     updatedAtMs: Date.now(),
   };
 

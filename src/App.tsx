@@ -55,11 +55,14 @@ import {
   type OperatorHistory,
   type OperatorHistoryStep,
 } from "./lib/operatorEdits";
+import { resolvePhotoPlayers } from "./lib/roster";
 import {
-  parseRosterCsv,
-  resolvePhotoPlayers,
-  serializeRosterCsv,
-} from "./lib/roster";
+  findTeamRoster,
+  playersForTeam,
+  TEAM_ROSTERS,
+  withRosterEdit,
+  type RosterEdits,
+} from "./lib/teamRosters";
 import {
   loadLatestSessionMeta,
   loadSessionPhotos,
@@ -149,10 +152,12 @@ export function App() {
     },
     [updateHistory, updatePhotos],
   );
-  const [roster, setRoster] = useState<RosterPlayer[]>([]);
   const [pipelineConfig, setPipelineConfig] = useState<PipelineConfig>(
     DEFAULT_PIPELINE_CONFIG,
   );
+  const [rosterEdits, setRosterEdits] = useState<RosterEdits>({});
+  const team = findTeamRoster(pipelineConfig.targetTeamName);
+  const roster = useMemo(() => playersForTeam(team, rosterEdits), [team, rosterEdits]);
   const [weights, setWeights] = useState<ScoringWeights>(DEFAULT_SCORING_WEIGHTS);
   const [portfolioConfig, setPortfolioConfig] = useState<PortfolioConfig>(
     DEFAULT_PORTFOLIO_CONFIG,
@@ -215,12 +220,12 @@ export function App() {
         if (!active) return;
         setWeights(settings.scoringWeights);
         setPortfolioConfig(settings.portfolioConfig);
-        setPipelineConfig(settings.pipelineConfig);
+        setPipelineConfig({
+          ...settings.pipelineConfig,
+          targetTeamName: findTeamRoster(settings.pipelineConfig.targetTeamName).teamName,
+        });
         setExportOptions(settings.exportOptions);
-        const parsedRoster = parseRosterCsv(settings.rosterCsv);
-        if (parsedRoster.length > 0) {
-          setRoster(parsedRoster);
-        }
+        setRosterEdits(settings.rosterEdits);
       } catch {
         // Ignore IndexedDB unavailability in restricted environments
       }
@@ -563,13 +568,32 @@ export function App() {
     setPoliteAnnouncement("Scoring weights and player quotas reset to defaults.");
   }, []);
 
-  const handleSaveRoster = useCallback((nextRoster: RosterPlayer[]) => {
-    setRoster(nextRoster);
-    setRosterModalOpen(false);
-    const csv = serializeRosterCsv(nextRoster);
-    void saveUserSettings({ rosterCsv: csv }).catch(() => {});
-    setPoliteAnnouncement(`Saved roster with ${nextRoster.length} players.`);
-  }, []);
+  const handleSaveRoster = useCallback(
+    (nextRoster: RosterPlayer[]) => {
+      const nextEdits = withRosterEdit(rosterEdits, team, nextRoster);
+      setRosterEdits(nextEdits);
+      setRosterModalOpen(false);
+      void saveUserSettings({ rosterEdits: nextEdits }).catch(() => {});
+      setPoliteAnnouncement(`Saved the ${team.id} roster with ${nextRoster.length} players.`);
+    },
+    [rosterEdits, team],
+  );
+
+  const handleSelectTeam = useCallback(
+    (teamId: string) => {
+      const next = TEAM_ROSTERS.find((t) => t.id === teamId);
+      if (!next) return;
+      const nextConfig = { ...pipelineConfig, targetTeamName: next.teamName };
+      setPipelineConfig(nextConfig);
+      // The player filter names a player of the previous team.
+      setGalleryView((prev) => ({ ...prev, player: DEFAULT_GALLERY_VIEW.player }));
+      void saveUserSettings({ pipelineConfig: nextConfig }).catch(() => {});
+      setPoliteAnnouncement(
+        `Switched to ${next.id}, ${playersForTeam(next, rosterEdits).length} players.`,
+      );
+    },
+    [pipelineConfig, rosterEdits],
+  );
 
   const applyHistoryStep = useCallback(
     (step: OperatorHistoryStep) => {
@@ -756,6 +780,9 @@ export function App() {
         sourceName={sourceName}
         photoCount={rankedOutput.photos.length}
         selectedCount={rankedOutput.selectedPhotos.length}
+        teams={TEAM_ROSTERS}
+        selectedTeamId={team.id}
+        onSelectTeam={handleSelectTeam}
         rosterCount={roster.length}
         detectedGames={headerDetectedGames}
         selectedGameId={selectedGameId}
@@ -852,7 +879,7 @@ export function App() {
       {rosterModalOpen ? (
         <RosterEditorModal
           roster={roster}
-          defaultTeam={pipelineConfig.targetTeamName}
+          team={team}
           onSave={handleSaveRoster}
           onClose={() => setRosterModalOpen(false)}
         />

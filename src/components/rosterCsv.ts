@@ -1,33 +1,5 @@
 import type { RosterPlayer } from "../types";
 
-export const EXAMPLE_TEAM = "Sno-King Jr. Thunderbirds 14UAA";
-
-export const EXAMPLE_ROSTER: readonly RosterPlayer[] = (
-  [
-    ["1", "Chloe Lindqvist", "G"],
-    ["4", "Maya Chen", "D"],
-    ["7", "Ava Kowalski", "F"],
-    ["9", "Sofia Ramirez", "F"],
-    ["11", "Harper Sullivan", "D"],
-    ["14", "Claire Tremblay", "F"],
-    ["16", "Zoe Nakamura", "F"],
-    ["18", "Nora Bergstrom", "D"],
-    ["19", "Elena Rossi", "F"],
-    ["21", "Tessa MacLeod", "D"],
-    ["23", "Ruby Okafor", "F"],
-    ["27", "Sadie Pelletier", "F"],
-    ["31", "Brooke Halvorsen", "G"],
-    ["44", "Paige Callahan", "D"],
-    ["77", "Quinn Johansson", "F"],
-    ["88", "Keira Desjardins", "F"],
-  ] as const
-).map(([jerseyNumber, playerName, position]) => ({
-  team: EXAMPLE_TEAM,
-  jerseyNumber,
-  playerName,
-  position,
-}));
-
 /** Removes `#` and leading zeros, but keeps "00", which is distinct from "0". */
 export function normalizeJerseyNumber(value: string): string {
   const digits = value.trim().replace(/^#\s*/, "");

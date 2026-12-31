@@ -1,11 +1,10 @@
 import { useId, useRef, useState } from "react";
-import { FileUp, Plus, Trash2, Users } from "lucide-react";
+import { FileUp, Plus, RotateCcw, Trash2 } from "lucide-react";
 import type { RosterPlayer } from "../types";
+import type { TeamRoster } from "../lib/teamRosters";
 import { ActionButton } from "./ActionButton";
 import { ModalDialog } from "./ModalDialog";
 import {
-  EXAMPLE_ROSTER,
-  EXAMPLE_TEAM,
   normalizeJerseyNumber,
   parseRosterCsv,
   validatePlayer,
@@ -13,8 +12,8 @@ import {
 
 export interface RosterEditorModalProps {
   roster: readonly RosterPlayer[];
-  /** Team for new rows, and for CSV files without a team column. */
-  defaultTeam?: string;
+  /** The team being edited, with its original players. */
+  team: TeamRoster;
   onSave: (roster: RosterPlayer[]) => void;
   onClose: () => void;
 }
@@ -25,7 +24,7 @@ interface Row extends RosterPlayer {
 
 export function RosterEditorModal({
   roster,
-  defaultTeam = EXAMPLE_TEAM,
+  team,
   onSave,
   onClose,
 }: RosterEditorModalProps) {
@@ -56,7 +55,7 @@ export function RosterEditorModal({
   }
 
   const importText = (text: string, source: string) => {
-    const result = parseRosterCsv(text, defaultTeam);
+    const result = parseRosterCsv(text, team.teamName);
     setImportErrors(result.errors);
     if (result.players.length === 0) {
       setStatus("");
@@ -89,7 +88,7 @@ export function RosterEditorModal({
   const add = () => {
     const row: Row = {
       rowId: nextRowId.current++,
-      team: rows[rows.length - 1]?.team ?? defaultTeam,
+      team: rows[rows.length - 1]?.team ?? team.teamName,
       jerseyNumber: "",
       playerName: "",
     };
@@ -127,8 +126,8 @@ export function RosterEditorModal({
   return (
     <ModalDialog
       className="sheet--roster"
-      title="Team roster"
-      description="Players are matched by team color and jersey number, never by face. The roster stays on this Mac."
+      title={`${team.id} roster`}
+      description="Players are matched by team color and jersey number, never by face. Changes stay in this browser."
       onClose={onClose}
       statusMessage={status}
       alertMessage={
@@ -150,7 +149,7 @@ export function RosterEditorModal({
         <h3 id={`${id}-import`}>Import</h3>
         <div className="button-row">
           <ActionButton icon={<FileUp size={16} />} onClick={() => fileRef.current?.click()}>
-            Choose roster.csv
+            Import CSV File
           </ActionButton>
           <input
             ref={fileRef}
@@ -164,15 +163,15 @@ export function RosterEditorModal({
             }}
           />
           <ActionButton
-            icon={<Users size={16} />}
+            icon={<RotateCcw size={16} />}
             onClick={() => {
-              setRows(toRows(EXAMPLE_ROSTER));
+              setRows(toRows(team.players));
               setImportErrors([]);
               setShowErrors(false);
-              setStatus(`Loaded the ${EXAMPLE_ROSTER.length}-player example roster.`);
+              setStatus(`Restored the original ${team.players.length} players.`);
             }}
           >
-            Load 14UAA Example
+            Restore Original
           </ActionButton>
         </div>
         <details>
@@ -267,7 +266,7 @@ export function RosterEditorModal({
                     <td data-label="Position">
                       <input
                         type="text"
-                        size={3}
+                        size={10}
                         aria-label={`Position, ${who}`}
                         value={row.position ?? ""}
                         onChange={(e) => update(row.rowId, { position: e.target.value })}
