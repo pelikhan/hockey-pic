@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  ACTION_CHUNK_SIZE,
   allocateProportionalQuotas,
   CAPTURE_CHUNK_SIZE,
   CaptureOutputChunker,
   ChunkChannel,
   computeFocusChunkSize,
+  DistinctOutputChunker,
   FocusOutputChunker,
   groupActionOutputsForJersey,
   groupDistinctOutputsForAction,
   groupRecoveryOutputsForJersey,
+  isWideSceneTransition,
   JERSEY_CHUNK_SIZE,
   PoseOutputChunker,
 } from "../src/pipeline/stageChunks";
@@ -349,9 +352,158 @@ describe("FocusOutputChunker", () => {
     chunks.excludeDeferred(new Set([photos[1]!.id]));
     expect(chunks.flush()).toEqual([[photos[0]], [photos[2]], [photos[3]]]);
   });
+
+  it("cuts early on a wide visual scene transition once a chunk window has accumulated", () => {
+    const photos = Array.from({ length: CAPTURE_CHUNK_SIZE + 2 }, (_, i) => {
+      const photo = makePhoto(`s${i}`);
+      photo.exif.captureTimeMs = i * 100;
+      photo.lastModified = i * 100;
+      photo.layer1 = {
+        ...photo.layer1!,
+        dHashHex: i < CAPTURE_CHUNK_SIZE ? "0000000000000000" : "ffffffffffffffff",
+      };
+      return photo;
+    });
+    const chunks = new FocusOutputChunker(photos, 450, 28);
+    expect(chunks.add(photos.slice(0, CAPTURE_CHUNK_SIZE))).toEqual([]);
+    // Scene switch on photo 12 happens at 1.2s (well under 10s), yet cuts cleanly.
+    const released = chunks.add([photos[CAPTURE_CHUNK_SIZE]!]);
+    expect(released).toEqual([photos.slice(0, CAPTURE_CHUNK_SIZE)]);
+    expect(chunks.add([photos[CAPTURE_CHUNK_SIZE + 1]!])).toEqual([]);
+    expect(chunks.flush()).toEqual([photos.slice(CAPTURE_CHUNK_SIZE)]);
+  });
+});
+
+describe("isWideSceneTransition & DistinctOutputChunker", () => {
+  const scenePhoto = (
+    id: string,
+    opts: {
+      timeMs: number;
+      dHashHex: string;
+      swatch?: string;
+      burstId?: string;
+      stageStatus?: PhotoRecord["stageStatus"];
+      sharpness?: number;
+      decision?: PhotoRecord["operatorDecision"];
+    },
+  ) => {
+    const p = makePhoto(id, {
+      burstId: opts.burstId ?? `b_${id}`,
+      stageStatus: opts.stageStatus ?? "layer2_scored",
+      operatorDecision: opts.decision ?? "auto",
+      layer2: makeLayer2(true, opts.sharpness ?? 85),
+    });
+    p.exif.captureTimeMs = opts.timeMs;
+    p.lastModified = opts.timeMs;
+    p.layer1 = {
+      ...p.layer1!,
+      dHashHex: opts.dHashHex,
+      dominantSwatchHex: opts.swatch ?? "#1c3d72",
+    };
+    return p;
+  };
+
+  it("detects wide scene transitions by dHash cut, color+hash shift, or time gap+hash shift", () => {
+    const base = scenePhoto("a", { timeMs: 1_000, dHashHex: "0000000000000000", swatch: "#102040" });
+    const sameScene = scenePhoto("b", { timeMs: 1_200, dHashHex: "00000000000000ff", swatch: "#142444" });
+    const hardCut = scenePhoto("c", { timeMs: 1_300, dHashHex: "ffffffff00000000", swatch: "#102040" });
+    const colorShift = scenePhoto("d", { timeMs: 1_300, dHashHex: "00000000000fffff", swatch: "#f0d0c0" });
+    const gapShift = scenePhoto("e", { timeMs: 15_000, dHashHex: "000000000000ffff", swatch: "#102040" });
+    const missingHash = makePhoto("f", { layer1: null });
+
+    expect(isWideSceneTransition(base, sameScene, 28)).toBe(false);
+    expect(isWideSceneTransition(base, hardCut, 28)).toBe(true);
+    expect(isWideSceneTransition(base, colorShift, 28)).toBe(true);
+    expect(isWideSceneTransition(base, gapShift, 28)).toBe(true);
+    expect(isWideSceneTransition(base, missingHash, 28)).toBe(false);
+  });
+
+  it("holds same-scene bursts open and releases completed scenes with proportional Action budgets", () => {
+    const pipelineConfig = { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: 4, burstHashSplitDistance: 28 };
+    const chunker = new DistinctOutputChunker({
+      totalPhotos: 12,
+      pipelineConfig,
+      portfolioConfig: DEFAULT_PORTFOLIO_CONFIG,
+      chunkSize: ACTION_CHUNK_SIZE,
+    });
+
+    // Scene 1: 6 photos (2 bursts, 1 duplicate, 1 blurry)
+    const s1a = scenePhoto("s1a", { timeMs: 1_000, dHashHex: "0000000000000000", burstId: "b1", sharpness: 92 });
+    const s1b = scenePhoto("s1b", { timeMs: 1_100, dHashHex: "0000000000000003", burstId: "b1", stageStatus: "burst_duplicate", sharpness: 70 });
+    const s1c = scenePhoto("s1c", { timeMs: 2_000, dHashHex: "000000000000000f", burstId: "b2", sharpness: 88 });
+    const s1d = scenePhoto("s1d", { timeMs: 2_100, dHashHex: "000000000000001f", burstId: "b2", sharpness: 25 });
+    const s1e = scenePhoto("s1e", { timeMs: 3_000, dHashHex: "000000000000003f", burstId: "b3", sharpness: 86 });
+    const s1f = scenePhoto("s1f", { timeMs: 3_100, dHashHex: "000000000000007f", burstId: "b3", decision: "pick", sharpness: 30 });
+
+    // Adding bursts within the same scene releases nothing yet.
+    expect(chunker.addBurstGroups([[s1a, s1b], [s1c, s1d], [s1e, s1f]])).toEqual([]);
+    expect(chunker.bufferedPhotoCount).toBe(6);
+
+    // Scene 2 arrives with opposite dHash -> Scene 1 is immediately released!
+    // Proportional non-pick quota for 6/12 of budget 4 is 2, plus operator pick s1f = 3 photos.
+    const s2a = scenePhoto("s2a", { timeMs: 4_000, dHashHex: "ffffffffffffffff", burstId: "b4", sharpness: 90 });
+    const s2b = scenePhoto("s2b", { timeMs: 4_100, dHashHex: "fffffffffffffff0", burstId: "b4", sharpness: 84 });
+    const released1 = chunker.addBurstGroups([[s2a, s2b]]);
+    expect(chunker.scenesReleased).toBe(1);
+    const releasedIds = released1.flatMap((c) => c.items.map((p) => p.id));
+    expect(releasedIds).toHaveLength(3);
+    expect(releasedIds).toContain("s1f");
+    expect(releasedIds).not.toContain("s1b");
+    expect(releasedIds).not.toContain("s1d");
+    expect(chunker.releasedNonPickCount).toBe(2);
+
+    // Gradual drift across Scene 2 eventually crosses threshold against sceneAnchor.
+    const s3a = scenePhoto("s3a", { timeMs: 5_000, dHashHex: "00000000ffffffff", burstId: "b5", sharpness: 91 });
+    const released2 = chunker.addBurstGroups([[s3a]]);
+    expect(chunker.scenesReleased).toBe(2);
+    expect(released2.flatMap((c) => c.items.map((p) => p.id))).toHaveLength(1);
+
+    // Capture pause shrinks totalPhotos; flushing trailing Scene 3 respects remaining budget.
+    chunker.setTotalPhotos(9);
+    const trailing = chunker.flush();
+    expect(trailing.flatMap((c) => c.items.map((p) => p.id))).toEqual(["s3a"]);
+    expect(chunker.releasedNonPickCount).toBe(4);
+  });
 });
 
 describe("Downstream stage chunk groupers (Distinct -> Action -> Jersey)", () => {
+  it("respects already-scored streamed budget while still including reconciled priority survivors", () => {
+    const photos = Array.from({ length: 8 }, (_, i) =>
+      makePhoto(`p${i + 1}`, {
+        layer2: makeLayer2(true, 90 - i),
+        layer3:
+          i < 3
+            ? {
+                siglipActionScore: 80,
+                siglipPortraitScore: 70,
+                siglipFramingScore: 75,
+                vlmAnalyzed: false,
+                detectedPlayers: [],
+                actions: [],
+                caption: "",
+                vlmCoolnessScore: null,
+                vlmFaceEyesVisible: null,
+                needsJerseyReview: false,
+                modelUsed: null,
+              }
+            : null,
+      }),
+    );
+    const config = { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: 4 };
+    const chunks = groupDistinctOutputsForAction(
+      photos,
+      config,
+      DEFAULT_PORTFOLIO_CONFIG,
+      12,
+      {
+        alreadyScoredNonPicks: 3,
+        priorityPhotoIds: new Set(["p8"]),
+      },
+    );
+    const ids = chunks.flatMap((c) => c.items.map((p) => p.id));
+    // 1 remaining non-pick slot (p4) + priority reconciled survivor (p8).
+    expect(ids).toEqual(["p4", "p8"]);
+  });
   it("groups Distinct survivors for Action Scoring and finalists/reserves for Jersey Reading", () => {
     const photos = Array.from({ length: 15 }, (_, i) =>
       makePhoto(`p${i + 1}`, {

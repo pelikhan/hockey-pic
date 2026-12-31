@@ -77,9 +77,16 @@ export function currentStepIndex(p: PipelineProgress): number {
     case "roster_recovery":
       return 4;
     default:
-      if (p.layer3Total > 0) return 4;
       if (!p.capturePaused && p.layer1Completed < p.totalDiscovered) return 0;
       if (p.layer2Completed < p.layer2Total) return 1;
+      if (p.playerSharpTotal > 0 && p.playerSharpCompleted < p.playerSharpTotal) return 2;
+      if (
+        p.distinctCompleted > 0 &&
+        p.distinctCompleted < (p.capturePaused ? p.layer1Completed : p.totalDiscovered)
+      ) {
+        return 3;
+      }
+      if (p.layer3Total > 0) return 4;
       if (p.playerSharpTotal > 0) return 2;
       return p.layer2Total > 0 ? 1 : 0;
   }
@@ -115,6 +122,12 @@ export function summarizeFunnel(
       } else if (id === "player_sharp" && p.playerSharpTotal > 0 && p.playerSharpCompleted > 0) {
         status = "current";
       } else if (id === "distinct" && p.distinctCompleted > 0) {
+        status = "current";
+      } else if (
+        id === "jersey" &&
+        p.layer3Total > 0 &&
+        (p.layer3Completed > 0 || (p.phase !== "idle" && p.phase !== "error"))
+      ) {
         status = "current";
       }
     }

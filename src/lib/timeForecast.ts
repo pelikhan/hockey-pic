@@ -104,11 +104,14 @@ export function forecastRun({
   const poseDone = !isBeforeRun && at <= 1 ? Math.max(posed, p.layer2Completed) : posed;
   const focusDone =
     !isBeforeRun && at <= 2 ? Math.max(playerSharpChecked, p.playerSharpCompleted) : playerSharpChecked;
+  const actionDone = !isBeforeRun && at <= 4 ? Math.max(scored, p.layer3Completed) : scored;
+  const actionTotal =
+    at === 4 ? p.layer3Total : !isBeforeRun && p.layer3Total > 0 ? p.layer3Total : finalists;
   const work: Record<TimedStage, number> = {
     previews: left(0, photos.length, p.layer1Completed, measured),
     pose: left(1, poseTotal, p.layer2Completed, poseDone),
     playerSharp: left(2, playerSharpTotal, p.playerSharpCompleted, focusDone),
-    action: left(4, at === 4 ? p.layer3Total : finalists, p.layer3Completed, scored),
+    action: left(4, actionTotal, p.layer3Completed, actionDone),
     // Recovery is conditional. Once verification starts, use only the active queue.
     jersey: at < 5 ? jerseyLimit : at <= 6 ? Math.max(0, p.layer3Total - p.layer3Completed) : 0,
   };
