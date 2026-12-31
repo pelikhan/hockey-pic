@@ -633,11 +633,11 @@ describe("Inference stack environment & worker protocol", () => {
     await handleInferenceWorkerRequest(
       {
         type: "run_layer3_vlm",
-        requestId: "req-fast",
+        requestId: "req-vlm",
         photoId: "photo-1",
         imageBlob: new Blob([new Uint8Array([1, 2, 3])]),
         jerseyCropBox: null,
-        config: { ...DEFAULT_PIPELINE_CONFIG, inferenceMode: "webgpu_fast" },
+        config: DEFAULT_PIPELINE_CONFIG,
         rosterHint: [],
       },
       (msg) => emitted.push(msg),
@@ -655,7 +655,7 @@ describe("Inference stack environment & worker protocol", () => {
     });
     expect(emitted[1]).toMatchObject({
       type: "layer3_vlm_result",
-      requestId: "req-fast",
+      requestId: "req-vlm",
       photoId: "photo-1",
       ok: true,
     });
@@ -870,7 +870,6 @@ describe("Inference stack environment & worker protocol", () => {
     const blob = new Blob([new Uint8Array([1, 2, 3])]);
     const vlmCfg: PipelineConfig = {
       ...DEFAULT_PIPELINE_CONFIG,
-      inferenceMode: "webgpu_full",
     };
 
     try {
@@ -1012,7 +1011,6 @@ describe("Inference stack environment & worker protocol", () => {
     const blob = new Blob([new Uint8Array([1, 2, 3])]);
     const vlmCfg: PipelineConfig = {
       ...DEFAULT_PIPELINE_CONFIG,
-      inferenceMode: "webgpu_full",
     };
 
     try {

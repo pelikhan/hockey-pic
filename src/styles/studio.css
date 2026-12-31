@@ -598,25 +598,6 @@ button.platform-pill:hover {
   gap: 4px;
 }
 
-.popover {
-  position: fixed;
-  inset: 60px 16px auto auto;
-  inline-size: min(360px, calc(100vw - 32px));
-  max-block-size: calc(100dvh - 76px);
-  margin: 0;
-  padding: 16px;
-  overflow: auto;
-  border: 1px solid var(--control-line);
-  border-radius: var(--radius-l);
-  background: var(--surface-2);
-  box-shadow: 0 20px 60px rgb(0 0 0 / 0.6);
-  color: var(--text-1);
-}
-
-.popover__title {
-  font-size: 0.9375rem;
-}
-
 /* ---------- Funnel ---------- */
 
 .funnel {

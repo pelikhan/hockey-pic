@@ -601,7 +601,6 @@ export async function runLayeredPipeline(
       pipelineConfig.maxVlmCandidates,
       pipelineConfig.maxSurvivorsPerSubBurst,
     );
-    const runVlm = pipelineConfig.inferenceMode !== "webgpu_fast";
 
     // Only one large model fits in memory, and loading one evicts the other. Each
     // model therefore handles every photo before the next model is loaded.
@@ -736,14 +735,12 @@ export async function runLayeredPipeline(
     };
 
     await runModelPass("siglip", "layer3_siglip", layer3Candidates, "Scoring action and portraits");
-    if (runVlm) {
-      await runModelPass("vlm", "layer3_vlm", layer3Candidates, "Reading jersey numbers");
-    }
+    await runModelPass("vlm", "layer3_vlm", layer3Candidates, "Reading jersey numbers");
 
     // -------------------------------------------------------------------------
     // ROSTER RECOVERY PASS: Ensure every 14UAA player gets >= 1 (ideally 2+)
     // -------------------------------------------------------------------------
-    if (pipelineConfig.enableRosterRecoveryPass && roster.length > 0 && runVlm && !vlmHasStopped()) {
+    if (pipelineConfig.enableRosterRecoveryPass && roster.length > 0 && !vlmHasStopped()) {
       const recovery = selectUnderQuotaRecoveryCandidates({
         photos: workingPhotos,
         roster,
@@ -787,9 +784,9 @@ export async function runLayeredPipeline(
 
     const metCount = finalRanked.rosterCoverage.filter((c) => c.status === "met").length;
     const totalRoster = finalRanked.rosterCoverage.length;
-    const unread = runVlm
-      ? layer3Candidates.filter((c) => !photoById.get(c.id)?.layer3?.vlmAnalyzed).length
-      : 0;
+    const unread = layer3Candidates.filter(
+      (c) => !photoById.get(c.id)?.layer3?.vlmAnalyzed,
+    ).length;
     const jerseyProblem =
       vlmError && unread > 0
         ? `. Jersey numbers were not read on ${unread.toLocaleString()} photos: ${vlmError}`

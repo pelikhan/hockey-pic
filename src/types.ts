@@ -64,10 +64,6 @@ export type SelectionReason =
   | "excluded_blurry"
   | "excluded_manual";
 
-export type InferenceBackendMode =
-  | "webgpu_full" // YOLOv8n-pose + SigLIP2 + Qwen3-VL-2B all in-browser via WebGPU
-  | "webgpu_fast"; // YOLOv8n-pose + SigLIP2 in-browser via WebGPU (no generative VLM)
-
 export interface ExifMetadata {
   captureTimeMs: number | null;
   exposureTimeSec: number | null;
@@ -281,7 +277,6 @@ export interface PipelineConfig {
   maxSurvivorsPerSubBurst: number; // Default 2
   maxVlmCandidates: number;      // Default 450
   enableRosterRecoveryPass: boolean; // Default true
-  inferenceMode: InferenceBackendMode;
   poseModelId: string;
   siglipModelId: string;
   vlmModelId: string;
@@ -332,7 +327,6 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   maxSurvivorsPerSubBurst: 2,
   maxVlmCandidates: 450,
   enableRosterRecoveryPass: true,
-  inferenceMode: "webgpu_full",
   poseModelId: "Xenova/yolov8n-pose",
   siglipModelId: "onnx-community/siglip2-base-patch16-256-ONNX",
   vlmModelId: "onnx-community/Qwen3-VL-2B-Instruct-ONNX",

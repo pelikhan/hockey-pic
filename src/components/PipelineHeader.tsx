@@ -1,14 +1,13 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId } from "react";
 import {
   FileDown,
   HardDrive,
   Pause,
   Play,
-  Settings2,
   Square,
   Users,
 } from "lucide-react";
-import type { InferenceBackendMode, PipelineConfig, PipelineProgress } from "../types";
+import type { PipelineProgress } from "../types";
 import type { PlatformGateReport } from "../lib/platformGate";
 import { ActionButton } from "./ActionButton";
 import { PlatformStatusBar } from "./PlatformGateModal";
@@ -29,7 +28,6 @@ export interface PipelineHeaderProps {
   photoCount: number;
   selectedCount: number;
   rosterCount: number;
-  pipelineConfig: PipelineConfig;
   /** Games found on the opened card. The picker appears when there are two or more. */
   detectedGames?: DetectedGame[];
   selectedGameId?: string;
@@ -41,7 +39,6 @@ export interface PipelineHeaderProps {
   onCancel: () => void;
   onOpenRoster: () => void;
   onOpenExport: () => void;
-  onPipelineConfigChange: (patch: Partial<PipelineConfig>) => void;
   onOpenDiagnostics: () => void;
 }
 
@@ -192,11 +189,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         >
           Save to Drive
         </ActionButton>
-        <InferenceSettings
-          config={props.pipelineConfig}
-          disabled={isActive}
-          onApply={props.onPipelineConfigChange}
-        />
       </div>
 
       <PlatformStatusBar
@@ -205,98 +197,5 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         onOpenDiagnostics={props.onOpenDiagnostics}
       />
     </header>
-  );
-}
-
-const INFERENCE_MODES: Array<{ value: InferenceBackendMode; label: string }> = [
-  { value: "webgpu_full", label: "WebGPU, full (reads jerseys in the browser)" },
-  { value: "webgpu_fast", label: "WebGPU, fast (no jersey reading)" },
-];
-
-function InferenceSettings({
-  config,
-  disabled,
-  onApply,
-}: {
-  config: PipelineConfig;
-  disabled: boolean;
-  onApply: (patch: Partial<PipelineConfig>) => void;
-}) {
-  const id = useId();
-  const popoverRef = useRef<HTMLDivElement>(null);
-  const [draft, setDraft] = useState(config);
-
-  const patch = (next: Partial<PipelineConfig>) => setDraft((prev) => ({ ...prev, ...next }));
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    onApply({
-      inferenceMode: draft.inferenceMode,
-    });
-    popoverRef.current?.hidePopover();
-  };
-
-  return (
-    <>
-      <button type="button" className="button button--default" popoverTarget={`${id}-panel`}>
-        <Settings2 size={16} />
-        <span>WebGPU mode</span>
-      </button>
-      <div
-        ref={popoverRef}
-        id={`${id}-panel`}
-        popover="auto"
-        role="dialog"
-        aria-labelledby={`${id}-title`}
-        className="popover"
-        onToggle={(event) => {
-          if (event.newState !== "open") return;
-          setDraft(config);
-        }}
-      >
-        <form onSubmit={submit} noValidate className="stack">
-          <h2 id={`${id}-title`} className="popover__title">
-            Vision model
-          </h2>
-          <div className="field">
-            <label htmlFor={`${id}-mode`}>In-browser inference</label>
-            <select
-              id={`${id}-mode`}
-              autoFocus
-              value={draft.inferenceMode}
-              onChange={(e) =>
-                patch({ inferenceMode: e.target.value as InferenceBackendMode })
-              }
-            >
-              {INFERENCE_MODES.map((mode) => (
-                <option key={mode.value} value={mode.value}>
-                  {mode.label}
-                </option>
-              ))}
-            </select>
-            <p className="hint">
-              Runs 100% locally in your browser with WebGPU. Photos never leave this device.
-            </p>
-          </div>
-          <div className="button-row button-row--end">
-            <button
-              type="button"
-              className="button button--default"
-              popoverTarget={`${id}-panel`}
-              popoverTargetAction="hide"
-            >
-              Close
-            </button>
-            <ActionButton
-              type="submit"
-              variant="primary"
-              disabledReason={disabled ? "Cancel the current run first." : null}
-            >
-              Apply
-            </ActionButton>
-          </div>
-        </form>
-      </div>
-    </>
   );
 }

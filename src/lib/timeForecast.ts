@@ -85,7 +85,6 @@ export function forecastRun({
   const survivors = isBeforeRun ? sharp : p.layer1Survivors;
   const sharpShare = checked > 0 ? survivors / checked : 1;
 
-  const usesJerseys = config.inferenceMode !== "webgpu_fast";
   const poseTotal =
     at > 1 || (at === 1 && p.layer2Total > 0)
       ? p.layer2Total
@@ -93,7 +92,7 @@ export function forecastRun({
   const finalists =
     at >= 2 && p.layer3Total > 0 ? p.layer3Total : Math.min(poseTotal, config.maxVlmCandidates);
   const recovery =
-    usesJerseys && config.enableRosterRecoveryPass && rosterSize > 0
+    config.enableRosterRecoveryPass && rosterSize > 0
       ? Math.min(MAX_RECOVERY_PHOTOS, Math.max(0, photos.length * sharpShare - finalists))
       : 0;
 
@@ -103,7 +102,7 @@ export function forecastRun({
     sharpness: left(0, photos.length, p.layer1Completed, measured),
     pose: left(1, poseTotal, p.layer2Completed, posed),
     action: left(2, finalists, p.layer3Completed, scored),
-    jersey: usesJerseys ? left(3, finalists, p.layer3Completed, read) : 0,
+    jersey: left(3, finalists, p.layer3Completed, read),
   };
   if (at < 4) {
     work.action += recovery;

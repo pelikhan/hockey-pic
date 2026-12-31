@@ -1158,20 +1158,7 @@ export async function runVlmInference(
 > {
   configureTransformersEnv();
 
-  if (config.inferenceMode === "webgpu_fast") {
-    return {
-      vlmAnalyzed: false,
-      detectedPlayers: [],
-      actions: ["unknown"],
-      caption: "",
-      vlmCoolnessScore: null,
-      vlmFaceEyesVisible: null,
-      needsJerseyReview: true,
-      modelUsed: null,
-    };
-  }
-
-  // `"webgpu_full"` — Qwen3-VL-2B-Instruct with high-res helmet/sleeve/chest crop
+  // Qwen3-VL-2B-Instruct with high-res helmet/sleeve/chest crop
   return serializeInference(async () => {
     const rawImage = await decodeImageSafely(imageBlob);
     if (!rawImage) {

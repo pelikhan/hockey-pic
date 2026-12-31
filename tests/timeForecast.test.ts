@@ -42,14 +42,12 @@ describe("time forecast", () => {
     expect(forecast({ ...vlm, phase: "paused" }, { activePhase: "layer3_vlm" })!.totalSeconds).toBe(400);
   });
 
-  it("includes roster recovery, and skips jerseys in fast mode", () => {
+  it("includes roster recovery", () => {
     const base = { phase: "layer3_vlm", layer3Total: 100, layer3Completed: 100, layer1Completed: 10, layer1Survivors: 10 } as const;
     expect(forecast(base, { rosterSize: 16 })!.totalSeconds).toBe(60 / 5 + 60 / 0.25);
     expect(
       forecast({ ...base, phase: "roster_recovery", recoveryActionLeft: 0, recoveryJerseyLeft: 10 }, { rosterSize: 16 })!.totalSeconds,
     ).toBe(40);
-    const fast = { ...DEFAULT_PIPELINE_CONFIG, inferenceMode: "webgpu_fast" as const };
-    expect(forecast({}, { rosterSize: 16, config: fast })!.seconds.jersey).toBe(0);
   });
 
   it("does not count saved work again before a resumed run", () => {

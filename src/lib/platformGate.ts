@@ -287,7 +287,7 @@ export function evaluatePlatformEnvironment(
       remediation: webgpu.fp16Supported
         ? null
         : webgpu.webgpuAvailable
-          ? "Use the fast WebGPU mode."
+          ? "Update the browser and the operating system. Without it, photos are still ranked, but jersey numbers may be missing."
           : null,
     },
     {

@@ -543,17 +543,6 @@ export function App() {
     abortRef.current?.abort();
   }, []);
 
-  const handlePipelineConfigChange = useCallback(
-    (patch: Partial<PipelineConfig>) => {
-      setPipelineConfig((prev) => {
-        const next = { ...prev, ...patch };
-        void saveUserSettings({ pipelineConfig: next }).catch(() => {});
-        return next;
-      });
-    },
-    [],
-  );
-
   const handleWeightsChange = useCallback((next: ScoringWeights) => {
     setWeights(next);
     void saveUserSettings({ scoringWeights: next }).catch(() => {});
@@ -768,7 +757,6 @@ export function App() {
         photoCount={rankedOutput.photos.length}
         selectedCount={rankedOutput.selectedPhotos.length}
         rosterCount={roster.length}
-        pipelineConfig={pipelineConfig}
         detectedGames={headerDetectedGames}
         selectedGameId={selectedGameId}
         onSelectGame={setSelectedGameId}
@@ -783,7 +771,6 @@ export function App() {
         onCancel={handleCancel}
         onOpenRoster={() => setRosterModalOpen(true)}
         onOpenExport={handleOpenExport}
-        onPipelineConfigChange={handlePipelineConfigChange}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
       />
 
