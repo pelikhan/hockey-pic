@@ -5,6 +5,7 @@ import {
 } from "../types.ts";
 
 const GRID_DIM = 8;
+const OBSTRUCTION_SCAN_LINES = 32;
 const NIBBLE_POPCOUNT = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4] as const;
 
 function clamp(val: number, min: number, max: number): number {
@@ -107,7 +108,7 @@ function percentileFromSorted(sorted: readonly number[], p: number): number {
   return sorted[lo]! * (1 - frac) + sorted[hi]! * frac;
 }
 
-function percentileFromHistogram(
+export function percentileFromHistogram(
   hist: Uint32Array,
   total: number,
   p: number,
@@ -161,6 +162,70 @@ interface TileStats {
 }
 
 /**
+ * A dark jersey can have a smooth interior too. Look for a broad rise
+ * towards the rink before any crisp contour, averaging across each scan
+ * to suppress grain without softening the boundary.
+ */
+function softEdgeArea(
+  luma: Float32Array,
+  width: number,
+  height: number,
+  side: "left" | "right" | "bottom",
+): number {
+  const bottom = side === "bottom";
+  const start = bottom ? (height - 1) * width : side === "right" ? width - 1 : 0;
+  const step = bottom ? -width : side === "right" ? -1 : 1;
+  const across = bottom ? 1 : width;
+  const length = bottom ? height : width;
+  const breadth = bottom ? width : height;
+  const lines = OBSTRUCTION_SCAN_LINES;
+  let confirmed = 0;
+  let depthSum = 0;
+  const darkCores: number[] = [];
+  for (let i = 0; i < lines; i++) {
+    const origin = start + Math.floor(((i + 0.5) * breadth) / lines) * across;
+    const edge = (luma[origin - across]! + luma[origin]! + luma[origin + across]!) / 3;
+    if (edge > 150) continue;
+    const target = edge + 70;
+    let previous = edge;
+    let depth = 1;
+    for (; depth < length / 2; depth++) {
+      const p = origin + depth * step;
+      const level = (luma[p - across]! + luma[p]! + luma[p + across]!) / 3;
+      if (Math.abs(level - previous) > 22 || level < edge - 45) break;
+      previous = level;
+      if (level >= target) break;
+    }
+    // Require local contrast too: a slow lighting gradient isn't an edge.
+    const before = Math.max(0, depth - Math.round(length / 8));
+    if (previous >= target && previous - luma[origin + before * step]! >= 45) {
+      confirmed++;
+      depthSum += depth;
+    } else if (edge < 100 && previous < 110) {
+      darkCores.push(depth);
+    }
+  }
+  // Where the silhouette meets a dark player instead of ice the boundary
+  // can disappear. Extend only as far as the visible soft edges support.
+  if (!confirmed) return 0;
+  const meanDepth = depthSum / confirmed;
+  for (const depth of darkCores) depthSum += Math.min(depth, meanDepth);
+  const confidence = Math.min(1, confirmed / (lines / 4));
+  return (depthSum / (length * lines)) * confidence;
+}
+
+function foregroundObstructionRatio(luma: Float32Array, width: number, height: number): number {
+  if (Math.min(width, height) < OBSTRUCTION_SCAN_LINES * 2) return 0;
+
+  // Compare opposing sides along the same rows so a soft backdrop around
+  // the player doesn't count. Ignore upper stands; bottom intrusions cover ice.
+  const left = softEdgeArea(luma, width, height, "left");
+  const right = softEdgeArea(luma, width, height, "right");
+  const bottom = softEdgeArea(luma, width, height, "bottom");
+  return round2(Math.max(Math.abs(left - right), bottom));
+}
+
+/**
  * Pure pixel-buffer Layer 1 metrics analyzer (100% deterministic & testable in Node without DOM).
  * Tuned specifically for 14UAA indoor ice hockey photography.
  */
@@ -179,6 +244,7 @@ export function computeLayer1MetricsFromRgba(
       sharpnessScore: 0,
       globalSharpnessScore: 0,
       backgroundBlurRatio: 1,
+      foregroundObstructionRatio: 0,
       opticalMotionScore: 0,
       exposureScore: 0,
       technicalQuality: 0,
@@ -205,7 +271,7 @@ export function computeLayer1MetricsFromRgba(
   let fallbackFgCount = 0;
 
   let totalLumaSum = 0;
-  let clippedHighCount = 0;
+  let clippedHighWeight = 0;
   let crushedDarkCount = 0;
   let deepShadowCount = 0;
 
@@ -228,8 +294,9 @@ export function computeLayer1MetricsFromRgba(
       const lBin = clamp(Math.round(l), 0, 255);
       lumaHist[lBin]!++;
 
-      if (l > 252 || (r > 253 && g > 253 && b > 253)) {
-        clippedHighCount++;
+      // A single saturated blue channel is common on ice under rink LEDs.
+      if (l > 248) {
+        clippedHighWeight += l > 252 ? 1 : 0.2;
       } else if (l < 10) {
         crushedDarkCount++;
       }
@@ -532,43 +599,29 @@ export function computeLayer1MetricsFromRgba(
   // preserves unclipped white ice (L=195..244) and -0.7 EV highlight-protected rink exposures
   // while separating dark/underexposed bench shots and washed-out empty-ice frames instead of saturating at 100.
   const meanLuma = totalLumaSum / totalPixels;
-  const clippedHighRatio = clippedHighCount / totalPixels;
+  const clippedHighRatio = clippedHighWeight / totalPixels;
   const crushedDarkRatio = crushedDarkCount / totalPixels;
   const deepShadowRatio = deepShadowCount / totalPixels;
-  const p10Luma = percentileFromHistogram(lumaHist, totalPixels, 0.1);
+  // A white jersey against ice may leave only a few percent of dark equipment.
+  const shadowAnchor = percentileFromHistogram(lumaHist, totalPixels, 0.02);
   const p90Luma = percentileFromHistogram(lumaHist, totalPixels, 0.9);
-  const dynamicRange = p90Luma - p10Luma;
+  const dynamicRange = Math.max(0, p90Luma - Math.max(24, shadowAnchor));
 
   let exposureRaw = 84;
 
-  // Penalize blown highlights (> 252) beyond small specular glints (3%)
-  if (clippedHighRatio > 0.03) {
-    exposureRaw -= (clippedHighRatio - 0.03) * 145;
-  }
+  exposureRaw -= Math.max(0, clippedHighRatio - 0.03) * 145;
 
-  // Smoothly penalize dark/underexposed arena/bench shots while protecting -0.5..-0.8 EV rink shots
-  if (meanLuma < 52) {
-    exposureRaw -= (52 - meanLuma) * 1.45;
-  } else if (meanLuma < 86) {
-    exposureRaw -= (86 - meanLuma) * 0.35;
-  }
-  if (p90Luma < 90) {
-    exposureRaw -= (90 - p90Luma) * 0.65;
-  } else if (p90Luma < 160) {
-    exposureRaw -= (160 - p90Luma) * 0.14;
-  }
-  if (crushedDarkRatio > 0.6) {
-    exposureRaw -= (crushedDarkRatio - 0.6) * 90;
-  } else if (crushedDarkRatio > 0.08) {
-    exposureRaw -= (crushedDarkRatio - 0.08) * 35;
-  }
-  if (deepShadowRatio > 0.28) {
-    exposureRaw -= (deepShadowRatio - 0.28) * 38;
-  }
+  // Dim ice/boards are stronger evidence than a low mean (dark stands or uniforms).
+  // Add the ramps so getting darker can never remove a penalty at a breakpoint.
+  exposureRaw -= Math.max(0, 185 - p90Luma) * 0.45;
+  exposureRaw -= Math.max(0, 86 - meanLuma) * 0.35;
+  exposureRaw -= Math.max(0, 52 - meanLuma) * 1.1;
+  exposureRaw -= Math.max(0, crushedDarkRatio - 0.05) * 90;
+  exposureRaw -= Math.max(0, deepShadowRatio - 0.28) * 38;
 
-  // Penalize empty washed-out ice frames lacking any dark subject anchor (p10 > 135)
-  if (p10Luma > 135 && dynamicRange < 85) {
-    exposureRaw -= (p10Luma - 135) * 0.28;
+  // Penalize empty washed-out ice frames lacking any dark subject anchor.
+  if (shadowAnchor > 135 && dynamicRange < 85) {
+    exposureRaw -= (shadowAnchor - 135) * 0.28;
   }
 
   // Penalize ultra-bright washed-out haze even below hard clip (> 245 mean across entire frame)
@@ -576,7 +629,7 @@ export function computeLayer1MetricsFromRgba(
     exposureRaw -= (meanLuma - 245) * 4.5;
   }
 
-  // Reward healthy rink tonal separation (skaters + unclipped ice) across 40..195 dynamic range
+  // Stop rewarding contrast once the tones separate: deeper shadows aren't better.
   if (dynamicRange >= 40) {
     exposureRaw += Math.min(14, (dynamicRange - 40) * 0.095);
   } else if (dynamicRange < 15) {
@@ -601,6 +654,7 @@ export function computeLayer1MetricsFromRgba(
     sharpnessScore,
     globalSharpnessScore,
     backgroundBlurRatio,
+    foregroundObstructionRatio: foregroundObstructionRatio(luma, width, height),
     opticalMotionScore,
     exposureScore,
     technicalQuality,
@@ -691,6 +745,21 @@ function applyExifOrientationTransform(
     default:
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       break;
+  }
+}
+
+/** Some RAW files store the orientation outside the camera-rendered JPEG. */
+export async function orientEmbeddedJpeg(blob: Blob, orientation: number): Promise<Blob> {
+  const bitmap = await createImageBitmap(blob, { imageOrientation: "none" });
+  try {
+    const { width, height } = bitmap;
+    const swap = orientation >= 5 && orientation <= 8;
+    const surface = createCanvasSurface(swap ? height : width, swap ? width : height);
+    applyExifOrientationTransform(surface.ctx, orientation, width, height);
+    surface.ctx.drawImage(bitmap, 0, 0);
+    return await encodeSurfaceToJpeg(surface.canvas, 0.98);
+  } finally {
+    bitmap.close();
   }
 }
 

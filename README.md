@@ -39,25 +39,34 @@ flowchart LR
    - Uses an 8 KB head/tail slice fingerprint + IndexedDB checkpointing so interrupted 8,000-photo runs resume instantaneously.
 
 2. **Layer 1 — Parallel Web Worker Technical Gate & Burst Sub-Clustering**
+   - Keeps 2–4 metrics workers busy with a rolling queue of at most two files per worker, including reads and cache writes. Burst grouping and the pose budget wait for all technical scores.
    - Evaluates **ice-rink-tuned sharpness** on an $8 \times 8$ tile grid (separating high-contrast/saturated skaters from bright white rink ice so back-focused boards don't fool global sharpness and white ice isn't penalized as overexposed).
    - Rejects blurry frames below the configurable sharpness gate while keeping deterministic ranks across all 4,000–8,000 photos.
+   - Uses the brightness of the ice and boards, shadow detail and highlight clipping to rank burst candidates. Exposure never rejects a photo.
    - Measures **optical movement cues** (subject-to-background panning blur ratio, ice-spray highlights, shutter speed prior).
    - Computes a 64-bit perceptual `dHash` to split camera bursts when panning to a new player and advances the sharpest distinct frames per sub-burst.
 
 3. **Layer 2 — WebGPU Pose, Eyes, Movement & Cinematographic Framing (`Xenova/yolov8n-pose`)**
+   - Prefetches at most one preview per metrics worker plus one for the GPU. Each pose passes its preview directly to a Player Sharp worker while WebGPU processes the next frame. Ranking and finalist selection wait for all focus results; GPU models still run one at a time.
+   - **Player selection**: Checks each detected torso for repeated vertical black-and-white referee stripes before choosing the main player. Other players in the same frame remain eligible. Frames with only recognized officials show **No Player Found**. Manual picks and jersey assignments still apply.
    - **Face Facing & Eyes Visible**: Scores frontal symmetry and confidence of `left_eye`, `right_eye`, and `nose` vs. `ears` (heavily penalizing back-of-helmet frames) plus local pixel focus inside the helmet cage/visor eye box.
+   - **Player focus**: Checks the head, visible eye areas when large enough, and jersey separately on the 768 px analysis preview. **Ultra sharp** requires strong head and torso detail, not just sharp cage wires or a soft background. The ranker uses the framed score without adding points for background separation. Soft focus can still pass the blur gate, and favorites override automatic selection. Use **Reset** then **Run** to remeasure cached results without losing manual decisions.
    - **Movement Kinematics**: Measures knee flexion crouch, skating stride ankle spread, forward/lateral torso lean, and shooting/stickhandling arm extension.
    - **Jersey Color**: Compares the main player's torso with the ice to tell white jerseys from colored ones. Unclear jerseys are left undecided.
+   - **Player exposure**: Checks the head and jersey separately on the existing preview. The lighting score gives more weight to the worse of player and frame exposure for vision-model priority and final **Semantic quality**. Without a usable pose or on older cached results, only frame exposure is used.
    - **Whole Body or Cinematographic Angles**: Rewards clean head-to-skate **whole-body** framing and tight **portrait close-ups** with shallow depth of field while penalizing awkward shin-chopped crops and distant wide clutter.
 
 4. **Layer 3 — WebGPU Semantic Reranking & Roster Jersey Identification**
    - **Stage 3A (`onnx-community/siglip2-base-patch16-256-ONNX`)**: Fast WebGPU zero-shot scoring for hockey action intensity, close-up eye/portrait impact, and clean framing.
-   - **Stage 3B (`onnx-community/Qwen3-VL-2B-Instruct-ONNX` `q4f16` on WebGPU)**: Reads visible team colors and jersey numbers using high-resolution player torso/sleeve crops, classifies hockey actions (`skating`, `shooting`, `goalie_save`, `celebration`, `portrait`, etc.), and runs a **Targeted Roster Recovery Pass** to find underrepresented roster players.
+   - **Stage 3B (`onnx-community/Qwen3-VL-2B-Instruct-ONNX` `q4f16` on WebGPU)**: After action scoring, the app makes a provisional selection. It reads jerseys on those photos only until each roster player has a confirmed photo. If needed, recovery checks up to 60 additional sharp, posed frames across different shifts within the same `maxVlmCandidates` budget. No target roster, full coverage, or a cached read means no new jersey work for those photos.
+   - **Coverage**: Manual assignments and reliable team-and-number reads count. Uncertain reads and inferred identities remain available for review but do not satisfy quotas. After final ranking, the app names players with no confirmed selected photo. This does not mean they were absent. Portrait, whole-body, and preferred totals still guide selection but do not trigger more reads once everyone is represented.
    - **Our Jerseys**: When the operator sets what the team wears, the measured jersey decides the main player's team. The slow vision model then checks our own players first, and opponents are the last choice for the selection.
    - **Privacy by Design**: Players are matched strictly by **team + jersey number** against the selected team's roster — never by biometric facial recognition.
 
 5. **Layer 4 — Global Ranking & Constrained 200-Photo Player-Quota Optimizer**
    - Ranks **every** photo in the game (`1..N`) with live-adjustable sliders (re-ranking 8,000 photos in `<20 ms`).
+   - **Player sharpness** weights focus on the detected player (36% by default). **Frame sharpness** weights the initial Layer 1 estimate (0% by default, so crisp boards or bokeh cannot outrank player detail unless you raise it). Until player focus is measured, both use the frame estimate. An existing sharpness setting moves to player sharpness without changing the total weight. Neither slider changes the blur gate.
+   - Lowers the score when a large, out-of-focus foreground object enters from the sides or bottom. Layer 1 looks for soft transitions from a darker silhouette to the rink in the existing preview. The penalty rises from zero at 15% estimated coverage to 18 points at 40%, without changing the blur gate or overriding favorites. Older runs need **Reset** and **Run** to measure this.
    - Extracts **200 photos per game** (configurable):
      - **Pass 1**: Reserves the minimum number of **portraits** and **whole-body photos** for each identified target-team player (1 each by default, set separately under **Portfolio quotas**). Every player gets a first photo before anyone gets a second, starting with the players who have the fewest photos. If a player has no photo of one kind, another photo of that player is used.
      - **Pass 2**: Targets **2+ burst-distinct photos** per player with framing complementarity (e.g., pairing a full-body skating stride with a close-up portrait).
@@ -67,11 +76,27 @@ flowchart LR
 
 **Save to Folder** (`⌘E`) writes the results into the metadata of the original JPEGs. There is no dialog: a progress bar shows each file, you can stop at any time, and you can keep choosing photos while it runs. The browser asks once for permission to change the folder.
 
+You can save as soon as photos are selected, even while analysis is running or paused. Saving uses the selection and ranks at the moment you click. Save again after the run to write any later changes.
+
 - **What is written**: the rating (`xmp:Rating` 1–5), a green label and the `Selected-Top-200` keyword for selected photos, and a caption and keywords with player, `#Jersey`, team, action, framing, and rank. Finder and Spotlight can search the keywords, and photo apps such as Lightroom, Capture One, and Adobe Bridge show the ratings.
 - **What never changes**: the image data, the file names, and the folders. No copies are made, and `.CR3`/`.CR2` files are not touched. The modified date of saved JPEGs does change.
 - **Which photos**: the selected photos, plus photos saved earlier, so that their metadata stays correct after you change the selection.
 - **Edits from other apps are kept**: a photo whose metadata has edits from another app, such as Lightroom, is skipped and counted in the result.
 - **How**: only the metadata block at the start of the file is replaced, in a worker, through `FileSystemFileHandle.createWritable({ keepExistingData: true })`. The browser replaces a file only when it is complete, so stopping cannot damage a photo.
+
+### Sort by Red tags in macOS Finder
+
+The browser cannot set Finder tags. Its green XMP label is separate from Finder’s **Tags** column. To add native Red tags and preserve existing tags across browser file replacements:
+
+1. Before saving, click **Finder Tags** next to **Save to Folder** and download the [Mac helper](public/finder-tags.swift). With Apple’s Command Line Tools installed, run `swift ~/Downloads/finder-tags.swift` in Terminal. From a checkout you can instead run `swift public/finder-tags.swift "/path/to/game"`.
+2. Choose the **same folder** as in Hockey Pic and wait for **Ready**. Leave the helper running and use **Save to Folder**, including during analysis or pause. Use one tab at a time. Wait for the save report before closing the tab, stopping the helper with **Control-C**, or ejecting the drive.
+3. In Finder’s List view, right-click a column header, enable **Tags**, then click **Tags** to sort.
+
+The helper adds Red to selected JPEGs that were saved or already up to date, without duplicating or removing tags. Deselecting a photo later does not remove Red. Failed, skipped, and unprocessed files are not tagged. Without the helper, Save still writes ratings as before.
+
+Terminal shows timestamped progress, including the number of JPEGs the browser confirmed, each file’s Red tag result, restored tag counts, and errors. If it stays at **Watching** after you save, check that both folder choices match. The helper does not log existing tag names or write a log file.
+
+The helper needs a writable volume with macOS extended attributes. It exchanges relative paths, file details and results through a temporary `.hockey-pic-finder.json` in the chosen folder, not a network service. If the helper crashes, quit all helpers and remove that leftover file before restarting. Finder tags are filesystem metadata, so copying to a volume that does not support them can lose the tags.
 
 ### Find and sort the picks in Finder
 
@@ -89,8 +114,15 @@ To share the picks, select the JPEGs you want in Finder, copy them (`⌘C`), and
    - The two included rosters come from the club's public pages for [14UAA](https://snokinghockey.sprocketsports.com/team/100318/program/20027/roster?navigationTeamID=29834) and [18UC](https://snokinghockey.sprocketsports.com/team/62931/program/15064/roster?navigationTeamID=29863), which show first names and last initials only. Please don't add full names of minors.
 3. Insert your Canon microSD/SD card (e.g., `/Volumes/EOS_DIGITAL`) or choose a local game folder and click **Open Folder / Canon SD Card**, then select the game session you want to rank.
    - Set **Our jerseys** to **White** or **Color** for each game, best before you click **Run**. You can change it after a run too, and the ranking updates at once. Games checked by an older version need **Reset** and **Run** first.
-4. Review the automated Top 200 in the culling grid or Loupe (`←`/`→` navigate, `F` favorite, `X` exclude, `B` flag as blurry, `1`–`5` stars, **Zoom to Eyes**), then click **Save to Folder**. While the filters run, click any photo under **Latest results** to open it. Click a bar on the **Game timeline** to see only the photos from that time. Favorites are always part of the selection.
+4. Review the automated Top 200 in the culling grid or Loupe (`←`/`→` navigate, `F` favorite, `X` exclude, `B` flag as blurry, `1`–`5` stars, **Zoom to Eyes**), then click **Save to Folder**. Click a completed funnel box to see the photos that passed that step, or its underlined count to see the ones dropped there. Click **Captured** to show all photos. While the filters run, click any photo under **Latest results** to open it. Click a bar on the **Game timeline** to see only the photos from that time. Favorites are always part of the selection.
+   The Loupe shows a cached preview immediately, then switches to the local original for both full-frame review and **Zoom to Eyes**. For RAW-only photos it uses the camera's embedded JPEG. If the card or folder is disconnected, the cached preview stays visible.
 5. Results are saved in your browser and reused. After an update changes the filters, click **Reset**, then **Run**, to check every photo again. Reset keeps your favorites, flags, stars, and player assignments, and needs the original card or folder.
+
+### Share a gallery view
+
+Copy the address bar after choosing a team, game, gallery tab, dropped step or sort order. For example, `…/hockey-pic/#team=18UC&filter=favorites&sort=capture_time` shows **your browser's** favorites for that view. Back and Forward revisit views; stepping through the Loupe updates one history entry. Search text, player and timeline filters, edits, scoring settings and temporary burst comparisons stay local.
+
+The fragment can include the game's start time and the queued Loupe photo's fingerprint once processed. It contains no file paths, image data or folder permissions. Studio checks the latest local cache. If there's no match, open the same card or folder and, if needed, press **Run** yourself. A changed file, different folder layout or incomplete cache may prevent a match. Studio won't substitute a different photo by filename or rank. **Dismiss link** stops waiting for a match. Opening a link doesn't grant file access, start analysis, change your saved team or write to photos.
 
 ### Local Development & CI
 
@@ -103,5 +135,7 @@ npm run test:fast  # Fast deterministic PR unit test suite
 npm run test:full  # Full test suite (unit + integration + EOS_DIGITAL read-only checks)
 npm run build      # Build static GitHub Pages bundle in dist/
 ```
+
+To measure scheduling without a card or model downloads, run `HOCKEY_PIC_BENCH=1 npm test -- tests/pipelineIntegration.test.ts -t 'benchmarks synthetic'`. It logs elapsed milliseconds at each phase over three runs of 96 synthetic frames with fixed worker delays. Compare median time to `layer3_siglip` and `complete` on the same machine. These are scheduling measurements, not predictions of SD card or WebGPU speed.
 
 Pull requests run the fast lint, typecheck, `test:fast`, and build workflow; pushes to `main` run the full test suite before deploying `./dist` to GitHub Pages. All workflow files are SHA-pinned with least-privilege permissions and validated clean with `actionlint` and `zizmor`.

@@ -1,4 +1,5 @@
 import type { OperatorDecision, PhotoRecord } from "../types";
+import { savedFileFields } from "./photoAnalysis";
 
 /** The fields the operator controls. Everything else comes from the pipeline. */
 export type OperatorFields = Pick<
@@ -52,6 +53,13 @@ export const operatorFields = (photo: OperatorFields): OperatorFields => ({
   manualJerseyNumber: photo.manualJerseyNumber,
   manualPlayerName: photo.manualPlayerName,
 });
+
+/** Preserve edits and JPEG writes made since the worker received its copy. */
+export function livePhotoFields(analysis: PhotoRecord, current: PhotoRecord | OperatorFields) {
+  const edits = operatorFields(current);
+  if (!("cameraLastModified" in current) || current.cameraLastModified === undefined) return edits;
+  return { ...edits, ...savedFileFields(analysis, current, current.cameraLastModified) };
+}
 
 /** A favorite rates the photo at least 4 stars, and an exclusion removes its stars. */
 export function decisionEdit(photo: PhotoRecord, verdict: OperatorVerdict): OperatorEdit {

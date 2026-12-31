@@ -26,6 +26,7 @@ const STAGE_OF_PHASE: Partial<Record<PipelineProgress["phase"], TimedStage>> = {
   layer2_player_sharp: "playerSharp",
   layer3_siglip: "action",
   layer3_vlm: "jersey",
+  roster_recovery: "jersey",
 };
 
 export const timedStageOf = (phase: PipelineProgress["phase"]): TimedStage | null =>
@@ -96,32 +97,26 @@ export function forecastRun({
       ? p.layer2Total
       : Math.min(layer2Limit(photos.length, config, portfolio), Math.ceil(photos.length * sharpShare));
   const playerSharpTotal =
-    at > 2 || (at === 2 && p.playerSharpTotal > 0) ? p.playerSharpTotal : poseTotal;
-  const finalists =
-    at >= 3 && p.layer3Total > 0
-      ? p.layer3Total
-      : Math.min(playerSharpTotal, config.maxVlmCandidates);
-  const recovery =
-    config.enableRosterRecoveryPass && rosterSize > 0
-      ? Math.min(MAX_RECOVERY_PHOTOS, Math.max(0, photos.length * sharpShare - finalists))
-      : 0;
+    at > 2 || (at >= 1 && p.playerSharpTotal > 0) ? p.playerSharpTotal : poseTotal;
+  const finalists = Math.min(playerSharpTotal, config.maxVlmCandidates);
+  const jerseyLimit = rosterSize === 0 ? 0 : Math.min(
+    config.maxVlmCandidates,
+    Math.max(0, playerSharpTotal - read),
+    portfolio.targetCount + (config.enableRosterRecoveryPass ? MAX_RECOVERY_PHOTOS : 0),
+  );
 
   const left = (stage: number, total: number, done: number, alreadyDone: number) =>
     at > stage ? 0 : Math.max(0, total - (at === stage && !isBeforeRun ? done : alreadyDone));
   const work: Record<TimedStage, number> = {
     sharpness: left(0, photos.length, p.layer1Completed, measured),
     pose: left(1, poseTotal, p.layer2Completed, posed),
-    playerSharp: left(2, playerSharpTotal, p.playerSharpCompleted, playerSharpChecked),
-    action: left(3, finalists, p.layer3Completed, scored),
-    jersey: left(4, finalists, p.layer3Completed, read),
+    playerSharp: left(
+      2, playerSharpTotal, p.playerSharpCompleted, at === 1 ? p.playerSharpCompleted : playerSharpChecked,
+    ),
+    action: left(3, at === 3 ? p.layer3Total : finalists, p.layer3Completed, scored),
+    // Recovery is conditional. Once verification starts, use only the active queue.
+    jersey: at < 4 ? jerseyLimit : at <= 5 ? Math.max(0, p.layer3Total - p.layer3Completed) : 0,
   };
-  if (at < 5) {
-    work.action += recovery;
-    work.jersey += recovery;
-  } else if (at === 5) {
-    work.action += p.recoveryActionLeft ?? recovery;
-    work.jersey += p.recoveryJerseyLeft ?? recovery;
-  }
 
   const seconds = {} as Record<TimedStage, number>;
   let totalSeconds = 0;
@@ -131,6 +126,8 @@ export function forecastRun({
     totalSeconds += seconds[stage];
     if (work[stage] > 0 && speeds[stage] === undefined) isRough = true;
   }
+  // Pose and focus run together; only the slower stage adds to the total.
+  totalSeconds -= Math.min(seconds.pose, seconds.playerSharp);
   return { totalSeconds, seconds, isRough };
 }
 

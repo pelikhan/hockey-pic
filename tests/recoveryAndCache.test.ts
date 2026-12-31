@@ -4,10 +4,10 @@ import { isRejected } from "../src/components/photoPresentation";
 import {
   selectLayer2Candidates,
   selectLayer3VlmCandidates,
-  selectUnderQuotaRecoveryCandidates,
+  selectRecoveryCandidates,
 } from "../src/pipeline/recoveryPlanner";
 import { ThumbnailObjectUrlCache } from "../src/pipeline/thumbnailCache";
-import type { FramingType, PhotoRecord, RosterPlayer } from "../src/types";
+import type { FramingType, PhotoRecord, RosterCoverageSummary } from "../src/types";
 
 function makePhoto(
   id: string,
@@ -201,62 +201,23 @@ describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
     expect(isRejected(backFocusedL2)).toBe(true);
   });
 
-  it("triggers temporally-spread VLM recovery when any 14UAA player has < 2 photos", () => {
-    const roster: RosterPlayer[] = [
-      { team: "Sno-King 14UAA", jerseyNumber: "14", playerName: "Maya Chen" },
-      { team: "Sno-King 14UAA", jerseyNumber: "88", playerName: "Isla Pinkside" },
-    ];
-    const photos: PhotoRecord[] = [
-      makePhoto("m1", { hasLayer3: true, jerseyNumber: "14", captureTimeMs: 1000 }),
-      makePhoto("m2", { hasLayer3: true, jerseyNumber: "14", captureTimeMs: 2000 }),
-      // #88 has 0 photos so far; 4 uninspected candidates across different shifts
-      makePhoto("u1", { hasLayer3: false, captureTimeMs: 10_000 }),
-      makePhoto("u2", { hasLayer3: false, captureTimeMs: 20_000 }),
-      makePhoto("u3", { hasLayer3: false, captureTimeMs: 30_000 }),
-      makePhoto("u4", { hasLayer3: false, captureTimeMs: 40_000 }),
-    ];
-
-    const plan = selectUnderQuotaRecoveryCandidates({
-      photos,
-      roster,
-      idealPerPlayer: 2,
-      minimums: { minPortraitsPerPlayer: 0, minBodyPerPlayer: 0 },
-      maxRecoveryBatch: 3,
-    });
-    expect(plan.missingPlayers.map((p) => p.jerseyNumber)).toEqual(["88"]);
-    expect(plan.underIdealPlayers.map((p) => p.jerseyNumber)).toEqual(["88"]);
-    expect(plan.recoveryCandidates).toHaveLength(3);
-  });
-
-  it("looks for portraits when a player has enough photos but no portrait", () => {
-    const params = {
-      photos: [
-        makePhoto("m1", { hasLayer3: true, jerseyNumber: "14" }),
-        makePhoto("m2", { hasLayer3: true, jerseyNumber: "14" }),
-        ...Array.from({ length: 16 }, (_, i) =>
-          makePhoto(`u${i}`, {
-            captureTimeMs: i * 1000,
-            framingType: i % 2 ? "portrait_closeup" : "whole_body",
-            faceEyeScore: i % 2 ? 40 : 82,
-          }),
-        ),
-      ],
-      roster: [{ team: "Sno-King 14UAA", jerseyNumber: "14", playerName: "Maya Chen" }],
-      idealPerPlayer: 2,
-      maxRecoveryBatch: 8,
-    };
-    const plan = selectUnderQuotaRecoveryCandidates({
-      ...params,
-      minimums: { minPortraitsPerPlayer: 1, minBodyPerPlayer: 1 },
-    });
-    expect(plan.missingPlayers).toEqual([]);
-    expect(plan.recoveryCandidates.map((p) => p.layer2?.framingType)).toEqual(
-      Array(8).fill("portrait_closeup"),
+  it("spreads bounded recovery across shifts and prioritizes requested framings only for gaps", () => {
+    const photos = Array.from({ length: 16 }, (_, i) =>
+      makePhoto(`u${i}`, {
+        captureTimeMs: i * 1000,
+        framingType: i % 2 ? "portrait_closeup" : "whole_body",
+        faceEyeScore: i % 2 ? 40 : 82,
+      }),
     );
-    const withoutPortraits = selectUnderQuotaRecoveryCandidates({
-      ...params,
-      minimums: { minPortraitsPerPlayer: 0, minBodyPerPlayer: 1 },
-    });
-    expect(withoutPortraits.recoveryCandidates).toEqual([]);
+    const missing: RosterCoverageSummary = {
+      player: { team: "Sno-King 14UAA", jerseyNumber: "14", playerName: "Maya Chen" },
+      selectedCount: 0, missingPortraits: 1, missingBody: 0, candidateCount: 0,
+      bestScore: null, bestPhotoId: null, status: "missing",
+    };
+    expect(selectRecoveryCandidates(photos, [missing], 3).map((p) => p.id)).toEqual(["u1", "u3", "u5"]);
+    const body = { ...missing, missingPortraits: 0, missingBody: 1 };
+    expect(selectRecoveryCandidates(photos, [body], 8).map((p) => p.layer2?.framingType))
+      .toEqual(Array(8).fill("whole_body"));
+    expect(selectRecoveryCandidates(photos, [], 8)).toEqual([]);
   });
 });

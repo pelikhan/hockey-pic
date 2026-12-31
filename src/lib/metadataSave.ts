@@ -11,6 +11,7 @@ import {
   updateJpegMetadataInPlace,
 } from "./exporter";
 import { isSameFile } from "./photoAnalysis";
+import { prepareFinderTags } from "./finderTags";
 
 const MAX_FAILURES_IN_A_ROW = 3;
 
@@ -70,17 +71,19 @@ async function saveFile(
 
 /**
  * Writes ratings, player names and ranks into the original JPEGs. It never creates,
- * renames or copies a file, and never changes the image data. The browser replaces each
+ * renames or copies a photo, and never changes the image data. The browser replaces each
  * file only when it is complete, so stopping cannot damage a photo.
  */
 export async function saveMetadataToOriginals({
   photos,
   assetMap,
+  sourceDir,
   signal,
   onProgress,
 }: {
   photos: readonly PhotoRecord[];
   assetMap: ReadonlyMap<string, DiscoveredAsset>;
+  sourceDir?: FileSystemDirectoryHandle;
   signal?: AbortSignal;
   onProgress?: (progress: SaveProgress, savedFile: SavedFile | null) => void;
 }): Promise<SaveSummary> {
@@ -94,6 +97,7 @@ export async function saveMetadataToOriginals({
     error: null,
   };
   let failuresInARow = 0;
+  const finder = sourceDir && await prepareFinderTags(sourceDir, photos, assetMap);
 
   for (const [index, photo] of photos.entries()) {
     if (signal?.aborted) {
@@ -107,8 +111,13 @@ export async function saveMetadataToOriginals({
     } else {
       try {
         if (!asset?.jpegHandle) throw new Error("The original file was not found.");
+        if (finder?.skipped.has(asset.relativePath)) {
+          summary.finderError = "Skipped files whose Finder tags could not be read. Check Terminal.";
+          throw new Error(summary.finderError);
+        }
         const outcome = await saveFile(photo, asset, asset.jpegHandle);
         savedFile = outcome.savedFile;
+        if (savedFile) finder?.record(savedFile);
         if (outcome.result === "otherEdits") summary.skippedOtherEdits += 1;
         else summary[outcome.result] += 1;
         failuresInARow = 0;
@@ -126,6 +135,13 @@ export async function saveMetadataToOriginals({
       { completed: index + 1, total: photos.length, currentFile: photo.fileName },
       savedFile,
     );
+  }
+  if (finder) {
+    try {
+      summary.finderTagged = await finder.finish();
+    } catch (err) {
+      summary.finderError = `Could not confirm Finder tags. ${err instanceof Error ? err.message : String(err)}`;
+    }
   }
   return summary;
 }

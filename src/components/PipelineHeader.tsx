@@ -6,6 +6,7 @@ import {
   Play,
   RotateCcw,
   Square,
+  Tag,
   Users,
 } from "lucide-react";
 import type { JerseyColor, PipelineProgress } from "../types";
@@ -58,6 +59,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const gameSelectId = useId();
   const teamSelectId = useId();
   const jerseySelectId = useId();
+  const finderId = useId();
 
   const isPaused = phase === "paused";
   const isStopped = phase === "idle" || phase === "complete" || phase === "error";
@@ -73,13 +75,14 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const saving = isSaving ? "Wait for saving to finish." : null;
   const busy = isActive ? "Cancel the current run first." : saving;
   const openReason = fsBlocked ?? busy;
-  const runReason =
-    saving ?? (isStopped && photoCount === 0 ? "Open a card or folder first." : null);
+  const runReason = isStopped
+    ? saving ?? (photoCount === 0 ? "Open a card or folder first." : null)
+    : null;
   const saveReason =
     fsBlocked ??
     saving ??
-    (isActive
-      ? "Wait for the run to finish, or cancel it."
+    (phase === "scanning"
+      ? "Wait for the folder to open."
       : selectedCount === 0
         ? "No photos are selected yet."
         : null);
@@ -112,7 +115,14 @@ export function PipelineHeader(props: PipelineHeaderProps) {
 
   return (
     <header className="app-header">
-      <a className="skip-link" href="#photo-gallery-main">
+      <a
+        className="skip-link"
+        href="#photo-gallery-main"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById("photo-gallery-main")?.focus();
+        }}
+      >
         Skip to photo gallery
       </a>
 
@@ -249,10 +259,33 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           shortcut="⌘E"
           aria-keyshortcuts="Meta+E"
           disabledReason={saveReason}
+          title={!saveReason && isActive ? "Save the current selection. Rankings may still change." : undefined}
           onClick={props.onSave}
         >
           Save to Folder
         </ActionButton>
+        {typeof navigator !== "undefined" && navigator.platform?.startsWith("Mac") && (
+          <>
+            <ActionButton icon={<Tag size={16} />} popoverTarget={finderId}>
+              Finder Tags
+            </ActionButton>
+            <section id={finderId} popover="auto" className="finder-help" aria-label="Finder Tags">
+              <h2>Tag selected JPEGs Red in Finder</h2>
+              <p>
+                Before saving, <a href="./finder-tags.swift" download>download the Mac helper</a>.
+                The browser alone can only write photo metadata.
+              </p>
+              <p>Run this in Terminal with Apple’s Command Line Tools installed:</p>
+              <code>swift ~/Downloads/finder-tags.swift</code>
+              <p>
+                Choose the same folder here and in the helper. Leave Terminal open while you
+                use Save to Folder. Press Control-C in Terminal when you’re done.
+              </p>
+              <p>In Finder, switch to List view and click the Tags column to sort.</p>
+              <ActionButton popoverTarget={finderId} popoverTargetAction="hide">Close</ActionButton>
+            </section>
+          </>
+        )}
       </div>
 
       <PlatformStatusBar

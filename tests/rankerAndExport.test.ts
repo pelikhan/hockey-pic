@@ -1,6 +1,9 @@
-import { readFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_EXPORT_OPTIONS,
   DEFAULT_PIPELINE_CONFIG,
@@ -27,6 +30,7 @@ import {
 } from "../src/lib/roster";
 import { photosToSave, saveMetadataToOriginals } from "../src/lib/metadataSave";
 import { computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
+import { selectLayer3VlmCandidates } from "../src/pipeline/recoveryPlanner";
 import {
   extractLargestEmbeddedJpeg,
   formatFinderFileName,
@@ -52,8 +56,10 @@ import {
   resolveRepoSlug,
   resolveRepoStoragePrefix,
   resolveStudioDbName,
+  restoreScoringWeights,
   saveAnalysisPreview,
   saveDirectoryHandle,
+  saveFileIdentity,
   savePhotosBatch,
   savePhotoThumbnail,
   saveSessionMeta,
@@ -703,6 +709,63 @@ describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
 });
 
 describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
+  it("uses player lighting for model priority and ranking, without vetoing an operator pick", () => {
+    const shadow = makePhotoRecord({ id: "shadow", burstId: "same" });
+    const lit = makePhotoRecord({ id: "lit", burstId: "same" });
+    shadow.layer2!.playerExposureScore = 25;
+    lit.layer2!.playerExposureScore = 95;
+    const photos = [shadow, lit];
+    const rank = () => scoreAndRankAllPhotos(
+      photos, DEFAULT_SCORING_WEIGHTS, [], { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 }, "",
+    );
+    expect(selectLayer3VlmCandidates(photos, 1)).toEqual([lit]);
+    const result = rank();
+    expect(result.selectedPhotos.map(p => p.id)).toEqual(["lit"]);
+    const [first, second] = result.photos;
+    expect(first.id).toBe("lit");
+    expect(first.finalScore).toBeGreaterThan(second.finalScore + 1);
+    expect(first.sharpnessSubScore).toBe(second.sharpnessSubScore);
+    shadow.layer3 = null;
+    lit.layer3 = null;
+    expect(rank().selectedPhotos.map(p => p.id)).toEqual(["lit"]);
+    shadow.operatorDecision = "pick";
+    expect(selectLayer3VlmCandidates(photos, 1)).toEqual([shadow]);
+    expect(rank().selectedPhotos.map(p => p.id)).toEqual(["shadow"]);
+  });
+
+  it("ranks clear frames ahead of obstructed ones without changing focus or overriding picks", () => {
+    const clear = makePhotoRecord({ id: "clear" }); // Legacy metrics have no obstruction field.
+    const obstructed = (id: string, ratio: number) => makePhotoRecord({
+      id,
+      layer1: { ...clear.layer1!, foregroundObstructionRatio: ratio },
+    });
+    const small = obstructed("small", 0.07);
+    const partial = obstructed("partial", 0.2);
+    const large = obstructed("large", 0.33);
+    const rank = (photos: PhotoRecord[]) =>
+      scoreAndRankAllPhotos(
+        photos,
+        DEFAULT_SCORING_WEIGHTS,
+        [],
+        { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
+        "",
+      );
+    const out = rank([large, partial, clear]);
+    expect(out.photos.map((p) => p.id)).toEqual(["clear", "partial", "large"]);
+    expect(out.selectedPhotos.map((p) => p.id)).toEqual(["clear"]);
+    const score = (p: PhotoRecord) =>
+      computePhotoScores(p, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
+    expect(score(small)).toEqual(score(clear));
+    expect(score(partial).finalScore).toBeLessThan(score(clear).finalScore);
+    expect(score(partial).finalScore).toBeGreaterThan(score(large).finalScore);
+    expect(score(clear).finalScore - score(large).finalScore).toBeGreaterThan(10);
+    expect(score(large).sharpnessSubScore).toBe(score(clear).sharpnessSubScore);
+    expect(score(large).isBlurry).toBe(false);
+    expect(rank([large]).selectedPhotos[0]?.id).toBe("large");
+    const picked = rank([clear, { ...large, operatorDecision: "pick" }]);
+    expect(picked.selectedPhotos[0]).toMatchObject({ id: "large", selectionReason: "manual_pick" });
+  });
+
   it("replaces a photo that the operator flagged as blurry", () => {
     const photos = [
       makePhotoRecord({ id: "p1", operatorDecision: "reject", operatorBlurry: true }),
@@ -1428,6 +1491,39 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(selectedIds.has("rare-collision")).toBe(true);
   });
 
+  it("weights frame and player focus independently without letting a crisp frame bypass the blur gate", () => {
+    const base = makePhotoRecord({ id: "focus" });
+    const shot = (frame: number, player: number) => ({
+      ...base,
+      layer1: { ...base.layer1!, sharpnessScore: frame },
+      layer2: { ...base.layer2!, playerSharpnessScore: player, subjectSharpnessScore: 70 },
+    });
+    const score = (photo: PhotoRecord, sharpness: number, playerSharpness: number) =>
+      computePhotoScores(
+        photo,
+        { sharpness, playerSharpness, faceEyes: 0, movement: 0, framing: 0, editorial: 0 },
+        DEFAULT_PORTFOLIO_CONFIG,
+      );
+    const crispPlayer = shot(70, 95);
+    const crispFrame = shot(95, 70);
+    expect(score(crispPlayer, 0, 100).finalScore).toBe(95);
+    expect(score(crispPlayer, 100, 0).finalScore).toBe(70);
+    expect(score(crispPlayer, 1, 3).finalScore).toBeGreaterThan(score(crispFrame, 1, 3).finalScore);
+    expect(score(crispPlayer, 3, 1).finalScore).toBeLessThan(score(crispFrame, 3, 1).finalScore);
+    expect(score(shot(100, 28), 100, 0).isBlurry).toBe(true);
+    expect(score(crispPlayer, 0, 0)).toEqual(
+      computePhotoScores(crispPlayer, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG),
+    );
+  });
+
+  it("uses pose-mask focus before falling back to the frame for unmeasured players", () => {
+    const photo = makePhotoRecord({ id: "unmeasured" });
+    const weights = { sharpness: 0, playerSharpness: 100, faceEyes: 0, movement: 0, framing: 0, editorial: 0 };
+    expect(computePhotoScores(photo, weights, DEFAULT_PORTFOLIO_CONFIG).finalScore).toBe(78);
+    photo.layer2!.subjectSharpnessScore = 90;
+    expect(computePhotoScores(photo, weights, DEFAULT_PORTFOLIO_CONFIG).finalScore).toBe(90);
+  });
+
   it("prioritizes framed-player sharpness over blind Layer 1 sharpness, demotes back-focus, and gates blurry players", () => {
     const mkFocusPhoto = (
       id: string,
@@ -1500,6 +1596,18 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(sSoft.isBlurry).toBe(false);
     expect(sTack.sharpnessSubScore).toBeGreaterThan(sSoft.sharpnessSubScore + 30);
     expect(sTack.finalScore).toBeGreaterThan(sSoft.finalScore + 15);
+
+    // Under the old bonuses the first shot's isolation, cage, and crisp boards
+    // could beat the second shot even though its player detail was weaker.
+    const isolated = mkFocusPhoto("isolated", 96, 74, 96, 4.94, "sharp");
+    const detailed = mkFocusPhoto("detailed", 52, 83, 81, 1.05, "tack_sharp");
+    const select = (photos: PhotoRecord[]) => scoreAndRankAllPhotos(
+      photos, DEFAULT_SCORING_WEIGHTS, [], { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 }, "",
+    ).selectedPhotos;
+    expect(select([isolated, detailed]).map((p) => p.id)).toEqual(["detailed"]);
+    expect(select([{ ...softPlayer, operatorDecision: "pick" }, detailed])).toMatchObject([
+      { id: "soft-player", selectionReason: "manual_pick" },
+    ]);
   });
 
   it("identifies underrepresentedPlayers when a rostered player has < preferredMinPerPlayer candidates", () => {
@@ -1904,6 +2012,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(frontalSkater.matchedPlayers[0].jerseyNumber).toBe("14");
     expect(earlyGoalie.layer3?.detectedPlayers[0].jerseyNumber).toBe("31");
     expect(earlyGoalie.matchedPlayers[0].jerseyNumber).toBe("31");
+    const inferredOnly = scoreAndRankAllPhotos(
+      [frontalSkater, earlyGoalie], DEFAULT_SCORING_WEIGHTS, roster, DEFAULT_PORTFOLIO_CONFIG, team,
+    );
+    expect(inferredOnly.selectedPhotos).toHaveLength(2);
+    expect(inferredOnly.rosterCoverage.every((c) => c.status === "missing")).toBe(true);
   });
 
   it("rewards shallow-DOF telephoto isolation, avoids framing ceiling saturation, and reflects calibrated optical motion", () => {
@@ -2725,6 +2838,14 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     expect(cr3Handle.fullFileArrayBufferReads).toBe(0);
   });
 
+  it("moves legacy sharpness to player focus once, preserving custom totals and explicit zeros", () => {
+    const restored = restoreScoringWeights({ sharpness: 78, faceEyes: 10 });
+    expect(restored).toMatchObject({ sharpness: 0, playerSharpness: 78, faceEyes: 10 });
+    expect(restoreScoringWeights(restored)).toEqual(restored);
+    expect(restoreScoringWeights({ sharpness: 0 })).toMatchObject({ sharpness: 0, playerSharpness: 0 });
+    expect(restoreScoringWeights({ sharpness: 36 })).toEqual(DEFAULT_SCORING_WEIGHTS);
+  });
+
   it("persists and clears session checkpoints, blobs, handles, and settings via storage helpers", async () => {
     await clearSession();
 
@@ -2772,6 +2893,7 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     const updatedSettings = await saveUserSettings({
       scoringWeights: {
         sharpness: 30,
+        playerSharpness: 0,
         faceEyes: 30,
         movement: 15,
         framing: 15,
@@ -2779,7 +2901,7 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
       },
     });
     expect(updatedSettings.scoringWeights.sharpness).toBe(30);
-    expect((await loadUserSettings()).scoringWeights.faceEyes).toBe(30);
+    expect((await loadUserSettings()).scoringWeights).toEqual(updatedSettings.scoringWeights);
 
     await clearSession("sess-a");
     expect(await loadSessionPhotos("sess-a")).toEqual([]);
@@ -2856,6 +2978,24 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
 });
 
 describe("Save to Folder", () => {
+  it("updates file details without replacing newer analysis with the gallery snapshot", async () => {
+    const snapshot = makePhotoRecord({ id: "mid-run", sessionId: "saving", layer3: null });
+    const checkpoint = makePhotoRecord({ id: snapshot.id, sessionId: snapshot.sessionId });
+    await savePhotosBatch([checkpoint]);
+    await saveFileIdentity(snapshot, {
+      photoId: snapshot.id,
+      fileSize: 5_000_000,
+      lastModified: snapshot.lastModified + 60_000,
+    });
+    const [saved] = await loadSessionPhotos(snapshot.sessionId);
+    expect(saved).toMatchObject({
+      layer3: checkpoint.layer3,
+      fileSize: 5_000_000,
+      cameraLastModified: snapshot.lastModified,
+      lastModified: snapshot.lastModified + 60_000,
+    });
+  });
+
   const FILE_TIME = 1_735_600_000_000;
   const CAMERA_XMP = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"><xmp:Rating>0</xmp:Rating></rdf:Description></rdf:RDF></x:xmpmeta>${" ".repeat(4096)}<?xpacket end="w"?>`;
   const LIGHTROOM_XMP = CAMERA_XMP.replace(
@@ -2876,6 +3016,7 @@ describe("Save to Folder", () => {
     });
     const asset = {
       id,
+      relativePath: `DCIM/${id}.JPG`,
       fileSize: photo.fileSize,
       lastModified: FILE_TIME,
       jpegHandle: handle as unknown as FileSystemFileHandle,
@@ -2906,6 +3047,99 @@ describe("Save to Folder", () => {
 
     expect(await save([file])).toMatchObject({ saved: 0, unchanged: 1 });
   });
+
+  it("writes ratings without creating a helper file when the Mac helper is absent", async () => {
+    const file = makeFile("no-helper");
+    const lookup = vi.fn(async () => { throw new DOMException("Not found", "NotFoundError"); });
+    const sourceDir = new MockDirectoryHandle("photos");
+    sourceDir.getFileHandle = lookup;
+    const summary = await saveMetadataToOriginals({
+      sourceDir: sourceDir as unknown as FileSystemDirectoryHandle,
+      photos: [file.photo],
+      assetMap: new Map([[file.id, file.asset]]),
+    });
+    expect(lookup).toHaveBeenCalledWith(".hockey-pic-finder.json");
+    expect(summary.saved).toBe(1);
+    expect(summary.finderTagged).toBeUndefined();
+    expect(file.handle.getText()).toContain('xmp:Rating="5"');
+  });
+
+  it.runIf(process.platform === "darwin")("preserves native tags across JPEG replacement and adds Red only to successful picks", async () => {
+    const folder = mkdtempSync(resolve(tmpdir(), "hockey-pic-tags-"));
+    mkdirSync(resolve(folder, "DCIM"));
+    const mailbox = resolve(folder, ".hockey-pic-finder.json");
+    const helper = spawn("swift", ["public/finder-tags.swift", folder]);
+    let log = "";
+    helper.stdout.setEncoding("utf8").on("data", (chunk) => { log += chunk; });
+    const exited = once(helper, "exit");
+    try {
+      await vi.waitFor(() => expect(JSON.parse(readFileSync(mailbox, "utf8")).state).toBe("idle"), { timeout: 10000 });
+      const pick = makeFile("pick");
+      const removed = makeFile("removed");
+      removed.photo.selectedForGame = false;
+      const files = [pick, removed, makeFile("edited", LIGHTROOM_XMP), failToWrite(makeFile("failed"))];
+      const path = (file: TestFile) => resolve(folder, file.asset.relativePath);
+      const replace = (file: TestFile) => {
+        writeFileSync(`${path(file)}.tmp`, file.handle.getRawBytes());
+        renameSync(`${path(file)}.tmp`, path(file));
+        utimesSync(path(file), FILE_TIME / 1000, FILE_TIME / 1000);
+      };
+      const attr = "com.apple.metadata:_kMDItemUserTags";
+      const tags = (file: TestFile) => {
+        const hex = execFileSync("xattr", ["-px", attr, path(file)], { encoding: "utf8" });
+        return JSON.parse(execFileSync("plutil", ["-convert", "json", "-o", "-", "-"], {
+          input: Buffer.from(hex.replace(/\s/g, ""), "hex"), encoding: "utf8",
+        }));
+      };
+      for (const file of files) {
+        replace(file);
+        execFileSync("xattr", ["-w", attr, "<plist><array><string>Custom\n4</string></array></plist>", path(file)]);
+      }
+      const sourceDir = {
+        async getFileHandle(name: string) {
+          expect(name).toBe(".hockey-pic-finder.json");
+          return {
+            getFile: async () => new File([readFileSync(mailbox)], name),
+            createWritable: async () => ({
+              write: async (data: string) => writeFileSync(`${mailbox}.tmp`, data),
+              close: async () => renameSync(`${mailbox}.tmp`, mailbox),
+            }),
+          };
+        },
+      } as FileSystemDirectoryHandle;
+      const run = (replaceOnSave: boolean, stop?: AbortController) => saveMetadataToOriginals({
+        sourceDir,
+        signal: stop?.signal,
+        photos: files.map((f) => f.photo),
+        assetMap: new Map(files.map((f) => [f.id, f.asset])),
+        onProgress: (_, saved) => {
+          if (saved && replaceOnSave) replace(files.find((f) => f.id === saved.photoId)!);
+          stop?.abort();
+        },
+      });
+      expect(await run(true)).toMatchObject({
+        saved: 2, skippedOtherEdits: 1, failedFiles: ["failed.JPG"], finderTagged: 1,
+      });
+      expect(readFileSync(path(pick), "utf8")).toContain('xmp:Rating="5"');
+      expect(tags(pick)).toEqual(["Custom\n4", "Red\n6"]);
+      const finderInfo = execFileSync("xattr", ["-px", "com.apple.FinderInfo", path(pick)], { encoding: "utf8" });
+      expect(Buffer.from(finderInfo.replace(/\s/g, ""), "hex")[9] & 0x0e).toBe(6 << 1);
+      expect(await run(false)).toMatchObject({ unchanged: 2, finderTagged: 1 });
+      removed.photo.selectedForGame = true;
+      expect(await run(false, new AbortController())).toMatchObject({ stopped: true, finderTagged: 1 });
+      await vi.waitFor(() => expect(log).toContain("browser confirmed 1 of 4 prepared JPEGs"));
+      expect(log).toContain('"DCIM/pick.JPG": added Red; restored 1 existing tag');
+      expect(log).toContain('"DCIM/pick.JPG": already Red');
+      expect(log).toContain('"DCIM/removed.JPG": not selected');
+      expect(log).not.toContain("Custom");
+      expect(tags(pick)).toEqual(["Custom\n4", "Red\n6"]);
+      for (const file of files.slice(1)) expect(tags(file)).toEqual(["Custom\n4"]);
+    } finally {
+      helper.kill("SIGTERM");
+      await exited;
+      rmSync(folder, { recursive: true });
+    }
+  }, 20000);
 
   it("skips photos without a JPEG and photos edited in another app", async () => {
     const raw = makeFile("raw");

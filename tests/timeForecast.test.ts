@@ -20,7 +20,7 @@ function forecast(
     progress: full,
     activePhase: full.phase,
     photos: unprocessed,
-    rosterSize: 0,
+    rosterSize: 16,
     config: DEFAULT_PIPELINE_CONFIG,
     portfolio: DEFAULT_PORTFOLIO_CONFIG,
     speeds,
@@ -36,10 +36,23 @@ describe("time forecast", () => {
       pose: 135,
       playerSharp: 54,
       action: 90,
-      jersey: 1800,
+      jersey: 1040,
     });
-    expect(result.totalSeconds).toBe(3079);
+    expect(result.totalSeconds).toBe(2265);
     expect(result.isRough).toBe(false);
+  });
+
+  it("counts only the longer remaining pose or focus workload while both are running", () => {
+    const result = forecast({
+      phase: "layer2_pose",
+      layer2Total: 100,
+      layer2Completed: 95,
+      playerSharpTotal: 80,
+      playerSharpCompleted: 55,
+    })!;
+    expect(result.seconds.pose).toBe(0.5);
+    expect(result.seconds.playerSharp).toBe(1);
+    expect(result.totalSeconds).toBe(1 + 80 / speeds.action + 80 / speeds.jersey);
   });
 
   it("uses exact counts once a stage starts and drops finished stages", () => {
@@ -48,12 +61,14 @@ describe("time forecast", () => {
     expect(forecast({ ...vlm, phase: "paused" }, { activePhase: "layer3_vlm" })!.totalSeconds).toBe(400);
   });
 
-  it("includes roster recovery", () => {
-    const base = { phase: "layer3_vlm", layer3Total: 100, layer3Completed: 100, layer1Completed: 10, layer1Survivors: 10 } as const;
-    expect(forecast(base, { rosterSize: 16 })!.totalSeconds).toBe(60 / 5 + 60 / 0.25);
-    expect(
-      forecast({ ...base, phase: "roster_recovery", recoveryActionLeft: 0, recoveryJerseyLeft: 10 }, { rosterSize: 16 })!.totalSeconds,
-    ).toBe(40);
+  it("bounds jersey work by the roster, the read budget, and the actual recovery queue", () => {
+    expect(forecast({}, { rosterSize: 0 })!.seconds.jersey).toBe(0);
+    const config = { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: 10 };
+    expect(forecast({}, { config })!.seconds.jersey).toBe(40);
+    const progress = { phase: "roster_recovery", layer3Total: 12, layer3Completed: 2 } as const;
+    expect(forecast(progress)!.totalSeconds).toBe(40);
+    expect(forecast({ ...progress, phase: "paused" }, { activePhase: "roster_recovery" })!.totalSeconds).toBe(40);
+    expect(forecast({ phase: "layer3_siglip", layer3Total: 0 })!.seconds.action).toBe(0);
   });
 
   it("does not count saved work again before a resumed run", () => {

@@ -22,6 +22,7 @@ import { isPhotoBlurry } from "../lib/photoAnalysis";
 import type { PhotoRecord } from "../types";
 import { ActionButton } from "./ActionButton";
 import { blocksButtonKey, decisionGuard } from "./decisionGuard";
+import { FUNNEL_LABELS } from "./filterFunnel";
 import { HistoryControls, type OperatorHistoryControls } from "./HistoryControls";
 import {
   countByFilter,
@@ -32,10 +33,11 @@ import {
   formatPlayer,
   FRAMING_LABELS,
   isRejected,
-  PLAYER_FOCUS_LABELS,
+  formatPlayerFocus,
   POSE_ARCHETYPE_LABELS,
   primaryAction,
   resolvePhotoPlayer,
+  type GalleryFilter,
   type GallerySort,
   type GalleryTab,
   type GalleryView,
@@ -72,7 +74,12 @@ const SORTS: Array<{ value: GallerySort; label: string }> = [
   { value: "file_name", label: "File name" },
 ];
 
-const DROPPED_LABELS: Record<string, string> = {
+const FUNNEL_FILTER_LABELS: Partial<Record<GalleryFilter, string>> = {
+  sharp: FUNNEL_LABELS.sharp,
+  distinct: FUNNEL_LABELS.distinct,
+  pose: FUNNEL_LABELS.pose,
+  player_sharp: FUNNEL_LABELS.player_sharp,
+  jersey: FUNNEL_LABELS.jersey,
   "dropped:sharp": "Dropped: blurry or unreadable",
   "dropped:distinct": "Dropped: burst repeats",
   "dropped:pose": "Dropped: ranked too low for the pose check",
@@ -365,7 +372,7 @@ export function PhotoGrid({
             </button>
           ))}
         </div>
-        {filter in DROPPED_LABELS && (
+        {FUNNEL_FILTER_LABELS[filter] && (
           <button
             type="button"
             className="pill gallery__dropped"
@@ -374,7 +381,7 @@ export function PhotoGrid({
               document.getElementById("photo-gallery-main")?.focus();
             }}
           >
-            {DROPPED_LABELS[filter]}
+            {FUNNEL_FILTER_LABELS[filter]}
             <X size={14} />
             <span className="sr-only">, remove this filter</span>
           </button>
@@ -603,14 +610,14 @@ const PhotoCard = memo(function PhotoCard({
             {photo.layer2?.playerFocusQuality === "blurry" ||
             photo.layer2?.playerFocusQuality === "back_focused" ? (
               <span className="chip chip--fail">
-                {PLAYER_FOCUS_LABELS[photo.layer2.playerFocusQuality]}
+                {formatPlayerFocus(photo.layer2)}
               </span>
             ) : isPhotoBlurry(photo) || verdict === "blurry" ? (
               <span className="chip chip--fail">Blurry</span>
             ) : photo.layer2?.playerFocusQuality === "soft" ? (
-              <span className="chip">{PLAYER_FOCUS_LABELS.soft}</span>
+              <span className="chip">{formatPlayerFocus(photo.layer2)}</span>
             ) : photo.layer2?.playerFocusQuality === "tack_sharp" ? (
-              <span className="chip chip--eyes">{PLAYER_FOCUS_LABELS.tack_sharp}</span>
+              <span className="chip chip--eyes">{formatPlayerFocus(photo.layer2)}</span>
             ) : null}
             {player?.isPoseInferred && (
               <span className="chip" title="Player inferred from learned pose">

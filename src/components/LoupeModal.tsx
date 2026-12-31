@@ -27,6 +27,7 @@ import {
   type OperatorEdit,
   type OperatorVerdict,
 } from "../lib/operatorEdits";
+import { measuredPlayerSharpness } from "../lib/photoAnalysis";
 import { readScopedLocalStorage, writeScopedLocalStorage } from "../lib/storage";
 import type {
   BoundingBoxNormalized,
@@ -47,7 +48,7 @@ import {
   formatPlayer,
   FRAMING_LABELS,
   playerKey,
-  PLAYER_FOCUS_LABELS,
+  formatPlayerFocus,
   POSE_ARCHETYPE_LABELS,
   POSE_SCORE_ENTRIES,
   resolvePhotoPlayer,
@@ -67,6 +68,7 @@ export interface LoupeModalProps {
   coverage: readonly RosterCoverageSummary[];
   history: OperatorHistoryControls;
   loadImage: LoadPhotoImage;
+  loadOriginal: (photo: PhotoRecord) => Promise<Blob | null>;
   onNavigate: (photoId: string) => void;
   /** Starts a new review queue at its first photo. */
   onReview: (photoIds: string[]) => void;
@@ -88,6 +90,67 @@ const SKELETON: ReadonlyArray<readonly [number, number]> = [
 ];
 const MIN_KEYPOINT_SCORE = 0.3;
 const EYE_ZOOM = 4;
+const ORIGINAL_DELAY_MS = 80;
+
+function photoAlt(photo: PhotoRecord) {
+  return photo.layer3?.caption || `${formatPlayer(resolvePhotoPlayer(photo))}, photo ${photo.fileName}`;
+}
+
+function useLoupeOriginal(
+  photo: PhotoRecord | undefined,
+  loadOriginal: LoupeModalProps["loadOriginal"],
+) {
+  const [result, setResult] = useState<{
+    photo: PhotoRecord;
+    original: (ImageSize & { url: string }) | null;
+  } | null>(null);
+
+  useEffect(() => {
+    setResult(null);
+    if (!photo) return;
+    let cancelled = false;
+    let url: string | undefined;
+    const image = new Image();
+    const release = () => {
+      image.removeAttribute("src");
+      if (url) URL.revokeObjectURL(url);
+      url = undefined;
+    };
+
+    // Avoid starting full-size decodes for frames passed while holding an arrow key.
+    const timer = window.setTimeout(async () => {
+      try {
+        const blob = await loadOriginal(photo);
+        if (cancelled) return;
+        if (!blob) return setResult({ photo, original: null });
+        url = URL.createObjectURL(blob);
+        image.src = url;
+        await image.decode();
+        if (cancelled) return;
+        setResult({
+          photo,
+          original: { url, width: image.naturalWidth, height: image.naturalHeight },
+        });
+      } catch {
+        // The card may have been removed or the browser may not support this image.
+        release();
+        if (!cancelled) setResult({ photo, original: null });
+      }
+    }, ORIGINAL_DELAY_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      release();
+    };
+    // Reranking and operator edits replace the record but not the image.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [photo?.id, photo?.fingerprint, loadOriginal]);
+
+  if (result && result.photo.id === photo?.id && result.photo.fingerprint === photo.fingerprint) {
+    return result.original;
+  }
+  return undefined;
+}
 
 const FACE_LABELS = {
   frontal: "Facing the camera",
@@ -106,6 +169,7 @@ export function LoupeModal({
   coverage,
   history,
   loadImage,
+  loadOriginal,
   onNavigate,
   onReview,
   isSaving,
@@ -159,7 +223,8 @@ export function LoupeModal({
   }, [stackKey]);
 
   const shownId = photo && !finished ? photo.id : null;
-  const isShown = shownId !== null && sizes.has(shownId);
+  const original = useLoupeOriginal(finished ? undefined : photo, loadOriginal);
+  const isShown = shownId !== null && (original != null || sizes.get(shownId) != null);
   useEffect(() => {
     decisionGuard.photoShown(isShown ? shownId : null, performance.now());
     setWarning("");
@@ -173,6 +238,7 @@ export function LoupeModal({
   if (!queued || !photo) return null;
 
   const { layer1, layer2, layer3 } = photo;
+  const playerSharpness = measuredPlayerSharpness(photo);
   const player = resolvePhotoPlayer(photo);
   const previous = photos[index - 1];
   const next = photos[index + 1];
@@ -341,7 +407,7 @@ export function LoupeModal({
         ) ?? null);
   const selectValue =
     manualValue === "" ? "" : manualValue ? playerKey(manualValue) : "custom";
-  const natural = sizes.get(photo.id) ?? null;
+  const natural = original ?? sizes.get(photo.id) ?? null;
 
   return (
     <ModalDialog
@@ -360,6 +426,11 @@ export function LoupeModal({
       }
       onClose={onClose}
       onKeyDown={handleKeyDown}
+      notice={
+        isShown && !natural
+          ? "Preview unavailable. Close the Loupe and open the original SD card or folder."
+          : null
+      }
       statusMessage={status}
       fallbackFocusId="photo-gallery-main"
     >
@@ -374,21 +445,27 @@ export function LoupeModal({
           }
         >
           {stack.map((p) => (
-            <div key={p.id} className="loupe__photo" data-current={p.id === photo.id || undefined}>
+            <div
+              key={p.id}
+              className="loupe__photo"
+              data-current={(!original && p.id === photo.id) || undefined}
+            >
               <PhotoImage
                 photo={p}
                 variant="preview"
                 loadImage={loadImage}
-                alt={
-                  p.layer3?.caption ||
-                  `${formatPlayer(resolvePhotoPlayer(p))}, photo ${p.fileName}`
-                }
+                alt={photoAlt(p)}
                 onReady={(readyId, size) =>
                   setSizes((prev) => new Map(prev).set(readyId, size))
                 }
               />
             </div>
           ))}
+          {original && (
+            <div className="loupe__photo" data-current>
+              <img className="photo-image" src={original.url} alt={photoAlt(photo)} draggable={false} />
+            </div>
+          )}
           {showOverlay && natural && layer2 && (
             <PoseOverlay
               width={natural.width}
@@ -401,6 +478,7 @@ export function LoupeModal({
           )}
         </div>
         <div className="loupe__badges">
+          {original === null && natural && <p>Preview only</p>}
           {verdict !== "auto" && (
             <p className="loupe__decision" data-value={photo.operatorDecision}>
               <VerdictIcon verdict={verdict} size={14} />
@@ -673,7 +751,11 @@ export function LoupeModal({
           <h3 id={`${id}-final`}>Final score</h3>
           <Meter label="Score" value={photo.finalScore} strong />
           <Meter label="Face and eyes" value={photo.faceEyeSubScore} />
-          <Meter label="Sharpness" value={photo.sharpnessSubScore} />
+          <Meter
+            label={playerSharpness === null ? "Player sharpness (frame estimate)" : "Player sharpness"}
+            value={playerSharpness ?? layer1?.sharpnessScore ?? 0}
+          />
+          <Meter label="Frame sharpness" value={layer1?.sharpnessScore ?? 0} />
           <Meter label="Motion" value={photo.movementSubScore} />
           <Meter label="Framing" value={photo.framingSubScore} />
           <Meter label="Semantic quality" value={photo.editorialSubScore} />
@@ -705,7 +787,16 @@ export function LoupeModal({
               {layer2.headSharpnessScore !== undefined && (
                 <Meter label="Head / eye sharpness" value={layer2.headSharpnessScore} />
               )}
-              <Meter label="Face and eyes" value={layer2.faceEyeScore} />
+              {layer2.eyeDetailScore !== undefined && (
+                <Meter label="Eye area detail" value={layer2.eyeDetailScore} />
+              )}
+              {layer2.torsoSharpnessScore !== undefined && (
+                <Meter label="Jersey / torso sharpness" value={layer2.torsoSharpnessScore} />
+              )}
+              {layer2.playerExposureScore != null && (
+                <Meter label="Player exposure" value={layer2.playerExposureScore} />
+              )}
+              <Meter label="Face and eye visibility" value={layer2.faceEyeScore} />
               <Meter label="Pose movement" value={layer2.poseMovementScore} />
               {layer2.poseAestheticScore !== undefined && (
                 <Meter label="Pose aesthetic" value={layer2.poseAestheticScore} />
@@ -715,7 +806,7 @@ export function LoupeModal({
                 {layer2.playerFocusQuality && (
                   <>
                     <dt>Player focus</dt>
-                    <dd>{PLAYER_FOCUS_LABELS[layer2.playerFocusQuality]}</dd>
+                    <dd>{formatPlayerFocus(layer2)}</dd>
                   </>
                 )}
                 {layer2.subjectFocusRatio !== undefined ? (

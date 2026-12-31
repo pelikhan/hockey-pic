@@ -29,12 +29,12 @@ interface Point {
   y: number;
 }
 
-/** Shoulder and hip midpoints in pixels, with the half-width of the torso around that line. */
-function locateTorso(
+/** Sample along the shoulder-to-hip axis and across it, even when the skater leans. */
+export function locateTorso(
   keypoints: readonly Keypoint2D[] | null,
   width: number,
   height: number,
-): { top: Point; bottom: Point; across: Point; halfWidth: number } | null {
+) {
   if (!keypoints) return null;
   const pick = (indices: number[]) =>
     indices
@@ -66,7 +66,12 @@ function locateTorso(
     length * 0.2,
     Math.min(length * 0.5, Math.max(spread(shoulders), spread(hips))),
   );
-  return { top, bottom, across, halfWidth };
+  function pixelIndex(along: number, offset: number): number {
+    const x = Math.round(top.x + (bottom.x - top.x) * along + across.x * offset);
+    const y = Math.round(top.y + (bottom.y - top.y) * along + across.y * offset);
+    return x < 0 || y < 0 || x >= width || y >= height ? -1 : (y * width + x) * 4;
+  }
+  return { top, bottom, across, length, halfWidth, pixelIndex };
 }
 
 /** Luma of the brightest surfaces in the frame (ice and boards), as the white reference. */
@@ -88,8 +93,79 @@ function measureWhiteReference(rgba: Uint8ClampedArray, width: number, height: n
   return 0;
 }
 
-function lumaAt(rgba: Uint8ClampedArray, index: number): number {
+export function lumaAt(rgba: Uint8ClampedArray, index: number): number {
   return Math.round(0.299 * rgba[index] + 0.587 * rgba[index + 1] + 0.114 * rgba[index + 2]);
+}
+
+/** Officials have repeated black/white bands running down most of the torso, not just trim. */
+export function hasRefereeStripes(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  keypoints: readonly Keypoint2D[],
+): boolean {
+  const torso = locateTorso(keypoints, width, height);
+  if (!torso || torso.halfWidth < 12) return false;
+
+  // Square sample spacing makes changes across and along the jersey comparable.
+  const columns = Math.min(48, Math.round(2 * torso.halfWidth));
+  const step = (2 * torso.halfWidth) / columns;
+  const rows = Math.round((0.72 * torso.length) / step);
+  const upperRows = Math.ceil(rows / 4);
+  const above = new Int8Array(columns);
+  let stripedRows = 0;
+  let stripedUpperRows = 0;
+  let acrossChanges = 0;
+  let alongChanges = 0;
+  for (let row = 0; row < rows; row++) {
+    const along = 0.06 + (row * step) / torso.length;
+    let previous = 0;
+    let changes = 0;
+    let firstEdge = columns;
+    let lastEdge = 0;
+    let black = 0;
+    let white = 0;
+    for (let col = 0; col < columns; col++) {
+      const index = torso.pixelIndex(along, (col + 0.5) * step - torso.halfWidth);
+      if (index < 0) continue;
+      const r = rgba[index];
+      const g = rgba[index + 1];
+      const b = rgba[index + 2];
+      if (Math.max(r, g, b) - Math.min(r, g, b) > 40) continue;
+
+      // Skip midtones so a soft edge or a fabric fold doesn't count as another stripe.
+      const luma = lumaAt(rgba, index);
+      const tone = luma <= 90 ? -1 : luma >= 155 ? 1 : 0;
+      if (!tone) continue;
+      if (tone < 0) black++;
+      else white++;
+      if (previous === -tone) {
+        changes++;
+        firstEdge = Math.min(firstEdge, col);
+        lastEdge = col;
+      }
+      if (above[col] === -tone) alongChanges++;
+      previous = tone;
+      above[col] = tone;
+    }
+    acrossChanges += changes;
+    // Require at least six alternating bands spread across the chest, not a small logo.
+    if (
+      changes >= 5 &&
+      lastEdge - firstEdge >= columns * 0.55 &&
+      Math.min(black, white) >= columns * 0.2 &&
+      black + white >= columns * 0.6
+    ) {
+      stripedRows++;
+      if (row < upperRows) stripedUpperRows++;
+    }
+  }
+  // Large back numbers like 00 and 88 can mimic stripes below the shoulder yoke.
+  return (
+    stripedUpperRows >= upperRows / 2 &&
+    stripedRows >= rows * 0.6 &&
+    acrossChanges > 2 * alongChanges
+  );
 }
 
 /** Compares the torso with the ice. Returns null when it can't be measured or is unclear. */
@@ -111,15 +187,10 @@ export function measureJerseyColor(
     const along = (0.6 * row) / (SAMPLES_PER_AXIS - 1);
     for (let column = 0; column < SAMPLES_PER_AXIS; column += 1) {
       const offset = ((2 * column) / (SAMPLES_PER_AXIS - 1) - 1) * torso.halfWidth;
-      const x = Math.round(
-        torso.top.x + (torso.bottom.x - torso.top.x) * along + torso.across.x * offset,
-      );
-      const y = Math.round(
-        torso.top.y + (torso.bottom.y - torso.top.y) * along + torso.across.y * offset,
-      );
-      if (x < 0 || y < 0 || x >= width || y >= height) continue;
+      const index = torso.pixelIndex(along, offset);
+      if (index < 0) continue;
       samples += 1;
-      if (lumaAt(rgba, (y * width + x) * 4) >= reference * BRIGHT_LEVEL) bright += 1;
+      if (lumaAt(rgba, index) >= reference * BRIGHT_LEVEL) bright += 1;
     }
   }
   if (samples < (SAMPLES_PER_AXIS * SAMPLES_PER_AXIS) / 2) return null;

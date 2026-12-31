@@ -9,8 +9,10 @@ import {
   type PipelineConfig,
   type PipelineProgress,
   type PortfolioConfig,
+  type SavedFile,
   type ScoringWeights,
 } from "../types";
+import { withSavedFile } from "./photoAnalysis";
 import { migrateSingleRoster, type RosterEdits } from "./teamRosters";
 
 export const DEFAULT_REPO_SLUG = "hockey-pic";
@@ -328,6 +330,21 @@ export async function savePhotosBatch(photos: PhotoRecord[]): Promise<void> {
   await tx.done;
 }
 
+/** A pipeline checkpoint may have newer analysis than the gallery's snapshot. */
+export async function saveFileIdentity(photo: PhotoRecord, file: SavedFile): Promise<void> {
+  const merge = (stored?: PhotoRecord) =>
+    withSavedFile(stored?.sessionId === photo.sessionId ? stored : photo, file);
+  if (!hasIndexedDbSupport()) {
+    memoryStore.photos.set(photo.id, structuredClone(merge(memoryStore.photos.get(photo.id))));
+    return;
+  }
+  const db = await getStudioDb();
+  const tx = db.transaction("photos", "readwrite");
+  const stored = await tx.store.get(photo.id);
+  await tx.store.put(merge(stored));
+  await tx.done;
+}
+
 export async function loadSessionPhotos(
   sessionId: string,
 ): Promise<PhotoRecord[]> {
@@ -412,6 +429,16 @@ export async function loadDirectoryHandle(
   return (await db.get("handles", scopedKey)) ?? null;
 }
 
+export function restoreScoringWeights(saved?: Partial<ScoringWeights>): ScoringWeights {
+  const weights = { ...DEFAULT_SCORING_WEIGHTS, ...saved };
+  // The older single slider ranked measured players on player focus alone.
+  if (saved?.sharpness !== undefined && saved.playerSharpness === undefined) {
+    weights.playerSharpness = saved.sharpness;
+    weights.sharpness = 0;
+  }
+  return weights;
+}
+
 export async function loadUserSettings(): Promise<UserSettingsRecord> {
   const defaults = createDefaultUserSettings();
   const settingsKey = scopedStorageKey("settings:default");
@@ -436,10 +463,7 @@ export async function loadUserSettings(): Promise<UserSettingsRecord> {
         ? [...stored.pipelineConfig.teamDescriptions]
         : defaults.pipelineConfig.teamDescriptions,
     },
-    scoringWeights: {
-      ...defaults.scoringWeights,
-      ...(stored.scoringWeights ?? {}),
-    },
+    scoringWeights: restoreScoringWeights(stored.scoringWeights),
     portfolioConfig: {
       ...defaults.portfolioConfig,
       ...(stored.portfolioConfig ?? {}),

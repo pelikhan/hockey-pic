@@ -2,12 +2,18 @@ import type { DiscoveredAsset, PhotoRecord, SavedFile } from "../types";
 
 export const isProcessed = (photo: PhotoRecord): boolean => photo.stageStatus !== "discovered";
 
-/**
- * Best available 0..100 player sharpness score: prefers Layer 2's pose-masked
- * subject sharpness once pose detection has run, falling back to Layer 1's
- * initial sharpness when pose data or pixel measurements aren't available.
- */
-export function effectivePlayerSharpness(photo: PhotoRecord): number | null {
+/** Keep the frame score when pose pixels are unavailable, including on resumed sessions. */
+export function effectiveExposureScore(photo: PhotoRecord): number | null {
+  const frame = photo.layer1?.exposureScore;
+  if (frame === undefined) return null;
+  const player = photo.layer2?.playerExposureScore;
+  if (player == null || !Number.isFinite(player)) return frame;
+  // Good lighting in one region shouldn't cancel lost detail in the other.
+  return 0.7 * Math.min(frame, player) + 0.3 * Math.max(frame, player);
+}
+
+/** Layer 2 focus, preferring the framed player over the pose mask. */
+export function measuredPlayerSharpness(photo: PhotoRecord): number | null {
   const framedSharp = photo.layer2?.playerSharpnessScore;
   if (typeof framedSharp === "number" && Number.isFinite(framedSharp)) {
     return framedSharp;
@@ -16,7 +22,12 @@ export function effectivePlayerSharpness(photo: PhotoRecord): number | null {
   if (typeof poseSharp === "number" && Number.isFinite(poseSharp)) {
     return poseSharp;
   }
-  return photo.layer1 ? photo.layer1.sharpnessScore : null;
+  return null;
+}
+
+/** Fall back to the initial frame estimate until player focus is available. */
+export function effectivePlayerSharpness(photo: PhotoRecord): number | null {
+  return measuredPlayerSharpness(photo) ?? photo.layer1?.sharpnessScore ?? null;
 }
 
 /**
@@ -58,15 +69,8 @@ export function isPlayerBlurry(
     return true;
   }
   if (minSharpnessGate !== undefined) {
-    const hasPlayerMeasure =
-      (typeof l2.playerSharpnessScore === "number" && Number.isFinite(l2.playerSharpnessScore)) ||
-      (typeof l2.subjectSharpnessScore === "number" && Number.isFinite(l2.subjectSharpnessScore));
-    if (hasPlayerMeasure) {
-      const sharp = effectivePlayerSharpness(photo);
-      if (sharp !== null && sharp < minSharpnessGate) {
-        return true;
-      }
-    }
+    const sharp = measuredPlayerSharpness(photo);
+    if (sharp !== null && sharp < minSharpnessGate) return true;
   }
   return false;
 }
@@ -131,16 +135,22 @@ export const isSameFile = (a: FileIdentity, b: FileIdentity): boolean =>
   a.fileSize === b.fileSize &&
   Math.abs(a.lastModified - b.lastModified) <= FILE_TIME_TOLERANCE_MS;
 
-/** Keeps a photo linked to its file, whose size and time changed when metadata was saved. */
-export function withSavedFile(photo: PhotoRecord, file: SavedFile): PhotoRecord {
-  const cameraLastModified = photo.cameraLastModified ?? photo.lastModified;
+export function savedFileFields(
+  photo: PhotoRecord,
+  file: Pick<SavedFile, "fileSize" | "lastModified">,
+  cameraLastModified = photo.cameraLastModified ?? photo.lastModified,
+) {
   return {
-    ...photo,
     cameraLastModified,
     fileSize: file.fileSize,
     lastModified: file.lastModified,
     exif: { ...photo.exif, captureTimeMs: photo.exif.captureTimeMs ?? cameraLastModified },
   };
+}
+
+/** Keeps a photo linked to its file, whose size and time changed when metadata was saved. */
+export function withSavedFile(photo: PhotoRecord, file: SavedFile): PhotoRecord {
+  return { ...photo, ...savedFileFields(photo, file) };
 }
 
 /** File snapshots taken before the save can no longer be read. The handles still work. */

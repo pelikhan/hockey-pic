@@ -1,5 +1,6 @@
 import { isPhotoBlurry } from "../lib/photoAnalysis";
-import { captureTime, droppedAt, type DroppableStepId, type TimeRange } from "./filterFunnel";
+import { isConfirmedMatch } from "../lib/roster";
+import { captureTime, droppedAt, keptAt, type DroppableStepId, type TimeRange } from "./filterFunnel";
 import type {
   ExifMetadata,
   FramingType,
@@ -29,8 +30,8 @@ export type PlayerFilter = string;
 
 export type GalleryTab = "selected" | "all" | "favorites" | "rejected";
 
-/** `dropped:` shows the photos that left the funnel at one step. */
-export type GalleryFilter = GalleryTab | `dropped:${DroppableStepId}`;
+/** A step shows survivors; `dropped:` shows only photos that left at that step. */
+export type GalleryFilter = GalleryTab | DroppableStepId | `dropped:${DroppableStepId}`;
 
 export type GallerySort =
   | "rank"
@@ -58,7 +59,7 @@ export const DEFAULT_GALLERY_VIEW: GalleryView = {
   time: null,
 };
 
-/** `thumbnail` is for grid cards; `preview` is the larger Loupe image. */
+/** Thumbnails for cards and strips, analysis previews for fast Loupe navigation. */
 export type LoadPhotoImage = (
   photo: PhotoRecord,
   variant: "thumbnail" | "preview",
@@ -86,13 +87,20 @@ export const POSE_ARCHETYPE_LABELS: Record<HockeyPoseArchetype, string> = {
   unknown: "Unknown",
 };
 
-export const PLAYER_FOCUS_LABELS: Record<PlayerFocusQuality, string> = {
-  tack_sharp: "Tack sharp",
+const PLAYER_FOCUS_LABELS: Record<PlayerFocusQuality, string> = {
+  tack_sharp: "Ultra sharp",
   sharp: "Sharp",
   soft: "Soft focus",
   back_focused: "Back-focused",
   blurry: "Blurry player",
 };
+
+export function formatPlayerFocus(layer2: NonNullable<PhotoRecord["layer2"]>): string {
+  const quality = layer2.playerFocusQuality;
+  // Cached results predating the separate torso check have not earned the new grade.
+  if (quality === "tack_sharp" && layer2.torsoSharpnessScore === undefined) return "Tack sharp";
+  return quality ? PLAYER_FOCUS_LABELS[quality] : "";
+}
 
 export const POSE_SCORE_ENTRIES: ReadonlyArray<{
   key: keyof PoseArchetypeScores;
@@ -119,6 +127,7 @@ export interface DisplayPlayer {
   playerName: string | null;
   isManual: boolean;
   isPoseInferred?: boolean;
+  isUnconfirmed?: boolean;
 }
 
 /** The player shown for a photo. A manual assignment wins over detection. */
@@ -131,7 +140,7 @@ export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
       isPoseInferred: false,
     };
   }
-  const targets = photo.matchedPlayers.filter((p) => p.isTargetTeam);
+  const targets = photo.matchedPlayers.filter((p) => p.isTargetTeam && p.jerseyNumber);
   const match =
     targets.find((p) => p.isPrimary) ??
     [...targets].sort((a, b) => b.confidence - a.confidence)[0];
@@ -141,6 +150,7 @@ export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
         playerName: match.playerName,
         isManual: false,
         isPoseInferred: match.source === "pose_inference",
+        isUnconfirmed: !isConfirmedMatch(photo, match),
       }
     : null;
 }
@@ -161,8 +171,8 @@ export function burstAlternatives(
 }
 
 export function formatPlayer(player: DisplayPlayer | null): string {
-  if (!player) return "Unassigned";
-  return `#${player.jerseyNumber} ${player.playerName ?? "Unknown player"}`;
+  if (!player?.jerseyNumber) return "Unassigned";
+  return `#${player.jerseyNumber} ${player.playerName ?? "Unknown player"}${player.isUnconfirmed ? " (unconfirmed)" : ""}`;
 }
 
 export function photoMatchesPlayer(photo: PhotoRecord, filter: PlayerFilter): boolean {
@@ -194,6 +204,12 @@ function matchesFilter(photo: PhotoRecord, filter: GalleryFilter): boolean {
       return isRejected(photo);
     case "all":
       return true;
+    case "sharp":
+    case "distinct":
+    case "pose":
+    case "player_sharp":
+    case "jersey":
+      return keptAt(photo, filter);
     default:
       return droppedAt(photo, filter.slice("dropped:".length) as DroppableStepId);
   }
@@ -254,7 +270,7 @@ export function filterAndSortPhotos(
         ? `${photo.layer2.poseArchetype} ${POSE_ARCHETYPE_LABELS[photo.layer2.poseArchetype]}`
         : "",
       photo.layer2?.playerFocusQuality
-        ? `${photo.layer2.playerFocusQuality} ${PLAYER_FOCUS_LABELS[photo.layer2.playerFocusQuality]}`
+        ? `${photo.layer2.playerFocusQuality} ${formatPlayerFocus(photo.layer2)}`
         : "",
       ...(photo.layer3?.actions ?? []),
       photo.layer3?.caption ?? "",
