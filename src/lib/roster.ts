@@ -442,7 +442,26 @@ export function resolveRosterNameplate(
     lastIdx -= 1;
   }
   // Combine common multi-part surname particles (e.g. "Van Der Berg", "De La Cruz", "St. Louis")
-  const particles = new Set(["de", "del", "della", "la", "le", "st", "st.", "van", "von", "mac", "mc", "da"]);
+  const particles = new Set([
+    "de",
+    "del",
+    "della",
+    "der",
+    "den",
+    "des",
+    "di",
+    "du",
+    "la",
+    "le",
+    "st",
+    "st.",
+    "san",
+    "van",
+    "von",
+    "mac",
+    "mc",
+    "da",
+  ]);
   let startIdx = lastIdx;
   while (startIdx > 1 && particles.has(tokens[startIdx - 1]!.toLowerCase())) {
     startIdx -= 1;
