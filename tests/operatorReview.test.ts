@@ -835,5 +835,9 @@ describe("preview pane main player ID assignment", () => {
     expect(html).toContain("#14 Claire Tremblay");
     expect(html).toContain("Main player · #99");
     expect(html).toContain('aria-label="Reset main player to automatic detection"');
+    expect(html).toMatch(/aria-keyshortcuts="E"[^>]*aria-pressed="true"[^>]*>.*Enhance preview/);
+    expect(html).toContain("Enhanced preview");
+    expect(html).toContain("Enhancement preview");
+    expect(html).toMatch(/<input type="checkbox" checked=""\/>Preview export enhancements/);
   });
 });

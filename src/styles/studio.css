@@ -1951,6 +1951,11 @@ button.timeline__slot:focus-visible {
   font-weight: 600;
 }
 
+.loupe__badges .loupe__enhance-badge {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--control-line));
+  color: var(--accent-strong);
+}
+
 .loupe__player-assign {
   display: inline-flex;
   flex-wrap: wrap;

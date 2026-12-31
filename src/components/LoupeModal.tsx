@@ -22,11 +22,17 @@ import {
   ScanEye,
   Shirt,
   SkipForward,
+  Sparkles,
   SquareDashed,
   Star,
   UserCheck,
   X,
 } from "lucide-react";
+import {
+  createEnhancedPreview,
+  formatWhiteBalanceSummary,
+  type EnhancementMetrics,
+} from "../lib/enhancePicks";
 import {
   GROUP_CATEGORY_LABELS,
   groupCategoryLabel,
@@ -65,6 +71,7 @@ import {
 import { readScopedLocalStorage, writeScopedLocalStorage } from "../lib/storage";
 import {
   GROUP_INTERACTION_CATEGORIES,
+  type AutoCropResult,
   type BoundingBoxNormalized,
   type GroupConfirmationState,
   type GroupInteractionAnalysis,
@@ -148,7 +155,7 @@ function useLoupeOriginal(
 ) {
   const [result, setResult] = useState<{
     photo: PhotoRecord;
-    original: (ImageSize & { url: string }) | null;
+    original: (ImageSize & { url: string; blob: Blob }) | null;
   } | null>(null);
 
   useEffect(() => {
@@ -175,7 +182,7 @@ function useLoupeOriginal(
         if (cancelled) return;
         setResult({
           photo,
-          original: { url, width: image.naturalWidth, height: image.naturalHeight },
+          original: { url, blob, width: image.naturalWidth, height: image.naturalHeight },
         });
       } catch {
         // The card may have been removed or the browser may not support this image.
@@ -196,6 +203,185 @@ function useLoupeOriginal(
     return result.original;
   }
   return undefined;
+}
+
+interface EnhancedLayerState {
+  photoId: string;
+  fingerprint: string;
+  cropKey: string;
+  source: "preview" | "original";
+  bitmap: ImageBitmap;
+  width: number;
+  height: number;
+  metrics: EnhancementMetrics;
+}
+
+function cropRectKey(rect: BoundingBoxNormalized | null): string {
+  return rect
+    ? `${rect.x1.toFixed(4)},${rect.y1.toFixed(4)},${rect.x2.toFixed(4)},${rect.y2.toFixed(4)}`
+    : "full";
+}
+
+function useEnhancedPreview(
+  photo: PhotoRecord | undefined,
+  enabled: boolean,
+  cropRect: BoundingBoxNormalized | null,
+  loadImage: LoadPhotoImage,
+  originalBlob: Blob | null,
+): EnhancedLayerState | null {
+  const [state, setState] = useState<EnhancedLayerState | null>(null);
+  const stateRef = useRef<EnhancedLayerState | null>(null);
+  const cropKey = cropRectKey(cropRect);
+  const photoId = photo?.id ?? null;
+  const fingerprint = photo?.fingerprint ?? null;
+
+  useEffect(() => () => {
+    stateRef.current?.bitmap.close();
+    stateRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    const prev = stateRef.current;
+    if (prev && (prev.photoId !== photoId || prev.fingerprint !== fingerprint)) {
+      prev.bitmap.close();
+      stateRef.current = null;
+      setState(null);
+    }
+  }, [photoId, fingerprint]);
+
+  useEffect(() => {
+    if (!enabled || !photo || !photoId || !fingerprint) return;
+    if (typeof createImageBitmap !== "function") return;
+
+    const current = stateRef.current;
+    const samePhotoAndCrop =
+      current !== null &&
+      current.photoId === photoId &&
+      current.fingerprint === fingerprint &&
+      current.cropKey === cropKey;
+
+    if (samePhotoAndCrop && current.source === "original") return;
+    if (samePhotoAndCrop && current.source === "preview" && !originalBlob) return;
+
+    let cancelled = false;
+    const commit = (next: EnhancedLayerState) => {
+      if (cancelled) {
+        next.bitmap.close();
+        return;
+      }
+      const prev = stateRef.current;
+      stateRef.current = next;
+      if (prev && prev !== next) prev.bitmap.close();
+      setState(next);
+    };
+
+    const run = async () => {
+      if (originalBlob) {
+        try {
+          const res = await createEnhancedPreview(originalBlob, {
+            cropRect,
+            maxDim: 2400,
+          });
+          commit({
+            photoId,
+            fingerprint,
+            cropKey,
+            source: "original",
+            ...res,
+          });
+          return;
+        } catch {
+          if (cancelled) return;
+        }
+      }
+
+      if (samePhotoAndCrop && current?.source === "preview") return;
+
+      try {
+        const previewBlob = await loadImage(photo, "preview");
+        if (cancelled || !previewBlob) return;
+        const res = await createEnhancedPreview(previewBlob, {
+          cropRect,
+          maxDim: 2048,
+        });
+        commit({
+          photoId,
+          fingerprint,
+          cropKey,
+          source: "preview",
+          ...res,
+        });
+      } catch {
+        // Leave the un-enhanced preview visible if decoding fails.
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
+    // Reranking and unrelated operator edits replace `photo` without changing image pixels or crop.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, photoId, fingerprint, cropKey, originalBlob, loadImage]);
+
+  if (state && state.photoId === photoId && state.fingerprint === fingerprint) {
+    return state;
+  }
+  return null;
+}
+
+function EnhancedCanvas({
+  bitmap,
+  width,
+  height,
+  alt,
+  crop,
+}: {
+  bitmap: ImageBitmap;
+  width: number;
+  height: number;
+  alt: string;
+  crop?: AutoCropResult | null;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || bitmap.width === 0 || bitmap.height === 0) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(bitmap, 0, 0, width, height);
+  }, [bitmap, width, height, crop?.applied]);
+
+  if (crop?.applied) {
+    const { frameStyle, imageStyle } = croppedImageStyles(crop);
+    return (
+      <span className="photo-crop-stage">
+        <span className="photo-crop" style={frameStyle}>
+          <canvas
+            ref={canvasRef}
+            width={width}
+            height={height}
+            className="photo-image photo-image--cropped"
+            style={imageStyle}
+            role="img"
+            aria-label={alt}
+          />
+        </span>
+      </span>
+    );
+  }
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={width}
+      height={height}
+      className="photo-image"
+      role="img"
+      aria-label={alt}
+    />
+  );
 }
 
 const FACE_LABELS = {
@@ -233,6 +419,7 @@ export function LoupeModal({
   const id = useId();
   const [showOverlay, setShowOverlay] = useState(true);
   const [cropPreview, setCropPreview] = useState(true);
+  const [enhancePreview, setEnhancePreview] = useState(true);
   const [zoomed, setZoomed] = useState(false);
   const [status, setStatus] = useState("");
   const [warning, setWarning] = useState("");
@@ -287,6 +474,14 @@ export function LoupeModal({
 
   const shownId = photo && !finished ? photo.id : null;
   const original = useLoupeOriginal(finished ? undefined : photo, loadOriginal);
+  const activeCrop = photo ? effectivePhotoAutoCrop(photo) : null;
+  const enhanced = useEnhancedPreview(
+    finished ? undefined : photo,
+    enhancePreview,
+    activeCrop?.rect ?? null,
+    loadImage,
+    original?.blob ?? null,
+  );
   const isShown = shownId !== null && (original != null || sizes.get(shownId) != null);
   useEffect(() => {
     decisionGuard.photoShown(isShown ? shownId : null, performance.now());
@@ -301,9 +496,9 @@ export function LoupeModal({
   if (!queued || !photo) return null;
 
   const { layer1, layer2, layer3, autoCrop } = photo;
-  const activeCrop = effectivePhotoAutoCrop(photo);
   const canToggleAutoCrop = Boolean(autoCrop?.applied || photo.disableAutoCrop);
   const showCropped = cropPreview && !(zoomed && layer2?.eyeFocusBox) && activeCrop !== null;
+  const showEnhanced = enhancePreview && enhanced !== null;
   const cropOutputDims = (() => {
     if (!autoCrop?.applied) return null;
     const full = resolveOrientedFullDimensions(photo.exif, layer1);
@@ -469,6 +664,14 @@ export function LoupeModal({
         ? "# or roster player"
         : "Player # (e.g. 14)";
 
+  const toggleEnhancePreview = () => {
+    const nextEnabled = !enhancePreview;
+    setEnhancePreview(nextEnabled);
+    setStatus(
+      nextEnabled ? "Enhancement preview on" : "Enhancement preview off (original)",
+    );
+  };
+
   /** Runs a decision key only when it was meant. */
   const guarded = (event: KeyboardEvent, decision: OperatorVerdict, run: () => void) => {
     const result = decisionGuard.check({
@@ -524,6 +727,8 @@ export function LoupeModal({
       go(nextUndecided);
     } else if (key === "a") {
       toggleAdvance();
+    } else if (key === "e") {
+      toggleEnhancePreview();
     } else if (key === "o") {
       setShowOverlay((v) => !v);
     } else if (key === "c" && canToggleAutoCrop) {
@@ -619,7 +824,7 @@ export function LoupeModal({
             <div
               key={p.id}
               className="loupe__photo"
-              data-current={(!original && p.id === photo.id) || undefined}
+              data-current={(!showEnhanced && !original && p.id === photo.id) || undefined}
             >
               <PhotoImage
                 photo={p}
@@ -634,7 +839,7 @@ export function LoupeModal({
             </div>
           ))}
           {original && (
-            <div className="loupe__photo" data-current>
+            <div className="loupe__photo" data-current={!showEnhanced || undefined}>
               {showCropped && activeCrop ? (
                 (() => {
                   const { frameStyle, imageStyle } = croppedImageStyles(activeCrop);
@@ -655,6 +860,17 @@ export function LoupeModal({
               ) : (
                 <img className="photo-image" src={original.url} alt={photoAlt(photo)} draggable={false} />
               )}
+            </div>
+          )}
+          {enhanced && (
+            <div className="loupe__photo" data-current={showEnhanced || undefined}>
+              <EnhancedCanvas
+                bitmap={enhanced.bitmap}
+                width={enhanced.width}
+                height={enhanced.height}
+                alt={photoAlt(photo)}
+                crop={showCropped ? activeCrop : null}
+              />
             </div>
           )}
           {showOverlay && natural && layer2 && (
@@ -680,6 +896,12 @@ export function LoupeModal({
         </div>
         <div className="loupe__badges">
           {original === null && natural && <p>Preview only</p>}
+          {enhancePreview && !(isShown && !natural) && (
+            <p className="loupe__enhance-badge">
+              <Sparkles size={13} aria-hidden="true" />
+              Enhanced preview
+            </p>
+          )}
           {player?.isManual && (
             <p className="loupe__player-badge">
               <UserCheck size={14} aria-hidden="true" />
@@ -840,6 +1062,16 @@ export function LoupeModal({
             onClick={() => setZoomed((v) => !v)}
           >
             Zoom to Eyes
+          </ActionButton>
+          <ActionButton
+            icon={<Sparkles size={16} />}
+            shortcut="E"
+            aria-keyshortcuts="E"
+            aria-pressed={enhancePreview}
+            title="Preview export color balance and contrast enhancements"
+            onClick={toggleEnhancePreview}
+          >
+            Enhance preview
           </ActionButton>
           <ActionButton
             icon={<SquareDashed size={16} />}
@@ -1317,6 +1549,38 @@ export function LoupeModal({
           </section>
           );
         })()}
+
+        <section aria-labelledby={`${id}-enhance`}>
+          <h3 id={`${id}-enhance`}>Enhancement preview</h3>
+          <label className="review-advance">
+            <input
+              type="checkbox"
+              checked={enhancePreview}
+              onChange={toggleEnhancePreview}
+            />
+            Preview export enhancements <kbd aria-hidden="true">E</kbd>
+          </label>
+          {enhanced?.metrics && (
+            <dl className="facts">
+              <dt>White balance</dt>
+              <dd className="num">{formatWhiteBalanceSummary(enhanced.metrics.whiteBalance)}</dd>
+              <dt>Contrast</dt>
+              <dd className="num">
+                {enhanced.metrics.contrastStretched
+                  ? `${enhanced.metrics.low}–${enhanced.metrics.high} → ${Math.round(enhanced.metrics.black)}–${Math.round(enhanced.metrics.white)}`
+                  : "Unchanged (flat range)"}
+              </dd>
+              <dt>Midtone lift</dt>
+              <dd className="num">
+                {enhanced.metrics.gamma < 0.995
+                  ? `γ ${enhanced.metrics.gamma.toFixed(2)}`
+                  : "None"}
+              </dd>
+              <dt>Tone region</dt>
+              <dd>{activeCrop ? "Active auto-crop" : "Full frame"}</dd>
+            </dl>
+          )}
+        </section>
 
         {(autoCrop || photo.disableAutoCrop) && (
           <section aria-labelledby={`${id}-crop`}>
