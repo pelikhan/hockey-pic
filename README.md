@@ -84,6 +84,14 @@ You can save as soon as photos are selected, even while analysis is running or p
 - **Edits from other apps are kept**: a photo whose metadata has edits from another app, such as Lightroom, is skipped and counted in the result.
 - **How**: only the metadata block at the start of the file is replaced, in a worker, through `FileSystemFileHandle.createWritable({ keepExistingData: true })`. The browser replaces a file only when it is complete, so stopping cannot damage a photo.
 
+### Import picks into Apple Photos on Mac
+
+1. In **Photos → Settings → General**, enable **Copy items to the Photos library**. For iCloud sync, use your System Photo Library and enable **iCloud Photos** in Photos settings. Referenced files outside the library don’t sync.
+2. In Hockey Pic, click **Apple Photos → Download import script**. The script lists the current picks by relative path, size and modification time. It contains no image data. **Save to Folder** is optional; if you want the ratings and keywords in the copies, finish saving before downloading the script.
+3. Open `Hockey Pic Import.applescript` in **Script Editor**, click **Run**, choose the same card or folder as in Hockey Pic, and confirm the import. Allow Script Editor to control Photos if prompted. Keep the source connected until Photos finishes.
+
+The script checks all originals before importing and stops if any are missing or changed. It uses the JPEG for a RAW+JPEG pair and the original RAW for a RAW-only pick. Photos checks for duplicates, copies the files locally and handles any iCloud upload. Hockey Pic never needs your Apple Account credentials. Download a new script if you change the selection or save metadata again.
+
 ### Sort by Red tags in macOS Finder
 
 The browser cannot set Finder tags. Its green XMP label is separate from Finder’s **Tags** column. To add native Red tags and preserve existing tags across browser file replacements:
