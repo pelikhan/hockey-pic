@@ -72,6 +72,7 @@ import {
   type RosterEdits,
 } from "./lib/teamRosters";
 import {
+  loadDirectoryHandle,
   loadLatestSessionMeta,
   loadSessionPhotos,
   loadUserSettings,
@@ -113,11 +114,11 @@ function buildFinderPreviewName(
   photo: PhotoRecord,
   options: ExportOptions,
 ): string {
-  const extMatch = photo.fileName.match(/\.[^.]+$/);
-  const ext = extMatch ? extMatch[0].toLowerCase() : ".jpg";
-  if (!options.renameWithRankAndPlayer && options.writeMode !== "in_place_rename") {
+  if (!options.renameWithRankAndPlayer) {
     return photo.fileName;
   }
+  const extMatch = photo.fileName.match(/\.[^.]+$/);
+  const ext = extMatch ? extMatch[0].toLowerCase() : ".jpg";
   const namingMode =
     options.writeMode === "in_place_rename" ? "bracket_prefix" : "rank_first";
   return formatFinderFileName(photo, ext, namingMode);
@@ -716,10 +717,37 @@ export function App() {
           options.writeMode === "in_place_subfolder" ||
           options.writeMode === "in_place_rename"
         ) {
-          targetDirHandle = await window.showDirectoryPicker({
-            id: "hockey-pic-inplace",
-            mode: "readwrite",
-          });
+          const candidateInPlaceHandle =
+            sourceDirHandle ??
+            (await loadDirectoryHandle("source_dir").catch(() => null));
+          let grantedInPlace: FileSystemDirectoryHandle | null = null;
+          if (candidateInPlaceHandle) {
+            try {
+              const existingPerm =
+                await candidateInPlaceHandle.queryPermission?.({
+                  mode: "readwrite",
+                });
+              if (existingPerm === "granted") {
+                grantedInPlace = candidateInPlaceHandle;
+              } else if (candidateInPlaceHandle.requestPermission) {
+                const requestedPerm =
+                  await candidateInPlaceHandle.requestPermission({
+                    mode: "readwrite",
+                  });
+                if (requestedPerm === "granted") {
+                  grantedInPlace = candidateInPlaceHandle;
+                }
+              }
+            } catch {
+              grantedInPlace = null;
+            }
+          }
+          targetDirHandle =
+            grantedInPlace ??
+            (await window.showDirectoryPicker({
+              id: "hockey-pic-inplace",
+              mode: "readwrite",
+            }));
         } else {
           targetDirHandle = await window.showDirectoryPicker({
             id: "hockey-pic-export",

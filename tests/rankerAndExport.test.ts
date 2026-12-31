@@ -33,7 +33,9 @@ import {
   generateXmpPacket,
   injectXmpIntoJpeg,
   exportPhotosToFinder,
+  padXmpPacketToByteLength,
   stripFinderPrefix,
+  updateJpegMetadataInPlace,
 } from "../src/lib/exporter";
 import {
   STUDIO_DB_NAME,
@@ -173,6 +175,7 @@ function buildMarkerSegment(marker: number, payload: Uint8Array): Uint8Array {
 function buildSyntheticCanonJpeg(options?: {
   exifTag?: string;
   scanPayloadSize?: number;
+  existingXmpXml?: string;
 }): {
   jpegBytes: Uint8Array;
   exifSegment: Uint8Array;
@@ -182,6 +185,12 @@ function buildSyntheticCanonJpeg(options?: {
   const exifText = options?.exifTag ?? "Canon EOS R6m2 | 1/1250s f/2.8 ISO3200";
   const exifBody = encoder.encode(`Exif\0\0II*\0${exifText}`);
   const exifSegment = buildMarkerSegment(0xe1, exifBody);
+  const existingXmpSegment = options?.existingXmpXml
+    ? buildMarkerSegment(
+        0xe1,
+        encoder.encode(`http://ns.adobe.com/xap/1.0/\0${options.existingXmpXml}`),
+      )
+    : new Uint8Array(0);
 
   const dqtSegment = buildMarkerSegment(
     0xdb,
@@ -232,6 +241,7 @@ function buildSyntheticCanonJpeg(options?: {
   const totalLen =
     2 +
     exifSegment.byteLength +
+    existingXmpSegment.byteLength +
     dqtSegment.byteLength +
     sof0Segment.byteLength +
     dhtSegment.byteLength +
@@ -243,6 +253,7 @@ function buildSyntheticCanonJpeg(options?: {
   let offset = 2;
   for (const part of [
     exifSegment,
+    existingXmpSegment,
     dqtSegment,
     sof0Segment,
     dhtSegment,
@@ -258,12 +269,36 @@ function buildSyntheticCanonJpeg(options?: {
 class MockFileHandle {
   readonly kind = "file" as const;
   private bytes: Uint8Array;
+  readonly createWritableOptionsLog: Array<
+    FileSystemCreateWritableOptions | undefined
+  > = [];
+  readonly writeCalls: Array<{
+    position: number;
+    byteLength: number;
+    isPositioned: boolean;
+  }> = [];
+  fullFileArrayBufferReads = 0;
+  move?: (newEntryName: string) => Promise<void>;
 
   constructor(
-    public readonly name: string,
+    public name: string,
     initialBytes: Uint8Array = new Uint8Array(0),
   ) {
     this.bytes = initialBytes.slice();
+  }
+
+  attachNativeMove(parentDir: MockDirectoryHandle): this {
+    this.move = async (newEntryName: string) => {
+      const oldName = this.name;
+      if (oldName === newEntryName) {
+        return;
+      }
+      parentDir.files.delete(oldName);
+      this.name = newEntryName;
+      parentDir.files.set(newEntryName, this);
+      parentDir.moveLog.push({ from: oldName, to: newEntryName });
+    };
+    return this;
   }
 
   getRawBytes(): Uint8Array {
@@ -275,16 +310,65 @@ class MockFileHandle {
   }
 
   async getFile(): Promise<File> {
-    return new File([this.bytes.slice()], this.name, {
+    const snapshot = this.bytes.slice();
+    const file = new File([snapshot], this.name, {
       lastModified: 1_735_600_000_000,
     });
+    const origArrayBuffer = file.arrayBuffer.bind(file);
+    file.arrayBuffer = async () => {
+      this.fullFileArrayBufferReads += 1;
+      return origArrayBuffer();
+    };
+    return file;
   }
 
-  async createWritable(): Promise<FileSystemWritableFileStream> {
-    const chunks: Uint8Array[] = [];
+  async createWritable(
+    options?: FileSystemCreateWritableOptions,
+  ): Promise<FileSystemWritableFileStream> {
+    this.createWritableOptionsLog.push(options);
+    let working = options?.keepExistingData
+      ? this.bytes.slice()
+      : new Uint8Array(0);
+    let cursor = 0;
     let closed = false;
-    const commit = (next: Uint8Array) => {
-      this.bytes = next;
+
+    const toBytes = async (payload: unknown): Promise<Uint8Array> => {
+      if (typeof payload === "string") {
+        return new TextEncoder().encode(payload);
+      }
+      if (payload instanceof Uint8Array) {
+        return payload.slice();
+      }
+      if (payload instanceof ArrayBuffer) {
+        return new Uint8Array(payload).slice();
+      }
+      if (ArrayBuffer.isView(payload)) {
+        return new Uint8Array(
+          payload.buffer,
+          payload.byteOffset,
+          payload.byteLength,
+        ).slice();
+      }
+      if (payload instanceof Blob) {
+        return new Uint8Array(await payload.arrayBuffer());
+      }
+      throw new Error("Unsupported write chunk");
+    };
+
+    const writeBytesAt = (pos: number, chunk: Uint8Array, isPositioned: boolean) => {
+      const requiredLen = pos + chunk.byteLength;
+      if (requiredLen > working.byteLength) {
+        const grown = new Uint8Array(requiredLen);
+        grown.set(working, 0);
+        working = grown;
+      }
+      working.set(chunk, pos);
+      cursor = requiredLen;
+      this.writeCalls.push({
+        position: pos,
+        byteLength: chunk.byteLength,
+        isPositioned,
+      });
     };
 
     const stream = {
@@ -292,32 +376,74 @@ class MockFileHandle {
         if (closed) {
           throw new Error("Stream already closed");
         }
-        if (typeof data === "string") {
-          chunks.push(new TextEncoder().encode(data));
-        } else if (data instanceof Uint8Array) {
-          chunks.push(data.slice());
-        } else if (data instanceof ArrayBuffer) {
-          chunks.push(new Uint8Array(data).slice());
-        } else if (ArrayBuffer.isView(data)) {
-          chunks.push(
-            new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice(),
-          );
-        } else if (data instanceof Blob) {
-          chunks.push(new Uint8Array(await data.arrayBuffer()));
+        if (
+          typeof data === "object" &&
+          data !== null &&
+          !(data instanceof Blob) &&
+          !(data instanceof ArrayBuffer) &&
+          !ArrayBuffer.isView(data) &&
+          "type" in data
+        ) {
+          const cmd = data as {
+            type: "write" | "seek" | "truncate";
+            position?: number;
+            size?: number;
+            data?: unknown;
+          };
+          if (cmd.type === "seek") {
+            cursor = Math.max(0, cmd.position ?? 0);
+            return;
+          }
+          if (cmd.type === "truncate") {
+            const nextSize = Math.max(0, cmd.size ?? 0);
+            if (nextSize <= working.byteLength) {
+              working = working.slice(0, nextSize);
+            } else {
+              const grown = new Uint8Array(nextSize);
+              grown.set(working, 0);
+              working = grown;
+            }
+            if (cursor > nextSize) {
+              cursor = nextSize;
+            }
+            return;
+          }
+          if (cmd.type === "write") {
+            const targetPos = cmd.position ?? cursor;
+            const chunk = await toBytes(cmd.data);
+            writeBytesAt(targetPos, chunk, cmd.position !== undefined);
+            return;
+          }
+        }
+
+        const chunk = await toBytes(data);
+        writeBytesAt(cursor, chunk, false);
+      },
+      seek: async (position: number) => {
+        if (closed) {
+          throw new Error("Stream already closed");
+        }
+        cursor = Math.max(0, position);
+      },
+      truncate: async (size: number) => {
+        if (closed) {
+          throw new Error("Stream already closed");
+        }
+        const nextSize = Math.max(0, size);
+        if (nextSize <= working.byteLength) {
+          working = working.slice(0, nextSize);
         } else {
-          throw new Error("Unsupported write chunk");
+          const grown = new Uint8Array(nextSize);
+          grown.set(working, 0);
+          working = grown;
+        }
+        if (cursor > nextSize) {
+          cursor = nextSize;
         }
       },
       close: async () => {
         closed = true;
-        const total = chunks.reduce((acc, c) => acc + c.byteLength, 0);
-        const merged = new Uint8Array(total);
-        let pos = 0;
-        for (const c of chunks) {
-          merged.set(c, pos);
-          pos += c.byteLength;
-        }
-        commit(merged);
+        this.bytes = working;
       },
       abort: async () => {
         closed = true;
@@ -332,6 +458,7 @@ class MockDirectoryHandle {
   readonly files = new Map<string, MockFileHandle>();
   readonly dirs = new Map<string, MockDirectoryHandle>();
   readonly removeLog: string[] = [];
+  readonly moveLog: Array<{ from: string; to: string }> = [];
 
   constructor(public readonly name: string) {}
 
@@ -1961,6 +2088,276 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
 
     expect(canonFolder.files.has(expectedRenamed)).toBe(true);
     expect(canonFolder.removeLog).toEqual([]);
+  });
+
+  it("patches Canon-style XMP metadata in place via createWritable({ keepExistingData: true }) without reading or rewriting image scan bytes", async () => {
+    const cameraInitialXmp = padXmpPacketToByteLength(
+      '<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"><xmp:Rating>0</xmp:Rating></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>',
+      2_529,
+    )!;
+    const cameraXmpString = new TextDecoder().decode(cameraInitialXmp);
+
+    // Build a 512 KB JPEG with Canon's 2,529-byte writable XMP slot + 500 KB compressed scan payload
+    const builtCanon = buildSyntheticCanonJpeg({
+      existingXmpXml: cameraXmpString,
+      scanPayloadSize: 500_000,
+    });
+    const fullCanonJpeg = builtCanon.jpegBytes;
+    const scanStartOffset =
+      fullCanonJpeg.byteLength - builtCanon.scanAndEoiBytes.byteLength;
+
+    const handle = new MockFileHandle("0Q2A8500.JPG", fullCanonJpeg);
+    const photo = makePhotoRecord({
+      id: "canon-inplace-1",
+      fileName: "0Q2A8500.JPG",
+      finalScore: 95,
+      globalRank: 1,
+      selectedForGame: true,
+      selectionRank: 1,
+      starRating: 5,
+      matchedPlayers: [
+        {
+          team: "Sno-King Jr. Thunderbirds 14UAA",
+          jerseyNumber: "14",
+          playerName: "Claire Tremblay",
+          confidence: 0.98,
+          isTargetTeam: true,
+          isPrimary: true,
+        },
+      ],
+    });
+
+    const xmp1 = generateXmpPacket(photo, true);
+    const res1 = await updateJpegMetadataInPlace(
+      handle as unknown as FileSystemFileHandle,
+      xmp1,
+    );
+
+    expect(res1.strategy).toBe("in_place_xmp_patch");
+    expect(res1.modified).toBe(true);
+    expect(res1.bytesWritten).toBe(2_529);
+    // Only <= 64 KB header slice was read; full 500 KB file.arrayBuffer() was NEVER called!
+    expect(res1.bytesRead).toBeLessThanOrEqual(65_536);
+    expect(handle.fullFileArrayBufferReads).toBe(0);
+    expect(handle.createWritableOptionsLog).toEqual([
+      { keepExistingData: true },
+    ]);
+    expect(handle.writeCalls).toHaveLength(1);
+    expect(handle.writeCalls[0].isPositioned).toBe(true);
+    expect(handle.writeCalls[0].position).toBeGreaterThan(2);
+    expect(handle.writeCalls[0].byteLength).toBe(2_529);
+
+    // Total file size & compressed scan bytes are 100% unchanged
+    const updatedBytes = handle.getRawBytes();
+    expect(updatedBytes.byteLength).toBe(fullCanonJpeg.byteLength);
+    expect(updatedBytes.subarray(scanStartOffset)).toEqual(
+      fullCanonJpeg.subarray(scanStartOffset),
+    );
+    expect(new TextDecoder("latin1").decode(updatedBytes)).toContain(
+      "Claire Tremblay",
+    );
+
+    // Re-running with identical XMP performs ZERO writes
+    const resSame = await updateJpegMetadataInPlace(
+      handle as unknown as FileSystemFileHandle,
+      xmp1,
+    );
+    expect(resSame.strategy).toBe("unchanged");
+    expect(resSame.modified).toBe(false);
+    expect(resSame.bytesWritten).toBe(0);
+    expect(handle.writeCalls).toHaveLength(1);
+
+    // Updating starRating / rank patches ONLY the 2,529-byte XMP slot again
+    const xmp2 = generateXmpPacket(
+      { ...photo, starRating: 4, selectionRank: 3 },
+      true,
+    );
+    const res2 = await updateJpegMetadataInPlace(
+      handle as unknown as FileSystemFileHandle,
+      xmp2,
+    );
+    expect(res2.strategy).toBe("in_place_xmp_patch");
+    expect(res2.bytesWritten).toBe(2_529);
+    expect(handle.fullFileArrayBufferReads).toBe(0);
+    expect(handle.writeCalls).toHaveLength(2);
+  });
+
+  it("splices a 4 KB writable XMP header once when no XMP exists, then patches in place on subsequent updates", async () => {
+    const noXmpBase = buildSyntheticCanonJpeg();
+    const extraScan = new Uint8Array(200_000).fill(0x42);
+    const prefix = noXmpBase.jpegBytes.subarray(
+      0,
+      noXmpBase.jpegBytes.byteLength - 2,
+    );
+    const bareJpeg = new Uint8Array(
+      prefix.byteLength + extraScan.byteLength + 2,
+    );
+    bareJpeg.set(prefix, 0);
+    bareJpeg.set(extraScan, prefix.byteLength);
+    bareJpeg[bareJpeg.byteLength - 2] = 0xff;
+    bareJpeg[bareJpeg.byteLength - 1] = 0xd9;
+
+    const handle = new MockFileHandle("IMG_9001.JPG", bareJpeg);
+    const photo = makePhotoRecord({ id: "bare-1", starRating: 3 });
+
+    const firstUpdate = await updateJpegMetadataInPlace(
+      handle as unknown as FileSystemFileHandle,
+      generateXmpPacket(photo, true),
+    );
+    expect(firstUpdate.strategy).toBe("header_splice");
+    expect(handle.fullFileArrayBufferReads).toBe(0);
+
+    // Second update with new rating hits the fast 4,096-byte in-place patch!
+    handle.writeCalls.length = 0;
+    const secondUpdate = await updateJpegMetadataInPlace(
+      handle as unknown as FileSystemFileHandle,
+      generateXmpPacket({ ...photo, starRating: 5, selectionRank: 2 }, true),
+    );
+    expect(secondUpdate.strategy).toBe("in_place_xmp_patch");
+    expect(secondUpdate.bytesWritten).toBe(4_096);
+    expect(handle.fullFileArrayBufferReads).toBe(0);
+    expect(handle.writeCalls).toEqual([
+      {
+        position: expect.any(Number),
+        byteLength: 4_096,
+        isPositioned: true,
+      },
+    ]);
+  });
+
+  it("uses native FileSystemFileHandle.move() and supports metadata-only updates without rewriting JPEG or CR3 bytes", async () => {
+    const cardDir = new MockDirectoryHandle("EOS_LOCAL_WORK");
+    const dcim = (await cardDir.getDirectoryHandle("DCIM", {
+      create: true,
+    })) as unknown as MockDirectoryHandle;
+    const canonFolder = (await dcim.getDirectoryHandle("100EOS7D", {
+      create: true,
+    })) as unknown as MockDirectoryHandle;
+
+    const cameraXmp = new TextDecoder().decode(
+      padXmpPacketToByteLength(
+        '<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></x:xmpmeta><?xpacket end="w"?>',
+        2_529,
+      )!,
+    );
+    const canonJpeg = buildSyntheticCanonJpeg({
+      existingXmpXml: cameraXmp,
+      scanPayloadSize: 250_000,
+    }).jpegBytes;
+
+    const fakeCr3Bytes = new Uint8Array(400_000).fill(0x55);
+    const jpgHandle = new MockFileHandle("IMG_5001.JPG", canonJpeg).attachNativeMove(
+      canonFolder,
+    );
+    const cr3Handle = new MockFileHandle(
+      "IMG_5001.CR3",
+      fakeCr3Bytes,
+    ).attachNativeMove(canonFolder);
+    canonFolder.files.set("IMG_5001.JPG", jpgHandle);
+    canonFolder.files.set("IMG_5001.CR3", cr3Handle);
+
+    const photo = makePhotoRecord({
+      id: "p-move-1",
+      stemKey: "DCIM/100EOS7D/IMG_5001",
+      fileName: "IMG_5001.JPG",
+      rawFileName: "IMG_5001.CR3",
+      relativePath: "DCIM/100EOS7D/IMG_5001.JPG",
+      finalScore: 96,
+      globalRank: 1,
+      selectedForGame: true,
+      selectionRank: 1,
+      starRating: 4,
+      matchedPlayers: [
+        {
+          team: "Sno-King Jr. Thunderbirds 14UAA",
+          jerseyNumber: "14",
+          playerName: "Claire Tremblay",
+          confidence: 0.99,
+          isTargetTeam: true,
+          isPrimary: true,
+        },
+      ],
+    });
+
+    const assetMap = new Map<string, DiscoveredAsset>([
+      [
+        "p-move-1",
+        {
+          id: "p-move-1",
+          stemKey: "DCIM/100EOS7D/IMG_5001",
+          fileName: "IMG_5001.JPG",
+          relativePath: "DCIM/100EOS7D/IMG_5001.JPG",
+          jpegHandle: jpgHandle as unknown as FileSystemFileHandle,
+          rawHandle: cr3Handle as unknown as FileSystemFileHandle,
+          rawFileName: "IMG_5001.CR3",
+          fileSize: canonJpeg.byteLength,
+          lastModified: 1_735_600_000_000,
+        },
+      ],
+    ]);
+
+    // Step 1: Pure metadata-only in-place update (renameWithRankAndPlayer: false)
+    const metaOnlySummary = await exportPhotosToFinder({
+      targetDirHandle: cardDir.asHandle(),
+      sourceDirHandle: cardDir.asHandle(),
+      photos: [photo],
+      assetMap,
+      options: {
+        ...DEFAULT_EXPORT_OPTIONS,
+        writeMode: "in_place_rename",
+        renameWithRankAndPlayer: false,
+        includeRaw: true,
+        createByPlayerFolders: false,
+        writeXmpSidecars: false,
+        writeCsvManifest: false,
+      },
+    });
+
+    expect(metaOnlySummary.exportedPhotos).toBe(1);
+    expect(metaOnlySummary.modifiedJpegs).toBe(1);
+    expect(metaOnlySummary.copiedFiles).toBe(0);
+    expect(canonFolder.files.has("IMG_5001.JPG")).toBe(true);
+    expect(canonFolder.moveLog).toEqual([]);
+    expect(canonFolder.removeLog).toEqual([]);
+    expect(jpgHandle.writeCalls).toHaveLength(1);
+    expect(jpgHandle.writeCalls[0].byteLength).toBe(2_529);
+    expect(jpgHandle.fullFileArrayBufferReads).toBe(0);
+    expect(cr3Handle.writeCalls).toHaveLength(0);
+    expect(cr3Handle.fullFileArrayBufferReads).toBe(0);
+
+    // Step 2: Update rating + rename in place via native FileSystemFileHandle.move()
+    const renamedSummary = await exportPhotosToFinder({
+      targetDirHandle: cardDir.asHandle(),
+      sourceDirHandle: cardDir.asHandle(),
+      photos: [{ ...photo, starRating: 5 }],
+      assetMap,
+      options: {
+        ...DEFAULT_EXPORT_OPTIONS,
+        writeMode: "in_place_rename",
+        renameWithRankAndPlayer: true,
+        includeRaw: true,
+        createByPlayerFolders: false,
+        writeXmpSidecars: false,
+        writeCsvManifest: false,
+      },
+    });
+
+    const expectedJpg = "[R0001_S96_#14-Claire-Tremblay]_IMG_5001.JPG";
+    const expectedCr3 = "[R0001_S96_#14-Claire-Tremblay]_IMG_5001.CR3";
+    expect(renamedSummary.exportedPhotos).toBe(1);
+    expect(renamedSummary.modifiedJpegs).toBe(1);
+    expect(renamedSummary.copiedFiles).toBe(0);
+    expect(canonFolder.moveLog).toEqual([
+      { from: "IMG_5001.JPG", to: expectedJpg },
+      { from: "IMG_5001.CR3", to: expectedCr3 },
+    ]);
+    expect(canonFolder.removeLog).toEqual([]);
+    expect(canonFolder.files.has(expectedJpg)).toBe(true);
+    expect(canonFolder.files.has(expectedCr3)).toBe(true);
+    expect(jpgHandle.writeCalls).toHaveLength(2);
+    expect(jpgHandle.writeCalls[1].byteLength).toBe(2_529);
+    expect(cr3Handle.writeCalls).toHaveLength(0);
+    expect(cr3Handle.fullFileArrayBufferReads).toBe(0);
   });
 
   it("persists and clears session checkpoints, blobs, handles, and settings via storage helpers", async () => {

@@ -32,6 +32,16 @@ interface FileSystemHandle {
   ) => Promise<PermissionState>;
 }
 
+interface FileSystemFileHandle {
+  move?: {
+    (newEntryName: string): Promise<void>;
+    (
+      destinationDirectory: FileSystemDirectoryHandle,
+      newEntryName?: string,
+    ): Promise<void>;
+  };
+}
+
 interface FileSystemDirectoryHandle {
   values(): AsyncIterableIterator<
     FileSystemFileHandle | FileSystemDirectoryHandle

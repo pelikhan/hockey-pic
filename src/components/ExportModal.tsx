@@ -56,8 +56,8 @@ const MODES: Array<{ value: FinderWriteMode; label: string; hint: string }> = [
   },
   {
     value: "in_place_rename",
-    label: "Tag and rename the originals",
-    hint: "Changes the files in the opened folder. No copies are made.",
+    label: "Update metadata in place",
+    hint: "Patches XMP metadata directly inside original files via Browser File System APIs without full rewrites.",
   },
 ];
 
@@ -79,10 +79,10 @@ export function previewFileName(
   const rank = String(photo?.selectionRank ?? photo?.globalRank ?? 1).padStart(4, "0");
   const score = String(Math.round(photo?.finalScore ?? 96)).padStart(2, "0");
 
+  if (!options.renameWithRankAndPlayer) return original;
   if (options.writeMode === "in_place_rename") {
     return `[R${rank}_S${score}${jersey ? `_#${jersey}` : ""}]_${original}`;
   }
-  if (!options.renameWithRankAndPlayer) return original;
   const who = jersey ? `#${jersey}${name ? `-${name.trim().replace(/\s+/g, "-")}` : ""}` : null;
   return [`R${rank}`, `S${score}`, who, original].filter(Boolean).join("_");
 }
@@ -123,9 +123,15 @@ export function ExportModal({
       ? "Needs the File System Access API. Open this page in Google Chrome or Microsoft Edge."
       : !renamesOriginals && !options.includeJpeg && !options.includeRaw
         ? "Choose JPEG, RAW, or both."
-        : renamesOriginals && !confirmedRename
-          ? "Confirm that the originals may be changed."
-          : null;
+        : renamesOriginals &&
+            !options.embedXmpInJpeg &&
+            !options.writeXmpSidecars &&
+            !options.renameWithRankAndPlayer &&
+            !options.writeCsvManifest
+          ? "Choose XMP metadata tags, sidecars, or Finder renaming."
+          : renamesOriginals && !confirmedRename
+            ? "Confirm that the originals may be changed."
+            : null;
 
   const toggles: Array<{
     key: keyof ExportOptions & `${string}`;
@@ -148,7 +154,7 @@ export function ExportModal({
     {
       key: "embedXmpInJpeg",
       label: "Embed XMP tags in JPEGs",
-      hint: "Adds rating, player, and rank without recompressing the image.",
+      hint: "Updates XMP rating, player, and rank metadata in place without rewriting or recompressing image pixels.",
       unavailable: !options.includeJpeg && !renamesOriginals,
     },
     { key: "writeXmpSidecars", label: "XMP sidecar files (.xmp)" },
@@ -160,7 +166,9 @@ export function ExportModal({
     {
       key: "renameWithRankAndPlayer",
       label: "Start file names with rank, score, and player",
-      unavailable: renamesOriginals,
+      hint: renamesOriginals
+        ? "Uses FileSystemFileHandle.move() when supported; uncheck to update XMP metadata only."
+        : undefined,
     },
     { key: "writeCsvManifest", label: "Ranked manifest (.csv)" },
   ];

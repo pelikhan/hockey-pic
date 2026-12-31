@@ -65,14 +65,14 @@ flowchart LR
 
 Hockey Pic Studio loads, losslessly tags, and writes photos back to a local folder using Chrome's File System Access API so you can do final sorting and review right in **macOS Finder**:
 
-- **Zero-Generation-Loss JPEG XMP Injection**: Injects an Adobe/Spotlight `APP1` XMP packet (`xmp:Rating` 1–5, `xmp:Label`, `dc:description`, and `dc:subject` keywords for Player Name, `#Jersey`, Team, Action, Framing, and Rank) directly into the JPEG container without re-encoding image pixels. Searchable in **macOS Finder / Spotlight** and **Preview (`⌘I`)**, and compatible with **Lightroom**, **Photo Mechanic**, and **Apple Photos**.
-- **Finder Sort-by-Name Prefixes**: Writes rank-prefixed filenames such as `R0001_S96_#14-Claire-Tremblay_portrait_IMG_4821.jpg` so Finder's default alphabetical sort displays photos in exact quality rank order (`#1` → `#200`).
+- **In-Place Browser-API JPEG Metadata Patching (No Full Rewrite)**: Inspects JPEG headers via `Blob.slice(0, 65536)` without loading multi-megabyte files into `ArrayBuffer` memory, then updates Adobe/Spotlight `APP1` XMP (`xmp:Rating` 1–5, `xmp:Label`, `dc:description`, and `dc:subject` keywords for Player Name, `#Jersey`, Team, Action, Framing, and Rank) directly through `FileSystemFileHandle.createWritable({ keepExistingData: true })` positioned writes (`~2.5–4 KB` in-place overwrites inside Canon's `<?xpacket end="w"?>` XMP header, or `Blob.slice(sosOffset)` header-splicing when a file had no prior XMP slot). Compressed JPEG scan bytes and `.CR3`/`.CR2` RAW originals are never re-encoded or rewritten.
+- **Finder Sort-by-Name Prefixes & Native `FileSystemFileHandle.move()`**: Writes rank-prefixed filenames such as `R0001_S96_#14-Claire-Tremblay_portrait_IMG_4821.jpg` (and renames in-place via native `FileSystemFileHandle.move()` when enabled, or updates XMP metadata only when disabled) so Finder's default alphabetical sort displays photos in exact quality rank order (`#1` → `#200`).
 - **`02_By-Player/` Finder Subfolders**: Automatically organizes player copies into `#01_Chloe-Lindqvist/`, `#14_Claire-Tremblay/`, etc., sorted best-score-first.
 - **Four Write-Back Modes**:
   1. **Organized Local Folder** (`01_Top-200_Ranked/` + `02_By-Player/` + `ranked-manifest.csv`)
   2. **Flat Ranked Folder** (`R0001_S96_...jpg` in one directory)
-  3. **Subfolders Inside Opened Folder** (writes `Selected-Top-200/` + `By-Player/` back into your opened local folder)
-  4. **Modify & Rename In-Place** (losslessly injects XMP tags and prefixes `[R0001_S96_#14]_` directly on files in a local working folder, idempotently updating prefixes on re-runs)
+  3. **Subfolders Inside Opened Folder** (upgrades `sourceDirHandle` via `requestPermission({ mode: "readwrite" })` and writes `Selected-Top-200/` + `By-Player/` inside your opened folder)
+  4. **Update Metadata In Place** (patches XMP tags directly inside existing JPEGs via `createWritable({ keepExistingData: true })` and optionally renames `[R0001_S96_#14]_` via `FileSystemFileHandle.move()` without copying or rewriting image data)
 
 ## Quick Start
 

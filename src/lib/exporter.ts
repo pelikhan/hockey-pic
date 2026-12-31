@@ -5,11 +5,15 @@ import type {
   MatchedPlayer,
   PhotoRecord,
 } from "../types";
+import { inspectPhotoContainer } from "./canonContainer";
 import { normalizeJerseyNumber } from "./roster";
 
 const XMP_APP1_HEADER_ASCII = "http://ns.adobe.com/xap/1.0/\0";
 const EXIF_APP1_HEADER_ASCII = "Exif\0\0";
 const MAX_XMP_PAYLOAD_BYTES = 65_500;
+const DEFAULT_PADDED_XMP_XML_BYTES = 4_096;
+const INITIAL_JPEG_HEADER_SLICE_BYTES = 65_536;
+const MAX_JPEG_HEADER_SLICE_BYTES = 4 * 1024 * 1024;
 
 const UTF8_ENCODER = new TextEncoder();
 const XMP_HEADER_BYTES = UTF8_ENCODER.encode(XMP_APP1_HEADER_ASCII);
@@ -54,6 +58,24 @@ export interface ExportPhotosParams {
   getFallbackPreviewBlob?: (photoId: string) => Promise<Blob | null>;
   options: ExportOptions;
   onProgress?: (done: number, total: number, currentFile: string) => void;
+  onPhotoRenamed?: (rename: {
+    photoId: string;
+    newFileName: string;
+    newRelativePath: string;
+    newRawFileName?: string | null;
+  }) => void;
+}
+
+export interface InPlaceMetadataUpdateResult {
+  modified: boolean;
+  strategy:
+    | "in_place_xmp_patch"
+    | "header_splice"
+    | "unchanged"
+    | "unsupported";
+  bytesRead: number;
+  bytesWritten: number;
+  totalFileSize: number;
 }
 
 function stripXmlControlChars(raw: string): string {
@@ -299,86 +321,205 @@ function startsWithBytes(
   return true;
 }
 
-function truncateXmpDescriptionIfOversized(xmpXml: string): string | null {
-  const shortened = xmpXml.replace(
+function shrinkXmpDescriptionContent(xmpXml: string, maxChars: number): string {
+  return xmpXml.replace(
     /(<dc:description>[\s\S]*?<rdf:li[^>]*>)([\s\S]*?)(<\/rdf:li>[\s\S]*?<\/dc:description>)/,
     (_match, open: string, content: string, close: string) =>
-      `${open}${content.slice(0, 256)}${close}`,
+      `${open}${content.slice(0, maxChars)}${close}`,
   );
+}
+
+function truncateXmpDescriptionIfOversized(xmpXml: string): string | null {
+  const shortened = shrinkXmpDescriptionContent(xmpXml, 256);
   const totalBytes =
     XMP_HEADER_BYTES.byteLength + UTF8_ENCODER.encode(shortened).byteLength;
   return totalBytes <= MAX_XMP_PAYLOAD_BYTES ? shortened : null;
 }
 
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) {
+    return false;
+  }
+  for (let i = 0; i < a.byteLength; i += 1) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
- * Zero-generation-loss binary JPEG APP1 XMP injector:
- * - Verifies JPEG SOI (0xFF 0xD8)
- * - Walks markers prior to SOS (0xFF 0xDA)
- * - Removes any existing Adobe XMP APP1 segment (idempotent re-tagging)
- * - Preserves original Canon Exif APP1, ICC APP2, DQT, DHT, SOF, and SOS scan bytes untouched
- * - Inserts the new XMP APP1 segment right after APP0/Exif APP1 (or right after SOI)
+ * Pads an Adobe XMP packet with legal ASCII whitespace immediately before
+ * `<?xpacket end="w"?>` (or after `</x:xmpmeta>`) to reach an exact target byte length.
+ * This enables fixed-offset in-place XMP updates without moving JPEG SOS scan data.
  */
-export function injectXmpIntoJpeg(
-  jpegBytes: Uint8Array,
+export function padXmpPacketToByteLength(
   xmpPacketXml: string,
-): Uint8Array {
-  if (
-    jpegBytes.byteLength < 4 ||
-    jpegBytes[0] !== 0xff ||
-    jpegBytes[1] !== 0xd8
-  ) {
-    return jpegBytes;
+  targetByteLength: number,
+): Uint8Array | null {
+  const rawBytes = UTF8_ENCODER.encode(xmpPacketXml);
+  if (rawBytes.byteLength > targetByteLength) {
+    return null;
+  }
+  if (rawBytes.byteLength === targetByteLength) {
+    return rawBytes;
   }
 
+  const endIdx = xmpPacketXml.lastIndexOf("<?xpacket end=");
+  if (endIdx !== -1) {
+    const prefixBytes = UTF8_ENCODER.encode(xmpPacketXml.slice(0, endIdx));
+    const trailerBytes = UTF8_ENCODER.encode(xmpPacketXml.slice(endIdx));
+    const padLen =
+      targetByteLength - prefixBytes.byteLength - trailerBytes.byteLength;
+    if (padLen < 0) {
+      return null;
+    }
+    const padded = new Uint8Array(targetByteLength);
+    padded.set(prefixBytes, 0);
+    const padStart = prefixBytes.byteLength;
+    for (let i = 0; i < padLen; i += 1) {
+      const isLineBreak = i === padLen - 1 || (i > 0 && i % 100 === 99);
+      padded[padStart + i] = isLineBreak ? 0x0a : 0x20;
+    }
+    padded.set(trailerBytes, padStart + padLen);
+    return padded;
+  }
+
+  const padded = new Uint8Array(targetByteLength);
+  padded.fill(0x20);
+  padded.set(rawBytes, 0);
+  return padded;
+}
+
+function fitXmpPacketIntoCapacity(
+  xmpPacketXml: string,
+  capacityBytes: number,
+): Uint8Array | null {
+  const maxXmlBytes = MAX_XMP_PAYLOAD_BYTES - XMP_HEADER_BYTES.byteLength;
+  if (capacityBytes <= 0 || capacityBytes > maxXmlBytes) {
+    return null;
+  }
+
+  const directFit = padXmpPacketToByteLength(xmpPacketXml, capacityBytes);
+  if (directFit) {
+    return directFit;
+  }
+
+  if (capacityBytes >= 768) {
+    for (const maxChars of [512, 256, 128, 64, 0]) {
+      const shrunk = shrinkXmpDescriptionContent(xmpPacketXml, maxChars);
+      const fitted = padXmpPacketToByteLength(shrunk, capacityBytes);
+      if (fitted) {
+        return fitted;
+      }
+    }
+  }
+
+  return null;
+}
+
+function encodeXmpXmlForNewSegment(xmpPacketXml: string): Uint8Array | null {
+  const maxXmlBytes = MAX_XMP_PAYLOAD_BYTES - XMP_HEADER_BYTES.byteLength;
   let xmlBytes = UTF8_ENCODER.encode(xmpPacketXml);
-  if (XMP_HEADER_BYTES.byteLength + xmlBytes.byteLength > MAX_XMP_PAYLOAD_BYTES) {
+  let candidateXml = xmpPacketXml;
+
+  if (xmlBytes.byteLength > maxXmlBytes) {
     const truncated = truncateXmpDescriptionIfOversized(xmpPacketXml);
     if (!truncated) {
-      return jpegBytes;
+      return null;
     }
+    candidateXml = truncated;
     xmlBytes = UTF8_ENCODER.encode(truncated);
   }
 
-  const payloadLength = XMP_HEADER_BYTES.byteLength + xmlBytes.byteLength;
-  const app1SegmentLengthField = 2 + payloadLength;
-  if (app1SegmentLengthField > 0xffff) {
-    return jpegBytes;
+  // Reserve writable padding on xpacket-wrapped metadata so subsequent updates patch in place
+  if (
+    candidateXml.includes("<?xpacket") &&
+    xmlBytes.byteLength < DEFAULT_PADDED_XMP_XML_BYTES
+  ) {
+    const targetBytes = Math.min(maxXmlBytes, DEFAULT_PADDED_XMP_XML_BYTES);
+    const padded = padXmpPacketToByteLength(candidateXml, targetBytes);
+    if (padded) {
+      return padded;
+    }
   }
 
-  interface ByteSpan {
-    start: number;
-    end: number;
+  return xmlBytes;
+}
+
+interface JpegByteSpan {
+  start: number;
+  end: number;
+}
+
+interface ExistingXmpSegmentSpan {
+  segStart: number;
+  segEnd: number;
+  dataOffset: number;
+  xmlOffset: number;
+  xmlByteLength: number;
+}
+
+interface JpegHeaderLayout {
+  sosOffset: number;
+  keptHeaderSegments: JpegByteSpan[];
+  insertAfterIndex: number;
+  existingXmpSegments: ExistingXmpSegmentSpan[];
+}
+
+type JpegHeaderParseResult =
+  | { status: "invalid" }
+  | { status: "need_more_bytes"; minRequiredBytes: number }
+  | ({ status: "ok" } & JpegHeaderLayout);
+
+function parseJpegHeaderLayout(
+  bytes: Uint8Array,
+  isCompleteFile: boolean,
+): JpegHeaderParseResult {
+  if (bytes.byteLength < 4) {
+    return isCompleteFile
+      ? { status: "invalid" }
+      : { status: "need_more_bytes", minRequiredBytes: 4 };
+  }
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+    return { status: "invalid" };
   }
 
-  const keptHeaderSegments: ByteSpan[] = [];
+  const keptHeaderSegments: JpegByteSpan[] = [];
+  const existingXmpSegments: ExistingXmpSegmentSpan[] = [];
   let insertAfterIndex = -1;
   let offset = 2;
-  let tailStart = -1;
 
-  while (offset < jpegBytes.byteLength) {
+  while (offset < bytes.byteLength) {
     const segStart = offset;
-    if (jpegBytes[offset] !== 0xff) {
-      // Malformed header before SOS; return original untouched
-      return jpegBytes;
+    if (bytes[offset] !== 0xff) {
+      return { status: "invalid" };
     }
 
     let markerPos = offset + 1;
-    while (markerPos < jpegBytes.byteLength && jpegBytes[markerPos] === 0xff) {
+    while (markerPos < bytes.byteLength && bytes[markerPos] === 0xff) {
       markerPos += 1;
     }
-    if (markerPos >= jpegBytes.byteLength) {
-      return jpegBytes;
+    if (markerPos >= bytes.byteLength) {
+      return isCompleteFile
+        ? { status: "invalid" }
+        : { status: "need_more_bytes", minRequiredBytes: markerPos + 16 };
     }
 
-    const marker = jpegBytes[markerPos];
+    const marker = bytes[markerPos];
     if (marker === 0x00) {
-      return jpegBytes;
+      return { status: "invalid" };
     }
 
     // Start of Scan (0xDA) or End of Image (0xD9): everything from segStart to EOF is untouched
     if (marker === 0xda || marker === 0xd9) {
-      tailStart = segStart;
-      break;
+      return {
+        status: "ok",
+        sosOffset: segStart,
+        keptHeaderSegments,
+        insertAfterIndex,
+        existingXmpSegments,
+      };
     }
 
     // Standalone markers without length (TEM 0x01, RST0..RST7 0xD0..0xD7, SOI 0xD8)
@@ -388,32 +529,42 @@ export function injectXmpIntoJpeg(
       continue;
     }
 
-    if (markerPos + 2 >= jpegBytes.byteLength) {
-      return jpegBytes;
+    if (markerPos + 2 >= bytes.byteLength) {
+      return isCompleteFile
+        ? { status: "invalid" }
+        : { status: "need_more_bytes", minRequiredBytes: markerPos + 4 };
     }
 
-    const segLength =
-      (jpegBytes[markerPos + 1] << 8) | jpegBytes[markerPos + 2];
+    const segLength = (bytes[markerPos + 1] << 8) | bytes[markerPos + 2];
     if (segLength < 2) {
-      return jpegBytes;
+      return { status: "invalid" };
     }
 
     const segEnd = markerPos + 1 + segLength;
-    if (segEnd > jpegBytes.byteLength) {
-      return jpegBytes;
+    if (segEnd > bytes.byteLength) {
+      return isCompleteFile
+        ? { status: "invalid" }
+        : { status: "need_more_bytes", minRequiredBytes: segEnd + 16 };
     }
 
     const dataOffset = markerPos + 3;
     const isExistingXmpApp1 =
-      marker === 0xe1 &&
-      startsWithBytes(jpegBytes, dataOffset, XMP_HEADER_BYTES);
+      marker === 0xe1 && startsWithBytes(bytes, dataOffset, XMP_HEADER_BYTES);
 
-    if (!isExistingXmpApp1) {
+    if (isExistingXmpApp1) {
+      const xmlOffset = dataOffset + XMP_HEADER_BYTES.byteLength;
+      existingXmpSegments.push({
+        segStart,
+        segEnd,
+        dataOffset,
+        xmlOffset,
+        xmlByteLength: Math.max(0, segEnd - xmlOffset),
+      });
+    } else {
       keptHeaderSegments.push({ start: segStart, end: segEnd });
       const isApp0 = marker === 0xe0;
       const isExifApp1 =
-        marker === 0xe1 &&
-        startsWithBytes(jpegBytes, dataOffset, EXIF_HEADER_BYTES);
+        marker === 0xe1 && startsWithBytes(bytes, dataOffset, EXIF_HEADER_BYTES);
       if (isApp0 || isExifApp1) {
         insertAfterIndex = keptHeaderSegments.length - 1;
       }
@@ -422,51 +573,173 @@ export function injectXmpIntoJpeg(
     offset = segEnd;
   }
 
-  if (tailStart === -1) {
-    return jpegBytes;
+  return isCompleteFile
+    ? { status: "invalid" }
+    : { status: "need_more_bytes", minRequiredBytes: bytes.byteLength + 16 };
+}
+
+function buildXmpApp1Segment(xmlBytes: Uint8Array): Uint8Array | null {
+  const payloadLength = XMP_HEADER_BYTES.byteLength + xmlBytes.byteLength;
+  const app1SegmentLengthField = 2 + payloadLength;
+  if (app1SegmentLengthField > 0xffff) {
+    return null;
+  }
+  const seg = new Uint8Array(2 + app1SegmentLengthField);
+  seg[0] = 0xff;
+  seg[1] = 0xe1;
+  seg[2] = (app1SegmentLengthField >> 8) & 0xff;
+  seg[3] = app1SegmentLengthField & 0xff;
+  seg.set(XMP_HEADER_BYTES, 4);
+  seg.set(xmlBytes, 4 + XMP_HEADER_BYTES.byteLength);
+  return seg;
+}
+
+function buildJpegHeaderWithXmp(
+  sourceHeaderBytes: Uint8Array,
+  layout: JpegHeaderLayout,
+  xmlBytes: Uint8Array,
+): Uint8Array | null {
+  const newXmpSegment = buildXmpApp1Segment(xmlBytes);
+  if (!newXmpSegment) {
+    return null;
   }
 
-  const newXmpSegment = new Uint8Array(2 + app1SegmentLengthField);
-  newXmpSegment[0] = 0xff;
-  newXmpSegment[1] = 0xe1;
-  newXmpSegment[2] = (app1SegmentLengthField >> 8) & 0xff;
-  newXmpSegment[3] = app1SegmentLengthField & 0xff;
-  newXmpSegment.set(XMP_HEADER_BYTES, 4);
-  newXmpSegment.set(xmlBytes, 4 + XMP_HEADER_BYTES.byteLength);
-
-  const tailLength = jpegBytes.byteLength - tailStart;
   let keptHeaderTotalBytes = 0;
-  for (const span of keptHeaderSegments) {
+  for (const span of layout.keptHeaderSegments) {
     keptHeaderTotalBytes += span.end - span.start;
   }
 
-  const totalOutputLength =
-    2 + keptHeaderTotalBytes + newXmpSegment.byteLength + tailLength;
-  const output = new Uint8Array(totalOutputLength);
-
-  // Write SOI (0xFF 0xD8)
-  output[0] = 0xff;
-  output[1] = 0xd8;
+  const headerLength = 2 + keptHeaderTotalBytes + newXmpSegment.byteLength;
+  const headerOut = new Uint8Array(headerLength);
+  headerOut[0] = 0xff;
+  headerOut[1] = 0xd8;
   let writePos = 2;
 
-  if (insertAfterIndex === -1) {
-    output.set(newXmpSegment, writePos);
+  if (layout.insertAfterIndex === -1) {
+    headerOut.set(newXmpSegment, writePos);
     writePos += newXmpSegment.byteLength;
   }
 
-  for (let i = 0; i < keptHeaderSegments.length; i += 1) {
-    const span = keptHeaderSegments[i];
-    const slice = jpegBytes.subarray(span.start, span.end);
-    output.set(slice, writePos);
+  for (let i = 0; i < layout.keptHeaderSegments.length; i += 1) {
+    const span = layout.keptHeaderSegments[i];
+    const slice = sourceHeaderBytes.subarray(span.start, span.end);
+    headerOut.set(slice, writePos);
     writePos += slice.byteLength;
 
-    if (i === insertAfterIndex) {
-      output.set(newXmpSegment, writePos);
+    if (i === layout.insertAfterIndex) {
+      headerOut.set(newXmpSegment, writePos);
       writePos += newXmpSegment.byteLength;
     }
   }
 
-  output.set(jpegBytes.subarray(tailStart), writePos);
+  return headerOut;
+}
+
+async function inspectJpegHeaderFromBlob(blob: Blob): Promise<
+  | {
+      ok: true;
+      headerBytes: Uint8Array;
+      layout: JpegHeaderLayout;
+      bytesRead: number;
+    }
+  | {
+      ok: false;
+      bytesRead: number;
+    }
+> {
+  if (blob.size < 4) {
+    return { ok: false, bytesRead: 0 };
+  }
+
+  let windowBytes = Math.min(blob.size, INITIAL_JPEG_HEADER_SLICE_BYTES);
+  let totalBytesRead = 0;
+
+  while (windowBytes <= blob.size) {
+    const isComplete = windowBytes === blob.size;
+    const headerBuf = await blob.slice(0, windowBytes).arrayBuffer();
+    totalBytesRead += headerBuf.byteLength;
+    const headerBytes = new Uint8Array(headerBuf);
+    const parsed = parseJpegHeaderLayout(headerBytes, isComplete);
+
+    if (parsed.status === "ok") {
+      return {
+        ok: true,
+        headerBytes,
+        layout: parsed,
+        bytesRead: totalBytesRead,
+      };
+    }
+
+    if (
+      parsed.status === "invalid" ||
+      isComplete ||
+      windowBytes >= MAX_JPEG_HEADER_SLICE_BYTES
+    ) {
+      return { ok: false, bytesRead: totalBytesRead };
+    }
+
+    const nextTarget = Math.max(windowBytes * 2, parsed.minRequiredBytes);
+    windowBytes = Math.min(
+      blob.size,
+      Math.min(MAX_JPEG_HEADER_SLICE_BYTES, nextTarget),
+    );
+  }
+
+  return { ok: false, bytesRead: totalBytesRead };
+}
+
+/**
+ * Zero-generation-loss binary JPEG APP1 XMP injector:
+ * - Verifies JPEG SOI (0xFF 0xD8)
+ * - Walks markers prior to SOS (0xFF 0xDA)
+ * - When an existing Adobe/Canon XMP APP1 segment can hold the packet, overwrites
+ *   only the XML payload in place so SOS offset and total file length never shift
+ * - Preserves original Canon Exif APP1, ICC APP2, DQT, DHT, SOF, and SOS scan bytes untouched
+ * - Inserts a padded writable XMP APP1 segment right after APP0/Exif APP1 when none exists
+ */
+export function injectXmpIntoJpeg(
+  jpegBytes: Uint8Array,
+  xmpPacketXml: string,
+): Uint8Array {
+  const parsed = parseJpegHeaderLayout(jpegBytes, true);
+  if (parsed.status !== "ok") {
+    return jpegBytes;
+  }
+
+  if (parsed.existingXmpSegments.length === 1) {
+    const existing = parsed.existingXmpSegments[0];
+    const fittedXml = fitXmpPacketIntoCapacity(
+      xmpPacketXml,
+      existing.xmlByteLength,
+    );
+    if (fittedXml) {
+      const currentSlice = jpegBytes.subarray(
+        existing.xmlOffset,
+        existing.segEnd,
+      );
+      if (bytesEqual(currentSlice, fittedXml)) {
+        return jpegBytes;
+      }
+      const patched = jpegBytes.slice();
+      patched.set(fittedXml, existing.xmlOffset);
+      return patched;
+    }
+  }
+
+  const xmlBytes = encodeXmpXmlForNewSegment(xmpPacketXml);
+  if (!xmlBytes) {
+    return jpegBytes;
+  }
+
+  const newHeader = buildJpegHeaderWithXmp(jpegBytes, parsed, xmlBytes);
+  if (!newHeader) {
+    return jpegBytes;
+  }
+
+  const tail = jpegBytes.subarray(parsed.sosOffset);
+  const output = new Uint8Array(newHeader.byteLength + tail.byteLength);
+  output.set(newHeader, 0);
+  output.set(tail, newHeader.byteLength);
   return output;
 }
 
@@ -818,24 +1091,214 @@ function formatPlayerFolderName(player: MatchedPlayer): string {
   return `#${jersey}_${name}`;
 }
 
-async function writeChunkToFile(
+function toOwnedUint8Array(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength &&
+    bytes.buffer instanceof ArrayBuffer
+  ) {
+    return bytes as Uint8Array<ArrayBuffer>;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy;
+}
+
+function supportsPositionedWritable(
+  writable: FileSystemWritableFileStream,
+): boolean {
+  return (
+    typeof writable.seek === "function" &&
+    typeof writable.truncate === "function"
+  );
+}
+
+/**
+ * Updates JPEG XMP metadata directly through Browser File System Access APIs
+ * (`FileSystemFileHandle.createWritable({ keepExistingData: true })` + `Blob.slice()`),
+ * avoiding full-file `arrayBuffer()` reads and avoiding rewriting compressed SOS pixel data:
+ *
+ * 1. Fast path (`"in_place_xmp_patch"`): When the JPEG already contains a single XMP APP1
+ *    segment (such as Canon EOS camera XMP or a previously padded export) large enough for
+ *    the updated packet, seeks directly to `xmlOffset` and overwrites ONLY those ~2.5–4 KB
+ *    metadata bytes in place. Compressed image bytes are neither read nor written.
+ * 2. Header-splice path (`"header_splice"`): When no existing XMP slot can hold the packet,
+ *    builds only the ~32 KB JPEG header with a 4,096-byte writable `<?xpacket end="w"?>` slot
+ *    and streams `file.slice(sosOffset)` via browser `Blob` slicing so subsequent updates
+ *    take the fast path.
+ */
+export async function updateJpegMetadataInPlace(
+  fileHandle: FileSystemFileHandle,
+  xmpPacketXml: string,
+): Promise<InPlaceMetadataUpdateResult> {
+  const file = await fileHandle.getFile();
+  const inspected = await inspectJpegHeaderFromBlob(file);
+  if (!inspected.ok) {
+    return {
+      modified: false,
+      strategy: "unsupported",
+      bytesRead: inspected.bytesRead,
+      bytesWritten: 0,
+      totalFileSize: file.size,
+    };
+  }
+
+  // Fast path: overwrite ONLY the existing XMP XML payload at its fixed file offset
+  if (inspected.layout.existingXmpSegments.length === 1) {
+    const existing = inspected.layout.existingXmpSegments[0];
+    const fittedXml = fitXmpPacketIntoCapacity(
+      xmpPacketXml,
+      existing.xmlByteLength,
+    );
+    if (fittedXml) {
+      const currentOnDiskXml = inspected.headerBytes.subarray(
+        existing.xmlOffset,
+        existing.segEnd,
+      );
+      if (bytesEqual(currentOnDiskXml, fittedXml)) {
+        return {
+          modified: false,
+          strategy: "unchanged",
+          bytesRead: inspected.bytesRead,
+          bytesWritten: 0,
+          totalFileSize: file.size,
+        };
+      }
+
+      const writable = await fileHandle.createWritable({
+        keepExistingData: true,
+      });
+      try {
+        if (supportsPositionedWritable(writable)) {
+          await writable.write({
+            type: "write",
+            position: existing.xmlOffset,
+            data: toOwnedUint8Array(fittedXml),
+          });
+          await writable.close();
+          return {
+            modified: true,
+            strategy: "in_place_xmp_patch",
+            bytesRead: inspected.bytesRead,
+            bytesWritten: fittedXml.byteLength,
+            totalFileSize: file.size,
+          };
+        }
+
+        // Fallback only for minimal test mocks lacking FileSystemWritableFileStream.seek/truncate
+        const patchedPrefix = inspected.headerBytes
+          .subarray(0, inspected.layout.sosOffset)
+          .slice();
+        patchedPrefix.set(fittedXml, existing.xmlOffset);
+        const tailBlob = file.slice(inspected.layout.sosOffset);
+        await writable.write(toOwnedUint8Array(patchedPrefix));
+        await writable.write(tailBlob);
+        await writable.close();
+        return {
+          modified: true,
+          strategy: "header_splice",
+          bytesRead: inspected.bytesRead,
+          bytesWritten: patchedPrefix.byteLength + tailBlob.size,
+          totalFileSize: patchedPrefix.byteLength + tailBlob.size,
+        };
+      } catch (error) {
+        if (typeof writable.abort === "function") {
+          await writable.abort().catch(() => {});
+        }
+        throw error;
+      }
+    }
+  }
+
+  // Header-splice path: insert a 4 KB writable XMP APP1 header and stream the untouched SOS Blob slice
+  const xmlBytes = encodeXmpXmlForNewSegment(xmpPacketXml);
+  if (!xmlBytes) {
+    return {
+      modified: false,
+      strategy: "unsupported",
+      bytesRead: inspected.bytesRead,
+      bytesWritten: 0,
+      totalFileSize: file.size,
+    };
+  }
+
+  const newHeaderBytes = buildJpegHeaderWithXmp(
+    inspected.headerBytes,
+    inspected.layout,
+    xmlBytes,
+  );
+  if (!newHeaderBytes) {
+    return {
+      modified: false,
+      strategy: "unsupported",
+      bytesRead: inspected.bytesRead,
+      bytesWritten: 0,
+      totalFileSize: file.size,
+    };
+  }
+
+  const tailBlob = file.slice(inspected.layout.sosOffset);
+  const newTotalSize = newHeaderBytes.byteLength + tailBlob.size;
+
+  const writable = await fileHandle.createWritable({
+    keepExistingData: true,
+  });
+  try {
+    const ownedHeader = toOwnedUint8Array(newHeaderBytes);
+    if (supportsPositionedWritable(writable)) {
+      await writable.write({
+        type: "write",
+        position: 0,
+        data: ownedHeader,
+      });
+      await writable.write({
+        type: "write",
+        position: ownedHeader.byteLength,
+        data: tailBlob,
+      });
+      if (newTotalSize < file.size) {
+        await writable.truncate(newTotalSize);
+      }
+    } else {
+      await writable.write(ownedHeader);
+      await writable.write(tailBlob);
+    }
+    await writable.close();
+  } catch (error) {
+    if (typeof writable.abort === "function") {
+      await writable.abort().catch(() => {});
+    }
+    throw error;
+  }
+
+  return {
+    modified: true,
+    strategy: "header_splice",
+    bytesRead: inspected.bytesRead,
+    bytesWritten: newTotalSize,
+    totalFileSize: newTotalSize,
+  };
+}
+
+interface StreamableJpegSource {
+  sourceBlob: Blob;
+  originalJpegName: string | null;
+}
+
+async function writeChunksToNewFile(
   dirHandle: FileSystemDirectoryHandle,
   fileName: string,
-  chunk: Uint8Array | string,
+  chunks: Array<Uint8Array | Blob | string>,
 ): Promise<void> {
   const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
   const writable = await fileHandle.createWritable();
   try {
-    if (typeof chunk === "string") {
-      await writable.write(chunk);
-    } else {
-      const safeBuffer =
-        chunk.byteOffset === 0 &&
-        chunk.byteLength === chunk.buffer.byteLength &&
-        chunk.buffer instanceof ArrayBuffer
-          ? chunk
-          : chunk.slice();
-      await writable.write(safeBuffer as unknown as BufferSource);
+    for (const chunk of chunks) {
+      if (typeof chunk === "string" || chunk instanceof Blob) {
+        await writable.write(chunk);
+      } else {
+        await writable.write(toOwnedUint8Array(chunk));
+      }
     }
     await writable.close();
   } catch (error) {
@@ -846,142 +1309,309 @@ async function writeChunkToFile(
   }
 }
 
+async function canPatchExistingTargetJpegInPlace(
+  existingHandle: FileSystemFileHandle,
+  sourceBlob: Blob,
+  sourceSosOffset: number,
+): Promise<boolean> {
+  try {
+    const existingFile = await existingHandle.getFile();
+    const existingHeader = await inspectJpegHeaderFromBlob(existingFile);
+    if (!existingHeader.ok) {
+      return false;
+    }
+    const existingTailLen = existingFile.size - existingHeader.layout.sosOffset;
+    const sourceTailLen = sourceBlob.size - sourceSosOffset;
+    if (existingTailLen <= 0 || existingTailLen !== sourceTailLen) {
+      return false;
+    }
+    const probeLen = Math.min(64, sourceTailLen);
+    const [existingProbeBuf, sourceProbeBuf] = await Promise.all([
+      existingFile
+        .slice(
+          existingHeader.layout.sosOffset,
+          existingHeader.layout.sosOffset + probeLen,
+        )
+        .arrayBuffer(),
+      sourceBlob
+        .slice(sourceSosOffset, sourceSosOffset + probeLen)
+        .arrayBuffer(),
+    ]);
+    return bytesEqual(
+      new Uint8Array(existingProbeBuf),
+      new Uint8Array(sourceProbeBuf),
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function writeOrPatchJpegInDirectory(
+  dirHandle: FileSystemDirectoryHandle,
+  fileName: string,
+  sourceBlob: Blob,
+  xmpPacketXml: string | null,
+): Promise<{ modifiedMetadata: boolean }> {
+  if (!xmpPacketXml) {
+    await writeChunksToNewFile(dirHandle, fileName, [sourceBlob]);
+    return { modifiedMetadata: false };
+  }
+
+  const inspected = await inspectJpegHeaderFromBlob(sourceBlob);
+  if (!inspected.ok) {
+    await writeChunksToNewFile(dirHandle, fileName, [sourceBlob]);
+    return { modifiedMetadata: false };
+  }
+
+  // If destination file already exists with identical scan data, update only its XMP metadata in place
+  let existingDestHandle: FileSystemFileHandle | null;
+  try {
+    existingDestHandle = await dirHandle.getFileHandle(fileName, {
+      create: false,
+    });
+  } catch {
+    existingDestHandle = null;
+  }
+
+  if (
+    existingDestHandle &&
+    (await canPatchExistingTargetJpegInPlace(
+      existingDestHandle,
+      sourceBlob,
+      inspected.layout.sosOffset,
+    ))
+  ) {
+    const updated = await updateJpegMetadataInPlace(
+      existingDestHandle,
+      xmpPacketXml,
+    );
+    return { modifiedMetadata: updated.modified };
+  }
+
+  const xmlBytes = encodeXmpXmlForNewSegment(xmpPacketXml);
+  if (!xmlBytes) {
+    await writeChunksToNewFile(dirHandle, fileName, [sourceBlob]);
+    return { modifiedMetadata: false };
+  }
+
+  const newHeader = buildJpegHeaderWithXmp(
+    inspected.headerBytes,
+    inspected.layout,
+    xmlBytes,
+  );
+  if (!newHeader) {
+    await writeChunksToNewFile(dirHandle, fileName, [sourceBlob]);
+    return { modifiedMetadata: false };
+  }
+
+  const scanTailBlob = sourceBlob.slice(inspected.layout.sosOffset);
+  await writeChunksToNewFile(dirHandle, fileName, [newHeader, scanTailBlob]);
+  return { modifiedMetadata: true };
+}
+
+async function renameFileHandleInPlace(
+  dirHandle: FileSystemDirectoryHandle,
+  fileHandle: FileSystemFileHandle,
+  currentName: string,
+  targetName: string,
+): Promise<FileSystemFileHandle> {
+  if (currentName === targetName) {
+    return fileHandle;
+  }
+  if (typeof fileHandle.move === "function") {
+    await fileHandle.move(targetName);
+    return fileHandle;
+  }
+
+  // Fallback for environments/mocks without FileSystemFileHandle.move()
+  const currentBlob = await fileHandle.getFile();
+  await writeChunksToNewFile(dirHandle, targetName, [currentBlob]);
+  await dirHandle.removeEntry(currentName).catch(() => {});
+  return dirHandle.getFileHandle(targetName, { create: false });
+}
+
 async function resolveContainingDirectory(
   rootDir: FileSystemDirectoryHandle,
   relativePath: string,
-): Promise<{ dir: FileSystemDirectoryHandle; leafName: string }> {
+): Promise<{
+  dir: FileSystemDirectoryHandle;
+  dirPrefix: string;
+  leafName: string;
+}> {
   const normalized = relativePath.replace(/\\/g, "/").replace(/^\/+/, "");
   const parts = normalized.split("/").filter(Boolean);
   if (parts.length <= 1) {
-    return { dir: rootDir, leafName: parts[0] ?? "" };
+    return { dir: rootDir, dirPrefix: "", leafName: parts[0] ?? "" };
   }
 
   let current = rootDir;
+  const resolvedParts: string[] = [];
   for (let i = 0; i < parts.length - 1; i += 1) {
     try {
       current = await current.getDirectoryHandle(parts[i], { create: false });
+      resolvedParts.push(parts[i]);
     } catch {
-      return { dir: rootDir, leafName: parts[parts.length - 1] };
+      return {
+        dir: rootDir,
+        dirPrefix: "",
+        leafName: parts[parts.length - 1],
+      };
     }
   }
-  return { dir: current, leafName: parts[parts.length - 1] };
+  return {
+    dir: current,
+    dirPrefix: resolvedParts.join("/"),
+    leafName: parts[parts.length - 1],
+  };
 }
 
-async function readBlobOrFileBytes(
-  file?: File,
+async function findInPlaceHandleInDirectory(
+  dirHandle: FileSystemDirectoryHandle,
+  candidateNames: Array<string | null | undefined>,
+  fallbackHandle: FileSystemFileHandle | undefined,
+  extensionPredicate: (name: string) => boolean,
+): Promise<{ handle: FileSystemFileHandle; currentName: string } | null> {
+  const tried = new Set<string>();
+  for (const rawName of candidateNames) {
+    const name = rawName?.trim();
+    if (!name || tried.has(name)) {
+      continue;
+    }
+    tried.add(name);
+    try {
+      const fh = await dirHandle.getFileHandle(name, { create: false });
+      return { handle: fh, currentName: name };
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  // Check if an earlier in-place run already renamed this file with a Finder prefix
+  const cleanTargetLower = candidateNames
+    .map((n) => (n ? stripFinderPrefix(n).toLowerCase() : ""))
+    .find(Boolean);
+
+  if (cleanTargetLower && typeof dirHandle.entries === "function") {
+    try {
+      for await (const [entryName, entryHandle] of dirHandle.entries()) {
+        if (
+          entryHandle.kind === "file" &&
+          extensionPredicate(entryName) &&
+          stripFinderPrefix(entryName).toLowerCase() === cleanTargetLower
+        ) {
+          return {
+            handle: entryHandle as FileSystemFileHandle,
+            currentName: entryName,
+          };
+        }
+      }
+    } catch {
+      // Ignore directory iteration errors
+    }
+  }
+
+  if (fallbackHandle) {
+    return {
+      handle: fallbackHandle,
+      currentName: fallbackHandle.name,
+    };
+  }
+
+  return null;
+}
+
+async function readLiveBlobFromAssetOrHandle(
   handle?: FileSystemFileHandle,
-): Promise<Uint8Array | null> {
-  const resolvedFile = file ?? (handle ? await handle.getFile() : null);
-  if (!resolvedFile) {
+  fileSnapshot?: File,
+): Promise<{ blob: Blob; name: string } | null> {
+  if (handle) {
+    try {
+      const liveFile = await handle.getFile();
+      return { blob: liveFile, name: liveFile.name || handle.name };
+    } catch {
+      // Fall back to snapshot File if handle read fails
+    }
+  }
+  if (fileSnapshot) {
+    return { blob: fileSnapshot, name: fileSnapshot.name };
+  }
+  return null;
+}
+
+async function extractEmbeddedJpegBlobFromRaw(
+  rawBlob: Blob,
+  rawName: string,
+): Promise<Blob | null> {
+  try {
+    const container = await inspectPhotoContainer(rawBlob, rawName);
+    if (
+      (container.kind === "cr3" || container.kind === "cr2") &&
+      container.previewByteLength >= 32 &&
+      container.previewByteLength < rawBlob.size
+    ) {
+      const headerCheck = await inspectJpegHeaderFromBlob(
+        container.previewBlob,
+      );
+      if (
+        headerCheck.ok &&
+        headerCheck.layout.sosOffset < container.previewBlob.size
+      ) {
+        return container.previewBlob;
+      }
+    }
+  } catch {
+    // Fall through to full-buffer scan for synthetic test containers
+  }
+
+  const rawBytes = new Uint8Array(await rawBlob.arrayBuffer());
+  const extracted = extractLargestEmbeddedJpeg(rawBytes);
+  if (!extracted) {
     return null;
   }
-  return new Uint8Array(await resolvedFile.arrayBuffer());
+  return new Blob([toOwnedUint8Array(extracted)], { type: "image/jpeg" });
 }
 
-export async function resolveSourceJpegBytesAndMeta(
+async function resolveSourceRawBlobAndMeta(
   photo: PhotoRecord,
   asset: DiscoveredAsset | undefined,
   sourceRoot: FileSystemDirectoryHandle | null,
-  getFallbackPreviewBlob?: (photoId: string) => Promise<Blob | null>,
 ): Promise<{
-  bytes: Uint8Array | null;
-  originalJpegName: string | null;
-}> {
-  if (asset?.jpegFile || asset?.jpegHandle) {
-    const name =
-      asset.jpegFile?.name ?? asset.jpegHandle?.name ?? photo.fileName;
-    const bytes = await readBlobOrFileBytes(asset.jpegFile, asset.jpegHandle);
-    if (bytes) {
-      return { bytes, originalJpegName: name };
-    }
-  }
-
-  if (
-    (asset?.primaryFile || asset?.primaryHandle) &&
-    isJpegExtension(asset.fileName)
-  ) {
-    const name =
-      asset.primaryFile?.name ?? asset.primaryHandle?.name ?? asset.fileName;
-    const bytes = await readBlobOrFileBytes(
-      asset.primaryFile,
-      asset.primaryHandle,
+  blob: Blob;
+  rawName: string;
+  handle?: FileSystemFileHandle;
+} | null> {
+  if (asset?.rawHandle || asset?.rawFile) {
+    const resolved = await readLiveBlobFromAssetOrHandle(
+      asset.rawHandle,
+      asset.rawFile,
     );
-    if (bytes) {
-      return { bytes, originalJpegName: name };
-    }
-  }
-
-  // Try locating file directly in sourceRoot if asset handle was not in memory (e.g., resumed session)
-  if (sourceRoot && isJpegExtension(photo.fileName)) {
-    const { dir, leafName } = await resolveContainingDirectory(
-      sourceRoot,
-      photo.relativePath || photo.fileName,
-    );
-    const candidateName = leafName || photo.fileName;
-    try {
-      const fh = await dir.getFileHandle(candidateName, { create: false });
-      const file = await fh.getFile();
+    if (resolved) {
       return {
-        bytes: new Uint8Array(await file.arrayBuffer()),
-        originalJpegName: candidateName,
-      };
-    } catch {
-      // Fall through to RAW / preview fallback
-    }
-  }
-
-  // RAW-only (.CR3 / .CR2): extract embedded full-resolution Canon preview JPEG first
-  const rawBytes = await resolveSourceRawBytes(photo, asset, sourceRoot);
-  if (rawBytes) {
-    const embedded = extractLargestEmbeddedJpeg(rawBytes.bytes);
-    if (embedded) {
-      return { bytes: embedded, originalJpegName: null };
-    }
-  }
-
-  if (getFallbackPreviewBlob) {
-    const fallbackBlob = await getFallbackPreviewBlob(photo.id);
-    if (fallbackBlob) {
-      return {
-        bytes: new Uint8Array(await fallbackBlob.arrayBuffer()),
-        originalJpegName: null,
+        blob: resolved.blob,
+        rawName:
+          resolved.name ||
+          asset.rawFileName ||
+          photo.rawFileName ||
+          `${photo.stemKey}.CR3`,
+        handle: asset.rawHandle,
       };
     }
   }
 
-  return { bytes: null, originalJpegName: null };
-}
-
-async function resolveSourceRawBytes(
-  photo: PhotoRecord,
-  asset: DiscoveredAsset | undefined,
-  sourceRoot: FileSystemDirectoryHandle | null,
-): Promise<{ bytes: Uint8Array; rawName: string } | null> {
-  if (asset?.rawFile || asset?.rawHandle) {
-    const rawName =
-      asset.rawFile?.name ??
-      asset.rawHandle?.name ??
-      asset.rawFileName ??
-      photo.rawFileName ??
-      `${photo.stemKey}.CR3`;
-    const bytes = await readBlobOrFileBytes(asset.rawFile, asset.rawHandle);
-    if (bytes) {
-      return { bytes, rawName };
-    }
-  }
-
   if (
-    (asset?.primaryFile || asset?.primaryHandle) &&
+    (asset?.primaryHandle || asset?.primaryFile) &&
     isRawExtension(asset.fileName)
   ) {
-    const rawName =
-      asset.primaryFile?.name ?? asset.primaryHandle?.name ?? asset.fileName;
-    const bytes = await readBlobOrFileBytes(
-      asset.primaryFile,
+    const resolved = await readLiveBlobFromAssetOrHandle(
       asset.primaryHandle,
+      asset.primaryFile,
     );
-    if (bytes) {
-      return { bytes, rawName };
+    if (resolved) {
+      return {
+        blob: resolved.blob,
+        rawName: resolved.name || asset.fileName,
+        handle: asset.primaryHandle,
+      };
     }
   }
 
@@ -991,19 +1621,125 @@ async function resolveSourceRawBytes(
       sourceRoot,
       photo.relativePath || candidateRawName,
     );
-    try {
-      const fh = await dir.getFileHandle(candidateRawName, { create: false });
-      const file = await fh.getFile();
+    const located = await findInPlaceHandleInDirectory(
+      dir,
+      [candidateRawName, stripFinderPrefix(candidateRawName)],
+      undefined,
+      isRawExtension,
+    );
+    if (located) {
+      const file = await located.handle.getFile();
       return {
-        bytes: new Uint8Array(await file.arrayBuffer()),
-        rawName: candidateRawName,
+        blob: file,
+        rawName: located.currentName,
+        handle: located.handle,
       };
-    } catch {
-      return null;
     }
   }
 
   return null;
+}
+
+async function resolveSourceJpegBlobAndMeta(
+  photo: PhotoRecord,
+  asset: DiscoveredAsset | undefined,
+  sourceRoot: FileSystemDirectoryHandle | null,
+  getFallbackPreviewBlob?: (photoId: string) => Promise<Blob | null>,
+): Promise<StreamableJpegSource | null> {
+  if (asset?.jpegHandle || asset?.jpegFile) {
+    const resolved = await readLiveBlobFromAssetOrHandle(
+      asset.jpegHandle,
+      asset.jpegFile,
+    );
+    if (resolved) {
+      return {
+        sourceBlob: resolved.blob,
+        originalJpegName: resolved.name || photo.fileName,
+      };
+    }
+  }
+
+  if (
+    (asset?.primaryHandle || asset?.primaryFile) &&
+    isJpegExtension(asset.fileName)
+  ) {
+    const resolved = await readLiveBlobFromAssetOrHandle(
+      asset.primaryHandle,
+      asset.primaryFile,
+    );
+    if (resolved) {
+      return {
+        sourceBlob: resolved.blob,
+        originalJpegName: resolved.name || asset.fileName,
+      };
+    }
+  }
+
+  // Try locating file directly in sourceRoot if asset handle was not in memory (e.g., resumed session)
+  if (sourceRoot && isJpegExtension(photo.fileName)) {
+    const { dir, leafName } = await resolveContainingDirectory(
+      sourceRoot,
+      photo.relativePath || photo.fileName,
+    );
+    const located = await findInPlaceHandleInDirectory(
+      dir,
+      [leafName, photo.fileName, stripFinderPrefix(photo.fileName)],
+      undefined,
+      isJpegExtension,
+    );
+    if (located) {
+      const file = await located.handle.getFile();
+      return {
+        sourceBlob: file,
+        originalJpegName: located.currentName,
+      };
+    }
+  }
+
+  // RAW-only (.CR3 / .CR2): slice embedded full-resolution Canon preview JPEG via Blob.slice()
+  const rawSource = await resolveSourceRawBlobAndMeta(photo, asset, sourceRoot);
+  if (rawSource) {
+    const previewBlob = await extractEmbeddedJpegBlobFromRaw(
+      rawSource.blob,
+      rawSource.rawName,
+    );
+    if (previewBlob) {
+      return { sourceBlob: previewBlob, originalJpegName: null };
+    }
+  }
+
+  if (getFallbackPreviewBlob) {
+    const fallbackBlob = await getFallbackPreviewBlob(photo.id);
+    if (fallbackBlob) {
+      return {
+        sourceBlob: fallbackBlob,
+        originalJpegName: null,
+      };
+    }
+  }
+
+  return null;
+}
+
+export async function resolveSourceJpegBytesAndMeta(
+  photo: PhotoRecord,
+  asset: DiscoveredAsset | undefined,
+  sourceRoot: FileSystemDirectoryHandle | null,
+  getFallbackPreviewBlob?: (photoId: string) => Promise<Blob | null>,
+): Promise<{ bytes: Uint8Array | null; originalJpegName: string | null }> {
+  const resolved = await resolveSourceJpegBlobAndMeta(
+    photo,
+    asset,
+    sourceRoot,
+    getFallbackPreviewBlob,
+  );
+  if (!resolved) {
+    return { bytes: null, originalJpegName: null };
+  }
+  return {
+    bytes: new Uint8Array(await resolved.sourceBlob.arrayBuffer()),
+    originalJpegName: resolved.originalJpegName,
+  };
 }
 
 export function selectPhotosForExportScope(
@@ -1039,8 +1775,12 @@ export function selectPhotosForExportScope(
 }
 
 /**
- * Reads original photos via File System Access API, losslessly injects Adobe/macOS XMP
- * ratings & player keywords into JPEGs, and writes Finder-sortable files/folders back to disk.
+ * Updates image XMP metadata and Finder-sortable filenames through Browser File System Access APIs:
+ * - In `in_place_rename`, patches XMP metadata directly inside existing JPEGs via
+ *   `FileSystemFileHandle.createWritable({ keepExistingData: true })` positioned writes and
+ *   renames via native `FileSystemFileHandle.move()` without rewriting compressed image or RAW bytes.
+ * - In folder export modes, inspects headers via `Blob.slice()`, streams untouched JPEG scan
+ *   slices without full-file `arrayBuffer()` copies, and patches existing destination JPEGs in place.
  */
 export async function exportPhotosToFinder(
   params: ExportPhotosParams,
@@ -1053,13 +1793,14 @@ export async function exportPhotosToFinder(
     getFallbackPreviewBlob,
     options,
     onProgress,
+    onPhotoRenamed,
   } = params;
 
   const isInPlaceMode =
     options.writeMode === "in_place_subfolder" ||
     options.writeMode === "in_place_rename";
-  const rootDir =
-    isInPlaceMode && sourceDirHandle ? sourceDirHandle : targetDirHandle;
+  // Prefer targetDirHandle when caller explicitly supplied a readwrite-granted handle
+  const rootDir = targetDirHandle ?? sourceDirHandle!;
 
   const summary: ExportSummary = {
     exportedPhotos: 0,
@@ -1082,9 +1823,9 @@ export async function exportPhotosToFinder(
 
   const getPrimaryOutputDir = async (
     photo: PhotoRecord,
-  ): Promise<FileSystemDirectoryHandle> => {
+  ): Promise<{ dir: FileSystemDirectoryHandle; dirPrefix: string }> => {
     if (options.writeMode === "flat_ranked") {
-      return rootDir;
+      return { dir: rootDir, dirPrefix: "" };
     }
     if (options.writeMode === "organized_folder") {
       if (photo.selectedForGame) {
@@ -1093,7 +1834,7 @@ export async function exportPhotosToFinder(
             create: true,
           });
         }
-        return topRankedDir;
+        return { dir: topRankedDir, dirPrefix: "01_Top-200_Ranked" };
       }
       if (!alternatesDir) {
         alternatesDir = await rootDir.getDirectoryHandle(
@@ -1101,7 +1842,7 @@ export async function exportPhotosToFinder(
           { create: true },
         );
       }
-      return alternatesDir;
+      return { dir: alternatesDir, dirPrefix: "03_Alternates_Ranked" };
     }
     if (options.writeMode === "in_place_subfolder") {
       if (photo.selectedForGame) {
@@ -1110,20 +1851,20 @@ export async function exportPhotosToFinder(
             create: true,
           });
         }
-        return topRankedDir;
+        return { dir: topRankedDir, dirPrefix: "Selected-Top-200" };
       }
       if (!alternatesDir) {
         alternatesDir = await rootDir.getDirectoryHandle("Alternates-Ranked", {
           create: true,
         });
       }
-      return alternatesDir;
+      return { dir: alternatesDir, dirPrefix: "Alternates-Ranked" };
     }
     const resolved = await resolveContainingDirectory(
       rootDir,
       photo.relativePath || photo.fileName,
     );
-    return resolved.dir;
+    return { dir: resolved.dir, dirPrefix: resolved.dirPrefix };
   };
 
   const getPlayerSubDir = async (
@@ -1154,122 +1895,235 @@ export async function exportPhotosToFinder(
   for (let idx = 0; idx < scopedPhotos.length; idx += 1) {
     const photo = scopedPhotos[idx];
     const asset = assetMap.get(photo.id);
-    const destDir = await getPrimaryOutputDir(photo);
+    const { dir: destDir, dirPrefix } = await getPrimaryOutputDir(photo);
     let wroteAnyForPhoto = false;
     let currentDisplayFileName = photo.fileName;
-    let finalJpegBytes: Uint8Array | null = null;
+    let streamableJpegBlobForByPlayer: Blob | null = null;
+    const xmpPacketForPhoto = options.embedXmpInJpeg
+      ? generateXmpPacket(photo, true)
+      : null;
     let primaryBaseStem = stripFinderPrefix(photo.fileName).replace(
       /\.[^./\\]+$/,
       "",
     );
+    let staleInPlaceSidecarStem: string | null = null;
+    let renamedJpegFileName: string | null = null;
+    let renamedRawFileName: string | null = null;
 
     if (options.includeJpeg) {
-      const { bytes: rawJpegBytes, originalJpegName } =
-        await resolveSourceJpegBytesAndMeta(
+      if (options.writeMode === "in_place_rename") {
+        const leafCandidate = (photo.relativePath || photo.fileName)
+          .replace(/\\/g, "/")
+          .split("/")
+          .pop();
+        const fallbackJpegHandle =
+          asset?.jpegHandle ??
+          (asset?.primaryHandle && isJpegExtension(asset.fileName)
+            ? asset.primaryHandle
+            : undefined);
+
+        const inPlaceJpeg = await findInPlaceHandleInDirectory(
+          destDir,
+          [
+            asset?.jpegHandle?.name,
+            leafCandidate,
+            photo.fileName,
+            stripFinderPrefix(photo.fileName),
+          ],
+          fallbackJpegHandle,
+          isJpegExtension,
+        );
+
+        if (inPlaceJpeg) {
+          let activeHandle = inPlaceJpeg.handle;
+          if (xmpPacketForPhoto) {
+            const updateRes = await updateJpegMetadataInPlace(
+              activeHandle,
+              xmpPacketForPhoto,
+            );
+            if (updateRes.modified) {
+              summary.modifiedJpegs += 1;
+            }
+          }
+
+          const origExt = getFileExtension(inPlaceJpeg.currentName, ".jpg");
+          const targetJpegName = options.renameWithRankAndPlayer
+            ? formatFinderFileName(photo, origExt, "bracket_prefix")
+            : inPlaceJpeg.currentName;
+
+          if (targetJpegName !== inPlaceJpeg.currentName) {
+            staleInPlaceSidecarStem = inPlaceJpeg.currentName.replace(
+              /\.[^./\\]+$/,
+              "",
+            );
+            activeHandle = await renameFileHandleInPlace(
+              destDir,
+              activeHandle,
+              inPlaceJpeg.currentName,
+              targetJpegName,
+            );
+            renamedJpegFileName = targetJpegName;
+          }
+
+          primaryBaseStem = targetJpegName.replace(/\.[^./\\]+$/, "");
+          currentDisplayFileName = targetJpegName;
+          wroteAnyForPhoto = true;
+
+          if (options.createByPlayerFolders) {
+            streamableJpegBlobForByPlayer = await activeHandle.getFile();
+          }
+        } else {
+          // RAW-only photo in in_place_rename mode: extract embedded preview JPEG if requested
+          const resolvedJpeg = await resolveSourceJpegBlobAndMeta(
+            photo,
+            asset,
+            sourceDirHandle ?? rootDir,
+            getFallbackPreviewBlob,
+          );
+          if (resolvedJpeg) {
+            const targetJpegName = options.renameWithRankAndPlayer
+              ? formatFinderFileName(photo, ".jpg", "bracket_prefix")
+              : `${primaryBaseStem}.jpg`;
+            const { modifiedMetadata } = await writeOrPatchJpegInDirectory(
+              destDir,
+              targetJpegName,
+              resolvedJpeg.sourceBlob,
+              xmpPacketForPhoto,
+            );
+            if (modifiedMetadata) {
+              summary.modifiedJpegs += 1;
+            }
+            summary.copiedFiles += 1;
+            primaryBaseStem = targetJpegName.replace(/\.[^./\\]+$/, "");
+            currentDisplayFileName = targetJpegName;
+            streamableJpegBlobForByPlayer = resolvedJpeg.sourceBlob;
+            wroteAnyForPhoto = true;
+          }
+        }
+      } else {
+        const resolvedJpeg = await resolveSourceJpegBlobAndMeta(
           photo,
           asset,
           sourceDirHandle ?? (isInPlaceMode ? rootDir : null),
           getFallbackPreviewBlob,
         );
 
-      if (rawJpegBytes) {
-        let jpegToWrite = rawJpegBytes;
-        if (options.embedXmpInJpeg) {
-          const xmpPacket = generateXmpPacket(photo, true);
-          const injected = injectXmpIntoJpeg(rawJpegBytes, xmpPacket);
-          if (injected !== rawJpegBytes) {
+        if (resolvedJpeg) {
+          const targetJpegName = options.renameWithRankAndPlayer
+            ? formatFinderFileName(photo, ".jpg", "rank_first")
+            : `${stripFinderPrefix(resolvedJpeg.originalJpegName ?? photo.fileName).replace(/\.[^./\\]+$/, "")}.jpg`;
+
+          const { modifiedMetadata } = await writeOrPatchJpegInDirectory(
+            destDir,
+            targetJpegName,
+            resolvedJpeg.sourceBlob,
+            xmpPacketForPhoto,
+          );
+          if (modifiedMetadata) {
             summary.modifiedJpegs += 1;
           }
-          jpegToWrite = injected;
-        }
-        finalJpegBytes = jpegToWrite;
 
-        const origExt = originalJpegName
-          ? getFileExtension(originalJpegName, ".jpg")
-          : ".jpg";
-
-        let targetJpegName: string;
-        if (options.writeMode === "in_place_rename") {
-          targetJpegName = options.renameWithRankAndPlayer
-            ? formatFinderFileName(photo, origExt, "bracket_prefix")
-            : originalJpegName ?? `${primaryBaseStem}${origExt}`;
-        } else {
-          targetJpegName = options.renameWithRankAndPlayer
-            ? formatFinderFileName(photo, ".jpg", "rank_first")
-            : `${stripFinderPrefix(originalJpegName ?? photo.fileName).replace(/\.[^./\\]+$/, "")}.jpg`;
-        }
-
-        primaryBaseStem = targetJpegName.replace(/\.[^./\\]+$/, "");
-        currentDisplayFileName = targetJpegName;
-
-        await writeChunkToFile(destDir, targetJpegName, jpegToWrite);
-        summary.copiedFiles += 1;
-        wroteAnyForPhoto = true;
-
-        // Atomic safe in-place rename: remove old file ONLY after new file write succeeded
-        if (
-          options.writeMode === "in_place_rename" &&
-          originalJpegName &&
-          originalJpegName !== targetJpegName
-        ) {
-          await destDir.removeEntry(originalJpegName).catch(() => {});
+          primaryBaseStem = targetJpegName.replace(/\.[^./\\]+$/, "");
+          currentDisplayFileName = targetJpegName;
+          streamableJpegBlobForByPlayer = resolvedJpeg.sourceBlob;
+          summary.copiedFiles += 1;
+          wroteAnyForPhoto = true;
         }
       }
     }
 
     if (options.includeRaw) {
-      const resolvedRaw = await resolveSourceRawBytes(
-        photo,
-        asset,
-        sourceDirHandle ?? (isInPlaceMode ? rootDir : null),
-      );
-      if (resolvedRaw) {
-        const rawExt = getFileExtension(resolvedRaw.rawName, ".CR3");
-        let targetRawName: string;
-        if (options.writeMode === "in_place_rename") {
-          targetRawName = options.renameWithRankAndPlayer
+      if (options.writeMode === "in_place_rename") {
+        const candidateRawName =
+          asset?.rawHandle?.name ??
+          asset?.rawFileName ??
+          photo.rawFileName ??
+          (isRawExtension(photo.fileName) ? photo.fileName : null);
+        const fallbackRawHandle =
+          asset?.rawHandle ??
+          (asset?.primaryHandle && isRawExtension(asset.fileName)
+            ? asset.primaryHandle
+            : undefined);
+
+        const inPlaceRaw = candidateRawName
+          ? await findInPlaceHandleInDirectory(
+              destDir,
+              [candidateRawName, stripFinderPrefix(candidateRawName)],
+              fallbackRawHandle,
+              isRawExtension,
+            )
+          : null;
+
+        if (inPlaceRaw) {
+          const rawExt = getFileExtension(inPlaceRaw.currentName, ".CR3");
+          const targetRawName = options.renameWithRankAndPlayer
             ? formatFinderFileName(photo, rawExt, "bracket_prefix")
-            : resolvedRaw.rawName;
-        } else {
-          targetRawName = options.renameWithRankAndPlayer
+            : inPlaceRaw.currentName;
+
+          if (!wroteAnyForPhoto) {
+            primaryBaseStem = targetRawName.replace(/\.[^./\\]+$/, "");
+            currentDisplayFileName = targetRawName;
+          }
+
+          if (targetRawName !== inPlaceRaw.currentName) {
+            if (!staleInPlaceSidecarStem) {
+              staleInPlaceSidecarStem = inPlaceRaw.currentName.replace(
+                /\.[^./\\]+$/,
+                "",
+              );
+            }
+            await renameFileHandleInPlace(
+              destDir,
+              inPlaceRaw.handle,
+              inPlaceRaw.currentName,
+              targetRawName,
+            );
+            renamedRawFileName = targetRawName;
+          }
+          wroteAnyForPhoto = true;
+        }
+      } else {
+        const resolvedRaw = await resolveSourceRawBlobAndMeta(
+          photo,
+          asset,
+          sourceDirHandle ?? (isInPlaceMode ? rootDir : null),
+        );
+        if (resolvedRaw) {
+          const rawExt = getFileExtension(resolvedRaw.rawName, ".CR3");
+          const targetRawName = options.renameWithRankAndPlayer
             ? formatFinderFileName(photo, rawExt, "rank_first")
             : stripFinderPrefix(resolvedRaw.rawName);
-        }
 
-        if (!wroteAnyForPhoto) {
-          primaryBaseStem = targetRawName.replace(/\.[^./\\]+$/, "");
-          currentDisplayFileName = targetRawName;
-        }
-
-        if (
-          !(
-            options.writeMode === "in_place_rename" &&
-            targetRawName === resolvedRaw.rawName
-          )
-        ) {
-          await writeChunkToFile(destDir, targetRawName, resolvedRaw.bytes);
-          summary.copiedFiles += 1;
-          if (
-            options.writeMode === "in_place_rename" &&
-            resolvedRaw.rawName !== targetRawName
-          ) {
-            await destDir.removeEntry(resolvedRaw.rawName).catch(() => {});
+          if (!wroteAnyForPhoto) {
+            primaryBaseStem = targetRawName.replace(/\.[^./\\]+$/, "");
+            currentDisplayFileName = targetRawName;
           }
+
+          await writeChunksToNewFile(destDir, targetRawName, [resolvedRaw.blob]);
+          summary.copiedFiles += 1;
+          wroteAnyForPhoto = true;
         }
-        wroteAnyForPhoto = true;
       }
     }
 
     if (options.writeXmpSidecars && wroteAnyForPhoto) {
       const sidecarXml = generateXmpSidecar(photo);
       const sidecarName = `${primaryBaseStem}.xmp`;
-      await writeChunkToFile(destDir, sidecarName, sidecarXml);
+      await writeChunksToNewFile(destDir, sidecarName, [sidecarXml]);
+      if (
+        staleInPlaceSidecarStem &&
+        staleInPlaceSidecarStem !== primaryBaseStem
+      ) {
+        await destDir
+          .removeEntry(`${staleInPlaceSidecarStem}.xmp`)
+          .catch(() => {});
+      }
       summary.sidecarsWritten += 1;
     }
 
     if (
       options.createByPlayerFolders &&
-      finalJpegBytes &&
+      streamableJpegBlobForByPlayer &&
       photo.selectionReason !== "excluded_blurry" &&
       photo.operatorDecision !== "reject"
     ) {
@@ -1287,9 +2141,34 @@ export async function exportPhotosToFinder(
         const byPlayerFileName = options.renameWithRankAndPlayer
           ? formatFinderFileName(photo, ".jpg", "score_first")
           : `${stripFinderPrefix(photo.fileName).replace(/\.[^./\\]+$/, "")}.jpg`;
-        await writeChunkToFile(playerDir, byPlayerFileName, finalJpegBytes);
+        await writeOrPatchJpegInDirectory(
+          playerDir,
+          byPlayerFileName,
+          streamableJpegBlobForByPlayer,
+          xmpPacketForPhoto,
+        );
         summary.byPlayerFilesWritten += 1;
       }
+    }
+
+    if (
+      options.writeMode === "in_place_rename" &&
+      (renamedJpegFileName !== null || renamedRawFileName !== null)
+    ) {
+      const updatedPrimaryName =
+        renamedJpegFileName ??
+        (isRawExtension(photo.fileName) && renamedRawFileName
+          ? renamedRawFileName
+          : photo.fileName);
+      const updatedRelPath = dirPrefix
+        ? `${dirPrefix}/${updatedPrimaryName}`
+        : updatedPrimaryName;
+      onPhotoRenamed?.({
+        photoId: photo.id,
+        newFileName: updatedPrimaryName,
+        newRelativePath: updatedRelPath,
+        newRawFileName: renamedRawFileName ?? photo.rawFileName,
+      });
     }
 
     if (wroteAnyForPhoto) {
@@ -1301,7 +2180,7 @@ export async function exportPhotosToFinder(
 
   if (options.writeCsvManifest) {
     const csvText = generateResultsCsv(photos);
-    await writeChunkToFile(rootDir, "ranked-manifest.csv", csvText);
+    await writeChunksToNewFile(rootDir, "ranked-manifest.csv", [csvText]);
     summary.manifestWritten = true;
   }
 
