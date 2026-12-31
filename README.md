@@ -2,7 +2,7 @@
 
 Browser-sandboxed **WebGPU + File System Access API** culling and ranking studio for youth ice hockey photography (calibrated on real **Sno-King Jr. Thunderbirds 14UAA Girls & 18UC Boys** games shot on Canon EOS 7D Mark II cameras and culled on an Apple Silicon MacBook Pro M5 24 GB).
 
-Hosted statically on **GitHub Pages** and executed 100% locally inside **Google Chrome or Microsoft Edge**. Your photos and roster edits never leave your computer. The team rosters in [`rosters/`](rosters) are part of the published site, so anyone who can open the site can read them.
+Hosted statically on **GitHub Pages** and executed locally inside **Google Chrome or Microsoft Edge**. The browser does not upload photos or roster edits. The team rosters in [`rosters/`](rosters) are part of the published site, so anyone who can open the site can read them.
 
 ## Platform Requirements & Origin Isolation
 
@@ -72,6 +72,12 @@ flowchart LR
 - **Which photos**: the selected photos, plus photos saved earlier, so that their metadata stays correct after you change the selection.
 - **Edits from other apps are kept**: a photo whose metadata has edits from another app, such as Lightroom, is skipped and counted in the result.
 - **How**: only the metadata block at the start of the file is replaced, in a worker, through `FileSystemFileHandle.createWritable({ keepExistingData: true })`. The browser replaces a file only when it is complete, so stopping cannot damage a photo.
+
+### Find and sort the picks in Finder
+
+Open the source folder in Finder, press `⌘F`, select the folder instead of **This Mac**, and search for `Selected-Top-200`. Spotlight must have indexed the folder; if it has not, open the folder in a photo app that reads XMP keywords. In Finder list view (`⌘2`), click **Date Modified** to put recently saved files first, or **Name** for camera filename order. Neither sorts by studio rank: Save does not rename files, and Finder cannot sort on the embedded XMP rank. For a specific rank, search for a keyword such as `Rank-0001`.
+
+To share the picks, select the JPEGs you want in Finder, copy them (`⌘C`), and paste them (`⌘V`) into your synced OneDrive folder. OneDrive handles the upload; Hockey Pic Studio does not upload photos or store OneDrive credentials.
 
 ## Quick Start
 
