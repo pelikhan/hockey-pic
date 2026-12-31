@@ -89,6 +89,12 @@ flowchart LR
 4. Review the automated Top 200 in the culling grid or Loupe (`←`/`→` navigate, `F` favorite, `X` exclude, `B` flag as blurry, `1`–`5` stars, **Zoom to Eyes**), then click **Save to Folder**. While the filters run, click any photo under **Latest results** to open it. Click a bar on the **Game timeline** to see only the photos from that time. Favorites are always part of the selection.
 5. Results are saved in your browser and reused. After an update changes the filters, click **Reset**, then **Run**, to check every photo again. Reset keeps your favorites, flags, stars, and player assignments, and needs the original card or folder.
 
+### Share a gallery view
+
+Copy the address bar after choosing a team, game, gallery tab, dropped step or sort order. For example, `…/hockey-pic/#team=18UC&filter=favorites&sort=capture_time` shows **your browser's** favorites for that view. Back and Forward revisit views; stepping through the Loupe updates one history entry. Search text, player and timeline filters, edits, scoring settings and temporary burst comparisons stay local.
+
+The fragment can include the game's start time and the queued Loupe photo's fingerprint once processed. It contains no file paths, image data or folder permissions. Studio checks the latest local cache. If there's no match, open the same card or folder and, if needed, press **Run** yourself. A changed file, different folder layout or incomplete cache may prevent a match. Studio won't substitute a different photo by filename or rank. **Dismiss link** stops waiting for a match. Opening a link doesn't grant file access, start analysis, change your saved team or write to photos.
+
 ### Local Development & CI
 
 ```bash

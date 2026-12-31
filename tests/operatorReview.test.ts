@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DiscoveredAsset, PhotoRecord } from "../src/types";
 import { CONFIRM_MS, createDecisionGuard, MIN_VIEW_MS } from "../src/components/decisionGuard";
+import { galleryHash, linkedPhoto, parseGalleryLink } from "../src/components/galleryLink";
 import {
   bucketByCaptureTime,
   FUNNEL_STEPS,
@@ -55,6 +56,50 @@ const photo = (id: string, overrides: Partial<PhotoRecord> = {}) =>
     selectedForGame: false,
     ...overrides,
   }) as PhotoRecord;
+
+describe("shareable gallery links", () => {
+  const fingerprint = "e3a469d192b0486eb6daebd3610f79b7";
+  const link = {
+    team: "18UC",
+    game: 1700000000000,
+    filter: "dropped:player_sharp",
+    sort: "capture_time",
+    photo: fingerprint,
+  } as const;
+
+  it("round trips the public view, never local fields or a pre-analysis path", () => {
+    const view = { ...link, player: "Private::42", query: "Private Name", time: null };
+    const hash = galleryHash(view);
+    expect(parseGalleryLink(hash)).toEqual(link);
+    expect(hash).not.toContain("Private");
+    const unprocessed = galleryHash({ ...view, photo: "DCIM/Private.JPG:12345:6789" });
+    expect(parseGalleryLink(unprocessed)).toEqual({ ...link, photo: null });
+    expect(unprocessed).not.toContain("Private");
+  });
+
+  it("defaults omitted controls and ignores unrelated, ambiguous or invalid fragments", () => {
+    expect(parseGalleryLink("#team=14UAA")).toEqual({
+      team: "14UAA", filter: "selected", sort: "rank", game: null, photo: null,
+    });
+    for (const hash of [
+      "", "#photo-gallery-main", "#team=unknown", "#team=18UC&team=14UAA",
+      "#team=18UC&filter=dropped:captured", "#team=18UC&sort=constructor",
+      "#team=18UC&game=-1", "#team=18UC&game=1e9", "#team=18UC&photo=DCIM%2FABC",
+      "#team=18UC&run=true", "#team=18UC&photo=%ZZ",
+    ]) {
+      expect(parseGalleryLink(hash), hash).toBeNull();
+    }
+  });
+
+  it("requires one exact fingerprint and an unambiguous Loupe ID, never a rank or filename", () => {
+    const target = photo("frame", { fingerprint });
+    const otherCard = photo("frame", { fingerprint: "a".repeat(32) });
+    expect(linkedPhoto([photo("first"), target], fingerprint)).toBe(target);
+    expect(linkedPhoto([otherCard], fingerprint)).toBeNull();
+    expect(linkedPhoto([otherCard, target], fingerprint)).toBeNull();
+    expect(linkedPhoto([target, photo("copy", { fingerprint })], fingerprint)).toBeNull();
+  });
+});
 
 describe("decision guard", () => {
   const press = (over: object = {}) => ({

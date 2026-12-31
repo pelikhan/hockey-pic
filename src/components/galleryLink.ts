@@ -1,0 +1,61 @@
+import { TEAM_ROSTERS } from "../lib/teamRosters";
+import type { PhotoRecord } from "../types";
+import { FUNNEL_STEPS } from "./filterFunnel";
+import {
+  DEFAULT_GALLERY_VIEW,
+  type GalleryFilter,
+  type GallerySort,
+  type GalleryView,
+} from "./photoPresentation";
+
+export interface GalleryLink extends Pick<GalleryView, "filter" | "sort"> {
+  team: string;
+  /** A partial cache may number games differently from the full card. */
+  game: number | null;
+  photo: string | null;
+}
+
+const filters: readonly GalleryFilter[] = [
+  "selected", "all", "favorites", "rejected",
+  ...FUNNEL_STEPS.filter((step) => step !== "captured").map((step) => `dropped:${step}` as const),
+];
+const sorts: readonly GallerySort[] = [
+  "rank", "capture_time", "sharpness", "face_eyes", "movement", "framing", "file_name",
+];
+// Before Layer 1, the fingerprint is a relative path, size and timestamp, not a digest.
+const digest = /^[a-f0-9]{32}$/;
+
+export function parseGalleryLink(hash: string): GalleryLink | null {
+  if (!hash.startsWith("#") || hash.length > 512) return null;
+  const params = new URLSearchParams(hash.slice(1));
+  for (const key of params.keys()) {
+    if (!["team", "game", "filter", "sort", "photo"].includes(key) || params.getAll(key).length !== 1) {
+      return null;
+    }
+  }
+  const team = TEAM_ROSTERS.find((t) => t.id === params.get("team"));
+  const start = params.get("game");
+  const game = start === null ? null : Number(start);
+  const photo = params.get("photo");
+  const filter = filters.find((f) => f === (params.get("filter") ?? DEFAULT_GALLERY_VIEW.filter));
+  const sort = sorts.find((s) => s === (params.get("sort") ?? DEFAULT_GALLERY_VIEW.sort));
+  if (!team || !filter || !sort) return null;
+  if (start !== null && (!/^[1-9]\d{0,15}$/.test(start) || !Number.isSafeInteger(game))) return null;
+  if (photo !== null && !digest.test(photo)) return null;
+  return { team: team.id, game, filter, sort, photo };
+}
+
+export function galleryHash({ team, game, filter, sort, photo }: GalleryLink): string {
+  const params = new URLSearchParams({ team, filter, sort });
+  if (game && game > 0 && Number.isSafeInteger(game)) params.set("game", String(game));
+  if (photo && digest.test(photo)) params.set("photo", photo);
+  return `#${params}`;
+}
+
+export function linkedPhoto(photos: readonly PhotoRecord[], fingerprint: string) {
+  const matches = photos.filter((photo) => photo.fingerprint === fingerprint);
+  if (matches.length !== 1) return null;
+  const match = matches[0];
+  // The Loupe uses IDs internally; even a unique digest must map to just one record.
+  return photos.some((p) => p !== match && p.id === match.id) ? null : match;
+}

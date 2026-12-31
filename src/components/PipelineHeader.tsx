@@ -121,7 +121,14 @@ export function PipelineHeader(props: PipelineHeaderProps) {
 
   return (
     <header className="app-header">
-      <a className="skip-link" href="#photo-gallery-main">
+      <a
+        className="skip-link"
+        href="#photo-gallery-main"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById("photo-gallery-main")?.focus();
+        }}
+      >
         Skip to photo gallery
       </a>
 

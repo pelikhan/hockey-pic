@@ -360,6 +360,11 @@ export function LoupeModal({
       }
       onClose={onClose}
       onKeyDown={handleKeyDown}
+      notice={
+        isShown && !natural
+          ? "Preview unavailable. Close the Loupe and open the original SD card or folder."
+          : null
+      }
       statusMessage={status}
       fallbackFocusId="photo-gallery-main"
     >
