@@ -716,6 +716,7 @@ export async function runLayeredPipeline(
       previewBlob: Blob | null,
       activeSignal: AbortSignal,
     ): Promise<void> => {
+      throwIfAborted(activeSignal);
       const l2 = photo.layer2;
       if (!l2 || l2.playerSharpnessChecked) return;
 
@@ -780,15 +781,30 @@ export async function runLayeredPipeline(
       stageAbort.abort();
     };
 
-    const pushReadyCaptureWindows = async (
+    const pendingCapturePushes: PhotoChunkItem[][] = [];
+    let capturePushDrain: Promise<void> | null = null;
+    const drainCapturePushes = async () => {
+      try {
+        while (pendingCapturePushes.length > 0) {
+          const next = pendingCapturePushes.shift()!;
+          await captureToPoseChannel.push(next, stageSignal);
+        }
+      } finally {
+        capturePushDrain = null;
+      }
+    };
+    const pushReadyCaptureWindows = (
       groupedWindows: readonly CaptureWindowGroupingResult[],
-    ) => {
+    ): Promise<void> => {
+      layer2Total = cachedPoses.length + captureChunker.expectedPoseTotal;
       for (const grouped of groupedWindows) {
-        layer2Total = cachedPoses.length + grouped.expectedPoseTotal;
         if (grouped.selected.length > 0) {
-          await captureToPoseChannel.push(grouped.selected, stageSignal);
+          pendingCapturePushes.push(grouped.selected);
         }
       }
+      if (pendingCapturePushes.length === 0) return Promise.resolve();
+      capturePushDrain ??= drainCapturePushes();
+      return capturePushDrain;
     };
 
     // Stage 1: Capture — reads files in bounded parallel lanes and groups each completed
@@ -987,21 +1003,33 @@ export async function runLayeredPipeline(
     // (without stalling Pose), then pulls Pose chunks concurrently across the CPU pool.
     const runFocusStage = async () => {
       const processFocusChunk = async (chunk: readonly PhotoChunkItem[]) => {
-        await Promise.all(
+        let itemFailure: { error: unknown } | undefined;
+        await Promise.allSettled(
           chunk.map(async (item) => {
-            const { photo } = item;
-            await waitToDispatch(stageSignal);
-            const blob = item.previewBlob ?? (await loadPreview(photo.id));
-            item.previewBlob = null;
-            await evaluatePlayerSharpness(photo, blob, stageSignal);
-            throwIfAborted(stageSignal);
-            if (applyPlayerGate(photo)) playerSharpSurvivors += 1;
-            unflushedById.set(photo.id, photo);
-            onPhotoProcessed?.(photo);
-            playerSharpCompleted += 1;
-            emitPreDistinctProgress("focus", focusSpeedMeter.add(playerSharpCompleted));
+            try {
+              const { photo } = item;
+              await waitToDispatch(stageSignal);
+              const blob = item.previewBlob ?? (await loadPreview(photo.id));
+              item.previewBlob = null;
+              throwIfAborted(stageSignal);
+              await evaluatePlayerSharpness(photo, blob, stageSignal);
+              throwIfAborted(stageSignal);
+              if (applyPlayerGate(photo)) playerSharpSurvivors += 1;
+              unflushedById.set(photo.id, photo);
+              onPhotoProcessed?.(photo);
+              playerSharpCompleted += 1;
+              emitPreDistinctProgress("focus", focusSpeedMeter.add(playerSharpCompleted));
+            } catch (err) {
+              if (!stageSignal.aborted) {
+                itemFailure ??= { error: err };
+                failPreDistinct(err);
+              }
+              throw err;
+            }
           }),
         );
+        if (itemFailure) throw itemFailure.error;
+        throwIfAborted(stageSignal);
 
         if (pauseController.isPaused()) await waitToDispatch(stageSignal);
         if (unflushedById.size >= 12) {
@@ -1276,7 +1304,7 @@ export async function runLayeredPipeline(
                 previewBlob: await loadPreview(photo.id),
               })),
             );
-            if (passSignal.aborted || signal.aborted) break;
+            if (passSignal.aborted || signal.aborted || vlmHasStopped()) break;
             await prefetchChannel.push(loaded, passSignal);
           }
           prefetchChannel.close();

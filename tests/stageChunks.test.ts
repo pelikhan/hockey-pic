@@ -274,6 +274,30 @@ describe("CaptureOutputChunker", () => {
     expect(flushed).toHaveLength(1);
     expect(flushed[0]!.windowIndex).toBe(1);
     expect(flushed[0]!.selected).toHaveLength(6);
+
+    // Rejecting previously-posed photos before resuming must free their slots rather than
+    // double-penalizing the window via both nonPickSizes and alreadyPosedNonPicks.
+    const rejectedPreviouslyPosed = Array.from({ length: 12 }, (_, i) =>
+      i < 6
+        ? makePhoto(`rp${i + 1}`, {
+            layer2: makeLayer2(true),
+            stageStatus: "layer2_scored",
+            operatorDecision: "reject",
+          })
+        : makePhoto(`rp${i + 1}`, {
+            layer2: null,
+            stageStatus: "layer1_passed",
+            operatorDecision: "auto",
+          }),
+    );
+    const rejectedResumeChunker = new CaptureOutputChunker(
+      rejectedPreviouslyPosed,
+      6,
+      CAPTURE_CHUNK_SIZE,
+    );
+    expect(rejectedResumeChunker.expectedPoseTotal).toBe(6);
+    const [replacementWindow] = rejectedResumeChunker.drainReadyWindows();
+    expect(replacementWindow!.selected).toHaveLength(6);
   });
 });
 

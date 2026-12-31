@@ -295,7 +295,8 @@ export class CaptureOutputChunker {
     this.windows = rawWindows.map((photos, windowIndex) => {
       const pendingCapturePhotos = photos.filter((p) => p.layer1 === null);
       const alreadyPosedNonPicks = photos.filter(
-        (p) => isCachedPose(p) && p.operatorDecision !== "pick",
+        (p) =>
+          isCachedPose(p) && p.operatorDecision !== "pick" && p.operatorDecision !== "reject",
       ).length;
       const unposedCandidate = (p: PhotoRecord) =>
         !isCachedPose(p) && (p.layer1 === null || hasPreview(p));

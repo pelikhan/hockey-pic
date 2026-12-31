@@ -570,7 +570,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(previewReadsAtSiglip).toBe(0);
     expect(ranked).toEqual(reference);
     expect(ranked.selectedPhotos.map((p) => p.fileName)).toEqual(
-      [89, 52, 71, 68, 87, 47, 12, 28].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
+      [89, 52, 71, 87, 68, 47, 12, 28].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
     );
   });
 
@@ -1649,11 +1649,12 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
   });
 
   it("counts all remaining unread photos when the 3rd consecutive VLM failure lands on the last item of a chunk", async () => {
-    // 9 photos with targetCount 9 -> Action/Jersey chunk 0 has 6 items, chunk 1 has 3 items.
-    // Items 0..2 succeed; items 3..5 fail (3rd failure is the LAST item of chunk 0).
-    // All 3 failed + 3 unattempted in chunk 1 = 6 unread photos.
+    // JERSEY_CHUNK_SIZE is 4: 8 finalists -> chunk 0 (items 0..3) and chunk 1 (items 4..7).
+    // Item 0 succeeds; items 1..3 fail so the 3rd failure lands on the LAST item of chunk 0.
+    // With IndexedDB preview loads, prefetchTask sees vlmHasStopped() before pushing chunk 1
+    // and closes prefetchChannel, exercising the post-loop unread accounting (3 failed + 4 skipped = 7).
     const files = Array.from(
-      { length: 9 },
+      { length: 8 },
       (_, i) =>
         new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
           type: "image/jpeg",
@@ -1670,9 +1671,9 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       photos: initialPhotos,
       assetMap,
       roster: coverageRoster,
-      pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: 9 },
+      pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: 8 },
       scoringWeights: DEFAULT_SCORING_WEIGHTS,
-      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 9 },
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 8 },
       signal: new AbortController().signal,
       pauseController: createPauseController().controller,
       onProgress: (p) => {
@@ -1690,7 +1691,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
               const request = raw as InferenceWorkerRequest;
               if (request.type !== "run_layer3_vlm") return worker.postMessage(raw);
               vlmCalls += 1;
-              if (vlmCalls <= 3) return worker.postMessage(raw);
+              if (vlmCalls === 1) return worker.postMessage(raw);
               const { requestId, photoId } = request;
               queueMicrotask(() =>
                 this.onmessage?.({
@@ -1700,12 +1701,11 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
             },
           };
         },
-        persistToIndexedDb: false,
-        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+        persistToIndexedDb: true,
       },
     });
 
-    expect(vlmCalls).toBe(6);
-    expect(lastMessage).toContain("Jersey numbers were not read on 6 photos: WebGPU OOM");
+    expect(vlmCalls).toBe(4);
+    expect(lastMessage).toContain("Jersey numbers were not read on 7 photos: WebGPU OOM");
   });
 });
