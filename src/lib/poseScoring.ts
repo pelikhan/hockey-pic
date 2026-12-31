@@ -230,6 +230,249 @@ export function postProcessYoloPoseOutput(
 }
 
 /**
+ * Post-processes NMS-free end-to-end YOLO26 pose tensors (`[1, 300, 57]` or `[300, 57]`)
+ * with row layout `[x1, y1, x2, y2, score, class_id, 17*(kx, ky, kc)]`.
+ * Automatically handles both already-normalized `[0..1]` exports (`onnx-community/yolo26*-pose-ONNX`)
+ * and input-pixel (`0..scaledWidth/Height`) exports.
+ */
+export function postProcessYolo26End2EndPoseOutput(
+  flatData: Float32Array | number[],
+  numDetections: number,
+  numChannels: number,
+  scaledWidth: number,
+  scaledHeight: number,
+  origWidth: number,
+  origHeight: number,
+  confThreshold = 0.25,
+): PoseDetection[] {
+  if (
+    numDetections <= 0 ||
+    numChannels < 6 ||
+    scaledWidth <= 0 ||
+    scaledHeight <= 0 ||
+    flatData.length < numDetections * numChannels
+  ) {
+    return [];
+  }
+
+  // Detect whether coordinates are already normalized in [0..1] vs in scaled input pixel space.
+  // Also detect the onnx-community/yolo26*-pose-ONNX export quirk where the entire keypoint
+  // subtensor (kx, ky, kc) was divided by the input resolution (so kc <= 1/640 = 0.0015625).
+  let maxCoord = 0;
+  let maxKpConf = 0;
+  for (let i = 0; i < numDetections; i++) {
+    const base = i * numChannels;
+    const score = flatData[base + 4] ?? 0;
+    if (!Number.isFinite(score) || score < confThreshold) continue;
+    for (let j = 0; j < 4; j++) {
+      const v = Math.abs(flatData[base + j] ?? 0);
+      if (Number.isFinite(v) && v > maxCoord) maxCoord = v;
+    }
+    const availKps = Math.min(NUM_COCO_KEYPOINTS, Math.floor((numChannels - 6) / 3));
+    for (let k = 0; k < availKps; k++) {
+      const kc = flatData[base + 6 + k * 3 + 2] ?? 0;
+      if (Number.isFinite(kc) && kc > maxKpConf) maxKpConf = kc;
+    }
+  }
+  const alreadyNormalized = maxCoord <= 1.5;
+  const kpConfScale =
+    alreadyNormalized && maxKpConf > 0 && maxKpConf <= 0.01
+      ? Math.max(scaledWidth, scaledHeight)
+      : 1;
+  const safeOrigWidth = origWidth > 0 ? origWidth : scaledWidth;
+  const safeOrigHeight = origHeight > 0 ? origHeight : scaledHeight;
+  const normW = alreadyNormalized ? 1 : scaledWidth;
+  const normH = alreadyNormalized ? 1 : scaledHeight;
+  const availableKeypoints = Math.min(
+    NUM_COCO_KEYPOINTS,
+    Math.floor((numChannels - 6) / 3),
+  );
+
+  const detections: PoseDetection[] = [];
+  for (let i = 0; i < numDetections; i++) {
+    const base = i * numChannels;
+    const rawConf = flatData[base + 4] ?? 0;
+    if (!Number.isFinite(rawConf) || rawConf < confThreshold) {
+      continue;
+    }
+    const classId = flatData[base + 5] ?? 0;
+    if (Number.isFinite(classId) && Math.round(classId) !== 0) {
+      continue;
+    }
+
+    const rawX1 = flatData[base] ?? 0;
+    const rawY1 = flatData[base + 1] ?? 0;
+    const rawX2 = flatData[base + 2] ?? 0;
+    const rawY2 = flatData[base + 3] ?? 0;
+    if (
+      !Number.isFinite(rawX1) ||
+      !Number.isFinite(rawY1) ||
+      !Number.isFinite(rawX2) ||
+      !Number.isFinite(rawY2)
+    ) {
+      continue;
+    }
+
+    const cx = (rawX1 + rawX2) * 0.5;
+    const cy = (rawY1 + rawY2) * 0.5;
+    if (!alreadyNormalized && (cx > scaledWidth * 1.02 || cy > scaledHeight * 1.02)) {
+      continue;
+    }
+
+    const nx1 = clamp01(Math.min(rawX1, rawX2) / normW);
+    const ny1 = clamp01(Math.min(rawY1, rawY2) / normH);
+    const nx2 = clamp01(Math.max(rawX1, rawX2) / normW);
+    const ny2 = clamp01(Math.max(rawY1, rawY2) / normH);
+    if (
+      nx2 - nx1 < 1e-4 ||
+      ny2 - ny1 < 1e-4 ||
+      (nx2 - nx1) * safeOrigWidth < 1 ||
+      (ny2 - ny1) * safeOrigHeight < 1
+    ) {
+      continue;
+    }
+
+    const keypoints: Keypoint2D[] = [];
+    for (let k = 0; k < NUM_COCO_KEYPOINTS; k++) {
+      if (k < availableKeypoints) {
+        const kpBase = base + 6 + k * 3;
+        const kpX = flatData[kpBase] ?? 0;
+        const kpY = flatData[kpBase + 1] ?? 0;
+        const kpScore = (flatData[kpBase + 2] ?? 0) * kpConfScale;
+        keypoints.push({
+          x: clamp01(kpX / normW),
+          y: clamp01(kpY / normH),
+          score: clamp01(kpScore),
+        });
+      } else {
+        keypoints.push(emptyKeypoint());
+      }
+    }
+
+    detections.push({
+      box: { x1: nx1, y1: ny1, x2: nx2, y2: ny2 },
+      score: clamp01(rawConf),
+      keypoints,
+    });
+  }
+
+  detections.sort((lhs, rhs) => rhs.score - lhs.score);
+  return detections;
+}
+
+/**
+ * Post-processes OpenMMLab RTMO (`Xenova/RTMO-{s,m,l}`) two-tensor outputs:
+ * `dets` (`[B, N, 5]` -> `[x1, y1, x2, y2, score]`) and `keypoints` (`[B, N, K, 3]` -> `[x, y, score]`).
+ */
+export function postProcessRtmoPoseOutput(
+  detsData: Float32Array | number[],
+  keypointsData: Float32Array | number[],
+  numDetections: number,
+  scaledWidth: number,
+  scaledHeight: number,
+  origWidth: number,
+  origHeight: number,
+  confThreshold = 0.25,
+  numKeypoints = NUM_COCO_KEYPOINTS,
+): PoseDetection[] {
+  if (
+    numDetections <= 0 ||
+    numKeypoints <= 0 ||
+    scaledWidth <= 0 ||
+    scaledHeight <= 0 ||
+    detsData.length < numDetections * 5 ||
+    keypointsData.length < numDetections * numKeypoints * 3
+  ) {
+    return [];
+  }
+
+  let maxCoord = 0;
+  for (let i = 0; i < numDetections; i++) {
+    const base = i * 5;
+    const score = detsData[base + 4] ?? 0;
+    if (!Number.isFinite(score) || score < confThreshold) continue;
+    for (let j = 0; j < 4; j++) {
+      const v = Math.abs(detsData[base + j] ?? 0);
+      if (Number.isFinite(v) && v > maxCoord) maxCoord = v;
+    }
+  }
+  const alreadyNormalized = maxCoord <= 1.5;
+  const safeOrigWidth = origWidth > 0 ? origWidth : scaledWidth;
+  const safeOrigHeight = origHeight > 0 ? origHeight : scaledHeight;
+  const normW = alreadyNormalized ? 1 : scaledWidth;
+  const normH = alreadyNormalized ? 1 : scaledHeight;
+  const availableKeypoints = Math.min(NUM_COCO_KEYPOINTS, numKeypoints);
+
+  const detections: PoseDetection[] = [];
+  for (let i = 0; i < numDetections; i++) {
+    const detBase = i * 5;
+    const rawConf = detsData[detBase + 4] ?? 0;
+    if (!Number.isFinite(rawConf) || rawConf < confThreshold) {
+      continue;
+    }
+
+    const rawX1 = detsData[detBase] ?? 0;
+    const rawY1 = detsData[detBase + 1] ?? 0;
+    const rawX2 = detsData[detBase + 2] ?? 0;
+    const rawY2 = detsData[detBase + 3] ?? 0;
+    if (
+      !Number.isFinite(rawX1) ||
+      !Number.isFinite(rawY1) ||
+      !Number.isFinite(rawX2) ||
+      !Number.isFinite(rawY2)
+    ) {
+      continue;
+    }
+
+    const cx = (rawX1 + rawX2) * 0.5;
+    const cy = (rawY1 + rawY2) * 0.5;
+    if (!alreadyNormalized && (cx > scaledWidth * 1.02 || cy > scaledHeight * 1.02)) {
+      continue;
+    }
+
+    const nx1 = clamp01(Math.min(rawX1, rawX2) / normW);
+    const ny1 = clamp01(Math.min(rawY1, rawY2) / normH);
+    const nx2 = clamp01(Math.max(rawX1, rawX2) / normW);
+    const ny2 = clamp01(Math.max(rawY1, rawY2) / normH);
+    if (
+      nx2 - nx1 < 1e-4 ||
+      ny2 - ny1 < 1e-4 ||
+      (nx2 - nx1) * safeOrigWidth < 1 ||
+      (ny2 - ny1) * safeOrigHeight < 1
+    ) {
+      continue;
+    }
+
+    const keypoints: Keypoint2D[] = [];
+    const kpRowOffset = i * numKeypoints * 3;
+    for (let k = 0; k < NUM_COCO_KEYPOINTS; k++) {
+      if (k < availableKeypoints) {
+        const kpBase = kpRowOffset + k * 3;
+        const kpX = keypointsData[kpBase] ?? 0;
+        const kpY = keypointsData[kpBase + 1] ?? 0;
+        const kpScore = keypointsData[kpBase + 2] ?? 0;
+        keypoints.push({
+          x: clamp01(kpX / normW),
+          y: clamp01(kpY / normH),
+          score: clamp01(kpScore),
+        });
+      } else {
+        keypoints.push(emptyKeypoint());
+      }
+    }
+
+    detections.push({
+      box: { x1: nx1, y1: ny1, x2: nx2, y2: ny2 },
+      score: clamp01(rawConf),
+      keypoints,
+    });
+  }
+
+  detections.sort((lhs, rhs) => rhs.score - lhs.score);
+  return detections;
+}
+
+/**
  * Computes local high-frequency edge & micro-contrast sharpness (`0..100`)
  * inside `box` (used to verify tack-sharp focus on the cage/visor eye plane).
  */

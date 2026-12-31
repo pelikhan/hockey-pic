@@ -17,6 +17,8 @@ import {
   computeBoxIoU,
   evaluateFramedPlayerSharpness,
   evaluatePoseAndFraming,
+  postProcessRtmoPoseOutput,
+  postProcessYolo26End2EndPoseOutput,
   postProcessYoloPoseOutput,
   transposeYoloOutput,
 } from "../src/lib/poseScoring";
@@ -29,6 +31,7 @@ import {
 import {
   capSiglipTokenizerLength,
   configureTransformersEnv,
+  decodePoseModelOutputs,
   probeWebGpuCapabilities,
   runPoseInference,
   runSiglipZeroShot,
@@ -1981,5 +1984,76 @@ describe("Inference stack environment & worker protocol", () => {
       await probeWebGpuCapabilities();
       await unloadAllModels();
     }
+  });
+
+  it("decodes RTMO {dets, keypoints} and NMS-free YOLO26 [1, 300, 57] pose outputs accurately", () => {
+    // 1) OpenMMLab RTMO outputs: dets [1, 2, 5] + keypoints [1, 2, 17, 3] in 640x640 pixels
+    const dets = new Float32Array([
+      160, 80, 480, 560, 0.91, // skater above threshold
+      10, 10, 50, 50, 0.12, // below threshold -> filtered out
+    ]);
+    const kps = new Float32Array(2 * 17 * 3);
+    kps[0] = 320; kps[1] = 160; kps[2] = 0.88; // nose at (0.5, 0.25)
+    kps[15 * 3] = 288; kps[15 * 3 + 1] = 512; kps[15 * 3 + 2] = 0.84; // left ankle at (0.45, 0.8)
+
+    const rtmoDirect = postProcessRtmoPoseOutput(dets, kps, 2, 640, 640, 1000, 800);
+    expect(rtmoDirect).toHaveLength(1);
+    expect(rtmoDirect[0].box.x1).toBeCloseTo(0.25, 4);
+    expect(rtmoDirect[0].box.y1).toBeCloseTo(0.125, 4);
+    expect(rtmoDirect[0].box.x2).toBeCloseTo(0.75, 4);
+    expect(rtmoDirect[0].box.y2).toBeCloseTo(0.875, 4);
+    expect(rtmoDirect[0].keypoints[0]).toEqual({ x: 0.5, y: 0.25, score: expect.closeTo(0.88, 4) });
+    expect(rtmoDirect[0].keypoints[15]).toEqual({ x: 0.45, y: 0.8, score: expect.closeTo(0.84, 4) });
+
+    const rtmoDispatched = decodePoseModelOutputs(
+      {
+        dets: { dims: [1, 2, 5], data: dets },
+        keypoints: { dims: [1, 2, 17, 3], data: kps },
+      },
+      640,
+      640,
+      1000,
+      800,
+    );
+    expect(rtmoDispatched).toEqual(rtmoDirect);
+
+    // 2) onnx-community/yolo26*-pose-ONNX: normalized boxes [0..1] AND 1/640-scaled keypoint confidences
+    const y26Scaled = new Float32Array(2 * 57);
+    y26Scaled[0] = 0.2; y26Scaled[1] = 0.1; y26Scaled[2] = 0.7; y26Scaled[3] = 0.9;
+    y26Scaled[4] = 0.93; y26Scaled[5] = 0; // class 0 (person)
+    y26Scaled[6] = 0.45; y26Scaled[7] = 0.22; y26Scaled[8] = 0.92 / 640; // nose with 1/640 scaled conf
+    // Row 1: non-person class -> ignored
+    y26Scaled[57 + 0] = 0.1; y26Scaled[57 + 1] = 0.1; y26Scaled[57 + 2] = 0.4; y26Scaled[57 + 3] = 0.5;
+    y26Scaled[57 + 4] = 0.95; y26Scaled[57 + 5] = 1;
+
+    const y26Res = decodePoseModelOutputs(
+      { logits: { dims: [1, 2, 57], data: y26Scaled } },
+      640,
+      640,
+      1000,
+      800,
+    );
+    expect(y26Res).toHaveLength(1);
+    expect(y26Res[0].box).toEqual({
+      x1: expect.closeTo(0.2, 4),
+      y1: expect.closeTo(0.1, 4),
+      x2: expect.closeTo(0.7, 4),
+      y2: expect.closeTo(0.9, 4),
+    });
+    expect(y26Res[0].keypoints[0].x).toBeCloseTo(0.45, 4);
+    expect(y26Res[0].keypoints[0].y).toBeCloseTo(0.22, 4);
+    expect(y26Res[0].keypoints[0].score).toBeCloseTo(0.92, 3);
+
+    // 3) Pixel-space YOLO26 export with unscaled [0..1] keypoint confidences
+    const y26Pixels = new Float32Array(57);
+    y26Pixels[0] = 128; y26Pixels[1] = 64; y26Pixels[2] = 448; y26Pixels[3] = 576;
+    y26Pixels[4] = 0.89; y26Pixels[5] = 0;
+    y26Pixels[6] = 320; y26Pixels[7] = 160; y26Pixels[8] = 0.85;
+
+    const y26PixRes = postProcessYolo26End2EndPoseOutput(y26Pixels, 1, 57, 640, 640, 1000, 800);
+    expect(y26PixRes).toHaveLength(1);
+    expect(y26PixRes[0].box.x1).toBeCloseTo(0.2, 4);
+    expect(y26PixRes[0].keypoints[0].x).toBeCloseTo(0.5, 4);
+    expect(y26PixRes[0].keypoints[0].score).toBeCloseTo(0.85, 4);
   });
 });

@@ -46,6 +46,8 @@ export async function handleInferenceWorkerRequest(
           request.imageBlob,
           request.poseModelId,
           onProgress,
+          false,
+          request.poseRefinementModelId,
         );
         emit({
           type: "layer2_pose_result",

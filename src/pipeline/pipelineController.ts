@@ -808,6 +808,7 @@ export async function runLayeredPipeline(
             previewBlob,
             pipelineConfig.poseModelId,
             signal,
+            pipelineConfig.poseRefinementModelId,
           );
           throwIfAborted(signal);
           if (analysis.fallbackReason) noteModelProblem("pose", analysis.fallbackReason);

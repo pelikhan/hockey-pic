@@ -436,6 +436,7 @@ export class InferenceWorkerClient {
     imageBlob: Blob,
     poseModelId: string,
     signal?: AbortSignal,
+    poseRefinementModelId?: string | null,
   ): Promise<Layer2PoseAnalysis> {
     const res = await this.send<
       Extract<InferenceWorkerResponse, { type: "layer2_pose_result" }>
@@ -446,6 +447,7 @@ export class InferenceWorkerClient {
         photoId,
         imageBlob,
         poseModelId,
+        ...(poseRefinementModelId !== undefined ? { poseRefinementModelId } : {}),
       }),
       signal,
     );

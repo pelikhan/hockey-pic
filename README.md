@@ -9,7 +9,7 @@ Hosted statically on **GitHub Pages** and executed locally inside **Google Chrom
 - **Google Chrome or Microsoft Edge (124+)**: Enforced at startup via the built-in capability gate, which verifies **File System Access API** (`window.showDirectoryPicker`), **WebGPU** (`navigator.gpu` + adapter inspection), **Web Workers**, **OffscreenCanvas**, and **IndexedDB** before opening the culling studio.
 - **All-Worker Architecture (60 fps UI)**: Every heavy stage runs off the UI main thread:
   - **`MetricsWorkerPool`** (parallel Dedicated Web Workers + `OffscreenCanvas`): Canon EXIF parsing, fingerprinting, oriented 768 px/320 px preview rendering, subject sharpness, exposure, motion, and 64-bit `dHash`.
-  - **`InferenceWorker`** (serialized WebGPU Web Worker + `OffscreenCanvas`): YOLOv8n-pose, SigLIP-2 zero-shot scoring, and Qwen3-VL-2B in-browser WebGPU VLM inference.
+  - **`InferenceWorker`** (serialized WebGPU Web Worker + `OffscreenCanvas`): `Xenova/RTMO-l` + WebGPU `onnx-community/vitpose-plus-base-ONNX` two-stage pose estimation, SigLIP-2 zero-shot scoring, and Qwen3-VL-2B in-browser WebGPU VLM inference.
   - **`ComputeWorker`** (Dedicated Web Worker): 14,000+ file SD card directory scanning, burst deduplication, live portfolio scoring/re-ranking (with latest-wins coalescing while dragging sliders), saving XMP metadata into the original JPEGs, and optional enhanced JPEG export.
 - **GitHub Pages Shared-Origin Storage Safety**: Because all repositories published under `https://<owner>.github.io/<repo>/` share one browser origin, every IndexedDB database name and `localStorage` key is prefixed with the repository namespace (e.g., `pelikhan__hockey-pic:idb:...` on GitHub Pages, `hockey-pic:idb:...` locally) so studio checkpoints never collide with other sites on the same GitHub Pages account.
 - **Real Canon `EOS_DIGITAL` Card Compatibility**: Empirically calibrated against multi-game Canon EOS 7D Mark II SD cards (`14,112` frames spanning `DCIM/100EOS7D`..`102EOS7D` at 10 fps, `f/2.8`, `1/1000s`, `ISO 2000–2500`, `70–200mm`): automatic multi-game session splitting across camera `9999 → 0001` rollovers, `minSharpnessGate = 36`, `burstHashSplitDistance = 28`, empty dasher-board/QR-code suppression, and automatic skipping of macOS AppleDouble (`._*`) resource forks and `EOSMISC/*.CTG` catalogs.
@@ -23,7 +23,7 @@ Hockey Pic Studio runs a **5-layer funnel** engineered for removable SD card thr
 ```mermaid
 flowchart LR
   SD["Layer 0\nCanon SD Card\nBlob.slice() EXIF & Preview\nRAW+JPG Pairing"] --> L1["Layer 1 (Web Workers)\nSubject Sharpness Gate\nIce Exposure & Panning\n64-bit dHash Burst Split"]
-  L1 --> L2["Layer 2 (WebGPU)\nYOLOv8n-Pose\nFace/Eye Visibility\nStride Kinematics & Framing"]
+  L1 --> L2["Layer 2 (WebGPU)\nRTMO-l + ViTPose-Base\nFace/Eye Visibility\nStride Kinematics & Framing"]
   L2 --> L3["Layer 3 (WebGPU)\nSigLIP-2 Zero-Shot Aesthetics\nQwen3-VL-2B Jersey & Action\nTargeted Roster Recovery"]
   L3 --> L4["Layer 4 (Optimizer)\nRank All 4k–8k Photos\nExtract ~200 Game Picks\n>=1 (Target >=2) per Player"]
   L4 --> F["Save to Folder\nRatings, Players & Rank\nin the Original JPEGs"]
@@ -49,7 +49,7 @@ For proposed improvements to shot, save, puck and referee detection, see the [ph
    - Measures **optical movement cues** (subject-to-background panning blur ratio, ice-spray highlights, shutter speed prior).
    - Computes a 64-bit perceptual `dHash` to split camera bursts when panning to a new player and advances the sharpest distinct frames per sub-burst.
 
-3. **Layer 2 — WebGPU Pose, Eyes, Movement & Cinematographic Framing (`Xenova/yolov8n-pose`)**
+3. **Layer 2 — WebGPU Pose, Eyes, Movement & Cinematographic Framing (`Xenova/RTMO-l` + WebGPU `onnx-community/vitpose-plus-base-ONNX`)**
    - Prefetches at most one preview per metrics worker plus one for the GPU. Each pose passes its preview directly to a Player Sharp worker while WebGPU processes the next frame. Ranking and finalist selection wait for all focus results; GPU models still run one at a time.
    - **Player selection**: Checks each detected torso for repeated vertical black-and-white referee stripes before choosing the main player. Other players in the same frame remain eligible. Frames with only recognized officials show **No Player Found**. Manual picks and jersey assignments still apply.
    - **Face Facing & Eyes Visible**: Scores frontal symmetry and confidence of `left_eye`, `right_eye`, and `nose` vs. `ears` (heavily penalizing back-of-helmet frames) plus local pixel focus inside the helmet cage/visor eye box.

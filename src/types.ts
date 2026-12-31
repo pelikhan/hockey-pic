@@ -469,6 +469,8 @@ export interface PipelineConfig {
   maxVlmCandidates: number;      // Shared jersey read limit, including recovery (default 450)
   enableRosterRecoveryPass: boolean; // Default true
   poseModelId: string;
+  /** Optional Stage-2 WebGPU top-down pose refinement model (e.g. ViTPose); null disables refinement. */
+  poseRefinementModelId?: string | null;
   siglipModelId: string;
   vlmModelId: string;
 }
@@ -518,7 +520,8 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   maxSurvivorsPerSubBurst: 2,
   maxVlmCandidates: 450,
   enableRosterRecoveryPass: true,
-  poseModelId: "Xenova/yolov8n-pose",
+  poseModelId: "Xenova/RTMO-l",
+  poseRefinementModelId: "onnx-community/vitpose-plus-base-ONNX",
   siglipModelId: "onnx-community/siglip2-base-patch16-256-ONNX",
   vlmModelId: "onnx-community/Qwen3-VL-2B-Instruct-ONNX",
 };
@@ -782,6 +785,7 @@ export type InferenceWorkerRequest =
       photoId: string;
       imageBlob: Blob;
       poseModelId: string;
+      poseRefinementModelId?: string | null;
     }
   | {
       type: "run_layer3_siglip";
