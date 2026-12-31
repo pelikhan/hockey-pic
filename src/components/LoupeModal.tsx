@@ -12,19 +12,25 @@ import {
   Ban,
   ChevronLeft,
   ChevronRight,
+  Droplet,
   Eraser,
-  Pin,
+  Heart,
   ScanEye,
   SkipForward,
   SquareDashed,
   Star,
 } from "lucide-react";
-import { decisionEdit, type OperatorEdit } from "../lib/operatorEdits";
+import {
+  decisionEdit,
+  operatorVerdict,
+  VERDICT_LABELS,
+  type OperatorEdit,
+  type OperatorVerdict,
+} from "../lib/operatorEdits";
 import { readScopedLocalStorage, writeScopedLocalStorage } from "../lib/storage";
 import type {
   BoundingBoxNormalized,
   Keypoint2D,
-  OperatorDecision,
   PhotoRecord,
   RosterCoverageSummary,
   RosterPlayer,
@@ -61,7 +67,8 @@ export interface LoupeModalProps {
   onNavigate: (photoId: string) => void;
   /** Starts a new review queue at its first photo. */
   onReview: (photoIds: string[]) => void;
-  onOpenExport: () => void;
+  isSaving: boolean;
+  onSave: () => void;
   onClose: () => void;
   /** All edits in one call are undone together. */
   onEdit: (label: string, edits: OperatorEdit[]) => void;
@@ -98,7 +105,8 @@ export function LoupeModal({
   loadImage,
   onNavigate,
   onReview,
-  onOpenExport,
+  isSaving,
+  onSave,
   onClose,
   onEdit,
 }: LoupeModalProps) {
@@ -166,8 +174,7 @@ export function LoupeModal({
   const previous = photos[index - 1];
   const next = photos[index + 1];
   const eyeBox = layer2?.eyeFocusBox ?? null;
-  const isPinned = photo.operatorDecision === "pick";
-  const isExcluded = photo.operatorDecision === "reject";
+  const verdict = operatorVerdict(photo);
   const decidedCount = photos.filter((p) => p.operatorDecision !== "auto").length;
   const nextUndecided =
     photos.slice(index + 1).find((p) => p.operatorDecision === "auto") ??
@@ -180,11 +187,9 @@ export function LoupeModal({
 
   const describe = (target: PhotoRecord) =>
     `Rank ${target.globalRank}, ${formatPlayer(resolvePhotoPlayer(target))}, score ${Math.round(target.finalScore)}` +
-    (target.operatorDecision === "pick"
-      ? ", pinned"
-      : target.operatorDecision === "reject"
-        ? ", excluded"
-        : "");
+    (target.operatorDecision === "auto"
+      ? ""
+      : `, ${VERDICT_LABELS[operatorVerdict(target)].toLowerCase()}`);
   const go = (target: PhotoRecord | undefined, prefix = "") => {
     if (!target) return;
     setAlternative(null);
@@ -204,8 +209,8 @@ export function LoupeModal({
     setStatus(`Burst photo ${at + offset + 1} of ${burst.length}. ${describe(target)}`);
   };
 
-  const decide = (decision: OperatorDecision) => {
-    const verb = decision === "pick" ? "Pinned" : decision === "reject" ? "Excluded" : "Cleared";
+  const decide = (decision: OperatorVerdict) => {
+    const verb = VERDICT_LABELS[decision];
     onEdit(`${verb} ${photo.fileName}`, [decisionEdit(photo, decision)]);
     setWarning("");
     if (decision !== "auto" && autoAdvance && !isAlternative) goForward(`${verb}. `);
@@ -214,7 +219,7 @@ export function LoupeModal({
   const swap = () => {
     onEdit(`Swapped ${queued.fileName} for ${photo.fileName}`, [
       decisionEdit(photo, "pick"),
-      decisionEdit(queued, "reject"),
+      decisionEdit(queued, operatorVerdict(queued) === "blurry" ? "blurry" : "reject"),
     ]);
     setWarning("");
     if (autoAdvance) goForward("Swapped. ");
@@ -234,18 +239,18 @@ export function LoupeModal({
   };
 
   /** Runs a decision key only when it was meant. */
-  const guarded = (event: KeyboardEvent, decision: OperatorDecision, run: () => void) => {
-    const verdict = decisionGuard.check({
+  const guarded = (event: KeyboardEvent, decision: OperatorVerdict, run: () => void) => {
+    const result = decisionGuard.check({
       photoId: photo.id,
-      current: photo.operatorDecision,
+      current: verdict,
       next: decision,
       repeat: event.repeat,
       now: performance.now(),
     });
-    if (verdict.accepted) run();
-    else if (verdict.reason !== "repeat") {
-      setWarning(verdict.message);
-      setStatus(verdict.message);
+    if (result.accepted) run();
+    else if (result.reason !== "repeat") {
+      setWarning(result.message);
+      setStatus(result.message);
     }
   };
 
@@ -267,17 +272,19 @@ export function LoupeModal({
       // These keys scroll the details panel when it has focus.
       if (target.closest(".loupe__inspector")) return;
       stepBurst(key === "arrowup" ? -1 : 1);
-    } else if (key === "p") {
+    } else if (key === "f" || key === "p") {
       guarded(event, "pick", () => decide("pick"));
     } else if (key === "x") {
       guarded(event, "reject", () => decide("reject"));
+    } else if (key === "b") {
+      guarded(event, "blurry", () => decide("blurry"));
     } else if (key === "u") {
       guarded(event, "auto", () => decide("auto"));
     } else if (key === "s") {
       if (!isAlternative) return;
       guarded(event, "pick", swap);
     } else if (/^[0-5]$/.test(key)) {
-      guarded(event, photo.operatorDecision, () => rate(Number(key)));
+      guarded(event, verdict, () => rate(Number(key)));
     } else if (event.repeat) {
       return;
     } else if (key === "n") {
@@ -312,7 +319,8 @@ export function LoupeModal({
             onReview={onReview}
             onReviewUndecided={() => go(photos.find((p) => p.operatorDecision === "auto"))}
             onBack={() => setFinished(false)}
-            onOpenExport={onOpenExport}
+            isSaving={isSaving}
+            onSave={onSave}
           />
           <HistoryControls {...history} />
         </div>
@@ -390,10 +398,10 @@ export function LoupeModal({
           )}
         </div>
         <div className="loupe__badges">
-          {photo.operatorDecision !== "auto" && (
+          {verdict !== "auto" && (
             <p className="loupe__decision" data-value={photo.operatorDecision}>
-              {isPinned ? <Pin size={14} /> : <Ban size={14} />}
-              {isPinned ? "Pinned" : "Excluded"}
+              <VerdictIcon verdict={verdict} size={14} />
+              {VERDICT_LABELS[verdict]}
             </p>
           )}
           {isAlternative && (
@@ -418,7 +426,7 @@ export function LoupeModal({
                 onClick={() => go(p)}
               >
                 <PhotoImage photo={p} variant="thumbnail" loadImage={loadImage} alt="" />
-                <DecisionBadge decision={p.operatorDecision} />
+                <DecisionBadge verdict={operatorVerdict(p)} />
               </button>
             </li>
           ))}
@@ -444,22 +452,32 @@ export function LoupeModal({
           </ActionButton>
           <span className="loupe__group" data-decision="">
             <ActionButton
-              icon={<Pin size={16} />}
-              shortcut="P"
-              aria-keyshortcuts="P"
-              aria-pressed={isPinned}
-              onClick={() => decide(isPinned ? "auto" : "pick")}
+              icon={<Heart size={16} />}
+              shortcut="F"
+              aria-keyshortcuts="F"
+              title="Always select this photo"
+              aria-pressed={verdict === "pick"}
+              onClick={() => decide(verdict === "pick" ? "auto" : "pick")}
             >
-              Pin
+              Favorite
             </ActionButton>
             <ActionButton
               icon={<Ban size={16} />}
               shortcut="X"
               aria-keyshortcuts="X"
-              aria-pressed={isExcluded}
-              onClick={() => decide(isExcluded ? "auto" : "reject")}
+              aria-pressed={verdict === "reject"}
+              onClick={() => decide(verdict === "reject" ? "auto" : "reject")}
             >
               Exclude
+            </ActionButton>
+            <ActionButton
+              icon={<Droplet size={16} />}
+              shortcut="B"
+              aria-keyshortcuts="B"
+              aria-pressed={verdict === "blurry"}
+              onClick={() => decide(verdict === "blurry" ? "auto" : "blurry")}
+            >
+              Blurry
             </ActionButton>
             <ActionButton
               icon={<Eraser size={16} />}
@@ -583,7 +601,7 @@ export function LoupeModal({
                     }}
                   >
                     <PhotoImage photo={p} variant="thumbnail" loadImage={loadImage} alt="" />
-                    <DecisionBadge decision={p.operatorDecision} />
+                    <DecisionBadge verdict={operatorVerdict(p)} />
                     <span className="thumb__score num">{Math.round(p.finalScore)}</span>
                   </button>
                 </li>
@@ -712,11 +730,16 @@ export function LoupeModal({
   );
 }
 
-function DecisionBadge({ decision }: { decision: OperatorDecision }) {
-  if (decision === "auto") return null;
+function VerdictIcon({ verdict, size }: { verdict: OperatorVerdict; size: number }) {
+  const Icon = verdict === "pick" ? Heart : verdict === "blurry" ? Droplet : Ban;
+  return <Icon size={size} />;
+}
+
+function DecisionBadge({ verdict }: { verdict: OperatorVerdict }) {
+  if (verdict === "auto") return null;
   return (
-    <span className="thumb__badge" data-value={decision}>
-      {decision === "pick" ? <Pin size={11} /> : <Ban size={11} />}
+    <span className="thumb__badge" data-value={verdict === "pick" ? "pick" : "reject"}>
+      <VerdictIcon verdict={verdict} size={11} />
     </span>
   );
 }

@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, CircleHelp, Images, XCircle } from "lucide-react";
 import type { RosterCoverageSummary } from "../types";
-import { playerKey, type PlayerFilter } from "./photoPresentation";
+import { missingFramingText, playerKey, type PlayerFilter } from "./photoPresentation";
 
 export interface RosterCoverageBarProps {
   coverage: readonly RosterCoverageSummary[];
@@ -28,11 +28,15 @@ export function RosterCoverageBar({
   hasRoster,
   onFilterChange,
 }: RosterCoverageBarProps) {
-  const describe = ({ selectedCount, status }: RosterCoverageSummary) => {
+  const describe = (entry: RosterCoverageSummary) => {
+    const { selectedCount, status } = entry;
     const count = `${selectedCount} ${selectedCount === 1 ? "photo" : "photos"}`;
     if (status === "met") return `${count} — target met`;
     if (status === "missing") return `${count} — needs recovery`;
-    return `${count} — below ${preferredMinPerPlayer}-photo target`;
+    const missing = missingFramingText(entry);
+    return missing
+      ? `${count} — needs ${missing}`
+      : `${count} — below ${preferredMinPerPlayer}-photo target`;
   };
 
   return (

@@ -2,22 +2,26 @@ import type {
   ComputeWorkerRequest,
   ComputeWorkerResponse,
   DiscoveredAsset,
-  ExportOptions,
-  ExportSummary,
   PhotoRecord,
   PortfolioConfig,
   RankedGameOutput,
   RosterPlayer,
+  SavedFile,
+  SaveProgress,
+  SaveSummary,
   ScoringWeights,
 } from "../types";
 import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
 
-interface PendingRequest {
+interface ProgressCallbacks {
+  onScanProgress?: (count: number) => void;
+  onSaveProgress?: (progress: SaveProgress, savedFile: SavedFile | null) => void;
+}
+
+interface PendingRequest extends ProgressCallbacks {
   resolve: (response: ComputeWorkerResponse) => void;
   reject: (err: Error) => void;
-  onScanProgress?: (count: number) => void;
-  onExportProgress?: (done: number, total: number, currentFile: string) => void;
 }
 
 function defaultCreateComputeWorker(): WorkerLike | null {
@@ -31,7 +35,7 @@ function defaultCreateComputeWorker(): WorkerLike | null {
 
 /**
  * Main-thread client for `computeWorker.ts`. Runs scanning, burst grouping,
- * portfolio scoring/ranking, and Finder XMP export in a Dedicated Web Worker
+ * portfolio scoring/ranking, and saving photo metadata in a Dedicated Web Worker
  * with transparent fallback in workerless test environments (e.g. Node/Vitest)
  * or when non-cloneable test handles are passed.
  */
@@ -82,8 +86,8 @@ export class ComputeWorkerClient {
         entry.onScanProgress?.(msg.count);
         return;
       }
-      if (msg.type === "export_progress") {
-        entry.onExportProgress?.(msg.done, msg.total, msg.currentFile);
+      if (msg.type === "save_progress") {
+        entry.onSaveProgress?.(msg.progress, msg.savedFile);
         return;
       }
 
@@ -113,17 +117,14 @@ export class ComputeWorkerClient {
 
   private async runDirect<T extends ComputeWorkerResponse>(
     request: ComputeWorkerRequest,
-    callbacks?: {
-      onScanProgress?: (count: number) => void;
-      onExportProgress?: (done: number, total: number, currentFile: string) => void;
-    },
+    callbacks?: ProgressCallbacks,
   ): Promise<T> {
     const responses: ComputeWorkerResponse[] = [];
     await handleComputeWorkerRequest(request, (msg) => {
       if (msg.type === "scan_progress") {
         callbacks?.onScanProgress?.(msg.count);
-      } else if (msg.type === "export_progress") {
-        callbacks?.onExportProgress?.(msg.done, msg.total, msg.currentFile);
+      } else if (msg.type === "save_progress") {
+        callbacks?.onSaveProgress?.(msg.progress, msg.savedFile);
       } else {
         responses.push(msg);
       }
@@ -140,10 +141,7 @@ export class ComputeWorkerClient {
 
   private async send<T extends ComputeWorkerResponse>(
     buildRequest: (requestId: string) => ComputeWorkerRequest,
-    callbacks?: {
-      onScanProgress?: (count: number) => void;
-      onExportProgress?: (done: number, total: number, currentFile: string) => void;
-    },
+    callbacks?: ProgressCallbacks,
   ): Promise<T> {
     const requestId = `c_${this.nextId++}`;
     const request = buildRequest(requestId);
@@ -156,8 +154,7 @@ export class ComputeWorkerClient {
       this.pending.set(requestId, {
         resolve: resolve as (response: ComputeWorkerResponse) => void,
         reject,
-        onScanProgress: callbacks?.onScanProgress,
-        onExportProgress: callbacks?.onExportProgress,
+        ...callbacks,
       });
       try {
         worker.postMessage(request);
@@ -282,27 +279,33 @@ export class ComputeWorkerClient {
       });
   }
 
-  async exportFinder(params: {
-    targetDirHandle: FileSystemDirectoryHandle;
-    sourceDirHandle?: FileSystemDirectoryHandle | null;
+  /** Aborting the signal stops after the current file. The summary still arrives. */
+  async saveMetadata(params: {
     photos: PhotoRecord[];
     assets: DiscoveredAsset[];
-    options: ExportOptions;
-    onProgress?: (done: number, total: number, currentFile: string) => void;
-  }): Promise<ExportSummary> {
+    signal: AbortSignal;
+    onProgress: (progress: SaveProgress, savedFile: SavedFile | null) => void;
+  }): Promise<SaveSummary> {
+    let cancel = () => {};
+    params.signal.addEventListener("abort", () => cancel(), { once: true });
     const res = await this.send<
-      Extract<ComputeWorkerResponse, { type: "export_finder_result" }>
+      Extract<ComputeWorkerResponse, { type: "save_metadata_result" }>
     >(
-      (requestId) => ({
-        type: "export_finder",
-        requestId,
-        targetDirHandle: params.targetDirHandle,
-        sourceDirHandle: params.sourceDirHandle ?? null,
-        photos: params.photos,
-        assets: params.assets,
-        options: params.options,
-      }),
-      { onExportProgress: params.onProgress },
+      (requestId) => {
+        cancel = () => {
+          const request = { type: "cancel_save", requestId } as const;
+          this.worker?.postMessage(request);
+          // Covers a save that runs without a worker.
+          void handleComputeWorkerRequest(request, () => {});
+        };
+        return {
+          type: "save_metadata",
+          requestId,
+          photos: params.photos,
+          assets: params.assets,
+        };
+      },
+      { onSaveProgress: params.onProgress },
     );
     return res.summary;
   }

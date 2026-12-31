@@ -1,16 +1,13 @@
-import type {
-  ComputeWorkerRequest,
-  ComputeWorkerResponse,
-  DiscoveredAsset,
-} from "../types";
+import type { ComputeWorkerRequest, ComputeWorkerResponse } from "../types";
 import { assignBursts, scanDirectoryHandle } from "../lib/sdScanner";
 import { scoreAndRankAllPhotos } from "../lib/portfolioRanker";
-import { exportPhotosToFinder } from "../lib/exporter";
-import { loadAnalysisPreview } from "../lib/storage";
+import { saveMetadataToOriginals } from "../lib/metadataSave";
+
+const activeSaves = new Map<string, AbortController>();
 
 /**
  * Dedicated background compute worker keeping directory scanning (14k+ SD card files),
- * burst clustering, portfolio ranking/re-ranking, and Finder XMP JPEG export completely
+ * burst clustering, portfolio ranking/re-ranking, and saving JPEG metadata completely
  * off the UI main thread so sliders, scrolling, and keyboard culling stay 60fps snappy.
  */
 export async function handleComputeWorkerRequest(
@@ -76,37 +73,28 @@ export async function handleComputeWorkerRequest(
         return;
       }
 
-      case "export_finder": {
-        const assetMap = new Map<string, DiscoveredAsset>();
-        for (const asset of request.assets) {
-          assetMap.set(asset.id, asset);
+      case "save_metadata": {
+        const { requestId } = request;
+        const controller = new AbortController();
+        activeSaves.set(requestId, controller);
+        try {
+          const summary = await saveMetadataToOriginals({
+            photos: request.photos,
+            assetMap: new Map(request.assets.map((asset) => [asset.id, asset])),
+            signal: controller.signal,
+            onProgress: (progress, savedFile) =>
+              emit({ type: "save_progress", requestId, progress, savedFile }),
+          });
+          emit({ type: "save_metadata_result", requestId, ok: true, summary });
+        } finally {
+          activeSaves.delete(requestId);
         }
-        const summary = await exportPhotosToFinder({
-          targetDirHandle: request.targetDirHandle,
-          sourceDirHandle: request.sourceDirHandle ?? null,
-          photos: request.photos,
-          assetMap,
-          getFallbackPreviewBlob: (photoId) =>
-            loadAnalysisPreview(photoId).catch(() => null),
-          options: request.options,
-          onProgress: (done, total, currentFile) => {
-            emit({
-              type: "export_progress",
-              requestId: request.requestId,
-              done,
-              total,
-              currentFile,
-            });
-          },
-        });
-        emit({
-          type: "export_finder_result",
-          requestId: request.requestId,
-          ok: true,
-          summary,
-        });
         return;
       }
+
+      case "cancel_save":
+        activeSaves.get(request.requestId)?.abort();
+        return;
 
       default: {
         const exhaustive: never = request;
@@ -150,6 +138,11 @@ if (
     (event: MessageEvent<ComputeWorkerRequest>) => {
       const request = event.data;
       if (!request || typeof request !== "object" || !("type" in request)) {
+        return;
+      }
+      if (request.type === "cancel_save") {
+        // Must not wait in the queue behind the save that it stops.
+        activeSaves.get(request.requestId)?.abort();
         return;
       }
       queue = queue.then(() =>

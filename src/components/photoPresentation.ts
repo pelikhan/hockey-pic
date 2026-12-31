@@ -1,10 +1,23 @@
-import { droppedAt, type DroppableStepId } from "./filterFunnel";
-import type { ExifMetadata, FramingType, PhotoRecord, RosterPlayer } from "../types";
+import { captureTime, droppedAt, type DroppableStepId, type TimeRange } from "./filterFunnel";
+import type { ExifMetadata, FramingType, PhotoRecord, RosterCoverageSummary, RosterPlayer } from "../types";
 
 /** "all", "unassigned", or a key from `playerKey`. */
+/** For example "1 portrait and 2 whole-body photos", or "" when nothing is missing. */
+export function missingFramingText({
+  missingPortraits,
+  missingBody,
+}: Pick<RosterCoverageSummary, "missingPortraits" | "missingBody">): string {
+  return [
+    missingPortraits > 0 && `${missingPortraits} ${missingPortraits === 1 ? "portrait" : "portraits"}`,
+    missingBody > 0 && `${missingBody} whole-body ${missingBody === 1 ? "photo" : "photos"}`,
+  ]
+    .filter(Boolean)
+    .join(" and ");
+}
+
 export type PlayerFilter = string;
 
-export type GalleryTab = "selected" | "all" | "pinned" | "rejected";
+export type GalleryTab = "selected" | "all" | "favorites" | "rejected";
 
 /** `dropped:` shows the photos that left the funnel at one step. */
 export type GalleryFilter = GalleryTab | `dropped:${DroppableStepId}`;
@@ -23,6 +36,8 @@ export interface GalleryView {
   sort: GallerySort;
   query: string;
   player: PlayerFilter;
+  /** Set by choosing a slot on the game timeline. */
+  time: TimeRange | null;
 }
 
 export const DEFAULT_GALLERY_VIEW: GalleryView = {
@@ -30,6 +45,7 @@ export const DEFAULT_GALLERY_VIEW: GalleryView = {
   sort: "rank",
   query: "",
   player: "all",
+  time: null,
 };
 
 /** `thumbnail` is for grid cards; `preview` is the larger Loupe image. */
@@ -121,7 +137,7 @@ function matchesFilter(photo: PhotoRecord, filter: GalleryFilter): boolean {
   switch (filter) {
     case "selected":
       return photo.selectedForGame;
-    case "pinned":
+    case "favorites":
       return photo.operatorDecision === "pick";
     case "rejected":
       return isRejected(photo);
@@ -132,13 +148,26 @@ function matchesFilter(photo: PhotoRecord, filter: GalleryFilter): boolean {
   }
 }
 
+const isInRange = (photo: PhotoRecord, range: TimeRange | null) =>
+  range === null || (captureTime(photo) >= range.startMs && captureTime(photo) < range.endMs);
+
+export function formatTimeRange({ startMs, endMs }: TimeRange): string {
+  const format = new Intl.DateTimeFormat("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    second: endMs - startMs < 60_000 ? "2-digit" : undefined,
+  });
+  return format.formatRange(startMs, endMs);
+}
+
 export function countByFilter(
   photos: readonly PhotoRecord[],
   player: PlayerFilter = "all",
+  time: TimeRange | null = null,
 ): Record<GalleryTab, number> {
-  const counts: Record<GalleryTab, number> = { selected: 0, all: 0, pinned: 0, rejected: 0 };
+  const counts: Record<GalleryTab, number> = { selected: 0, all: 0, favorites: 0, rejected: 0 };
   for (const photo of photos) {
-    if (!photoMatchesPlayer(photo, player)) continue;
+    if (!photoMatchesPlayer(photo, player) || !isInRange(photo, time)) continue;
     for (const key of Object.keys(counts) as GalleryTab[]) {
       if (matchesFilter(photo, key)) counts[key] += 1;
     }
@@ -156,7 +185,11 @@ export function filterAndSortPhotos(
 ): PhotoRecord[] {
   const terms = view.query.toLowerCase().split(/\s+/).filter(Boolean);
   const visible = photos.filter((photo) => {
-    if (!matchesFilter(photo, view.filter) || !photoMatchesPlayer(photo, view.player)) {
+    if (
+      !matchesFilter(photo, view.filter) ||
+      !photoMatchesPlayer(photo, view.player) ||
+      !isInRange(photo, view.time)
+    ) {
       return false;
     }
     if (terms.length === 0) return true;
@@ -180,8 +213,7 @@ export function filterAndSortPhotos(
     displayRank(a, view.filter) - displayRank(b, view.filter);
   const compare: Record<GallerySort, (a: PhotoRecord, b: PhotoRecord) => number> = {
     rank: byRank,
-    capture_time: (a, b) =>
-      (a.exif.captureTimeMs ?? a.lastModified) - (b.exif.captureTimeMs ?? b.lastModified),
+    capture_time: (a, b) => captureTime(a) - captureTime(b),
     sharpness: (a, b) => b.sharpnessSubScore - a.sharpnessSubScore,
     face_eyes: (a, b) => b.faceEyeSubScore - a.faceEyeSubScore,
     movement: (a, b) => b.movementSubScore - a.movementSubScore,

@@ -5,6 +5,7 @@ import {
   HardDrive,
   Pause,
   Play,
+  RotateCcw,
   Square,
   Users,
 } from "lucide-react";
@@ -24,6 +25,7 @@ export interface PipelineHeaderProps {
   platformReport: PlatformGateReport | null;
   isCheckingPlatform?: boolean;
   phase: PipelineProgress["phase"];
+  isSaving: boolean;
   /** Name of the opened folder or card, for example "EOS_DIGITAL". */
   sourceName?: string | null;
   photoCount: number;
@@ -41,14 +43,17 @@ export interface PipelineHeaderProps {
   onPause: () => void;
   onResume: () => void;
   onCancel: () => void;
+  /** False until a photo has filter results. */
+  canReset: boolean;
+  onOpenReset: () => void;
   onOpenRoster: () => void;
-  onOpenExport: () => void;
+  onSave: () => void;
   onOpenOneDriveUpload?: () => void;
   onOpenDiagnostics: () => void;
 }
 
 export function PipelineHeader(props: PipelineHeaderProps) {
-  const { platformReport, phase, photoCount, selectedCount, detectedGames = [] } = props;
+  const { platformReport, phase, isSaving, photoCount, selectedCount, detectedGames = [] } = props;
   const gameSelectId = useId();
   const teamSelectId = useId();
 
@@ -63,29 +68,33 @@ export function PipelineHeader(props: PipelineHeaderProps) {
       : !platformReport.allRequiredPassed
         ? "A required system check failed. Open the system check for details."
         : null;
-  const busy = isActive ? "Cancel the current run first." : null;
+  const saving = isSaving ? "Wait for saving to finish." : null;
+  const busy = isActive ? "Cancel the current run first." : saving;
   const openReason = fsBlocked ?? busy;
-  const runReason = isStopped && photoCount === 0 ? "Open a card or folder first." : null;
-  const exportReason =
+  const runReason =
+    saving ?? (isStopped && photoCount === 0 ? "Open a card or folder first." : null);
+  const saveReason =
     fsBlocked ??
+    saving ??
+    (isActive
+      ? "Wait for the run to finish, or cancel it."
+      : selectedCount === 0
+        ? "No photos are selected yet."
+        : null);
+  const oneDriveReason =
+    saving ??
     (isActive && !isPaused
       ? "Wait for the run to finish, or pause it."
       : selectedCount === 0
         ? "No photos are selected yet."
         : null);
-  const oneDriveReason =
-    isActive && !isPaused
-      ? "Wait for the run to finish, or pause it."
-      : selectedCount === 0
-        ? "No photos are selected yet."
-        : null;
 
   const handleShortcut = useLatestCallback((event: globalThis.KeyboardEvent) => {
     if (!event.metaKey || event.shiftKey || event.altKey || event.ctrlKey) return;
     const actions: Record<string, [string | null, () => void]> = {
       o: [openReason, props.onOpenFolder],
       r: [null, props.onOpenRoster],
-      e: [exportReason, props.onOpenExport],
+      e: [saveReason, props.onSave],
     };
     const action = actions[event.key.toLowerCase()];
     if (!action) return;
@@ -196,6 +205,14 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         >
           Cancel
         </ActionButton>
+        <ActionButton
+          icon={<RotateCcw size={14} />}
+          aria-haspopup="dialog"
+          disabledReason={busy ?? (props.canReset ? null : "Nothing has been processed yet.")}
+          onClick={props.onOpenReset}
+        >
+          Reset
+        </ActionButton>
       </div>
 
       <div className="app-header__actions" role="group" aria-label="Roster and export">
@@ -212,11 +229,10 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           icon={<FileDown size={16} />}
           shortcut="⌘E"
           aria-keyshortcuts="Meta+E"
-          aria-haspopup="dialog"
-          disabledReason={exportReason}
-          onClick={props.onOpenExport}
+          disabledReason={saveReason}
+          onClick={props.onSave}
         >
-          Save to Drive
+          Save to Folder
         </ActionButton>
         {props.onOpenOneDriveUpload && (
           <ActionButton

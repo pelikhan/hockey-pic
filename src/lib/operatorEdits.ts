@@ -3,8 +3,21 @@ import type { OperatorDecision, PhotoRecord } from "../types";
 /** The fields the operator controls. Everything else comes from the pipeline. */
 export type OperatorFields = Pick<
   PhotoRecord,
-  "operatorDecision" | "starRating" | "manualJerseyNumber" | "manualPlayerName"
+  "operatorDecision" | "operatorBlurry" | "starRating" | "manualJerseyNumber" | "manualPlayerName"
 >;
+
+/** A decision as the operator sees it. "blurry" is stored as a "reject" with a reason. */
+export type OperatorVerdict = OperatorDecision | "blurry";
+
+export const VERDICT_LABELS: Record<OperatorVerdict, string> = {
+  auto: "Cleared",
+  pick: "Favorited",
+  reject: "Excluded",
+  blurry: "Flagged as blurry",
+};
+
+export const operatorVerdict = (photo: OperatorFields): OperatorVerdict =>
+  photo.operatorDecision === "reject" && photo.operatorBlurry ? "blurry" : photo.operatorDecision;
 
 export interface OperatorEdit {
   photoId: string;
@@ -34,24 +47,28 @@ const MAX_ENTRIES = 1000;
 
 export const operatorFields = (photo: OperatorFields): OperatorFields => ({
   operatorDecision: photo.operatorDecision,
+  operatorBlurry: photo.operatorBlurry,
   starRating: photo.starRating,
   manualJerseyNumber: photo.manualJerseyNumber,
   manualPlayerName: photo.manualPlayerName,
 });
 
-/** A pin rates the photo at least 4 stars, and an exclusion removes its stars. */
-export function decisionEdit(photo: PhotoRecord, decision: OperatorDecision): OperatorEdit {
+/** A favorite rates the photo at least 4 stars, and an exclusion removes its stars. */
+export function decisionEdit(photo: PhotoRecord, verdict: OperatorVerdict): OperatorEdit {
+  const operatorBlurry = verdict === "blurry";
+  const decision = operatorBlurry ? "reject" : verdict;
   const starRating =
     decision === "pick"
       ? Math.max(photo.starRating, 4)
       : decision === "reject"
         ? 0
         : photo.starRating;
-  return { photoId: photo.id, patch: { operatorDecision: decision, starRating } };
+  return { photoId: photo.id, patch: { operatorDecision: decision, operatorBlurry, starRating } };
 }
 
 const isSame = (a: OperatorFields, b: OperatorFields) =>
   a.operatorDecision === b.operatorDecision &&
+  Boolean(a.operatorBlurry) === Boolean(b.operatorBlurry) &&
   a.starRating === b.starRating &&
   a.manualJerseyNumber === b.manualJerseyNumber &&
   a.manualPlayerName === b.manualPlayerName;

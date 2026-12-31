@@ -225,14 +225,16 @@ describe("studio input rules", () => {
   });
 
   it("keeps per-player quotas in order", () => {
-    expect(updatePortfolio(DEFAULT_PORTFOLIO_CONFIG, "hardMinPerPlayer", 5)).toMatchObject({
-      hardMinPerPlayer: 5,
-      preferredMinPerPlayer: 5,
+    expect(updatePortfolio(DEFAULT_PORTFOLIO_CONFIG, "minBodyPerPlayer", 5)).toMatchObject({
+      minPortraitsPerPlayer: 1,
+      minBodyPerPlayer: 5,
+      preferredMinPerPlayer: 6,
     });
     expect(updatePortfolio(DEFAULT_PORTFOLIO_CONFIG, "softMaxPerPlayer", 1)).toMatchObject({
       softMaxPerPlayer: 1,
       preferredMinPerPlayer: 1,
-      hardMinPerPlayer: 1,
+      minPortraitsPerPlayer: 1,
+      minBodyPerPlayer: 0,
     });
   });
 

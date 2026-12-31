@@ -200,10 +200,43 @@ describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
       photos,
       roster,
       idealPerPlayer: 2,
+      minimums: { minPortraitsPerPlayer: 0, minBodyPerPlayer: 0 },
       maxRecoveryBatch: 3,
     });
     expect(plan.missingPlayers.map((p) => p.jerseyNumber)).toEqual(["88"]);
     expect(plan.underIdealPlayers.map((p) => p.jerseyNumber)).toEqual(["88"]);
     expect(plan.recoveryCandidates).toHaveLength(3);
+  });
+
+  it("looks for portraits when a player has enough photos but no portrait", () => {
+    const params = {
+      photos: [
+        makePhoto("m1", { hasLayer3: true, jerseyNumber: "14" }),
+        makePhoto("m2", { hasLayer3: true, jerseyNumber: "14" }),
+        ...Array.from({ length: 16 }, (_, i) =>
+          makePhoto(`u${i}`, {
+            captureTimeMs: i * 1000,
+            framingType: i % 2 ? "portrait_closeup" : "whole_body",
+            faceEyeScore: i % 2 ? 40 : 82,
+          }),
+        ),
+      ],
+      roster: [{ team: "Sno-King 14UAA", jerseyNumber: "14", playerName: "Maya Chen" }],
+      idealPerPlayer: 2,
+      maxRecoveryBatch: 8,
+    };
+    const plan = selectUnderQuotaRecoveryCandidates({
+      ...params,
+      minimums: { minPortraitsPerPlayer: 1, minBodyPerPlayer: 1 },
+    });
+    expect(plan.missingPlayers).toEqual([]);
+    expect(plan.recoveryCandidates.map((p) => p.layer2?.framingType)).toEqual(
+      Array(8).fill("portrait_closeup"),
+    );
+    const withoutPortraits = selectUnderQuotaRecoveryCandidates({
+      ...params,
+      minimums: { minPortraitsPerPlayer: 0, minBodyPerPlayer: 1 },
+    });
+    expect(withoutPortraits.recoveryCandidates).toEqual([]);
   });
 });

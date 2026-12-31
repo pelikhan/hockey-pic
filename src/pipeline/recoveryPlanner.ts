@@ -1,4 +1,6 @@
 import type { PhotoRecord, RosterPlayer } from "../types";
+import { missingFramedPhotos, type PlayerMinimums } from "../lib/portfolioRanker";
+import { normalizeJerseyNumber } from "../lib/roster";
 
 /**
  * Stage 1 -> Stage 2 funnel selector:
@@ -146,20 +148,21 @@ function getEffectiveJerseyNumbers(photo: PhotoRecord): string[] {
 /**
  * Targeted Roster Quota Recovery:
  * Identifies rostered 14UAA players with fewer than `idealPerPlayer` (default 2)
- * assigned sharp photos, and pulls additional temporally-spread sharp/pose candidates
+ * assigned sharp photos, or without the required portraits and whole-body photos, and pulls additional temporally-spread sharp/pose candidates
  * that haven't had VLM jersey OCR run yet so bench-rotation / defense shifts aren't missed.
  */
 export function selectUnderQuotaRecoveryCandidates(params: {
   photos: readonly PhotoRecord[];
   roster: readonly RosterPlayer[];
   idealPerPlayer: number;
+  minimums: PlayerMinimums;
   maxRecoveryBatch?: number;
 }): {
   missingPlayers: RosterPlayer[];
   underIdealPlayers: RosterPlayer[];
   recoveryCandidates: PhotoRecord[];
 } {
-  const { photos, roster, idealPerPlayer, maxRecoveryBatch = 80 } = params;
+  const { photos, roster, idealPerPlayer, minimums, maxRecoveryBatch = 80 } = params;
   if (roster.length === 0) {
     return { missingPlayers: [], underIdealPlayers: [], recoveryCandidates: [] };
   }
@@ -181,8 +184,23 @@ export function selectUnderQuotaRecoveryCandidates(params: {
   const missingPlayers = roster.filter(
     (r) => (assignedCounts.get(r.jerseyNumber.trim()) ?? 0) === 0,
   );
+  const usable = photos.filter((p) => p.operatorDecision !== "reject" && !p.layer1?.isBlurry);
+  const lacksFraming = (player: RosterPlayer, framing: "portrait_closeup" | "whole_body") =>
+    missingFramedPhotos(
+      usable,
+      normalizeJerseyNumber(player.jerseyNumber),
+      framing,
+      minimums,
+    ) > 0;
+  const lackingFramings = new Set(
+    (["portrait_closeup", "whole_body"] as const).filter((framing) =>
+      roster.some((player) => lacksFraming(player, framing)),
+    ),
+  );
   const underIdealPlayers = roster.filter(
-    (r) => (assignedCounts.get(r.jerseyNumber.trim()) ?? 0) < idealPerPlayer,
+    (r) =>
+      (assignedCounts.get(r.jerseyNumber.trim()) ?? 0) < idealPerPlayer ||
+      [...lackingFramings].some((framing) => lacksFraming(r, framing)),
   );
 
   if (underIdealPlayers.length === 0) {
@@ -220,9 +238,13 @@ export function selectUnderQuotaRecoveryCandidates(params: {
     buckets[bIdx].push(photo);
   });
 
+  const isLackingFraming = (photo: PhotoRecord) =>
+    (lackingFramings as ReadonlySet<string>).has(photo.layer2?.framingType ?? "") ? 1 : 0;
   for (const bucket of buckets) {
     bucket.sort(
-      (a, b) => computePreSemanticPriority(b) - computePreSemanticPriority(a),
+      (a, b) =>
+        isLackingFraming(b) - isLackingFraming(a) ||
+        computePreSemanticPriority(b) - computePreSemanticPriority(a),
     );
   }
 

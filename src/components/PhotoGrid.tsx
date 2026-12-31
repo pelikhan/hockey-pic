@@ -10,14 +10,21 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { Ban, Eye, Layers, ListChecks, Pin, X } from "lucide-react";
-import { decisionEdit, type OperatorEdit } from "../lib/operatorEdits";
-import type { OperatorDecision, PhotoRecord } from "../types";
+import { Ban, Droplet, Eye, Heart, Layers, ListChecks, X } from "lucide-react";
+import {
+  decisionEdit,
+  operatorVerdict,
+  VERDICT_LABELS,
+  type OperatorEdit,
+  type OperatorVerdict,
+} from "../lib/operatorEdits";
+import type { PhotoRecord } from "../types";
 import { ActionButton } from "./ActionButton";
 import { blocksButtonKey, decisionGuard } from "./decisionGuard";
 import { HistoryControls, type OperatorHistoryControls } from "./HistoryControls";
 import {
   countByFilter,
+  formatTimeRange,
   displayRank,
   filterAndSortPhotos,
   formatExif,
@@ -112,13 +119,13 @@ export function PhotoGrid({
   const id = useId();
   const scrollRef = useRef<HTMLDivElement>(null);
   const deferredQuery = useDeferredValue(view.query);
-  const { filter, sort, player } = view;
+  const { filter, sort, player, time } = view;
 
   const visible = useMemo(
-    () => filterAndSortPhotos(photos, { filter, sort, player, query: deferredQuery }),
-    [photos, filter, sort, player, deferredQuery],
+    () => filterAndSortPhotos(photos, { filter, sort, player, time, query: deferredQuery }),
+    [photos, filter, sort, player, time, deferredQuery],
   );
-  const counts = useMemo(() => countByFilter(photos, player), [photos, player]);
+  const counts = useMemo(() => countByFilter(photos, player, time), [photos, player, time]);
   const indexById = useMemo(
     () => new Map(visible.map((photo, index) => [photo.id, index])),
     [visible],
@@ -152,7 +159,7 @@ export function PhotoGrid({
     return () => observer.disconnect();
   }, []);
 
-  const viewKey = `${filter}|${sort}|${player}|${deferredQuery}`;
+  const viewKey = `${filter}|${sort}|${player}|${time?.startMs}|${deferredQuery}`;
   const previousViewKey = useRef(viewKey);
   useLayoutEffect(() => {
     if (previousViewKey.current === viewKey) return;
@@ -234,14 +241,14 @@ export function PhotoGrid({
   });
   useEffect(() => applyReveal(), [applyReveal, revealCount, indexById]);
 
-  const decide = (photo: PhotoRecord, decision: OperatorDecision) => {
-    const verb = decision === "pick" ? "Pinned" : decision === "reject" ? "Excluded" : "Cleared";
+  const decide = (photo: PhotoRecord, decision: OperatorVerdict) => {
+    const verb = VERDICT_LABELS[decision];
     onEdit(`${verb} ${photo.fileName}`, [decisionEdit(photo, decision)]);
     setMessage(`${verb} ${photo.fileName}`);
     setWarning("");
   };
-  const toggle = useLatestCallback((photo: PhotoRecord, decision: "pick" | "reject") =>
-    decide(photo, photo.operatorDecision === decision ? "auto" : decision),
+  const toggle = useLatestCallback((photo: PhotoRecord, decision: OperatorVerdict) =>
+    decide(photo, operatorVerdict(photo) === decision ? "auto" : decision),
   );
   const open = useLatestCallback((photo: PhotoRecord) => {
     setActiveId(photo.id);
@@ -279,14 +286,20 @@ export function PhotoGrid({
       moveTo(target);
       return;
     }
-    const decisions: Record<string, OperatorDecision> = { p: "pick", x: "reject", u: "auto" };
+    const decisions: Record<string, OperatorVerdict> = {
+      f: "pick",
+      p: "pick",
+      x: "reject",
+      b: "blurry",
+      u: "auto",
+    };
     const decision = decisions[event.key.toLowerCase()];
     const photo = visible[activeIndex];
     if (!decision || !photo) return;
     event.preventDefault();
     const verdict = decisionGuard.check({
       photoId: photo.id,
-      current: photo.operatorDecision,
+      current: operatorVerdict(photo),
       next: decision,
       repeat: event.repeat,
       now: performance.now(),
@@ -316,12 +329,12 @@ export function PhotoGrid({
 
   useEffect(() => {
     setMessage(`${visible.length} ${visible.length === 1 ? "photo" : "photos"} shown`);
-  }, [visible.length, filter, player]);
+  }, [visible.length, filter, player, time]);
 
   const filters: Array<{ value: GalleryTab; label: string }> = [
     { value: "selected", label: `Selected (~${targetCount})` },
     { value: "all", label: "All Ranked" },
-    { value: "pinned", label: "Pinned" },
+    { value: "favorites", label: "Favorites" },
     { value: "rejected", label: "Blurry / Rejected" },
   ];
 
@@ -358,6 +371,20 @@ export function PhotoGrid({
             }}
           >
             {DROPPED_LABELS[filter]}
+            <X size={14} />
+            <span className="sr-only">, remove this filter</span>
+          </button>
+        )}
+        {time && (
+          <button
+            type="button"
+            className="pill gallery__dropped num"
+            onClick={() => {
+              onViewChange({ ...view, time: null });
+              document.getElementById("photo-gallery-main")?.focus();
+            }}
+          >
+            {formatTimeRange(time)}
             <X size={14} />
             <span className="sr-only">, remove this filter</span>
           </button>
@@ -406,10 +433,13 @@ export function PhotoGrid({
             <kbd>Space</kbd> open
           </span>
           <span>
-            <kbd>P</kbd> pin
+            <kbd>F</kbd> favorite
           </span>
           <span>
             <kbd>X</kbd> exclude
+          </span>
+          <span>
+            <kbd>B</kbd> blurry
           </span>
           <span>
             <kbd>U</kbd> clear
@@ -444,9 +474,9 @@ export function PhotoGrid({
                 ? "Insert your Canon card. It appears in Finder as EOS_DIGITAL. Then choose Open SD Card / Folder."
                 : !hasRanking
                   ? "Press Run. The best photos appear here while the filters work, and you can start choosing at once."
-                  : filter === "pinned" && counts.pinned === 0
-                  ? "Press P on a photo to pin it. Pinned photos are always selected."
-                  : "Change the filter, player, or search."}
+                  : filter === "favorites" && counts.favorites === 0 && !time
+                  ? "Press F or click the heart on a photo. Favorites are always selected."
+                  : "Change the filter, player, time, or search."}
             </p>
           </div>
         ) : (
@@ -502,7 +532,7 @@ interface PhotoCardProps {
   loadImage: LoadPhotoImage;
   onActivate: (photo: PhotoRecord) => void;
   onOpen: (photo: PhotoRecord) => void;
-  onToggle: (photo: PhotoRecord, decision: "pick" | "reject") => void;
+  onToggle: (photo: PhotoRecord, decision: OperatorVerdict) => void;
 }
 
 const PhotoCard = memo(function PhotoCard({
@@ -523,8 +553,7 @@ const PhotoCard = memo(function PhotoCard({
   const player = resolvePhotoPlayer(photo);
   const action = primaryAction(photo);
   const exif = formatExif(photo.exif);
-  const isPinned = photo.operatorDecision === "pick";
-  const isExcluded = photo.operatorDecision === "reject";
+  const verdict = operatorVerdict(photo);
   // Only the active card is in the tab order; arrow keys move between cards.
   const tabIndex = isActive ? 0 : -1;
 
@@ -567,7 +596,7 @@ const PhotoCard = memo(function PhotoCard({
         </span>
         <span className="card__details">
           <span className="card__chips">
-            {photo.layer1?.isBlurry && <span className="chip chip--fail">Blurry</span>}
+            {(photo.layer1?.isBlurry || verdict === "blurry") && <span className="chip chip--fail">Blurry</span>}
             {photo.layer2 && (
               <span className="chip">{FRAMING_LABELS[photo.layer2.framingType]}</span>
             )}
@@ -594,24 +623,35 @@ const PhotoCard = memo(function PhotoCard({
         <button
           type="button"
           tabIndex={tabIndex}
-          aria-pressed={isPinned}
-          aria-keyshortcuts="P"
-          aria-label={`Pin ${photo.fileName}`}
-          title="Pin (P)"
+          aria-pressed={verdict === "pick"}
+          aria-keyshortcuts="F"
+          aria-label={`Favorite ${photo.fileName}`}
+          title="Favorite (F): always select this photo"
           onClick={() => onToggle(photo, "pick")}
         >
-          <Pin size={15} />
+          <Heart size={15} />
         </button>
         <button
           type="button"
           tabIndex={tabIndex}
-          aria-pressed={isExcluded}
+          aria-pressed={verdict === "reject"}
           aria-keyshortcuts="X"
           aria-label={`Exclude ${photo.fileName}`}
           title="Exclude (X)"
           onClick={() => onToggle(photo, "reject")}
         >
           <Ban size={15} />
+        </button>
+        <button
+          type="button"
+          tabIndex={tabIndex}
+          aria-pressed={verdict === "blurry"}
+          aria-keyshortcuts="B"
+          aria-label={`Flag ${photo.fileName} as blurry`}
+          title="Blurry (B)"
+          onClick={() => onToggle(photo, "blurry")}
+        >
+          <Droplet size={15} />
         </button>
       </span>
     </li>

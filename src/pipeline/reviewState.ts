@@ -296,7 +296,7 @@ export function summarizeExportPlan(
   const underTargetPlayers: RosterPlayer[] = [];
   for (const player of targetRoster) {
     const count = counts.get(normalizeJerseyNumber(player.jerseyNumber)) ?? 0;
-    if (count < portfolioConfig.hardMinPerPlayer) {
+    if (count === 0) {
       missingRosterPlayers.push(player);
     } else if (count < portfolioConfig.preferredMinPerPlayer) {
       underTargetPlayers.push(player);

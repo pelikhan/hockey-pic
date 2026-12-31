@@ -367,6 +367,50 @@ function matchPhotoToRosterKeys(
   return [...keys];
 }
 
+const REQUIRED_FRAMINGS = ["portrait_closeup", "whole_body"] as const;
+export type RequiredFraming = (typeof REQUIRED_FRAMINGS)[number];
+
+export type PlayerMinimums = Pick<
+  PortfolioConfig,
+  "minPortraitsPerPlayer" | "minBodyPerPlayer"
+>;
+
+const minimumFor = (framing: RequiredFraming, minimums: PlayerMinimums): number =>
+  Math.max(
+    0,
+    Math.floor(
+      framing === "whole_body" ? minimums.minBodyPerPlayer : minimums.minPortraitsPerPlayer,
+    ),
+  );
+
+/** The framing describes the main player, not the others in the photo. */
+function showsPlayerAs(
+  photo: PhotoRecord,
+  jerseyNumber: string,
+  framing: RequiredFraming,
+): boolean {
+  return (
+    photo.layer2?.framingType === framing &&
+    photo.matchedPlayers.some(
+      (mp) =>
+        mp.isTargetTeam &&
+        mp.isPrimary &&
+        normalizeJerseyNumber(mp.jerseyNumber) === jerseyNumber,
+    )
+  );
+}
+
+/** How many photos of this kind a player still needs. */
+export function missingFramedPhotos(
+  photos: readonly PhotoRecord[],
+  jerseyNumber: string,
+  framing: RequiredFraming,
+  minimums: PlayerMinimums,
+): number {
+  const count = photos.filter((p) => showsPlayerAs(p, jerseyNumber, framing)).length;
+  return Math.max(0, minimumFor(framing, minimums) - count);
+}
+
 function computeFramingComplementarityBonus(
   candidateFraming: FramingType | null,
   existingFramings: Set<FramingType>,
@@ -442,8 +486,8 @@ function assignTimelineBuckets(photos: PhotoRecord[]): Map<string, number> {
 }
 
 /**
- * Constrained ~200-Photo Portfolio Optimizer (Pass 0 manual overrides, Pass 1 hard player
- * quota >= 1, Pass 2 preferred player quota >= 2 with burst & framing diversity, Pass 3
+ * Constrained ~200-Photo Portfolio Optimizer (Pass 0 manual overrides, Pass 1 portrait
+ * and whole-body minimums per player, Pass 2 preferred player quota >= 2 with burst & framing diversity, Pass 3
  * burst-deduplicated diminishing-returns & timeline-diverse fill).
  * Assumes photos already have sub-scores, finalScore, and globalRank populated.
  */
@@ -455,7 +499,10 @@ export function selectGamePortfolio(
   blurryIds?: ReadonlySet<string>,
 ): RankedGameOutput {
   const targetCount = Math.max(0, Math.floor(portfolioConfig.targetCount));
-  const hardMin = Math.max(0, Math.floor(portfolioConfig.hardMinPerPlayer));
+  const hardMin = REQUIRED_FRAMINGS.reduce(
+    (sum, framing) => sum + minimumFor(framing, portfolioConfig),
+    0,
+  );
   const preferredMin = Math.max(
     hardMin,
     Math.floor(portfolioConfig.preferredMinPerPlayer),
@@ -571,7 +618,7 @@ export function selectGamePortfolio(
 
     if (photo.operatorDecision === "reject") {
       photo.selectedForGame = false;
-      photo.selectionReason = "excluded_manual";
+      photo.selectionReason = photo.operatorBlurry ? "excluded_blurry" : "excluded_manual";
       continue;
     }
 
@@ -608,25 +655,37 @@ export function selectGamePortfolio(
     return ka.localeCompare(kb, undefined, { numeric: true });
   });
 
-  // Pass 1: Hard minimum >= hardMinPerPlayer per target-team rostered player
-  if (hardMin > 0) {
+  // Pass 1: portrait and whole-body minimums. It works in rounds, so that every player
+  // gets a photo before anyone gets a second one.
+  const missingOf = (playerKey: string, framing: RequiredFraming): number =>
+    missingFramedPhotos(
+      playerSelectedPhotos.get(playerKey) ?? [],
+      playerKey,
+      framing,
+      portfolioConfig,
+    );
+  const nextForMinimum = (playerKey: string): PhotoRecord | undefined => {
+    const lacking = REQUIRED_FRAMINGS.filter((framing) => missingOf(playerKey, framing) > 0);
+    const available = (playerEligibleCandidates.get(playerKey) ?? []).filter(
+      (c) => !selectedIds.has(c.id),
+    );
+    const matching = available.filter((c) =>
+      lacking.some((framing) => showsPlayerAs(c, playerKey, framing)),
+    );
+    const hasEnough = (playerSelectedPhotos.get(playerKey)?.length ?? 0) >= hardMin;
+    // Without the right kind of photo, another photo of the player is better than none.
+    const pool = matching.length > 0 || hasEnough ? matching : available;
+    const usedBursts = playerSelectedBursts.get(playerKey)!;
+    return pool.find((c) => !usedBursts.has(c.burstId || c.id)) ?? pool[0];
+  };
+  for (let added = true; added; ) {
+    added = false;
     for (const playerKey of orderedRosterKeys) {
-      const candidates = playerEligibleCandidates.get(playerKey) ?? [];
-      while (
-        (playerSelectedPhotos.get(playerKey)?.length ?? 0) < hardMin &&
-        selectedIds.size < targetCount
-      ) {
-        const usedBursts = playerSelectedBursts.get(playerKey)!;
-        const distinctBurst = candidates.find(
-          (c) => !selectedIds.has(c.id) && !usedBursts.has(c.burstId || c.id),
-        );
-        const fallback =
-          distinctBurst ?? candidates.find((c) => !selectedIds.has(c.id));
-        if (!fallback) {
-          break;
-        }
-        markSelected(fallback, "player_quota_1");
-      }
+      if (selectedIds.size >= targetCount) break;
+      const photo = nextForMinimum(playerKey);
+      if (!photo) continue;
+      markSelected(photo, "player_quota_1");
+      added = true;
     }
   }
 
@@ -805,16 +864,21 @@ export function selectGamePortfolio(
     const selectedCount = selectedForThisPlayer.length;
     const candidateCount = candidates.length;
 
+    const missingPortraits = missingOf(normJersey, "portrait_closeup");
+    const missingBody = missingOf(normJersey, "whole_body");
+
     const status: RosterCoverageSummary["status"] =
-      selectedCount >= preferredMin
+      selectedCount >= preferredMin && missingPortraits + missingBody === 0
         ? "met"
-        : selectedCount >= Math.max(1, hardMin)
+        : selectedCount > 0
           ? "partial"
           : "missing";
 
     rosterCoverage.push({
       player,
       selectedCount,
+      missingPortraits,
+      missingBody,
       candidateCount,
       bestScore: bestCandidate ? bestCandidate.finalScore : null,
       bestPhotoId: bestCandidate ? bestCandidate.id : null,

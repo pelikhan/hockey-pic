@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   ChevronDown,
   ChevronUp,
@@ -16,11 +16,13 @@ import {
   type DroppableStepId,
   type FunnelStep,
   type FunnelStepId,
+  type TimeRange,
 } from "./filterFunnel";
 import { PhotoImage } from "./PhotoImage";
 import { formatForecast, type TimeForecast } from "../lib/timeForecast";
 import {
   formatPlayer,
+  formatTimeRange,
   FRAMING_LABELS,
   resolvePhotoPlayer,
   type LoadPhotoImage,
@@ -37,8 +39,13 @@ export interface FunnelTelemetryProps {
   /** Latest analyzed photos, newest first. */
   recentPhotos: readonly PhotoRecord[];
   loadImage: LoadPhotoImage;
+  /** Opens one of the latest results. The list holds the photos that were on screen. */
+  onOpenRecent: (photoId: string, shown: readonly PhotoRecord[]) => void;
   /** Shows the photos that were dropped at a step in the gallery. */
   onShowDropped: (step: DroppableStepId) => void;
+  /** The time range that the gallery shows, or null for the whole game. */
+  timeRange: TimeRange | null;
+  onTimeRangeChange: (range: TimeRange | null) => void;
 }
 
 const PHASE_LABELS: Record<PipelineProgress["phase"], string> = {
@@ -95,7 +102,10 @@ export function FunnelTelemetry({
   photos,
   recentPhotos,
   loadImage,
+  onOpenRecent,
   onShowDropped,
+  timeRange,
+  onTimeRangeChange,
 }: FunnelTelemetryProps) {
   const id = useId();
   const isPaused = p.phase === "paused";
@@ -215,16 +225,14 @@ export function FunnelTelemetry({
         {expanded && (
           <>
             {recentPhotos.length > 0 && (
-              <div className="recent">
-                <h3>Latest results</h3>
-                <ul role="list">
-                  {recentPhotos.map((photo) => (
-                    <RecentPhoto key={photo.id} photo={photo} loadImage={loadImage} />
-                  ))}
-                </ul>
-              </div>
+              <RecentPhotos
+                photos={recentPhotos}
+                isRunning={isRunning}
+                loadImage={loadImage}
+                onOpen={onOpenRecent}
+              />
             )}
-            <Timeline photos={photos} />
+            <Timeline photos={photos} range={timeRange} onRangeChange={onTimeRangeChange} />
           </>
         )}
       </div>
@@ -354,17 +362,71 @@ function describeResult(photo: PhotoRecord): { text: string; tone: "pass" | "fai
     : { text: "Sharp", tone: "pass" };
 }
 
-function RecentPhoto({ photo, loadImage }: { photo: PhotoRecord; loadImage: LoadPhotoImage }) {
-  const { text, tone } = describeResult(photo);
+function RecentPhotos({
+  photos,
+  isRunning,
+  loadImage,
+  onOpen,
+}: {
+  photos: readonly PhotoRecord[];
+  isRunning: boolean;
+  loadImage: LoadPhotoImage;
+  onOpen: FunnelTelemetryProps["onOpenRecent"];
+}) {
+  // New results would move the photos under the pointer, so the list waits.
+  const [isPointedAt, setIsPointedAt] = useState(false);
+  const [isFocused, setIsFocused] = useState(false);
+  const [held, setHeld] = useState(photos);
+  const isHeld = isPointedAt || isFocused;
+  if (!isHeld && held !== photos) setHeld(photos);
+  const shown = isHeld ? held : photos;
+
   return (
-    <li data-tone={tone}>
-      <PhotoImage photo={photo} variant="thumbnail" loadImage={loadImage} alt="" />
-      <span>{text}</span>
-    </li>
+    <div className="recent">
+      <h3>
+        Latest results
+        {isHeld && isRunning && <span className="muted"> (on hold while you choose)</span>}
+      </h3>
+      <ul
+        role="list"
+        onPointerEnter={() => setIsPointedAt(true)}
+        onPointerLeave={() => setIsPointedAt(false)}
+        onFocus={(event) => setIsFocused(event.target.matches(":focus-visible"))}
+        onBlur={() => setIsFocused(false)}
+      >
+        {shown.map((photo) => {
+          const { text, tone } = describeResult(photo);
+          return (
+            <li key={photo.id} data-tone={tone}>
+              <button
+                type="button"
+                title={photo.fileName}
+                aria-haspopup="dialog"
+                aria-label={`${text}, open ${photo.fileName}`}
+                onClick={() => onOpen(photo.id, shown)}
+              >
+                <PhotoImage photo={photo} variant="thumbnail" loadImage={loadImage} alt="" />
+                <span>{text}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 
-function Timeline({ photos }: { photos: readonly PhotoRecord[] }) {
+function Timeline({
+  photos,
+  range,
+  onRangeChange,
+}: {
+  photos: readonly PhotoRecord[];
+  range: TimeRange | null;
+  onRangeChange: (range: TimeRange | null) => void;
+}) {
+  const plotRef = useRef<HTMLDivElement>(null);
+  const [tabSlot, setTabSlot] = useState(0);
   const buckets = useMemo(
     () => (photos.some((p) => p.layer1) ? bucketByCaptureTime(photos, BUCKETS) : null),
     [photos],
@@ -372,11 +434,34 @@ function Timeline({ photos }: { photos: readonly PhotoRecord[] }) {
   if (!buckets) return null;
   const maxCaptured = Math.max(...buckets.map((b) => b.captured));
   const maxSelected = Math.max(1, ...buckets.map((b) => b.selected));
-  const bucketMs = buckets[1]!.startMs - buckets[0]!.startMs;
   const start = buckets[0]!.startMs;
-  const end = start + bucketMs * buckets.length;
+  const end = buckets[buckets.length - 1]!.endMs;
   const active = buckets.filter((b) => b.captured > 0).length;
   const covered = buckets.filter((b) => b.selected > 0).length;
+  // One slot is in the tab order; arrow keys move between the slots that have photos.
+  const filled = buckets.flatMap((b, i) => (b.captured > 0 ? [i] : []));
+  const current = filled.includes(tabSlot) ? tabSlot : filled[0]!;
+  // The slots move while capture times are read, so compare by the middle of the slot.
+  const isChosen = (b: TimeRange) => {
+    const middle = (b.startMs + b.endMs) / 2;
+    return range !== null && middle >= range.startMs && middle < range.endMs;
+  };
+  const handleKeyDown = (event: KeyboardEvent) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const at = filled.indexOf(current);
+    const moves: Record<string, number> = {
+      ArrowLeft: Math.max(0, at - 1),
+      ArrowRight: Math.min(filled.length - 1, at + 1),
+      Home: 0,
+      End: filled.length - 1,
+    };
+    const move = moves[event.key];
+    if (move === undefined) return;
+    event.preventDefault();
+    const slot = filled[move]!;
+    setTabSlot(slot);
+    plotRef.current?.querySelector<HTMLElement>(`[data-slot="${slot}"]`)?.focus();
+  };
 
   return (
     <figure className="timeline">
@@ -385,36 +470,59 @@ function Timeline({ photos }: { photos: readonly PhotoRecord[] }) {
         <span className="timeline__key timeline__key--captured">Captured</span>
         <span className="timeline__key timeline__key--sharp">Sharp</span>
         <span className="timeline__key timeline__key--selected">Selected (own scale)</span>
+        <span className="muted">Click a bar to see its photos</span>
       </figcaption>
       <div
+        ref={plotRef}
         className="timeline__plot"
-        role="img"
+        data-filtered={range !== null || undefined}
+        role="group"
+        onKeyDown={handleKeyDown}
         aria-label={`Photos by capture time, ${formatClock(start)} to ${formatClock(end)}. Selected photos cover ${covered} of the ${active} time slots with photos.`}
       >
-        {buckets.map((b) => (
-          <span
-            key={b.startMs}
-            className="timeline__slot"
-            title={`${formatClock(b.startMs)}: ${fmt(b.captured)} captured, ${fmt(b.sharp)} sharp, ${fmt(b.selected)} selected`}
-          >
-            <span className="timeline__up">
-              <span
-                className="timeline__captured"
-                style={{ blockSize: `${(b.captured / maxCaptured) * 100}%` }}
-              />
-              <span
-                className="timeline__sharp"
-                style={{ blockSize: `${(b.sharp / maxCaptured) * 100}%` }}
-              />
-            </span>
-            <span className="timeline__down">
-              <span
-                className="timeline__selected"
-                style={{ blockSize: `${(b.selected / maxSelected) * 100}%` }}
-              />
-            </span>
-          </span>
-        ))}
+        {buckets.map((b, i) => {
+          const bars = (
+            <>
+              <span className="timeline__up">
+                <span
+                  className="timeline__captured"
+                  style={{ blockSize: `${(b.captured / maxCaptured) * 100}%` }}
+                />
+                <span
+                  className="timeline__sharp"
+                  style={{ blockSize: `${(b.sharp / maxCaptured) * 100}%` }}
+                />
+              </span>
+              <span className="timeline__down">
+                <span
+                  className="timeline__selected"
+                  style={{ blockSize: `${(b.selected / maxSelected) * 100}%` }}
+                />
+              </span>
+            </>
+          );
+          if (b.captured === 0) return <span key={i} className="timeline__slot">{bars}</span>;
+          const label = `${formatTimeRange(b)}: ${fmt(b.captured)} captured, ${fmt(b.sharp)} sharp, ${fmt(b.selected)} selected`;
+          const chosen = isChosen(b);
+          return (
+            <button
+              key={i}
+              type="button"
+              className="timeline__slot"
+              data-slot={i}
+              tabIndex={i === current ? 0 : -1}
+              aria-pressed={chosen}
+              aria-label={label}
+              title={label}
+              onFocus={() => setTabSlot(i)}
+              onClick={() =>
+                onRangeChange(chosen ? null : { startMs: b.startMs, endMs: b.endMs })
+              }
+            >
+              {bars}
+            </button>
+          );
+        })}
       </div>
       <div className="timeline__axis num" aria-hidden="true">
         <span>{formatClock(start)}</span>

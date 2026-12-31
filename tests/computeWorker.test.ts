@@ -5,6 +5,7 @@ import {
   DEFAULT_SCORING_WEIGHTS,
   type ComputeWorkerRequest,
   type ComputeWorkerResponse,
+  type DiscoveredAsset,
   type PhotoRecord,
 } from "../src/types";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
@@ -73,6 +74,19 @@ function makePhoto(id: string, captureTimeMs: number, sharp: number): PhotoRecor
 }
 
 describe("ComputeWorkerClient off-main-thread execution", () => {
+  it("stops a running save", async () => {
+    const photos = ["a", "b", "c"].map((id) => makePhoto(id, 1, 80));
+    const controller = new AbortController();
+    const summary = await new ComputeWorkerClient().saveMetadata({
+      photos,
+      // Photos without a JPEG are skipped, so nothing is written.
+      assets: photos.map(({ id }) => ({ id }) as DiscoveredAsset),
+      signal: controller.signal,
+      onProgress: () => controller.abort(),
+    });
+    expect(summary).toMatchObject({ skippedNoJpeg: 1, stopped: true });
+  });
+
   it("runs assignBursts and scoreAndRank through a WorkerLike transport", async () => {
     const receivedTypes: string[] = [];
     const mockWorker: WorkerLike = {

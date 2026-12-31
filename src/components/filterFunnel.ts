@@ -108,8 +108,16 @@ export function summarizeFunnel(
   });
 }
 
-export interface TimelineBucket {
+/** Includes `startMs` and excludes `endMs`. */
+export interface TimeRange {
   startMs: number;
+  endMs: number;
+}
+
+export const captureTime = (photo: PhotoRecord): number =>
+  photo.exif.captureTimeMs ?? photo.lastModified;
+
+export interface TimelineBucket extends TimeRange {
   captured: number;
   sharp: number;
   selected: number;
@@ -122,23 +130,26 @@ export function bucketByCaptureTime(
   photos: readonly PhotoRecord[],
   count: number,
 ): TimelineBucket[] | null {
-  const time = (p: PhotoRecord) => p.exif.captureTimeMs ?? p.lastModified;
   let start = Infinity;
   let end = -Infinity;
   for (const photo of photos) {
-    start = Math.min(start, time(photo));
-    end = Math.max(end, time(photo));
+    start = Math.min(start, captureTime(photo));
+    end = Math.max(end, captureTime(photo));
   }
   const span = end - start;
   if (!(span > 0) || span > MAX_GAME_SPAN_MS) return null;
+  // Times are whole milliseconds, so rounding up keeps each photo in the slot that counts it.
+  const edge = (i: number) => start + Math.ceil((span * i) / count);
   const buckets = Array.from({ length: count }, (_, i) => ({
-    startMs: start + (span * i) / count,
+    startMs: edge(i),
+    endMs: i === count - 1 ? end + 1 : edge(i + 1),
     captured: 0,
     sharp: 0,
     selected: 0,
   }));
   for (const photo of photos) {
-    const bucket = buckets[Math.min(count - 1, Math.floor(((time(photo) - start) / span) * count))]!;
+    const slot = Math.floor(((captureTime(photo) - start) * count) / span);
+    const bucket = buckets[Math.min(count - 1, slot)]!;
     bucket.captured += 1;
     if (photo.layer1 && !photo.layer1.isBlurry) bucket.sharp += 1;
     if (photo.selectedForGame) bucket.selected += 1;

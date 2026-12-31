@@ -107,6 +107,9 @@ function deriveXmpStarRating(photo: PhotoRecord): number {
   if (photo.starRating >= 1 && photo.starRating <= 5) {
     return Math.round(photo.starRating);
   }
+  if (photo.operatorDecision === "reject") {
+    return 1;
+  }
   if (
     photo.selectedForGame &&
     ((photo.selectionRank !== null && photo.selectionRank <= 25) ||
@@ -635,7 +638,7 @@ function buildJpegHeaderWithXmp(
   return headerOut;
 }
 
-async function inspectJpegHeaderFromBlob(blob: Blob): Promise<
+export async function inspectJpegHeaderFromBlob(blob: Blob): Promise<
   | {
       ok: true;
       headerBytes: Uint8Array;

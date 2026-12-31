@@ -197,6 +197,8 @@ export interface PhotoRecord {
   fingerprint: string;
   fileSize: number;
   lastModified: number;
+  /** File time before the first save, because saving metadata changes `lastModified`. */
+  cameraLastModified?: number;
 
   stageStatus: PipelineStageStatus;
   burstId: string;
@@ -213,6 +215,8 @@ export interface PhotoRecord {
   manualJerseyNumber: string | null;
   manualPlayerName: string | null;
   operatorDecision: OperatorDecision;
+  /** The operator excluded this photo because it is blurry. Used only with "reject". */
+  operatorBlurry?: boolean;
   starRating: number; // 0..5
 
   // Computed by Layer 4 Ranker
@@ -253,7 +257,8 @@ export const DEFAULT_SCORING_WEIGHTS: ScoringWeights = {
 
 export interface PortfolioConfig {
   targetCount: number;           // Default 200
-  hardMinPerPlayer: number;      // Default 1
+  minPortraitsPerPlayer: number; // Default 1
+  minBodyPerPlayer: number;      // Default 1, whole-body photos
   preferredMinPerPlayer: number; // Default 2
   maxPerBurst: number;           // Default 1
   softMaxPerPlayer: number;      // Default 18 (diminishing returns beyond this)
@@ -262,7 +267,8 @@ export interface PortfolioConfig {
 
 export const DEFAULT_PORTFOLIO_CONFIG: PortfolioConfig = {
   targetCount: 200,
-  hardMinPerPlayer: 1,
+  minPortraitsPerPlayer: 1,
+  minBodyPerPlayer: 1,
   preferredMinPerPlayer: 2,
   maxPerBurst: 1,
   softMaxPerPlayer: 18,
@@ -335,10 +341,13 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
 export interface RosterCoverageSummary {
   player: RosterPlayer;
   selectedCount: number;
+  /** Selected photos that still need to be portraits or whole-body photos of the player. */
+  missingPortraits: number;
+  missingBody: number;
   candidateCount: number; // Non-blurry photos mapped to this player
   bestScore: number | null;
   bestPhotoId: string | null;
-  status: "met" | "partial" | "missing"; // >= preferredMin -> met, >=1 -> partial, 0 -> missing
+  status: "met" | "partial" | "missing"; // all minimums reached -> met, 0 photos -> missing
 }
 
 export interface RankedGameOutput {
@@ -431,6 +440,33 @@ export interface ExportSummary {
   byPlayerFilesWritten: number;
   manifestWritten: boolean;
   destinationName: string;
+}
+
+/** The file on disk after its metadata was written. */
+export interface SavedFile {
+  photoId: string;
+  fileSize: number;
+  lastModified: number;
+}
+
+export interface SaveProgress {
+  completed: number;
+  total: number;
+  currentFile?: string;
+}
+
+export interface SaveSummary {
+  saved: number;
+  /** The file already had the same metadata. */
+  unchanged: number;
+  /** There is no JPEG to write to, only a RAW file or another format. */
+  skippedNoJpeg: number;
+  /** Another app, such as Lightroom, stored its own edits in the file. */
+  skippedOtherEdits: number;
+  failedFiles: string[];
+  stopped: boolean;
+  /** Set when saving ended early because files could not be written. */
+  error: string | null;
 }
 
 /* ---------------- Worker Message Protocols ---------------- */
@@ -581,13 +617,15 @@ export type ComputeWorkerRequest =
       targetTeamName: string;
     }
   | {
-      type: "export_finder";
+      type: "save_metadata";
       requestId: string;
-      targetDirHandle: FileSystemDirectoryHandle;
-      sourceDirHandle?: FileSystemDirectoryHandle | null;
       photos: PhotoRecord[];
       assets: DiscoveredAsset[];
-      options: ExportOptions;
+    }
+  | {
+      /** Stops the save with this id after the current file. Has no response. */
+      type: "cancel_save";
+      requestId: string;
     };
 
 export type ComputeWorkerResponse =
@@ -615,17 +653,16 @@ export type ComputeWorkerResponse =
       ranked: RankedGameOutput;
     }
   | {
-      type: "export_progress";
+      type: "save_progress";
       requestId: string;
-      done: number;
-      total: number;
-      currentFile: string;
+      progress: SaveProgress;
+      savedFile: SavedFile | null;
     }
   | {
-      type: "export_finder_result";
+      type: "save_metadata_result";
       requestId: string;
       ok: true;
-      summary: ExportSummary;
+      summary: SaveSummary;
     }
   | {
       type: "compute_error";

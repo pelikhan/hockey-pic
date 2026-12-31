@@ -32,31 +32,38 @@ const QUOTAS: Array<{
   step: number;
 }> = [
   { key: "targetCount", label: "Photos per game", min: 1, max: 2000, step: 10 },
-  { key: "hardMinPerPlayer", label: "Minimum per player", min: 0, max: 20, step: 1 },
-  { key: "preferredMinPerPlayer", label: "Ideal per player", min: 0, max: 50, step: 1 },
+  { key: "minPortraitsPerPlayer", label: "Minimum portraits per player", min: 0, max: 20, step: 1 },
+  { key: "minBodyPerPlayer", label: "Minimum whole body per player", min: 0, max: 20, step: 1 },
+  { key: "preferredMinPerPlayer", label: "Ideal total per player", min: 0, max: 50, step: 1 },
   { key: "softMaxPerPlayer", label: "Soft limit per player", min: 1, max: 200, step: 1 },
   { key: "maxPerBurst", label: "Maximum per burst", min: 1, max: 20, step: 1 },
 ];
 
 const fill = (value: number) => ({ "--fill": `${value}%` }) as CSSProperties;
 
-/** Applies one change and moves the other per-player limits to keep min ≤ ideal ≤ max. */
+/** Applies one change and moves the other limits to keep portraits + whole body ≤ ideal ≤ max. */
 export function updatePortfolio(
   portfolio: PortfolioConfig,
   key: keyof PortfolioConfig,
   value: number,
 ): PortfolioConfig {
   const next = { ...portfolio, [key]: value };
-  if (key === "hardMinPerPlayer") {
-    next.preferredMinPerPlayer = Math.max(next.preferredMinPerPlayer, value);
-    next.softMaxPerPlayer = Math.max(next.softMaxPerPlayer, next.preferredMinPerPlayer);
-  } else if (key === "preferredMinPerPlayer") {
-    next.hardMinPerPlayer = Math.min(next.hardMinPerPlayer, value);
-    next.softMaxPerPlayer = Math.max(next.softMaxPerPlayer, value);
-  } else if (key === "softMaxPerPlayer") {
+  if (key === "softMaxPerPlayer") {
     next.preferredMinPerPlayer = Math.min(next.preferredMinPerPlayer, value);
-    next.hardMinPerPlayer = Math.min(next.hardMinPerPlayer, next.preferredMinPerPlayer);
   }
+  if (key === "minPortraitsPerPlayer" || key === "minBodyPerPlayer") {
+    next.preferredMinPerPlayer = Math.max(
+      next.preferredMinPerPlayer,
+      next.minPortraitsPerPlayer + next.minBodyPerPlayer,
+    );
+  } else {
+    // Lowers the larger minimum first.
+    while (next.minPortraitsPerPlayer + next.minBodyPerPlayer > next.preferredMinPerPlayer) {
+      if (next.minPortraitsPerPlayer > next.minBodyPerPlayer) next.minPortraitsPerPlayer -= 1;
+      else next.minBodyPerPlayer -= 1;
+    }
+  }
+  next.softMaxPerPlayer = Math.max(next.softMaxPerPlayer, next.preferredMinPerPlayer);
   return next;
 }
 
@@ -149,6 +156,9 @@ export function WeightControls({
             onCommit={(value) => onPortfolioChange(updatePortfolio(portfolio, key, value))}
           />
         ))}
+        <p className="hint">
+          If a player has no portrait or whole-body photo, another photo of the player is used.
+        </p>
       </fieldset>
 
       <button type="button" className="button button--default" onClick={reset}>

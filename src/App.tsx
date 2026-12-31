@@ -7,24 +7,23 @@ import {
 } from "react";
 import "./styles/studio.css";
 import {
-  DEFAULT_EXPORT_OPTIONS,
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
   type DiscoveredAsset,
-  type ExportOptions,
-  type ExportSummary,
   type PhotoRecord,
   type PipelineConfig,
   type PipelineProgress,
   type PortfolioConfig,
   type RankedGameOutput,
   type RosterPlayer,
+  type SavedFile,
+  type SaveProgress,
+  type SaveSummary,
   type ScoringWeights,
 } from "./types";
 import {
   DEFAULT_GALLERY_VIEW,
-  ExportModal,
   FunnelTelemetry,
   LiveAnnouncer,
   LoupeModal,
@@ -33,17 +32,18 @@ import {
   PipelineHeader,
   PlatformGateModal,
   RosterCoverageBar,
+  ResetModal,
   RosterEditorModal,
+  SaveStatus,
+  describeSave,
   isTextEntry,
   useKeyboardGuard,
   usePlatformGate,
   WeightControls,
   type DetectedGame,
-  type ExportProgress,
   type GalleryView,
   type PlayerFilter,
 } from "./components";
-import { formatFinderFileName } from "./lib/exporter";
 import {
   OneDriveUploadError,
   uploadPhotosToOneDrive,
@@ -51,7 +51,8 @@ import {
   type OneDriveUploadProgress,
   type OneDriveUploadSummary,
 } from "./lib/onedriveUpload";
-import { getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
+import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
+import { photosToSave } from "./lib/metadataSave";
 import {
   applyEdits,
   EMPTY_OPERATOR_HISTORY,
@@ -63,6 +64,14 @@ import {
   type OperatorHistory,
   type OperatorHistoryStep,
 } from "./lib/operatorEdits";
+import {
+  assetAfterSave,
+  clearAnalysis,
+  isProcessed,
+  matchPhotoFiles,
+  withLatestAnalysis,
+  withSavedFile,
+} from "./lib/photoAnalysis";
 import { resolvePhotoPlayers } from "./lib/roster";
 import {
   findTeamRoster,
@@ -74,11 +83,13 @@ import {
 import {
   loadDirectoryHandle,
   loadLatestSessionMeta,
+  loadSessionMeta,
   loadSessionPhotos,
   loadUserSettings,
   readScopedLocalStorage,
   saveDirectoryHandle,
   savePhotosBatch,
+  saveSessionMeta,
   saveUserSettings,
   writeScopedLocalStorage,
 } from "./lib/storage";
@@ -110,18 +121,23 @@ const RECENT_PHOTO_INTERVAL_MS = 400;
 const PROGRESS_INTERVAL_MS = 200;
 const STAGE_SPEEDS_KEY = "stage-speeds";
 
-function buildFinderPreviewName(
-  photo: PhotoRecord,
-  options: ExportOptions,
-): string {
-  if (!options.renameWithRankAndPlayer) {
-    return photo.fileName;
-  }
-  const extMatch = photo.fileName.match(/\.[^.]+$/);
-  const ext = extMatch ? extMatch[0].toLowerCase() : ".jpg";
-  const namingMode =
-    options.writeMode === "in_place_rename" ? "bracket_prefix" : "rank_first";
-  return formatFinderFileName(photo, ext, namingMode);
+function progressFromResults(photos: readonly PhotoRecord[]): PipelineProgress {
+  const count = (has: (photo: PhotoRecord) => boolean) => photos.filter(has).length;
+  const layer1Completed = count((p) => p.layer1 !== null);
+  if (layer1Completed === 0) return createInitialProgress(photos.length);
+  const layer2Completed = count((p) => p.layer2 !== null);
+  const layer3Completed = count((p) => p.layer3 !== null);
+  return {
+    ...createInitialProgress(photos.length),
+    layer1Completed,
+    layer1Survivors: count((p) => p.layer1 !== null && !p.layer1.isBlurry),
+    burstDistinctCount: count((p) => p.isBurstLeader),
+    layer2Completed,
+    layer2Total: layer2Completed,
+    layer3Completed,
+    layer3Total: layer3Completed,
+    selectedCount: count((p) => p.selectedForGame),
+  };
 }
 
 export function App() {
@@ -171,9 +187,6 @@ export function App() {
   const [portfolioConfig, setPortfolioConfig] = useState<PortfolioConfig>(
     DEFAULT_PORTFOLIO_CONFIG,
   );
-  const [exportOptions, setExportOptions] = useState<ExportOptions>(
-    DEFAULT_EXPORT_OPTIONS,
-  );
 
   const [progress, setProgress] = useState<PipelineProgress>(() =>
     createInitialProgress(0),
@@ -197,6 +210,8 @@ export function App() {
   const [loupeState, setLoupeState] = useState<{
     photoId: string;
     orderedIds: string[];
+    /** The latest results as they were when the operator opened one of them. */
+    recent?: readonly PhotoRecord[];
   } | null>(null);
   const [reveal, setReveal] = useState<{ photoId: string; count: number } | null>(null);
   const revealPhoto = useCallback(
@@ -204,10 +219,11 @@ export function App() {
     [],
   );
   const [rosterModalOpen, setRosterModalOpen] = useState(false);
-  const [exportModalOpen, setExportModalOpen] = useState(false);
-  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
-  const [exportSummary, setExportSummary] = useState<ExportSummary | null>(null);
-  const [exportError, setExportError] = useState<string | null>(null);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [saveProgress, setSaveProgress] = useState<SaveProgress | null>(null);
+  const [saveSummary, setSaveSummary] = useState<SaveSummary | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const saveAbortRef = useRef<AbortController | null>(null);
   const [oneDriveModalOpen, setOneDriveModalOpen] = useState(false);
   const [oneDriveProgress, setOneDriveProgress] =
     useState<OneDriveUploadProgress | null>(null);
@@ -241,7 +257,6 @@ export function App() {
           ...settings.pipelineConfig,
           targetTeamName: findTeamRoster(settings.pipelineConfig.targetTeamName).teamName,
         });
-        setExportOptions(settings.exportOptions);
         setRosterEdits(settings.rosterEdits);
       } catch {
         // Ignore IndexedDB unavailability in restricted environments
@@ -255,25 +270,9 @@ export function App() {
         setSessionId(latestMeta.id);
         setSourceName(latestMeta.sourceFolderName || latestMeta.name);
         loadPhotos(cachedPhotos);
-        const l1Done = cachedPhotos.filter((p) => Boolean(p.layer1)).length;
-        const l1Surv = cachedPhotos.filter(
-          (p) => p.layer1 && !p.layer1.isBlurry,
-        ).length;
-        const l2Done = cachedPhotos.filter((p) => Boolean(p.layer2)).length;
-        const l3Done = cachedPhotos.filter((p) => Boolean(p.layer3)).length;
         setProgress({
-          ...createInitialProgress(),
+          ...progressFromResults(cachedPhotos),
           phase: latestMeta.phase === "complete" ? "complete" : "idle",
-          totalDiscovered: cachedPhotos.length,
-          layer1Completed: l1Done,
-          layer1Survivors: l1Surv,
-          burstDistinctCount: cachedPhotos.filter((p) => p.isBurstLeader)
-            .length,
-          layer2Completed: l2Done,
-          layer2Total: l2Done,
-          layer3Completed: l3Done,
-          layer3Total: l3Done,
-          selectedCount: cachedPhotos.filter((p) => p.selectedForGame).length,
           message: `Restored ${cachedPhotos.length.toLocaleString()} cached photos from "${latestMeta.sourceFolderName || latestMeta.name}"`,
         });
       } catch {
@@ -371,10 +370,13 @@ export function App() {
     if (!loupeState) return [];
     // The ranking can be one key press behind, so the decisions come from the source.
     const latest = new Map(allPhotos.map((p) => [p.id, p]));
+    const recent = new Map(loupeState.recent?.map((p) => [p.id, p]));
     return loupeState.orderedIds.flatMap((id) => {
       const ranked = photoByIdMap.get(id);
       const source = latest.get(id);
-      return ranked && source ? [{ ...ranked, ...operatorFields(source) }] : [];
+      return ranked && source
+        ? [{ ...withLatestAnalysis(ranked, recent.get(id)), ...operatorFields(source) }]
+        : [];
     });
   }, [allPhotos, loupeState, photoByIdMap]);
 
@@ -390,10 +392,9 @@ export function App() {
       });
       await saveDirectoryHandle("source_dir", dirHandle).catch(() => {});
 
-      const nextSessionId = `card_${dirHandle.name}_${Date.now()}`;
+      const known = allPhotosRef.current;
       setSourceDirHandle(dirHandle);
       setSourceName(dirHandle.name);
-      setSessionId(nextSessionId);
       setProgress({
         ...createInitialProgress(0),
         phase: "scanning",
@@ -403,7 +404,7 @@ export function App() {
 
       const discovered = await discoverAssetsFromDirectory(
         dirHandle,
-        nextSessionId,
+        sessionId,
         (count) => {
           setProgress((prev) => ({
             ...prev,
@@ -411,7 +412,17 @@ export function App() {
             message: `Scanning "${dirHandle.name}" — found ${count.toLocaleString()} photos...`,
           }));
         },
+        new Map(known.map((p) => [p.id, p])),
       );
+      // The same card or folder opened again continues its session.
+      if (matchPhotoFiles(known, discovered.assetMap).size === 0) {
+        const nextSessionId = `card_${dirHandle.name}_${Date.now()}`;
+        setSessionId(nextSessionId);
+        for (const photo of discovered.initialPhotos) photo.sessionId = nextSessionId;
+      }
+      const reused = discovered.initialPhotos.filter(isProcessed).length;
+      const isFinished =
+        progress.phase === "complete" && reused === discovered.initialPhotos.length;
 
       setAssetMap(discovered.assetMap);
       setDetectedGames(discovered.games);
@@ -421,11 +432,13 @@ export function App() {
       loadPhotos(discovered.initialPhotos);
       setGalleryView(DEFAULT_GALLERY_VIEW);
       setProgress({
-        ...createInitialProgress(discovered.initialPhotos.length),
+        ...progressFromResults(discovered.initialPhotos),
+        phase: isFinished ? "complete" : "idle",
         message:
-          discovered.games.length > 1
+          (reused > 0 ? `Kept the results of ${reused.toLocaleString()} photos. ` : "") +
+          (discovered.games.length > 1
             ? `Found ${discovered.initialPhotos.length.toLocaleString()} photos across ${discovered.games.length} games on "${dirHandle.name}". Choose a game or run all.`
-            : `Found ${discovered.initialPhotos.length.toLocaleString()} photos in "${dirHandle.name}". Press Run pipeline to rank.`,
+            : `Found ${discovered.initialPhotos.length.toLocaleString()} photos in "${dirHandle.name}".${isFinished ? "" : " Press Run to rank them."}`),
       });
       setPoliteAnnouncement(
         `Opened ${dirHandle.name} with ${discovered.initialPhotos.length} photos.`,
@@ -443,10 +456,81 @@ export function App() {
       }));
       setAssertiveAnnouncement(`Failed to open folder: ${message}`);
     }
-  }, [loadPhotos, platformReport]);
+  }, [loadPhotos, platformReport, progress.phase, sessionId]);
+
+  /**
+   * Finds the original files of the given photos. After a page reload the app has only
+   * its saved results, so it reads the card or folder again.
+   */
+  const connectSource = useCallback(
+    async (
+      photos: PhotoRecord[],
+      mode: "read" | "readwrite" = "read",
+    ): Promise<Map<string, DiscoveredAsset>> => {
+      const isConnected = photos.every((p) => assetMap.has(p.id));
+      if (isConnected && mode === "read") return assetMap;
+      const options = { id: "hockey-pic-source", mode };
+      let dirHandle =
+        sourceDirHandle ?? (await loadDirectoryHandle("source_dir").catch(() => null));
+      const permission = await dirHandle?.requestPermission?.(options);
+      if (mode === "readwrite" && permission && permission !== "granted") {
+        throw new Error(
+          "The browser needs your permission to change the photos. Press Save to Folder again, then allow the changes.",
+        );
+      }
+      if (!dirHandle || permission === "denied") {
+        if (!window.showDirectoryPicker) throw new Error("This browser cannot open folders.");
+        dirHandle = await window.showDirectoryPicker(options);
+      }
+      if (isConnected && dirHandle === sourceDirHandle) return assetMap;
+      const { name } = dirHandle;
+      setProgress((prev) => ({
+        ...prev,
+        phase: "scanning",
+        message: `Looking for the original photos in "${name}"...`,
+      }));
+      const discovered = await discoverAssetsFromDirectory(dirHandle, sessionId).catch(() => {
+        throw new Error(`Cannot read "${name}". Insert the card, then try again.`);
+      });
+      const files = matchPhotoFiles(allPhotosRef.current, discovered.assetMap);
+      if (!photos.some((p) => files.has(p.id))) {
+        throw new Error(
+          `The original photos are not in "${name}". Insert the card you used before, or open another one.`,
+        );
+      }
+      await saveDirectoryHandle("source_dir", dirHandle).catch(() => {});
+      setSourceDirHandle(dirHandle);
+      setAssetMap(files);
+      return files;
+    },
+    [assetMap, sessionId, sourceDirHandle],
+  );
+
+  const reportSourceProblem = useCallback((err: unknown, before: PipelineProgress) => {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      setProgress(before);
+      return;
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    setProgress({ ...before, phase: "error", message: detail, errorDetail: detail });
+    setAssertiveAnnouncement(detail);
+  }, []);
+
+  const hasCustomScoring =
+    JSON.stringify([weights, portfolioConfig]) !==
+    JSON.stringify([DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG]);
 
   const handleRunPipeline = useCallback(async () => {
     if (activeGamePhotos.length === 0) return;
+    let files = assetMap;
+    if (activeGamePhotos.some((p) => !p.layer1 && !files.has(p.id))) {
+      try {
+        files = await connectSource(activeGamePhotos);
+      } catch (err) {
+        reportSourceProblem(err, progress);
+        return;
+      }
+    }
     abortRef.current?.abort();
     const abortController = new AbortController();
     const pauseCtrl = createPauseController();
@@ -466,7 +550,7 @@ export function App() {
         sessionId,
         sourceName: sourceName ?? "Hockey Game",
         photos: activeGamePhotos,
-        assetMap,
+        assetMap: files,
         roster,
         pipelineConfig,
         scoringWeights: weights,
@@ -542,8 +626,11 @@ export function App() {
   }, [
     activeGamePhotos,
     assetMap,
+    connectSource,
     pipelineConfig,
     portfolioConfig,
+    progress,
+    reportSourceProblem,
     roster,
     sessionId,
     sourceName,
@@ -584,6 +671,58 @@ export function App() {
     }).catch(() => {});
     setPoliteAnnouncement("Scoring weights and player quotas reset to defaults.");
   }, []);
+
+  const handleResetProcessing = useCallback(
+    async ({ useDefaultScoring }: { useDefaultScoring: boolean }) => {
+      setResetModalOpen(false);
+      let files: Map<string, DiscoveredAsset>;
+      try {
+        // Checked first, because results without the original photos cannot be made again.
+        files = await connectSource(activeGamePhotos);
+      } catch (err) {
+        reportSourceProblem(err, progress);
+        return;
+      }
+
+      if (useDefaultScoring) handleResetControls();
+      // The operator sets only the team. Everything else is part of the filters.
+      const config = { ...DEFAULT_PIPELINE_CONFIG, targetTeamName: team.teamName };
+      setPipelineConfig(config);
+      void saveUserSettings({ pipelineConfig: config }).catch(() => {});
+
+      const ids = new Set(activeGamePhotos.map((p) => p.id).filter((id) => files.has(id)));
+      const photos = allPhotosRef.current.map((p) => (ids.has(p.id) ? clearAnalysis(p) : p));
+      updatePhotos(photos);
+      setRecentPhotos([]);
+      setGalleryView(DEFAULT_GALLERY_VIEW);
+      const missing = activeGamePhotos.length - ids.size;
+      const message =
+        `Reset ${ids.size.toLocaleString()} photos. Press Run to check them again.` +
+        (missing > 0
+          ? ` ${missing.toLocaleString()} photos kept their results because their files were not found.`
+          : "");
+      setProgress({ ...createInitialProgress(activeGamePhotos.length), message });
+      setPoliteAnnouncement(message);
+
+      try {
+        await savePhotosBatch(photos.filter((p) => ids.has(p.id)));
+        const meta = await loadSessionMeta(sessionId);
+        if (meta) await saveSessionMeta({ ...meta, phase: "idle", selectedCount: 0 });
+      } catch {
+        setAssertiveAnnouncement("Could not save the reset in this browser.");
+      }
+    },
+    [
+      activeGamePhotos,
+      connectSource,
+      handleResetControls,
+      progress,
+      reportSourceProblem,
+      sessionId,
+      team.teamName,
+      updatePhotos,
+    ],
+  );
 
   const handleSaveRoster = useCallback(
     (nextRoster: RosterPlayer[]) => {
@@ -685,113 +824,90 @@ export function App() {
     return () => window.removeEventListener("keydown", handleUndoKeys);
   }, [stepHistory]);
 
-  const handleOpenExport = useCallback(() => {
-    setExportSummary(null);
-    setExportError(null);
-    setExportModalOpen(true);
-  }, []);
-
   const handleLoadImage = useCallback(
     (photo: PhotoRecord, kind: "thumbnail" | "preview") =>
       resolvePhotoDisplayBlob(photo, kind, assetMap, memoryBlobsRef.current),
     [assetMap],
   );
 
-  const handleExport = useCallback(
-    async (options: ExportOptions) => {
-      if (!platformReport?.allRequiredPassed || !window.showDirectoryPicker) {
-        setExportError(
-          "Writing photos needs the File System Access API in Google Chrome or Microsoft Edge.",
-        );
-        return;
-      }
+  const handleSave = useCallback(async () => {
+    const photos = photosToSave(rankedOutput.photos);
+    if (saveAbortRef.current || photos.length === 0 || !platformReport?.canReadWriteFilesystem) {
+      return;
+    }
+    const controller = new AbortController();
+    saveAbortRef.current = controller;
+    const total = photos.length;
+    setSaveSummary(null);
+    setSaveError(null);
+    setSaveProgress({ completed: 0, total });
 
-      setExportOptions(options);
-      void saveUserSettings({ exportOptions: options }).catch(() => {});
-      setExportError(null);
-      setExportSummary(null);
+    const savedFiles = new Map<string, SavedFile>();
+    const keepSavedFile = (file: SavedFile) => {
+      savedFiles.set(file.photoId, file);
+      const photo = allPhotosRef.current.find((p) => p.id === file.photoId);
+      if (!photo) return;
+      const next = withSavedFile(photo, file);
+      // The page needs these values only after the save. Stored at once, so that
+      // closing the tab does not lose the link between a photo and its changed file.
+      allPhotosRef.current = allPhotosRef.current.map((p) => (p === photo ? next : p));
+      void savePhotosBatch([next]).catch(() => {});
+    };
 
-      try {
-        let targetDirHandle: FileSystemDirectoryHandle;
-        if (
-          options.writeMode === "in_place_subfolder" ||
-          options.writeMode === "in_place_rename"
-        ) {
-          const candidateInPlaceHandle =
-            sourceDirHandle ??
-            (await loadDirectoryHandle("source_dir").catch(() => null));
-          let grantedInPlace: FileSystemDirectoryHandle | null = null;
-          if (candidateInPlaceHandle) {
-            try {
-              const existingPerm =
-                await candidateInPlaceHandle.queryPermission?.({
-                  mode: "readwrite",
-                });
-              if (existingPerm === "granted") {
-                grantedInPlace = candidateInPlaceHandle;
-              } else if (candidateInPlaceHandle.requestPermission) {
-                const requestedPerm =
-                  await candidateInPlaceHandle.requestPermission({
-                    mode: "readwrite",
-                  });
-                if (requestedPerm === "granted") {
-                  grantedInPlace = candidateInPlaceHandle;
-                }
-              }
-            } catch {
-              grantedInPlace = null;
-            }
+    // Its own worker, because ranking must not wait for the card.
+    const client = new ComputeWorkerClient();
+    try {
+      const files = await connectSource(photos, "readwrite").finally(() => setProgress(progress));
+      if (controller.signal.aborted) return;
+      setPoliteAnnouncement(`Saving ${total.toLocaleString()} photos.`);
+      let lastUpdate = 0;
+      const summary = await client.saveMetadata({
+        photos,
+        assets: photos.flatMap((p) => files.get(p.id) ?? []),
+        signal: controller.signal,
+        onProgress: (next, savedFile) => {
+          if (savedFile) keepSavedFile(savedFile);
+          const now = performance.now();
+          if (now - lastUpdate < PROGRESS_INTERVAL_MS) return;
+          lastUpdate = now;
+          setSaveProgress(next);
+        },
+      });
+      setSaveSummary(summary);
+      const { title, notes } = describeSave(summary);
+      const announce = summary.failedFiles.length > 0 ? setAssertiveAnnouncement : setPoliteAnnouncement;
+      announce([title, ...notes].join(" "));
+    } catch (err) {
+      // The operator closed the folder picker.
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      const message = err instanceof Error ? err.message : String(err);
+      setSaveError(message);
+      setAssertiveAnnouncement(message);
+    } finally {
+      client.terminate();
+      saveAbortRef.current = null;
+      setSaveProgress(null);
+      if (savedFiles.size > 0) {
+        updatePhotos(allPhotosRef.current);
+        setAssetMap((prev) => {
+          const next = new Map(prev);
+          for (const [id, file] of savedFiles) {
+            const asset = next.get(id);
+            if (asset) next.set(id, assetAfterSave(asset, file));
           }
-          targetDirHandle =
-            grantedInPlace ??
-            (await window.showDirectoryPicker({
-              id: "hockey-pic-inplace",
-              mode: "readwrite",
-            }));
-        } else {
-          targetDirHandle = await window.showDirectoryPicker({
-            id: "hockey-pic-export",
-            mode: "readwrite",
-          });
-        }
-        await saveDirectoryHandle("export_dir", targetDirHandle).catch(() => {});
-
-        setExportProgress({
-          completed: 0,
-          total:
-            options.exportScope === "selected_only"
-              ? rankedOutput.selectedPhotos.length
-              : rankedOutput.photos.length,
+          return next;
         });
-
-        const summary = await getSharedComputeWorkerClient().exportFinder({
-          targetDirHandle,
-          sourceDirHandle,
-          photos: rankedOutput.photos,
-          assets: Array.from(assetMap.values()),
-          options,
-          onProgress: (completed, total, currentFile) => {
-            setExportProgress({ completed, total, currentFile });
-          },
-        });
-
-        setExportProgress(null);
-        setExportSummary(summary);
-        setPoliteAnnouncement(
-          `Wrote ${summary.exportedPhotos} Finder-ranked photos to ${summary.destinationName}.`,
-        );
-      } catch (err) {
-        setExportProgress(null);
-        if (err instanceof DOMException && err.name === "AbortError") {
-          return;
-        }
-        const message = err instanceof Error ? err.message : String(err);
-        setExportError(message);
-        setAssertiveAnnouncement(`Export failed: ${message}`);
       }
-    },
-    [assetMap, platformReport, rankedOutput, sourceDirHandle],
-  );
+    }
+  }, [connectSource, platformReport, progress, rankedOutput.photos, updatePhotos]);
+
+  const isSaving = saveProgress !== null;
+  useEffect(() => {
+    if (!isSaving) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [isSaving]);
 
   const handlePlayerFilterChange = useCallback((playerFilter: PlayerFilter) => {
     setGalleryView((prev) => ({ ...prev, player: playerFilter }));
@@ -876,10 +992,6 @@ export function App() {
     [assetMap, rankedOutput, sourceDirHandle],
   );
 
-  const canWriteFilesystem = Boolean(
-    platformReport?.allRequiredPassed && platformReport?.canReadWriteFilesystem,
-  );
-
   const forecast = useMemo(
     () =>
       forecastRun({
@@ -900,6 +1012,7 @@ export function App() {
         platformReport={platformReport}
         isCheckingPlatform={isCheckingPlatform}
         phase={progress.phase}
+        isSaving={isSaving}
         sourceName={sourceName}
         photoCount={rankedOutput.photos.length}
         selectedCount={rankedOutput.selectedPhotos.length}
@@ -909,7 +1022,10 @@ export function App() {
         rosterCount={roster.length}
         detectedGames={headerDetectedGames}
         selectedGameId={selectedGameId}
-        onSelectGame={setSelectedGameId}
+        onSelectGame={(id) => {
+          setSelectedGameId(id);
+          setGalleryView((prev) => ({ ...prev, time: null }));
+        }}
         onOpenFolder={() => {
           void handleOpenFolder();
         }}
@@ -919,10 +1035,26 @@ export function App() {
         onPause={handlePause}
         onResume={handleResume}
         onCancel={handleCancel}
+        canReset={activeGamePhotos.some(isProcessed)}
+        onOpenReset={() => setResetModalOpen(true)}
         onOpenRoster={() => setRosterModalOpen(true)}
-        onOpenExport={handleOpenExport}
+        onSave={() => {
+          void handleSave();
+        }}
         onOpenOneDriveUpload={handleOpenOneDriveUpload}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
+      />
+
+      <SaveStatus
+        progress={saveProgress}
+        summary={saveSummary}
+        error={saveError}
+        onStop={() => saveAbortRef.current?.abort()}
+        onDismiss={() => {
+          setSaveSummary(null);
+          setSaveError(null);
+          document.getElementById("photo-gallery-main")?.focus();
+        }}
       />
 
       <FunnelTelemetry
@@ -933,10 +1065,21 @@ export function App() {
         photos={rankedOutput.photos}
         recentPhotos={recentPhotos}
         loadImage={handleLoadImage}
+        onOpenRecent={(photoId, recent) =>
+          setLoupeState({ photoId, orderedIds: recent.map((p) => p.id), recent })
+        }
         onShowDropped={(step) => {
           setGalleryView({ ...DEFAULT_GALLERY_VIEW, filter: `dropped:${step}` });
           document.getElementById("photo-gallery-main")?.focus();
         }}
+        timeRange={galleryView.time}
+        onTimeRangeChange={(time) =>
+          setGalleryView((prev) =>
+            time
+              ? { ...DEFAULT_GALLERY_VIEW, sort: prev.sort, filter: "all", time }
+              : { ...prev, time },
+          )
+        }
       />
 
       <RosterCoverageBar
@@ -988,15 +1131,28 @@ export function App() {
             setLoupeState((prev) => (prev ? { ...prev, photoId: nextId } : null))
           }
           onReview={(orderedIds) => setLoupeState({ photoId: orderedIds[0]!, orderedIds })}
-          onOpenExport={() => {
+          isSaving={isSaving}
+          onSave={() => {
             setLoupeState(null);
-            handleOpenExport();
+            void handleSave();
           }}
           onClose={() => {
-            revealPhoto(loupeState.photoId);
+            // Focus returns to the latest results when the photo was opened there.
+            if (!loupeState.recent) revealPhoto(loupeState.photoId);
             setLoupeState(null);
           }}
           onEdit={handleEdit}
+        />
+      ) : null}
+
+      {resetModalOpen ? (
+        <ResetModal
+          processedCount={activeGamePhotos.filter(isProcessed).length}
+          hasCustomScoring={hasCustomScoring}
+          onReset={(options) => {
+            void handleResetProcessing(options);
+          }}
+          onClose={() => setResetModalOpen(false)}
         />
       ) : null}
 
@@ -1006,28 +1162,6 @@ export function App() {
           team={team}
           onSave={handleSaveRoster}
           onClose={() => setRosterModalOpen(false)}
-        />
-      ) : null}
-
-      {exportModalOpen ? (
-        <ExportModal
-          selectedCount={rankedOutput.selectedPhotos.length}
-          rankedCount={
-            rankedOutput.photos.filter(
-              (p) => p.stageStatus !== "rejected_blur",
-            ).length
-          }
-          samplePhoto={rankedOutput.selectedPhotos[0] ?? rankedOutput.photos[0] ?? null}
-          buildFileName={buildFinderPreviewName}
-          initialOptions={exportOptions}
-          canWriteFilesystem={canWriteFilesystem}
-          progress={exportProgress}
-          summary={exportSummary}
-          error={exportError}
-          onExport={(opts) => {
-            void handleExport(opts);
-          }}
-          onClose={() => setExportModalOpen(false)}
         />
       ) : null}
 

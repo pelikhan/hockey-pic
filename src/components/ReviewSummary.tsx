@@ -1,7 +1,9 @@
 import { useMemo } from "react";
 import { ChevronLeft, FolderOutput, ListChecks, SkipForward } from "lucide-react";
+import { operatorVerdict } from "../lib/operatorEdits";
 import type { PhotoRecord, RosterCoverageSummary } from "../types";
 import { ActionButton } from "./ActionButton";
+import { missingFramingText } from "./photoPresentation";
 
 export interface ReviewSummaryProps {
   queue: readonly PhotoRecord[];
@@ -10,7 +12,8 @@ export interface ReviewSummaryProps {
   onReview: (photoIds: string[]) => void;
   onReviewUndecided: () => void;
   onBack: () => void;
-  onOpenExport: () => void;
+  isSaving: boolean;
+  onSave: () => void;
 }
 
 const photosText = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "photo" : "photos"}`;
@@ -23,11 +26,12 @@ export function ReviewSummary({
   onReview,
   onReviewUndecided,
   onBack,
-  onOpenExport,
+  isSaving,
+  onSave,
 }: ReviewSummaryProps) {
-  const pinned = queue.filter((p) => p.operatorDecision === "pick").length;
-  const excluded = queue.filter((p) => p.operatorDecision === "reject").length;
-  const undecided = queue.length - pinned - excluded;
+  const verdicts = { auto: 0, pick: 0, reject: 0, blurry: 0 };
+  for (const photo of queue) verdicts[operatorVerdict(photo)] += 1;
+  const undecided = verdicts.auto;
   const selectedCount = allPhotos.filter((p) => p.selectedForGame).length;
   // Every exclusion frees a place, and the ranking fills it with a photo nobody has seen.
   const unseen = useMemo(() => {
@@ -39,18 +43,27 @@ export function ReviewSummary({
   const missing = coverage.filter((c) => c.status === "missing");
   const partial = coverage.filter((c) => c.status === "partial");
   const names = (list: readonly RosterCoverageSummary[]) =>
-    list.map((c) => `#${c.player.jerseyNumber} ${c.player.playerName}`).join(", ");
+    list
+      .map((c) => {
+        const needs = c.status === "partial" ? missingFramingText(c) : "";
+        return `#${c.player.jerseyNumber} ${c.player.playerName}${needs && ` (needs ${needs})`}`;
+      })
+      .join(", ");
 
   return (
     <div className="review-summary">
       <dl className="review-summary__counts num">
         <div>
-          <dt>Pinned</dt>
-          <dd>{pinned}</dd>
+          <dt>Favorites</dt>
+          <dd>{verdicts.pick}</dd>
         </div>
         <div>
           <dt>Excluded</dt>
-          <dd>{excluded}</dd>
+          <dd>{verdicts.reject}</dd>
+        </div>
+        <div>
+          <dt>Blurry</dt>
+          <dd>{verdicts.blurry}</dd>
         </div>
         <div>
           <dt>Undecided</dt>
@@ -74,7 +87,7 @@ export function ReviewSummary({
         )}
         {missing.length > 0 && <li>No photo yet: {names(missing)}.</li>}
         {partial.length > 0 && <li>Below the per-player target: {names(partial)}.</li>}
-        <li>Excluding a photo never deletes the file.</li>
+        <li>Excluding a photo or flagging it as blurry never deletes the file.</li>
       </ul>
 
       <div className="button-row">
@@ -95,10 +108,16 @@ export function ReviewSummary({
         <ActionButton
           variant={unseen.length > 0 ? "default" : "primary"}
           icon={<FolderOutput size={16} />}
-          disabledReason={selectedCount === 0 ? "No photos are selected." : null}
-          onClick={onOpenExport}
+          disabledReason={
+            isSaving
+              ? "Wait for saving to finish."
+              : selectedCount === 0
+                ? "No photos are selected."
+                : null
+          }
+          onClick={onSave}
         >
-          Save to Drive
+          Save to Folder
         </ActionButton>
         <ActionButton
           icon={<ChevronLeft size={16} />}

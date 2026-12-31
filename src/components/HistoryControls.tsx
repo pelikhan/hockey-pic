@@ -55,7 +55,7 @@ export function HistoryControls({
         shortcut="⇧L"
         aria-keyshortcuts="Shift+L"
         aria-pressed={isLocked}
-        title="Ignore the pin, exclude, clear, swap, and star keys"
+        title="Ignore the favorite, exclude, clear, swap, and star keys"
         onClick={() => decisionGuard.setLocked(!isLocked)}
       >
         Lock Keys

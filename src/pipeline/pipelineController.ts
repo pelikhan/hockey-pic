@@ -17,6 +17,7 @@ import {
   type ComputeWorkerClient,
 } from "../lib/computeWorkerClient";
 import { operatorFields, type OperatorFields } from "../lib/operatorEdits";
+import { isSameFile } from "../lib/photoAnalysis";
 import { scanFileList } from "../lib/sdScanner";
 import { resolvePhotoPlayers } from "../lib/roster";
 import {
@@ -175,26 +176,27 @@ export function buildDiscoveryResult(
     assetMap.set(asset.id, asset);
   }
 
+  const knownPhoto = (asset: DiscoveredAsset) => {
+    const prev = existingById?.get(asset.id);
+    return prev && isSameFile(prev, asset) ? prev : undefined;
+  };
+
   const games = detectGameSessions(
     assets.map((asset) => ({
       id: asset.id,
       fileName: asset.fileName,
       relativePath: asset.relativePath,
-      lastModified: asset.lastModified,
+      // Saved photos stay in their game.
+      lastModified: knownPhoto(asset)?.cameraLastModified ?? asset.lastModified,
       sizeBytes: asset.fileSize,
     })),
   );
 
   const initialPhotos = assets.map((asset) => {
-    const prev = existingById?.get(asset.id);
-    if (
-      prev &&
-      prev.fileSize === asset.fileSize &&
-      prev.lastModified === asset.lastModified
-    ) {
-      return { ...prev, sessionId };
-    }
-    return buildInitialPhotoRecord(asset, sessionId);
+    const prev = knownPhoto(asset);
+    return prev
+      ? { ...prev, sessionId, lastModified: asset.lastModified }
+      : buildInitialPhotoRecord(asset, sessionId);
   });
 
   return { assets, assetMap, games, initialPhotos };
@@ -268,7 +270,7 @@ export interface RunPipelineParams {
   /** Called after each photo finishes a layer. Do not keep the record: copy it. */
   onPhotoProcessed?: (photo: Readonly<PhotoRecord>) => void;
   /**
-   * The operator can pin, exclude, and assign photos during a run. The run works on
+   * The operator can favor, exclude, and assign photos during a run. The run works on
    * copies, so it reads the latest values here before it saves or ranks.
    */
   getOperatorFields?: (photoId: string) => OperatorFields | undefined;
@@ -388,7 +390,7 @@ export async function runLayeredPipeline(
 
   const speedMeter = new SpeedMeter();
   const createdAtMs = Date.now();
-  const persistCheckpoint = async (batch: PhotoRecord[]) => {
+  const persistCheckpoint = async (batch: PhotoRecord[], phase = progress.phase) => {
     if (!persistToIdb || batch.length === 0) return;
     syncOperatorEdits(batch);
     await savePhotosBatch(batch).catch(() => {});
@@ -398,7 +400,7 @@ export async function runLayeredPipeline(
       sourceFolderName: sourceName,
       totalPhotos: workingPhotos.length,
       selectedCount: workingPhotos.filter((p) => p.selectedForGame).length,
-      phase: progress.phase,
+      phase,
       createdAtMs,
       updatedAtMs: Date.now(),
     }).catch(() => {});
@@ -456,7 +458,7 @@ export async function runLayeredPipeline(
               file: fileBlob,
               fileName: asset.fileName,
               relativePath: asset.relativePath,
-              lastModified: asset.lastModified,
+              lastModified: photo.cameraLastModified ?? asset.lastModified,
               minSharpnessGate: portfolioConfig.minSharpnessGate,
             });
             photo.fingerprint = res.fingerprint;
@@ -775,6 +777,7 @@ export async function runLayeredPipeline(
         photos: workingPhotos,
         roster,
         idealPerPlayer: portfolioConfig.preferredMinPerPlayer,
+        minimums: portfolioConfig,
         maxRecoveryBatch: MAX_RECOVERY_PHOTOS,
       });
 
@@ -818,7 +821,7 @@ export async function runLayeredPipeline(
 
     const finalRanked = await rankWorkingPhotos();
 
-    await persistCheckpoint(finalRanked.photos);
+    await persistCheckpoint(finalRanked.photos, "complete");
     onRankedSnapshot(finalRanked);
 
     const metCount = finalRanked.rosterCoverage.filter((c) => c.status === "met").length;
@@ -838,7 +841,7 @@ export async function runLayeredPipeline(
       activeModelLabel: null,
       message:
         totalRoster > 0
-          ? `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected ${finalRanked.selectedPhotos.length} (${metCount}/${totalRoster} players hit ${portfolioConfig.preferredMinPerPlayer}+ goal)${jerseyProblem}`
+          ? `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected ${finalRanked.selectedPhotos.length} (${metCount}/${totalRoster} players have enough photos)${jerseyProblem}`
           : `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected top ${finalRanked.selectedPhotos.length}${jerseyProblem}`,
     });
 

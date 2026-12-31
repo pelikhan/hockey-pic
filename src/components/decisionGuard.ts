@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import type { OperatorDecision } from "../types";
+import type { OperatorVerdict } from "../lib/operatorEdits";
 
 /** A photo must be on screen this long before a key can decide on it. */
 export const MIN_VIEW_MS = 200;
@@ -15,11 +15,13 @@ export type GuardVerdict =
 
 export interface GuardRequest {
   photoId: string;
-  current: OperatorDecision;
-  next: OperatorDecision;
+  current: OperatorVerdict;
+  next: OperatorVerdict;
   repeat: boolean;
   now: number;
 }
+
+const excludes = (verdict: OperatorVerdict) => verdict === "reject" || verdict === "blurry";
 
 /**
  * Decides whether a key press was meant. It rejects held keys, presses made before the
@@ -28,7 +30,7 @@ export interface GuardRequest {
 export function createDecisionGuard() {
   let locked = false;
   let shown: { photoId: string; at: number } | null = null;
-  let pending: { photoId: string; next: OperatorDecision; at: number } | null = null;
+  let pending: { photoId: string; next: OperatorVerdict; at: number } | null = null;
   const held = new Set<string>();
   const listeners = new Set<() => void>();
 
@@ -77,8 +79,7 @@ export function createDecisionGuard() {
           message: "Key ignored: too fast. Press it again.",
         };
       }
-      const reverses =
-        (current === "pick" && next === "reject") || (current === "reject" && next === "pick");
+      const reverses = current === "pick" ? excludes(next) : next === "pick" && excludes(current);
       if (reverses) {
         const confirmed =
           pending?.photoId === photoId &&
@@ -90,9 +91,11 @@ export function createDecisionGuard() {
             accepted: false,
             reason: "confirm",
             message:
-              next === "reject"
-                ? "You pinned this photo. Press X again to exclude it."
-                : "You excluded this photo. Press P again to pin it.",
+              next === "pick"
+                ? `You ${current === "blurry" ? "flagged this photo as blurry" : "excluded this photo"}. Press F again to make it a favorite.`
+                : next === "blurry"
+                  ? "This photo is a favorite. Press B again to flag it as blurry."
+                  : "This photo is a favorite. Press X again to exclude it.",
           };
         }
       }

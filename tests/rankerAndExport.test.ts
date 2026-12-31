@@ -25,6 +25,7 @@ import {
   serializeRosterCsv,
   teamsFuzzyMatch,
 } from "../src/lib/roster";
+import { photosToSave, saveMetadataToOriginals } from "../src/lib/metadataSave";
 import { computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
 import {
   extractLargestEmbeddedJpeg,
@@ -147,6 +148,7 @@ function makePhotoRecord(overrides: Partial<PhotoRecord> & { id: string }): Phot
     manualJerseyNumber: overrides.manualJerseyNumber ?? null,
     manualPlayerName: overrides.manualPlayerName ?? null,
     operatorDecision: overrides.operatorDecision ?? "auto",
+    operatorBlurry: overrides.operatorBlurry,
     starRating: overrides.starRating ?? 0,
     sharpnessSubScore: overrides.sharpnessSubScore ?? 0,
     faceEyeSubScore: overrides.faceEyeSubScore ?? 0,
@@ -701,6 +703,22 @@ describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
 });
 
 describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
+  it("replaces a photo that the operator flagged as blurry", () => {
+    const photos = [
+      makePhotoRecord({ id: "p1", operatorDecision: "reject", operatorBlurry: true }),
+      makePhotoRecord({ id: "p2" }),
+    ];
+    const { photos: ranked, selectedPhotos } = scoreAndRankAllPhotos(
+      photos,
+      DEFAULT_SCORING_WEIGHTS,
+      [],
+      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
+      "Sno-King Jr. Thunderbirds 14UAA",
+    );
+    expect(selectedPhotos.map((p) => p.id)).toEqual(["p2"]);
+    expect(ranked.find((p) => p.id === "p1")?.selectionReason).toBe("excluded_blurry");
+  });
+
   it("ranks all 5,000 photos deterministically, excludes blur, satisfies >=2 player quotas, and enforces burst diversity", () => {
     const roster = parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV);
     const photos: PhotoRecord[] = [];
@@ -1149,6 +1167,57 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(star14Selected.length).toBeLessThan(30);
   });
 
+  it("reserves portraits and whole-body photos of each player separately", () => {
+    const team = "Sno-King Jr. Thunderbirds 14UAA";
+    const roster = parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV).slice(0, 2); // #1, #4
+    const base = makePhotoRecord({ id: "base" });
+    const photo = (
+      id: string,
+      framingType: FramingType,
+      faceEyeScore: number,
+      numbers: string[],
+    ) =>
+      makePhotoRecord({
+        id,
+        layer2: { ...base.layer2!, framingType, faceEyeScore },
+        matchedPlayers: numbers.map((jerseyNumber, i) => ({
+          team,
+          jerseyNumber,
+          playerName: null,
+          confidence: 0.95,
+          isTargetTeam: true,
+          isPrimary: i === 0,
+        })),
+      });
+    const photos = [
+      ...[1, 2, 3, 4].map((n) => photo(`body-${n}`, "whole_body", 99, ["1"])),
+      photo("portrait", "portrait_closeup", 40, ["1"]),
+      // A photo of #1 with #4 in the background is not a whole-body photo of #4.
+      photo("shared", "whole_body", 30, ["1", "4"]),
+      photo("knees-up", "three_quarter", 35, ["4"]),
+    ];
+    const rank = (minPortraitsPerPlayer: number, minBodyPerPlayer: number) =>
+      scoreAndRankAllPhotos(
+        photos,
+        DEFAULT_SCORING_WEIGHTS,
+        roster,
+        { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4, minPortraitsPerPlayer, minBodyPerPlayer },
+        team,
+      );
+
+    const output = rank(1, 1);
+    const selected = output.selectedPhotos.map((p) => p.id);
+    expect(selected).toContain("portrait");
+    expect(selected.filter((id) => id.startsWith("body"))).toHaveLength(1);
+    expect(selected).toEqual(expect.arrayContaining(["knees-up", "shared"]));
+    expect(output.rosterCoverage).toMatchObject([
+      { status: "met", missingPortraits: 0, missingBody: 0 },
+      { status: "partial", selectedCount: 2, missingPortraits: 1, missingBody: 1 },
+    ]);
+
+    expect(rank(0, 2).selectedPhotos.map((p) => p.id)).not.toContain("portrait");
+  });
+
   it("identifies underrepresentedPlayers when a rostered player has < preferredMinPerPlayer candidates", () => {
     const roster = parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV).slice(0, 3); // #1, #4, #7
     const photos = [
@@ -1201,7 +1270,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
       photos,
       DEFAULT_SCORING_WEIGHTS,
       roster,
-      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 10 },
+      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 10, minPortraitsPerPlayer: 0 },
       "Sno-King Jr. Thunderbirds 14UAA",
     );
 
@@ -2499,5 +2568,121 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
         Reflect.deleteProperty(globalThis, "localStorage");
       }
     }
+  });
+});
+
+describe("Save to Folder", () => {
+  const FILE_TIME = 1_735_600_000_000;
+  const CAMERA_XMP = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"><xmp:Rating>0</xmp:Rating></rdf:Description></rdf:RDF></x:xmpmeta>${" ".repeat(4096)}<?xpacket end="w"?>`;
+  const LIGHTROOM_XMP = CAMERA_XMP.replace(
+    "</xmp:Rating>",
+    '</xmp:Rating><crs:Exposure2012 xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/">+0.35</crs:Exposure2012>',
+  );
+
+  const makeFile = (id: string, existingXmpXml = CAMERA_XMP) => {
+    const jpeg = buildSyntheticCanonJpeg({ existingXmpXml });
+    const handle = new MockFileHandle(`${id}.JPG`, jpeg.jpegBytes);
+    const photo = makePhotoRecord({
+      id,
+      fileName: `${id}.JPG`,
+      fileSize: jpeg.jpegBytes.byteLength,
+      selectedForGame: true,
+      selectionRank: 1,
+      finalScore: 90,
+    });
+    const asset = {
+      id,
+      fileSize: photo.fileSize,
+      lastModified: FILE_TIME,
+      jpegHandle: handle as unknown as FileSystemFileHandle,
+    } as DiscoveredAsset;
+    return { id, handle, photo, asset, scan: jpeg.scanAndEoiBytes };
+  };
+  type TestFile = ReturnType<typeof makeFile>;
+  const save = (files: TestFile[], options: { signal?: AbortSignal; onFile?: (id: string) => void } = {}) =>
+    saveMetadataToOriginals({
+      photos: files.map((f) => f.photo),
+      assetMap: new Map(files.map((f) => [f.id, f.asset])),
+      signal: options.signal,
+      onProgress: (_progress, savedFile) => savedFile && options.onFile?.(savedFile.photoId),
+    });
+  const failToWrite = (file: TestFile) => {
+    file.handle.createWritable = async () => {
+      throw new Error("card is locked");
+    };
+    return file;
+  };
+
+  it("writes the rating into the original and keeps its name and image data", async () => {
+    const file = makeFile("a");
+    expect(await save([file])).toMatchObject({ saved: 1, failedFiles: [] });
+    expect(file.handle.name).toBe("a.JPG");
+    expect(file.handle.getText()).toContain('xmp:Rating="5"');
+    expect(file.handle.getRawBytes().slice(-file.scan.byteLength)).toEqual(file.scan);
+
+    expect(await save([file])).toMatchObject({ saved: 0, unchanged: 1 });
+  });
+
+  it("skips photos without a JPEG and photos edited in another app", async () => {
+    const raw = makeFile("raw");
+    raw.asset.jpegHandle = undefined;
+    const edited = makeFile("edited", LIGHTROOM_XMP);
+    const before = edited.handle.getRawBytes();
+    expect(await save([raw, edited])).toMatchObject({
+      saved: 0,
+      skippedNoJpeg: 1,
+      skippedOtherEdits: 1,
+      failedFiles: [],
+    });
+    expect(edited.handle.getRawBytes()).toEqual(before);
+  });
+
+  it("continues after one failure and gives up after three in a row", async () => {
+    const one = await save([failToWrite(makeFile("a")), makeFile("b")]);
+    expect(one).toMatchObject({ saved: 1, failedFiles: ["a.JPG"], error: null });
+
+    const last = makeFile("d");
+    const three = await save([...["a", "b", "c"].map((id) => failToWrite(makeFile(id))), last]);
+    expect(three.failedFiles).toHaveLength(3);
+    expect(three.error).toContain("card is locked");
+    expect(last.handle.createWritableOptionsLog).toHaveLength(0);
+  });
+
+  it("does not write to a different file with the same path", async () => {
+    const file = makeFile("a");
+    file.asset.fileSize += 1;
+    expect(await save([file])).toMatchObject({ saved: 0, failedFiles: ["a.JPG"] });
+    expect(file.handle.createWritableOptionsLog).toHaveLength(0);
+  });
+
+  it("stops between files and reports the finished ones", async () => {
+    const controller = new AbortController();
+    const saved: string[] = [];
+    const summary = await save([makeFile("a"), makeFile("b")], {
+      signal: controller.signal,
+      onFile: (id) => {
+        saved.push(id);
+        controller.abort();
+      },
+    });
+    expect(summary).toMatchObject({ saved: 1, stopped: true });
+    expect(saved).toEqual(["a"]);
+  });
+
+  it("updates a photo that was saved earlier and is no longer selected", async () => {
+    const file = makeFile("a");
+    await save([file]);
+    const flagged: PhotoRecord = {
+      ...file.photo,
+      cameraLastModified: FILE_TIME,
+      selectedForGame: false,
+      selectionRank: null,
+      operatorDecision: "reject",
+    };
+    const neverSaved = { ...flagged, id: "b", cameraLastModified: undefined };
+    expect(photosToSave([flagged, neverSaved])).toEqual([flagged]);
+    await save([{ ...file, photo: flagged }]);
+    expect(file.handle.getText()).toContain('xmp:Rating="1"');
+    expect(file.handle.getText()).not.toContain("Selected-Top-200");
   });
 });
