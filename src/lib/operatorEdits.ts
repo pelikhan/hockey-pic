@@ -4,8 +4,10 @@ import type {
   OperatorDecision,
   PanoramicOperatorOverride,
   PhotoRecord,
+  RosterPlayer,
 } from "../types";
 import { savedFileFields } from "./photoAnalysis";
+import { normalizeJerseyNumber } from "./roster";
 
 /** The fields the operator controls. Everything else comes from the pipeline. */
 export type OperatorFields = Pick<
@@ -109,6 +111,132 @@ export function autoCropEdit(photo: PhotoRecord, disabled: boolean): OperatorEdi
   return {
     photoId: photo.id,
     patch: { disableAutoCrop: disabled || undefined },
+  };
+}
+
+export type PlayerIdInputResolution =
+  | { kind: "clear" }
+  | { kind: "assign"; jerseyNumber: string; playerName: string | null; onRoster: boolean }
+  | { kind: "invalid"; message: string };
+
+/** Formats a roster player the same way datalist options display it. */
+export function formatRosterOption(player: Pick<RosterPlayer, "jerseyNumber" | "playerName">): string {
+  return `#${player.jerseyNumber} ${player.playerName}`;
+}
+
+/**
+ * Parses operator input from the preview pane player ID field.
+ * Accepts an empty string (reset to automatic detection), a roster label (`#14 Claire Tremblay`),
+ * a jersey number / player ID (`14`, `#07`, `00`, or an unlisted ID like `99`), or a unique
+ * roster player name.
+ */
+export function resolvePlayerIdInput(
+  rawInput: string,
+  roster: readonly RosterPlayer[],
+): PlayerIdInputResolution {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return { kind: "clear" };
+
+  const normalizedLabel = trimmed.replace(/\s+/g, " ").toLowerCase();
+  const exactOption = roster.find(
+    (p) => formatRosterOption(p).replace(/\s+/g, " ").toLowerCase() === normalizedLabel,
+  );
+  if (exactOption) {
+    return {
+      kind: "assign",
+      jerseyNumber: normalizeJerseyNumber(exactOption.jerseyNumber),
+      playerName: exactOption.playerName,
+      onRoster: true,
+    };
+  }
+
+  const jerseyMatch = trimmed.match(/^#?\s*(\d{1,3})$/);
+  if (jerseyMatch) {
+    const normalized = normalizeJerseyNumber(jerseyMatch[1]!);
+    if (!normalized) {
+      return { kind: "invalid", message: "Enter a player # (e.g. 14) or choose a roster player." };
+    }
+    const rosterHit = roster.find((p) => normalizeJerseyNumber(p.jerseyNumber) === normalized);
+    return {
+      kind: "assign",
+      jerseyNumber: rosterHit ? normalizeJerseyNumber(rosterHit.jerseyNumber) : normalized,
+      playerName: rosterHit?.playerName ?? null,
+      onRoster: Boolean(rosterHit),
+    };
+  }
+
+  const exactNameMatches = roster.filter(
+    (p) => p.playerName.trim().toLowerCase() === normalizedLabel,
+  );
+  if (exactNameMatches.length === 1) {
+    const hit = exactNameMatches[0]!;
+    return {
+      kind: "assign",
+      jerseyNumber: normalizeJerseyNumber(hit.jerseyNumber),
+      playerName: hit.playerName,
+      onRoster: true,
+    };
+  }
+
+  if (roster.length > 0 && /[a-zA-Z]/.test(trimmed)) {
+    const partialMatches = roster.filter((p) =>
+      p.playerName.trim().toLowerCase().includes(normalizedLabel),
+    );
+    if (partialMatches.length === 1) {
+      const hit = partialMatches[0]!;
+      return {
+        kind: "assign",
+        jerseyNumber: normalizeJerseyNumber(hit.jerseyNumber),
+        playerName: hit.playerName,
+        onRoster: true,
+      };
+    }
+    if (partialMatches.length > 1) {
+      return {
+        kind: "invalid",
+        message: `Multiple players match "${trimmed}". Enter a jersey # or pick from the list.`,
+      };
+    }
+  }
+
+  return {
+    kind: "invalid",
+    message: "Enter a player # (e.g. 14) or choose a roster player.",
+  };
+}
+
+/** Builds an undoable edit assigning (or clearing) the main player ID on a photo. */
+export function playerAssignmentEdit(
+  photo: PhotoRecord,
+  jerseyNumber: string | null,
+  roster: readonly RosterPlayer[] = [],
+  explicitPlayerName?: string | null,
+): OperatorEdit {
+  const normalized = jerseyNumber !== null ? normalizeJerseyNumber(jerseyNumber) : "";
+  if (!normalized) {
+    return {
+      photoId: photo.id,
+      patch: { manualJerseyNumber: null, manualPlayerName: null },
+    };
+  }
+  const rosterHit =
+    (explicitPlayerName
+      ? roster.find(
+          (p) =>
+            normalizeJerseyNumber(p.jerseyNumber) === normalized &&
+            p.playerName === explicitPlayerName,
+        )
+      : undefined) ??
+    roster.find((p) => normalizeJerseyNumber(p.jerseyNumber) === normalized);
+  return {
+    photoId: photo.id,
+    patch: {
+      manualJerseyNumber: rosterHit ? normalizeJerseyNumber(rosterHit.jerseyNumber) : normalized,
+      manualPlayerName:
+        explicitPlayerName !== undefined
+          ? explicitPlayerName?.trim() || null
+          : (rosterHit?.playerName ?? null),
+    },
   };
 }
 
