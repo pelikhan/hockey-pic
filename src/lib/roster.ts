@@ -316,6 +316,22 @@ export function parseRosterCsv(
   const positionIdx = headerRow.findIndex(
     (h) => h === "position" || h === "pos",
   );
+  const nameplateIdx = headerRow.findIndex(
+    (h) =>
+      h === "nameplate" ||
+      h === "name_bar" ||
+      h === "namebar" ||
+      h === "back_name" ||
+      h === "surname" ||
+      h === "last_name",
+  );
+  const captaincyIdx = headerRow.findIndex(
+    (h) =>
+      h === "captaincy" ||
+      h === "captain" ||
+      h === "letter" ||
+      h === "role_letter",
+  );
 
   // Allow Sprocket Sports table pastes with (#, Name, Position) and no team column
   // when numberIdx & nameIdx are present AND either tab-delimited or explicit default team.
@@ -346,6 +362,10 @@ export function parseRosterCsv(
     const rawName = (row[nameIdx] ?? "").trim().replace(/\s+/g, " ");
     const rawPosition =
       positionIdx >= 0 ? (row[positionIdx] ?? "").trim() : "";
+    const rawNameplate =
+      nameplateIdx >= 0 ? (row[nameplateIdx] ?? "").trim() : "";
+    const rawCaptaincy =
+      captaincyIdx >= 0 ? (row[captaincyIdx] ?? "").trim().toUpperCase() : "";
 
     const jerseyNumber = normalizeJerseyNumber(rawNumber);
     if (!rawTeam || !jerseyNumber || !rawName) {
@@ -368,10 +388,70 @@ export function parseRosterCsv(
     if (rawPosition) {
       player.position = rawPosition;
     }
+    const cleanNameplate = normalizeNameplateString(rawNameplate);
+    if (cleanNameplate) {
+      player.nameplate = cleanNameplate;
+    }
+    if (rawCaptaincy === "C" || rawCaptaincy === "A") {
+      player.captaincy = rawCaptaincy;
+    }
     players.push(player);
   }
 
   return players;
+}
+
+/**
+ * Normalizes a nameplate string to uppercase ASCII letters (stripping spaces/punctuation/diacritics).
+ */
+export function normalizeNameplateString(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/[^A-Z]/g, "");
+}
+
+/**
+ * Resolves the expected jersey back nameplate text for a roster player.
+ * Uses explicit `player.nameplate` when provided; otherwise extracts the surname
+ * from `player.playerName` (handling privacy-shortened 1-letter initials like "Marin W").
+ */
+export function resolveRosterNameplate(
+  player: Pick<RosterPlayer, "playerName" | "nameplate">,
+): { text: string; isInitialOnly: boolean } | null {
+  const explicit = normalizeNameplateString(player.nameplate);
+  if (explicit) {
+    return { text: explicit, isInitialOnly: explicit.length === 1 };
+  }
+  const tokens = player.playerName
+    .trim()
+    .replace(/\.+$/g, "")
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length < 2) {
+    return null;
+  }
+  // Drop common suffixes like Jr., III
+  let lastIdx = tokens.length - 1;
+  while (
+    lastIdx >= 1 &&
+    /^(?:jr|sr|ii|iii|iv)\.?$/i.test(tokens[lastIdx]!)
+  ) {
+    lastIdx -= 1;
+  }
+  // Combine common multi-part surname particles (e.g. "Van Der Berg", "De La Cruz", "St. Louis")
+  const particles = new Set(["de", "del", "della", "la", "le", "st", "st.", "van", "von", "mac", "mc", "da"]);
+  let startIdx = lastIdx;
+  while (startIdx > 1 && particles.has(tokens[startIdx - 1]!.toLowerCase())) {
+    startIdx -= 1;
+  }
+  const surname = normalizeNameplateString(tokens.slice(startIdx, lastIdx + 1).join(""));
+  if (!surname) {
+    return null;
+  }
+  return { text: surname, isInitialOnly: surname.length === 1 };
 }
 
 /**
@@ -381,21 +461,28 @@ export function serializeRosterCsv(players: RosterPlayer[]): string {
   const includePosition = players.some(
     (p) => typeof p.position === "string" && p.position.trim() !== "",
   );
-  const header = includePosition
-    ? "team,jersey_number,player_name,position"
-    : "team,jersey_number,player_name";
+  const includeNameplate = players.some(
+    (p) => typeof p.nameplate === "string" && p.nameplate.trim() !== "",
+  );
+  const includeCaptaincy = players.some(
+    (p) => p.captaincy === "C" || p.captaincy === "A",
+  );
+  const columns = ["team", "jersey_number", "player_name"];
+  if (includePosition) columns.push("position");
+  if (includeNameplate) columns.push("nameplate");
+  if (includeCaptaincy) columns.push("captaincy");
 
-  const lines = [header];
+  const lines = [columns.join(",")];
   for (const player of players) {
-    const team = escapeCsvCell(player.team.trim());
-    const number = escapeCsvCell(normalizeJerseyNumber(player.jerseyNumber));
-    const name = escapeCsvCell(player.playerName.trim());
-    if (includePosition) {
-      const pos = escapeCsvCell((player.position ?? "").trim());
-      lines.push(`${team},${number},${name},${pos}`);
-    } else {
-      lines.push(`${team},${number},${name}`);
-    }
+    const cells = [
+      escapeCsvCell(player.team.trim()),
+      escapeCsvCell(normalizeJerseyNumber(player.jerseyNumber)),
+      escapeCsvCell(player.playerName.trim()),
+    ];
+    if (includePosition) cells.push(escapeCsvCell((player.position ?? "").trim()));
+    if (includeNameplate) cells.push(escapeCsvCell((player.nameplate ?? "").trim()));
+    if (includeCaptaincy) cells.push(escapeCsvCell(player.captaincy ?? ""));
+    lines.push(cells.join(","));
   }
   return `${lines.join("\n")}\n`;
 }

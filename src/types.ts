@@ -594,6 +594,56 @@ export interface Layer2PoseAnalysis {
   fallbackReason?: string;
 }
 
+export type JerseyReadLocation =
+  | "back"
+  | "left_sleeve"
+  | "right_sleeve"
+  | "helmet"
+  | "pants"
+  | "chest"
+  | "unknown";
+
+export type OcclusionSide = "left" | "right" | "both" | "none" | "unknown";
+
+export interface PartialIdentityObservation {
+  /** Index into Layer3SemanticAnalysis.detectedPlayers when aligned, or -1 if standalone. */
+  playerIndex: number;
+  isPrimary: boolean;
+  isGoalie?: boolean;
+  team?: string | null;
+  jerseyColor?: JerseyColor | null;
+  /** Partial pattern using '_' or '?' for missing digits (e.g. "8_", "_6", "14 or 19"). */
+  partialDigits?: string | null;
+  occludedSide?: OcclusionSide;
+  /** Inferred total digit count on the jersey (1 or 2) when visible geometry supports it. */
+  digitCountHint?: 1 | 2 | null;
+  location?: JerseyReadLocation;
+  /** Visible uppercase letters on the back shoulder yoke nameplate (use '_' for occluded gaps, e.g. "CA_HAN"). */
+  nameplateText?: string | null;
+  /** Approximate total letter count estimated from nameplate width when letters are blurred. */
+  nameplateEstimatedLength?: number | null;
+  /** Front-chest captaincy letter when visible. */
+  captainLetter?: "C" | "A" | null;
+  /** Optional normalized bounding box when anchored to a specific detection/ROI. */
+  box?: BoundingBoxNormalized | null;
+  confidence: number; // 0..1
+}
+
+export type JerseyScanRoiKind =
+  | "back_number"
+  | "nameplate"
+  | "left_sleeve"
+  | "right_sleeve"
+  | "helmet";
+
+export interface JerseyScanRoi {
+  kind: JerseyScanRoiKind;
+  box: BoundingBoxNormalized;
+  /** Clockwise rotation angle (radians) required to bring the ROI upright. */
+  angleRad: number;
+  confidence: number; // 0..1
+}
+
 export interface DetectedJerseyPlayer {
   team: string | null;
   jerseyNumber: string | null;
@@ -601,8 +651,8 @@ export interface DetectedJerseyPlayer {
   isPrimary: boolean;
   /** Jersey as described by the vision model. */
   jerseyColor?: JerseyColor | null;
-  /** A number deduced from another frame or the roster, not read on this player. */
-  source?: "burst_propagation" | "goalie_backfill";
+  /** A number deduced from another frame, partial cues, or roster constraints, not read directly in full. */
+  source?: "burst_propagation" | "goalie_backfill" | "partial_deduction";
 }
 
 export type PlayerMatchSource =
@@ -610,6 +660,7 @@ export type PlayerMatchSource =
   | "vlm"
   | "burst_propagation"
   | "goalie_backfill"
+  | "partial_deduction"
   | "pose_inference";
 
 export interface MatchedPlayer {
@@ -719,6 +770,8 @@ export interface Layer3SemanticAnalysis {
   siglipFallbackReason?: string | null;
   vlmAnalyzed: boolean;
   detectedPlayers: DetectedJerseyPlayer[];
+  /** Structured partial jersey-digit, nameplate, and captaincy observations for roster narrowing & exclusion. */
+  partialObservations?: PartialIdentityObservation[];
   actions: HockeyAction[];
   caption: string;
   vlmCoolnessScore: number | null;     // 0..100
@@ -815,6 +868,10 @@ export interface RosterPlayer {
   jerseyNumber: string; // Normalized string (e.g., "7", "14", "00")
   playerName: string;
   position?: string;
+  /** Optional explicit uppercase back-of-jersey nameplate string (overrides surname extraction). */
+  nameplate?: string;
+  /** Optional captaincy letter on chest ("C" or "A"). */
+  captaincy?: "C" | "A";
 }
 
 export interface ScoringWeights {
