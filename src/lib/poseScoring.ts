@@ -10,7 +10,7 @@ import type {
 } from "../types";
 import { mapRawSharpnessToScore } from "./imageMetrics";
 import { measurePlayerExposure } from "./playerExposure";
-import { measureJerseyColor } from "./teamJersey";
+import { hasRefereeStripes, measureJerseyColor } from "./teamJersey";
 
 const NUM_COCO_KEYPOINTS = 17;
 
@@ -2435,15 +2435,16 @@ export function evaluatePoseAndFraming(
   options?: { includePlayerSharpness?: boolean },
 ): Layer2PoseAnalysis {
   const includePlayerSharpness = options?.includePlayerSharpness ?? true;
-  const validDetections = detections.filter(
+  const players = detections.filter(
     (d) =>
       d &&
       d.box &&
       d.box.x2 - d.box.x1 > 1e-4 &&
-      d.box.y2 - d.box.y1 > 1e-4,
+      d.box.y2 - d.box.y1 > 1e-4 &&
+      !(rgbaOptional && hasRefereeStripes(rgbaOptional, imageWidth, imageHeight, d.keypoints)),
   );
 
-  if (validDetections.length === 0) {
+  if (players.length === 0) {
     return {
       playerCount: 0,
       primarySubjectBox: null,
@@ -2464,7 +2465,7 @@ export function evaluatePoseAndFraming(
     };
   }
 
-  const primary = selectPrimarySubject(validDetections);
+  const primary = selectPrimarySubject(players);
   const normalizedKeypoints: Keypoint2D[] = Array.from(
     { length: NUM_COCO_KEYPOINTS },
     (_, i) => getKeypoint(primary.keypoints, i),
@@ -2511,7 +2512,7 @@ export function evaluatePoseAndFraming(
     evaluateHockeyPoseArchetypes(
       primaryBox,
       normalizedKeypoints,
-      validDetections,
+      players,
       imageWidth,
       imageHeight,
       rawKinematics,
@@ -2545,7 +2546,7 @@ export function evaluatePoseAndFraming(
       : { subjectSharpnessScore: null, subjectBackgroundBlurRatio: null };
 
   return {
-    playerCount: validDetections.length,
+    playerCount: players.length,
     primarySubjectBox: primaryBox,
     jerseyCropBox,
     eyeFocusBox,

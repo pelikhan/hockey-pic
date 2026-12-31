@@ -6,6 +6,7 @@ import {
   DEFAULT_SCORING_WEIGHTS,
   type InferenceWorkerRequest,
   type Keypoint2D,
+  type Layer2PoseAnalysis,
   type MetricsWorkerRequest,
   type PhotoRecord,
   type PipelineProgress,
@@ -14,6 +15,7 @@ import {
 import { droppedAt } from "../src/components/filterFunnel";
 import { exportPhotosToFinder } from "../src/lib/exporter";
 import { withSavedFile } from "../src/lib/photoAnalysis";
+import { evaluatePoseAndFraming } from "../src/lib/poseScoring";
 import { loadSessionPhotos } from "../src/lib/storage";
 import { DEFAULT_14UAA_ROSTER_CSV, parseRosterCsv } from "../src/lib/roster";
 import {
@@ -195,6 +197,7 @@ function createFakeInferenceWorker(
   rosterJerseys: string[],
   readJersey?: (photoId: string) => { number: string; uncertain?: boolean },
   keypoints: Keypoint2D[] | null = null,
+  pose?: Layer2PoseAnalysis,
 ): WorkerLike {
   const worker: WorkerLike = {
     onmessage: null,
@@ -217,7 +220,7 @@ function createFakeInferenceWorker(
               requestId: req.requestId,
               ok: true,
               photoId: req.photoId,
-              analysis: {
+              analysis: pose ?? {
                 playerCount: 1,
                 primarySubjectBox: { x1: 0.2, y1: 0.12, x2: 0.72, y2: 0.9 },
                 jerseyCropBox: { x1: 0.28, y1: 0.2, x2: 0.65, y2: 0.58 },
@@ -829,6 +832,48 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(result.get(original.id)).toMatchObject(identity);
     const stored = await loadSessionPhotos("edit-session");
     expect(stored.find((p) => p.id === original.id)).toMatchObject(identity);
+  });
+
+  it("skips no-player frames in action and jersey passes without undoing manual picks or tags", async () => {
+    const files = Array.from({ length: 6 }, (_, i) =>
+      new File([buildMinimalJpeg(i + 1)], `IMG_000${i + 1}.JPG`, {
+        type: "image/jpeg",
+        lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
+      }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "officials");
+    const picked = initialPhotos[0];
+    picked.operatorDecision = "pick";
+    picked.manualJerseyNumber = "19";
+    const ranked = await runLayeredPipeline({
+      sessionId: "officials",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV),
+      pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: files.length },
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      onProgress: () => {},
+      onRankedSnapshot: () => {},
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () =>
+          createFakeInferenceWorker(["14"], undefined, null, evaluatePoseAndFraming([], 768, 512)),
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+
+    const noPlayers = ranked.photos.filter((p) => p.layer2?.playerCount === 0);
+    expect(noPlayers).toHaveLength(files.length);
+    expect(noPlayers.filter((p) => p.layer3).map((p) => p.id)).toEqual([picked.id]);
+    expect(noPlayers.some((p) => p.layer3?.vlmAnalyzed)).toBe(false);
+    expect(ranked.selectedPhotos).toMatchObject([
+      { id: picked.id, operatorDecision: "pick", manualJerseyNumber: "19" },
+    ]);
   });
 
   it("stops a jersey model that keeps failing, and says so", async () => {
