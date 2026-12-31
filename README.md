@@ -109,6 +109,8 @@ The versioned manifest references immutable, checksum-named JSONL and binary par
 
 Open **Enhance picks → Choose output folder** and choose a folder **outside the source folder**. Check **Export automatically after each Run** to write the final picks there. Leave it off to skip the extra work, or use **Export now** to export the current selection after manual review without running analysis again. Automatic export starts off and resets when you reload the page or switch sources.
 
+Turn on **Background blur** in **Enhance picks** or the Loupe’s **Enhancement preview** to soften the rink around the main player. This setting starts off and is remembered for all picks, even with auto-crop off. Compare **Before** and **After** in the Loupe. The effect estimates the player’s outline from the detected pose, so fine details such as sticks can soften. Photos without a reliable player detection get the usual color and contrast corrections without blur.
+
 Up to three local workers decode, correct and encode photos in parallel, depending on available cores and reported device memory. Each worker opens only one original at a time and finishes writing its JPEG before requesting another. The export does not queue decoded images or accumulate finished JPEGs in memory.
 
 Each worker estimates white balance from bright, nearly neutral areas such as ice, applies a limited percentile contrast stretch and lifts dark midtones with gamma correction. It uses the original image at its oriented dimensions, not the small analysis preview. RAW+JPEG pairs use the JPEG; RAW-only picks use the camera’s embedded JPEG, which can be smaller than the sensor image.

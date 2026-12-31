@@ -261,6 +261,7 @@ export function App() {
   const [enhancedFolder, setEnhancedFolder] = useState<FileSystemDirectoryHandle | null>(null);
   const [enhanceAfterRun, setEnhanceAfterRun] = useState(false);
   const [enhanceCropMode, setEnhanceCropMode] = useState<EnhanceCropMode>("original");
+  const [backgroundBlur, setBackgroundBlur] = useState(false);
   const [pendingEnhancement, setPendingEnhancement] = useState<FileSystemDirectoryHandle | null>(null);
   const saveAbortRef = useRef<AbortController | null>(null);
   const [politeAnnouncement, setPoliteAnnouncement] = useState("");
@@ -303,6 +304,7 @@ export function App() {
         if (!active) return;
         restoredCropMode = settings.enhanceCropMode ?? "original";
         setEnhanceCropMode(restoredCropMode);
+        setBackgroundBlur(settings.backgroundBlur === true);
         setWeights(settings.scoringWeights);
         setPortfolioConfig(settings.portfolioConfig);
         setPipelineConfig({
@@ -1292,6 +1294,13 @@ export function App() {
     [updatePhotos],
   );
 
+  const handleBackgroundBlurChange = (enabled: boolean) => {
+    setBackgroundBlur(enabled);
+    void saveUserSettings({ backgroundBlur: enabled }).catch(() => {
+      setAssertiveAnnouncement("Could not save the background blur preference in this browser.");
+    });
+  };
+
   const chooseEnhancedFolder = async () => {
     try {
       if (!window.showDirectoryPicker) throw new Error("This browser cannot open folders.");
@@ -1376,6 +1385,7 @@ export function App() {
             assetMap: files,
             destination: enhance.destination,
             cropMode: enhanceCropMode,
+            backgroundBlur,
           })
         : await client.saveMetadata({
             ...options, assets: photos.flatMap((p) => files.get(p.id) ?? []), sourceDir: dirHandle ?? undefined,
@@ -1552,6 +1562,8 @@ export function App() {
         enhancedFolder={enhancedFolder?.name ?? null}
         enhanceAfterRun={enhanceAfterRun}
         enhanceCropMode={enhanceCropMode}
+        backgroundBlur={backgroundBlur}
+        onBackgroundBlur={handleBackgroundBlurChange}
         onChooseEnhancedFolder={() => void chooseEnhancedFolder()}
         onEnhanceAfterRun={setEnhanceAfterRun}
         onEnhanceCropMode={handleEnhanceCropModeChange}
@@ -1681,6 +1693,8 @@ export function App() {
 
       {loupeState ? (
         <LoupeModal
+          backgroundBlur={backgroundBlur}
+          onBackgroundBlur={handleBackgroundBlurChange}
           learningDetails={learningSettings.collect ? (p) =>
             <LearningDetails key={p.id} session={learning} photo={p} /> : undefined}
           photos={loupePhotos}

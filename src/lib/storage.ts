@@ -165,6 +165,7 @@ export interface UserSettingsRecord {
   exportOptions: ExportOptions;
   rosterEdits: RosterEdits;
   enhanceCropMode?: EnhanceCropMode;
+  backgroundBlur?: boolean;
   updatedAtMs: number;
 }
 
@@ -280,6 +281,7 @@ export function createDefaultUserSettings(): UserSettingsRecord {
     portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG },
     exportOptions: { ...DEFAULT_EXPORT_OPTIONS },
     rosterEdits: {},
+    backgroundBlur: false,
     updatedAtMs: Date.now(),
   };
 }
@@ -504,6 +506,7 @@ export async function loadUserSettings(): Promise<UserSettingsRecord> {
     },
     rosterEdits: stored.rosterEdits ?? migrateSingleRoster(stored.rosterCsv),
     enhanceCropMode: stored.enhanceCropMode ?? "original",
+    backgroundBlur: stored.backgroundBlur === true,
     updatedAtMs: stored.updatedAtMs ?? defaults.updatedAtMs,
   };
 }
@@ -533,6 +536,7 @@ export async function saveUserSettings(
       : current.exportOptions,
     rosterEdits: settings.rosterEdits ?? current.rosterEdits,
     enhanceCropMode: settings.enhanceCropMode ?? current.enhanceCropMode ?? "original",
+    backgroundBlur: settings.backgroundBlur ?? current.backgroundBlur,
     updatedAtMs: Date.now(),
   };
 

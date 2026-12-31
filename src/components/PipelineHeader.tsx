@@ -68,6 +68,8 @@ export interface PipelineHeaderProps {
   enhancedFolder: string | null;
   enhanceAfterRun: boolean;
   enhanceCropMode?: EnhanceCropMode;
+  backgroundBlur?: boolean;
+  onBackgroundBlur?: (enabled: boolean) => void;
   onChooseEnhancedFolder: () => void;
   onEnhanceAfterRun: (enabled: boolean) => void;
   onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
@@ -341,6 +343,16 @@ export function PipelineHeader(props: PipelineHeaderProps) {
                 <option value="adaptive">Allow portrait (best landscape or Instagram 4:5)</option>
                 <option value="none">Off (full frame only)</option>
               </select>
+            </p>
+          )}
+          {props.onBackgroundBlur && (
+            <p>
+              <label>
+                <input type="checkbox" checked={props.backgroundBlur ?? false} disabled={isSaving}
+                  onChange={(event) => props.onBackgroundBlur?.(event.target.checked)} />{" "}
+                Background blur
+              </label>{" "}
+              Keep the main player sharp. Skip blur if no player is detected.
             </p>
           )}
           <p>

@@ -129,10 +129,7 @@ export async function handleComputeWorkerRequest(
       }
 
       case "enhance_preview": {
-        const result = await createEnhancedPreview(request.blob, {
-          cropRect: request.cropRect,
-          maxDim: request.maxDim,
-        });
+        const result = await createEnhancedPreview(request.blob, request);
         emit(
           {
             type: "enhance_preview_result",

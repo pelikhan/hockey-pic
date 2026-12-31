@@ -809,6 +809,8 @@ describe("preview pane main player ID assignment", () => {
       createElement(LoupeModal, {
         photos: [sample],
         allPhotos: [sample],
+        backgroundBlur: true,
+        onBackgroundBlur: () => {},
         photoId: "p1",
         roster,
         coverage: [],
@@ -839,6 +841,8 @@ describe("preview pane main player ID assignment", () => {
     expect(html).toContain("Enhanced preview");
     expect(html).toContain("Enhancement preview");
     expect(html).toMatch(/<input type="checkbox" checked=""\/>Preview export enhancements/);
+    expect(html).toMatch(/<input type="checkbox" checked=""\/>Background blur for all picks/);
+    expect(html).toContain("Blur skipped for this photo.");
     expect(html).toContain('aria-label="Before and after view"');
     expect(html).toMatch(/aria-pressed="true">Split<\/button>/);
   });

@@ -29,6 +29,7 @@ import {
   teamsFuzzyMatch,
 } from "../src/lib/roster";
 import { photosToSave, saveMetadataToOriginals } from "../src/lib/metadataSave";
+import { resolveBlurSubject } from "../src/lib/backgroundBlur";
 import {
   enhanceFramePixels,
   formatWhiteBalanceSummary,
@@ -576,6 +577,56 @@ describe("Enhanced picks", () => {
     rebalancePixels(image);
     expect(image[4]).toBeGreaterThan(50);
     expect(image[4]).toEqual(image[6]);
+  });
+
+  it("softens detail behind an off-center skater without blurring the face, jersey or extended glove", () => {
+    const width = 801, height = 503;
+    const pixels = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < pixels.length; i += 4) {
+      const gray = i % 8 ? 220 : 30;
+      pixels.set([gray, gray, gray, 255], i);
+    }
+    const photo = makePhotoRecord({ id: "skater" });
+    const pose = photo.layer2!;
+    pose.primarySubjectBox = { x1: 0.1, y1: 0.1, x2: 0.6, y2: 0.9 };
+    pose.eyeFocusBox = { x1: 0.21, y1: 0.14, x2: 0.29, y2: 0.21 };
+    pose.primaryKeypoints = [
+      [0.25, 0.18], [], [], [], [], [0.2, 0.32], [0.3, 0.32], [0.16, 0.42], [0.42, 0.3],
+      [0.15, 0.52], [0.59, 0.22], [0.22, 0.51], [0.28, 0.51], [0.18, 0.7], [0.32, 0.7],
+      [0.12, 0.86], [0.35, 0.86],
+    ].map(([x, y]) => ({ x: x ?? 0, y: y ?? 0, score: x ? 0.95 : 0 }));
+    const subject = resolveBlurSubject(photo);
+    const crop = { x1: 0.05, y1: 0.05, x2: 0.7, y2: 0.95 };
+    const normal = pixels.slice();
+    const metrics = enhanceFramePixels(normal, width, height, crop);
+    expect(enhanceFramePixels(pixels, width, height, crop, subject)).toEqual(metrics);
+    const pair = (data: Uint8ClampedArray, x: number, y: number) => {
+      const i = 4 * (Math.round(y * height) * width + Math.round(x * width));
+      return data.slice(i, i + 8);
+    };
+    for (const [x, y] of [[0.25, 0.18], [0.25, 0.42], [0.59, 0.22], [0.12, 0.86]]) {
+      expect(pair(pixels, x, y)).toEqual(pair(normal, x, y));
+    }
+    for (const [x, y] of [[0.52, 0.72], [0.66, 0.5], [0.9, 0.5]]) {
+      const background = pair(pixels, x, y);
+      expect(Math.abs(background[0] - background[4])).toBeLessThan(5);
+      expect(background[0]).toBeGreaterThan(80);
+      expect(background[3]).toBe(255);
+    }
+  });
+
+  it("skips blur without a reliable subject and protects the player when only the box is available", () => {
+    const photo = makePhotoRecord({ id: "box" });
+    const pixels = new Uint8ClampedArray(100 * 100 * 4).fill(255);
+    pixels.set([0, 0, 0], 5050 * 4);
+    pixels.set([0, 0, 0], 101 * 4);
+    enhanceFramePixels(pixels, 100, 100, null, resolveBlurSubject(photo));
+    expect(pixels[5050 * 4]).toBe(0);
+    expect(pixels[101 * 4]).toBeGreaterThan(180);
+    photo.layer2!.fallbackReason = "Pose model unavailable";
+    expect(resolveBlurSubject(photo)).toBeUndefined();
+    photo.layer2 = null;
+    expect(resolveBlurSubject(photo)).toBeUndefined();
   });
 
   it("exports only picks in order, keeps existing files and stops between photos", async () => {
@@ -3565,6 +3616,8 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     await saveDirectoryHandle("source", mockDir.asHandle());
     expect((await loadDirectoryHandle("source"))?.name).toBe("EOS_DIGITAL");
 
+    expect((await loadUserSettings()).backgroundBlur).toBe(false);
+    await saveUserSettings({ backgroundBlur: true });
     const updatedSettings = await saveUserSettings({
       scoringWeights: {
         playerSharpness: 30,
@@ -3576,6 +3629,8 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     });
     expect(updatedSettings.scoringWeights.playerSharpness).toBe(30);
     expect((await loadUserSettings()).scoringWeights).toEqual(updatedSettings.scoringWeights);
+    expect((await loadUserSettings()).backgroundBlur).toBe(true);
+    await saveUserSettings({ backgroundBlur: false });
 
     await clearSession("sess-a");
     expect(await loadSessionPhotos("sess-a")).toEqual([]);

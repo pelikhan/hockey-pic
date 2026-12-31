@@ -287,6 +287,8 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
       manualGroupCategory: "group_celebration",
       manualExcludedSubjectIds: ["det_2"],
     };
+    const box = { x1: 0.2, y1: 0.1, x2: 0.4, y2: 0.9 };
+    photo.layer2!.primarySubjectBox = box;
     const assetMap = new Map([
       [
         photo.id,
@@ -314,6 +316,7 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
       });
 
       expect(requests).toHaveLength(1);
+      expect(requests[0]).not.toHaveProperty("source.blurSubject");
       expect(requests[0]).toMatchObject({
         type: "enhance_pick",
         organizePanoramicSubfolders: true,
@@ -331,6 +334,14 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
         panoramic: 1,
         failedFiles: [],
       });
+
+      await client.enhancePicks({
+        photos: [photo], assetMap, cropMode: "none", backgroundBlur: true,
+        destination: { name: "Prints" } as FileSystemDirectoryHandle,
+        signal: new AbortController().signal, onProgress: () => {},
+      });
+      expect(requests[1]).not.toHaveProperty("source.crop");
+      expect(requests[1]).toMatchObject({ source: { blurSubject: { box } } });
     } finally {
       client.terminate();
     }
@@ -397,6 +408,7 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
       const p3 = client.enhancePreviewLatest({
         blob: new Blob([new Uint8Array([3])]),
         cropRect: { x1: 0.1, y1: 0.1, x2: 0.9, y2: 0.9 },
+        blurSubject: { box: { x1: 0.3, y1: 0.2, x2: 0.7, y2: 0.8 }, keypoints: null, eyeFocusBox: null },
         maxDim: 2400,
       });
 
@@ -414,6 +426,7 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
       await vi.waitFor(() => expect(requests).toHaveLength(2));
       expect(requests[1]).toMatchObject({
         type: "enhance_preview",
+        blurSubject: { box: { x1: 0.3, y1: 0.2, x2: 0.7, y2: 0.8 } },
         cropRect: { x1: 0.1, y1: 0.1, x2: 0.9, y2: 0.9 },
         maxDim: 2400,
       });

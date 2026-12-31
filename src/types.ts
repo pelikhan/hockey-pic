@@ -152,12 +152,19 @@ export interface AutoCropResult {
   mode: EnhanceCropMode;
 }
 
+export interface BlurSubject {
+  box: BoundingBoxNormalized;
+  keypoints: Keypoint2D[] | null;
+  eyeFocusBox: BoundingBoxNormalized | null;
+}
+
 export interface EnhancementSource {
   original: FileSystemFileHandle | File;
   fileSize: number;
   lastModified: number;
   rank: number;
   crop?: SmartCropInput;
+  blurSubject?: BlurSubject;
 }
 
 export interface Layer1Metrics {
@@ -1459,6 +1466,7 @@ export type ComputeWorkerRequest =
       requestId: string;
       blob: Blob;
       cropRect?: BoundingBoxNormalized | null;
+      blurSubject?: BlurSubject;
       maxDim?: number;
     }
   | {

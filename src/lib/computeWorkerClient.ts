@@ -1,5 +1,4 @@
 import type {
-  BoundingBoxNormalized,
   BurstSelectionPolicy,
   ComputeWorkerRequest,
   ComputeWorkerResponse,
@@ -16,6 +15,7 @@ import type {
 } from "../types";
 import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
+import { resolveBlurSubject } from "./backgroundBlur";
 import type { EnhancedPreviewResult } from "./enhancePicks";
 import { selectPhotosForExportScope } from "./exporter";
 import { buildSmartCropInput } from "./smartCrop";
@@ -30,6 +30,8 @@ interface SaveOptions {
   signal: AbortSignal;
   onProgress: (progress: SaveProgress, savedFile: SavedFile | null) => void;
 }
+
+type PreviewParams = Omit<Extract<ComputeWorkerRequest, { type: "enhance_preview" }>, "type" | "requestId">;
 
 // Each full-size decode needs a bitmap, a canvas and a pixel buffer.
 function enhancementConcurrency(): number {
@@ -86,11 +88,7 @@ export class ComputeWorkerClient {
   // Latest-wins coalescing for interactive Loupe enhancement previews
   private enhancePreviewInFlight = false;
   private latestQueuedEnhancePreview: {
-    params: {
-      blob: Blob;
-      cropRect?: BoundingBoxNormalized | null;
-      maxDim?: number;
-    };
+    params: PreviewParams;
     resolve: (result: EnhancedPreviewResult | null) => void;
     reject: (err: Error) => void;
   } | null = null;
@@ -342,19 +340,14 @@ export class ComputeWorkerClient {
       });
   }
 
-  async enhancePreview(params: {
-    blob: Blob;
-    cropRect?: BoundingBoxNormalized | null;
-    maxDim?: number;
-  }): Promise<EnhancedPreviewResult> {
+  async enhancePreview(params: PreviewParams): Promise<EnhancedPreviewResult> {
     const res = await this.send<
       Extract<ComputeWorkerResponse, { type: "enhance_preview_result" }>
     >((requestId) => ({
       type: "enhance_preview",
       requestId,
-      blob: params.blob,
+      ...params,
       cropRect: params.cropRect ?? null,
-      ...(params.maxDim !== undefined ? { maxDim: params.maxDim } : {}),
     }));
     return {
       bitmap: res.bitmap,
@@ -369,11 +362,7 @@ export class ComputeWorkerClient {
    * Superseded queued requests resolve immediately with `null` so only the
    * most recent photo/crop runs after the active worker job finishes.
    */
-  enhancePreviewLatest(params: {
-    blob: Blob;
-    cropRect?: BoundingBoxNormalized | null;
-    maxDim?: number;
-  }): Promise<EnhancedPreviewResult | null> {
+  enhancePreviewLatest(params: PreviewParams): Promise<EnhancedPreviewResult | null> {
     if (this.disposed) {
       return Promise.reject(new Error("ComputeWorkerClient has been terminated"));
     }
@@ -416,6 +405,7 @@ export class ComputeWorkerClient {
     assetMap,
     destination,
     cropMode = "original",
+    backgroundBlur = false,
     organizePanoramicSubfolders,
     signal,
     onProgress,
@@ -423,6 +413,7 @@ export class ComputeWorkerClient {
     assetMap: ReadonlyMap<string, DiscoveredAsset>;
     destination: FileSystemDirectoryHandle;
     cropMode?: import("../types").EnhanceCropMode;
+    backgroundBlur?: boolean;
     organizePanoramicSubfolders?: boolean;
   }): Promise<SaveSummary> {
     signal.throwIfAborted();
@@ -443,6 +434,7 @@ export class ComputeWorkerClient {
           const original = asset?.primaryHandle ?? asset?.primaryFile;
           if (!asset || !original) throw new Error("Original not found. Reopen the source folder.");
           const { fileSize, lastModified } = asset;
+          const blurSubject = backgroundBlur ? resolveBlurSubject(photo) : undefined;
           const crop =
             cropMode !== "none" && !photo.disableAutoCrop
               ? buildSmartCropInput(photo, cropMode)
@@ -460,6 +452,7 @@ export class ComputeWorkerClient {
               lastModified,
               rank: photo.selectionRank ?? photo.globalRank,
               ...(crop ? { crop } : {}),
+              ...(blurSubject ? { blurSubject } : {}),
             },
           }));
           summary.saved++;
