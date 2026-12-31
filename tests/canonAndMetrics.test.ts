@@ -943,11 +943,11 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
     expect(await resolveLoupeOriginal({ ...photo, fileSize: 22 }, new Map())).toBeNull();
   });
 
-  it("groups bursts within 450ms, splits sub-bursts when dHash distance > 14, and keeps top-2 sharpest non-blurry survivors", () => {
+  it("groups bursts within 450ms, splits on dHash distance > 14, and keeps the two sharpest players", () => {
     const makeRecord = (
       id: string,
       captureTimeMs: number,
-      sharpness: number,
+      playerSharpnessScore: number,
       dHashHex: string,
       isBlurry = false,
     ): PhotoRecord => ({
@@ -960,7 +960,7 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
       fingerprint: `fp_${id}`,
       fileSize: 5000,
       lastModified: captureTimeMs,
-      stageStatus: isBlurry ? "rejected_blur" : "layer1_passed",
+      stageStatus: isBlurry ? "rejected_blur" : "layer2_scored",
       burstId: "",
       burstIndex: 0,
       burstSize: 1,
@@ -969,17 +969,17 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
       layer1: {
         width: 768,
         height: 512,
-        sharpnessScore: sharpness,
-        globalSharpnessScore: sharpness,
-        backgroundBlurRatio: 1.5,
         opticalMotionScore: 50,
         exposureScore: 92,
-        technicalQuality: sharpness,
+        technicalQuality: 100 - playerSharpnessScore,
         dHashHex,
         dominantSwatchHex: "#162d59",
-        isBlurry,
       },
-      layer2: null,
+      layer2: {
+        playerCount: 1, primarySubjectBox: null, jerseyCropBox: null, eyeFocusBox: null, primaryKeypoints: null,
+        faceEyeScore: 70, eyesVisible: true, faceOrientation: "frontal", poseMovementScore: 60,
+        framingType: "whole_body", framingScore: 80, playerSharpnessScore, playerSharpnessChecked: true,
+      },
       layer3: null,
       matchedPlayers: [],
       manualJerseyNumber: null,
@@ -1022,12 +1022,11 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
     expect(out[3]!.burstId).toBe("burst_0001");
     expect(out[0]!.burstSize).toBe(4);
 
-    // IMG_0002 (sharpness 88) is leader + layer1_passed; IMG_0003 (sharpness 74) is 2nd survivor;
-    // IMG_0001 (sharpness 62) becomes burst_duplicate; IMG_0004 stays rejected_blur
+    // Player focus wins even though the preview priority is in reverse order.
     expect(out[1]!.isBurstLeader).toBe(true);
-    expect(out[1]!.stageStatus).toBe("layer1_passed");
+    expect(out[1]!.stageStatus).toBe("layer2_scored");
     expect(out[2]!.isBurstLeader).toBe(false);
-    expect(out[2]!.stageStatus).toBe("layer1_passed");
+    expect(out[2]!.stageStatus).toBe("layer2_scored");
     expect(out[0]!.isBurstLeader).toBe(false);
     expect(out[0]!.stageStatus).toBe("burst_duplicate");
     expect(out[3]!.stageStatus).toBe("rejected_blur");
@@ -1036,18 +1035,17 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
     expect(out[4]!.burstId).toBe("burst_0002");
     expect(out[4]!.burstSize).toBe(1);
     expect(out[4]!.isBurstLeader).toBe(true);
-    expect(out[4]!.stageStatus).toBe("layer1_passed");
+    expect(out[4]!.stageStatus).toBe("layer2_scored");
   });
 });
 
 describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
-  it("measures a large soft foreground silhouette without failing the sharp skater", () => {
+  it("measures a large soft foreground silhouette", () => {
     const measure = (depth: number, edge: "left" | "right" | "bottom" = "left") => {
       const { rgba, width, height } = createHockeyRgbaFrame({
         width: 768, height: 512, obstruction: { edge, depth },
       });
       const metrics = computeLayer1MetricsFromRgba(rgba, width, height, defaultExifMetadata());
-      expect(metrics.isBlurry).toBe(false);
       return metrics.foregroundObstructionRatio!;
     };
     expect(measure(0.07)).toBeLessThanOrEqual(0.1);
@@ -1071,37 +1069,16 @@ describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
     }
   });
 
-  it("scores tack-sharp hockey frames well above blurry frames and flags isBlurry accurately", () => {
-    const exif = { ...defaultExifMetadata(), exposureTimeSec: 1 / 1250 };
-    const sharpFrame = createHockeyRgbaFrame({ blurRadius: 0 });
-    const blurredFrame = createHockeyRgbaFrame({ blurRadius: 5 });
-
-    const mSharp = computeLayer1MetricsFromRgba(
-      sharpFrame.rgba,
-      sharpFrame.width,
-      sharpFrame.height,
-      exif,
-      26,
-    );
-    const mBlur = computeLayer1MetricsFromRgba(
-      blurredFrame.rgba,
-      blurredFrame.width,
-      blurredFrame.height,
-      exif,
-      26,
-    );
-
-    expect(mSharp.sharpnessScore).toBeGreaterThan(60);
-    expect(mSharp.isBlurry).toBe(false);
-    expect(mSharp.technicalQuality).toBeGreaterThan(65);
-
-    expect(mBlur.sharpnessScore).toBeLessThan(26);
-    expect(mBlur.isBlurry).toBe(true);
-    expect(mBlur.technicalQuality).toBeLessThan(26);
-    expect(mSharp.sharpnessScore).toBeGreaterThan(mBlur.sharpnessScore * 2.5);
+  it("leaves focus unjudged until the player is located, even for a soft preview", () => {
+    const { rgba, width, height } = createHockeyRgbaFrame({ blurRadius: 5 });
+    const preview = computeLayer1MetricsFromRgba(rgba, width, height, defaultExifMetadata());
+    expect(preview).not.toHaveProperty("sharpnessScore");
+    expect(preview).not.toHaveProperty("globalSharpnessScore");
+    expect(preview).not.toHaveProperty("backgroundBlurRatio");
+    expect(preview).not.toHaveProperty("isBlurry");
   });
 
-  it("ranks detailed white-on-ice above dim or clipped versions without changing the blur gate", () => {
+  it("ranks detailed white-on-ice above dim or clipped versions", () => {
     const { rgba, width, height } = createHockeyRgbaFrame({});
     // White gear on cool ice with only a narrow navy stripe and dark helmet.
     for (let y = 0; y < height; y++) {
@@ -1127,7 +1104,6 @@ describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
     expect(clipped.exposureScore).toBeLessThan(30);
     expect(normal.technicalQuality).toBeGreaterThan(dim.technicalQuality);
     expect(normal.technicalQuality).toBeGreaterThan(clipped.technicalQuality);
-    expect(clipped.isBlurry).toBe(false);
   });
 
   it("tolerates unclipped white ice AND -0.7 EV EOS 7D dark-jersey rink exposure while penalizing blown/crushed frames", () => {
@@ -1200,7 +1176,7 @@ describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
     expect(b).toBeGreaterThan(r + 25);
   });
 
-  it("boosts opticalMotionScore and backgroundBlurRatio for panning + lower-third ice spray", () => {
+  it("boosts opticalMotionScore for panning + lower-third ice spray", () => {
     const panningExif = { ...defaultExifMetadata(), exposureTimeSec: 1 / 160 };
     const staticExif = { ...defaultExifMetadata(), exposureTimeSec: 1 / 40 };
 
@@ -1226,7 +1202,6 @@ describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
       staticExif,
     );
 
-    expect(mAction.backgroundBlurRatio).toBeGreaterThan(1.3);
     expect(mAction.opticalMotionScore).toBeGreaterThan(mStatic.opticalMotionScore + 25);
   });
 
@@ -1294,7 +1269,6 @@ describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
         new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])]),
         exif,
         true,
-        26,
         64,
         120,
       );
@@ -1311,7 +1285,6 @@ describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
         fileName: "IMG_0001.JPG",
         relativePath: "DCIM/100CANON/IMG_0001.JPG",
         lastModified: 1700000000000,
-        minSharpnessGate: 26,
       });
 
       expect(workerRes.ok).toBe(true);

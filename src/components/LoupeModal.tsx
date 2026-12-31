@@ -815,22 +815,20 @@ export function LoupeModal({
           <h3 id={`${id}-final`}>Final score</h3>
           <Meter label="Score" value={photo.finalScore} strong />
           <Meter label="Face and eyes" value={photo.faceEyeSubScore} />
-          <Meter
-            label={playerSharpness === null ? "Player sharpness (frame estimate)" : "Player sharpness"}
-            value={playerSharpness ?? layer1?.sharpnessScore ?? 0}
-          />
-          <Meter label="Frame sharpness" value={layer1?.sharpnessScore ?? 0} />
+          {playerSharpness === null ? (
+            <p className="muted">Player sharpness not measured.</p>
+          ) : (
+            <Meter label="Player sharpness" value={playerSharpness} />
+          )}
           <Meter label="Motion" value={photo.movementSubScore} />
           <Meter label="Framing" value={photo.framingSubScore} />
           <Meter label="Semantic quality" value={photo.editorialSubScore} />
         </section>
 
         <section aria-labelledby={`${id}-l1`}>
-          <h3 id={`${id}-l1`}>Layer 1: sharpness and exposure</h3>
+          <h3 id={`${id}-l1`}>Layer 1: motion and exposure</h3>
           {layer1 ? (
             <>
-              <Meter label="Frame sharpness (L1)" value={layer1.sharpnessScore} />
-              <Meter label="Whole-frame sharpness" value={layer1.globalSharpnessScore} />
               <Meter label="Panning and ice spray" value={layer1.opticalMotionScore} />
               <Meter label="Exposure" value={layer1.exposureScore} />
             </>
@@ -843,11 +841,6 @@ export function LoupeModal({
           <h3 id={`${id}-l2`}>Layer 2: pose and framing</h3>
           {layer2 ? (
             <>
-              {layer2.playerSharpnessScore !== undefined ? (
-                <Meter label="Framed player sharpness" value={layer2.playerSharpnessScore} />
-              ) : layer2.subjectSharpnessScore != null ? (
-                <Meter label="Player sharpness" value={layer2.subjectSharpnessScore} />
-              ) : null}
               {layer2.headSharpnessScore !== undefined && (
                 <Meter label="Head / eye sharpness" value={layer2.headSharpnessScore} />
               )}

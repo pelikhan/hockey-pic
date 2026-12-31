@@ -111,15 +111,11 @@ function makePhotoRecord(overrides: Partial<PhotoRecord> & { id: string }): Phot
         : {
             width: 6000,
             height: 4000,
-            sharpnessScore: 78,
-            globalSharpnessScore: 64,
-            backgroundBlurRatio: 1.4,
             opticalMotionScore: 72,
             exposureScore: 84,
             technicalQuality: 80,
             dHashHex: "8f7e6d5c4b3a2910",
             dominantSwatchHex: "#1b2d59",
-            isBlurry: false,
           },
     layer2:
       overrides.layer2 !== undefined
@@ -803,7 +799,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     const frames = ["a", "b", "pick", "reject", "blur"].map((id) => makePhotoRecord({ id }));
     frames[2].operatorDecision = "pick";
     frames[3].operatorDecision = "reject";
-    frames[4].layer1!.isBlurry = true;
+    frames[4].layer2!.playerSharpnessScore = 12;
     const rank = (photos: PhotoRecord[]) => scoreAndRankAllPhotos(
       photos, DEFAULT_SCORING_WEIGHTS, [], { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 2 }, "",
     );
@@ -825,7 +821,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
       expect(photo.personalization?.baselineRank).toBe(before.globalRank);
       expect(photo.globalRank).toBe(shadow.photos.find((p) => p.id === photo.id)?.personalization?.personalizedRank);
       expect(Math.abs(photo.finalScore - before.finalScore)).toBeLessThanOrEqual(8.001);
-      if (photo.operatorDecision !== "auto" || photo.layer1?.isBlurry) expect(photo.finalScore).toBe(before.finalScore);
+      if (photo.operatorDecision !== "auto" || photo.id === "blur") expect(photo.finalScore).toBe(before.finalScore);
     }
   });
 
@@ -902,22 +898,18 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(ranked.find((p) => p.id === "p1")?.selectionReason).toBe("excluded_blurry");
   });
 
-  it("rejects back-focused frames whose Layer 2 player sharpness fails the gate even when Layer 1 passed", () => {
+  it("rejects back-focused players whose pose-mask sharpness fails the gate", () => {
     const backFocused = makePhotoRecord({
       id: "back-focused",
       stageStatus: "layer2_scored",
       layer1: {
         width: 5472,
         height: 3648,
-        sharpnessScore: 88,
-        globalSharpnessScore: 90,
-        backgroundBlurRatio: 1.0,
         opticalMotionScore: 60,
         exposureScore: 84,
         technicalQuality: 85,
         dHashHex: "aaaa111122223333",
         dominantSwatchHex: "#1b2d59",
-        isBlurry: false,
       },
       layer2: {
         playerCount: 1,
@@ -941,15 +933,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
       layer1: {
         width: 5472,
         height: 3648,
-        sharpnessScore: 70,
-        globalSharpnessScore: 62,
-        backgroundBlurRatio: 1.1,
         opticalMotionScore: 60,
         exposureScore: 84,
         technicalQuality: 74,
         dHashHex: "bbbb111122223333",
         dominantSwatchHex: "#1b2d59",
-        isBlurry: false,
       },
       layer2: {
         playerCount: 1,
@@ -982,8 +970,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(rankedBack.finalScore).toBeLessThanOrEqual(24.9);
     expect(rankedBack.sharpnessSubScore).toBeCloseTo(24, 1);
     expect(selectedPhotos.map((p) => p.id)).toEqual(["sharp-player"]);
-    // Shallow-DOF player isolation bonus boosts sharpnessSubScore above raw 86
-    expect(rankedSharp.sharpnessSubScore).toBeGreaterThan(86);
+    expect(rankedSharp.sharpnessSubScore).toBe(86);
 
     // Raising minSharpnessGate dynamically re-gates against Layer 2 subjectSharpnessScore
     const stricter = scoreAndRankAllPhotos(
@@ -1036,15 +1023,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
             layer1: {
               width: 6000,
               height: 4000,
-              sharpnessScore: 62,
-              globalSharpnessScore: 55,
-              backgroundBlurRatio: 1.2,
               opticalMotionScore: 58,
               exposureScore: 70,
               technicalQuality: 64,
               dHashHex: "1111222233334444",
               dominantSwatchHex: "#1b2d59",
-              isBlurry: false,
             },
             layer2: {
               playerCount: 1,
@@ -1091,15 +1074,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
             layer1: {
               width: 6000,
               height: 4000,
-              sharpnessScore: 61,
-              globalSharpnessScore: 54,
-              backgroundBlurRatio: 1.2,
               opticalMotionScore: 57,
               exposureScore: 70,
               technicalQuality: 63,
               dHashHex: "2222333344445555",
               dominantSwatchHex: "#1b2d59",
-              isBlurry: false,
             },
             layer2: {
               playerCount: 1,
@@ -1147,15 +1126,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
             layer1: {
               width: 6000,
               height: 4000,
-              sharpnessScore: 58,
-              globalSharpnessScore: 50,
-              backgroundBlurRatio: 1.5,
               opticalMotionScore: 45,
               exposureScore: 68,
               technicalQuality: 60,
               dHashHex: "3333444455556666",
               dominantSwatchHex: "#1b2d59",
-              isBlurry: false,
             },
             layer2: {
               playerCount: 1,
@@ -1221,15 +1196,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
               layer1: {
                 width: 6000,
                 height: 4000,
-                sharpnessScore: baseQual,
-                globalSharpnessScore: baseQual - 8,
-                backgroundBlurRatio: 1.35,
                 opticalMotionScore: 70 + ((b * 7) % 25),
                 exposureScore: 82,
                 technicalQuality: baseQual,
                 dHashHex: "abcdef0123456789",
                 dominantSwatchHex: "#1b2d59",
-                isBlurry: false,
               },
               layer2: {
                 playerCount: 2,
@@ -1237,6 +1208,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
                 jerseyCropBox: null,
                 eyeFocusBox: null,
                 primaryKeypoints: null,
+                playerSharpnessScore: baseQual,
                 faceEyeScore: baseQual - 2,
                 eyesVisible: true,
                 faceOrientation: f === 0 ? "frontal" : "three_quarter",
@@ -1283,15 +1255,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
         layer1: {
           width: 6000,
           height: 4000,
-          sharpnessScore: 48,
-          globalSharpnessScore: 45,
-          backgroundBlurRatio: 1.0,
           opticalMotionScore: 30,
           exposureScore: 65,
           technicalQuality: 50,
           dHashHex: "fedcba9876543210",
           dominantSwatchHex: "#1b2d59",
-          isBlurry: false,
         },
       }),
     );
@@ -1305,15 +1273,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
         layer1: {
           width: 6000,
           height: 4000,
-          sharpnessScore: 99,
-          globalSharpnessScore: 95,
-          backgroundBlurRatio: 1.6,
           opticalMotionScore: 96,
           exposureScore: 95,
           technicalQuality: 98,
           dHashHex: "0011223344556677",
           dominantSwatchHex: "#1b2d59",
-          isBlurry: false,
         },
       }),
     );
@@ -1335,15 +1299,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
           layer1: {
             width: 6000,
             height: 4000,
-            sharpnessScore: sharp,
-            globalSharpnessScore: sharp,
-            backgroundBlurRatio: 1.0,
             opticalMotionScore: 40 + (idx % 30),
             exposureScore: 72,
             technicalQuality: sharp,
             dHashHex: "0123456789abcdef",
             dominantSwatchHex: "#cccccc",
-            isBlurry: makeBlurry,
           },
           layer2: null,
           layer3: null,
@@ -1376,10 +1336,10 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
 
     // Blurry photos are strictly <= 24.9 and rank below ALL crisp photos (>= 25.0)
     const blurryPhotos = output.photos.filter(
-      (p) => p.stageStatus === "rejected_blur" || (p.layer1?.isBlurry ?? false),
+      (p) => p.stageStatus === "rejected_blur",
     );
     const crispPhotos = output.photos.filter(
-      (p) => p.stageStatus !== "rejected_blur" && !(p.layer1?.isBlurry ?? true),
+      (p) => p.stageStatus !== "rejected_blur",
     );
     expect(blurryPhotos.length).toBeGreaterThan(1_000);
     const maxBlurryScore = Math.max(...blurryPhotos.map((p) => p.finalScore));
@@ -1512,18 +1472,15 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
         layer1: {
           width: 6000,
           height: 4000,
-          sharpnessScore: sharpness,
-          globalSharpnessScore: sharpness - 5,
-          backgroundBlurRatio: 1.4,
           opticalMotionScore: movement,
           exposureScore: 80,
           technicalQuality: sharpness,
           dHashHex: "1122334455667788",
           dominantSwatchHex: "#1b2d59",
-          isBlurry: false,
         },
         layer2: {
           playerCount: poseArchetype === "collision" ? 3 : 1,
+          playerSharpnessScore: sharpness,
           primarySubjectBox: { x1: 0.3, y1: 0.15, x2: 0.7, y2: 0.88 },
           jerseyCropBox: null,
           eyeFocusBox: null,
@@ -1611,43 +1568,42 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(selectedIds.has("rare-collision")).toBe(true);
   });
 
-  it("weights frame and player focus independently without letting a crisp frame bypass the blur gate", () => {
+  it("uses only measured player focus for scoring and gating, including with old frame data", () => {
     const base = makePhotoRecord({ id: "focus" });
     const shot = (frame: number, player: number) => ({
       ...base,
-      layer1: { ...base.layer1!, sharpnessScore: frame },
+      layer1: { ...base.layer1!, sharpnessScore: frame, isBlurry: frame < 44 },
       layer2: { ...base.layer2!, playerSharpnessScore: player, subjectSharpnessScore: 70 },
     });
-    const score = (photo: PhotoRecord, sharpness: number, playerSharpness: number) =>
+    const score = (photo: PhotoRecord, playerSharpness = 100) =>
       computePhotoScores(
         photo,
-        { sharpness, playerSharpness, faceEyes: 0, movement: 0, framing: 0, editorial: 0 },
+        { playerSharpness, faceEyes: 0, movement: 0, framing: 0, editorial: 0 },
         DEFAULT_PORTFOLIO_CONFIG,
       );
-    const crispPlayer = shot(70, 95);
-    const crispFrame = shot(95, 70);
-    expect(score(crispPlayer, 0, 100).finalScore).toBe(95);
-    expect(score(crispPlayer, 100, 0).finalScore).toBe(70);
-    expect(score(crispPlayer, 1, 3).finalScore).toBeGreaterThan(score(crispFrame, 1, 3).finalScore);
-    expect(score(crispPlayer, 3, 1).finalScore).toBeLessThan(score(crispFrame, 3, 1).finalScore);
-    expect(score(shot(100, 28), 100, 0).isBlurry).toBe(true);
-    expect(score(crispPlayer, 0, 0)).toEqual(
+    const crispPlayer = shot(5, 95);
+    expect(score(crispPlayer)).toMatchObject({ finalScore: 95, isBlurry: false });
+    expect(score(crispPlayer)).toEqual(score(shot(100, 95)));
+    expect(score(shot(100, 28)).isBlurry).toBe(true);
+    expect(score(crispPlayer, 0)).toEqual(
       computePhotoScores(crispPlayer, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG),
     );
   });
 
-  it("uses pose-mask focus before falling back to the frame for unmeasured players", () => {
+  it("uses pose-mask focus but neither credits nor rejects an unmeasured player", () => {
     const photo = makePhotoRecord({ id: "unmeasured" });
-    const weights = { sharpness: 0, playerSharpness: 100, faceEyes: 0, movement: 0, framing: 0, editorial: 0 };
-    expect(computePhotoScores(photo, weights, DEFAULT_PORTFOLIO_CONFIG).finalScore).toBe(78);
+    const weights = { playerSharpness: 100, faceEyes: 0, movement: 0, framing: 0, editorial: 0 };
+    expect(computePhotoScores(photo, weights, DEFAULT_PORTFOLIO_CONFIG)).toMatchObject({
+      sharpnessSubScore: 0, isBlurry: false, finalScore: 25,
+    });
     photo.layer2!.subjectSharpnessScore = 90;
     expect(computePhotoScores(photo, weights, DEFAULT_PORTFOLIO_CONFIG).finalScore).toBe(90);
   });
 
-  it("prioritizes framed-player sharpness over blind Layer 1 sharpness, demotes back-focus, and gates blurry players", () => {
+  it("prioritizes player detail over preview priority, demotes back-focus, and gates blurry players", () => {
     const mkFocusPhoto = (
       id: string,
-      l1Sharp: number,
+      previewPriority: number,
       playerSharp: number,
       headSharp: number,
       focusRatio: number,
@@ -1660,15 +1616,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
         layer1: {
           width: 6000,
           height: 4000,
-          sharpnessScore: l1Sharp,
-          globalSharpnessScore: l1Sharp - 4,
-          backgroundBlurRatio: 1.5,
           opticalMotionScore: 68,
           exposureScore: 80,
-          technicalQuality: l1Sharp,
+          technicalQuality: previewPriority,
           dHashHex: "1122334455667788",
           dominantSwatchHex: "#1b2d59",
-          isBlurry: false,
         },
         layer2: {
           playerCount: 1,
@@ -1689,13 +1641,9 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
         },
       });
 
-    // Tack-sharp player on creamy bokeh (modest L1 score 72 because background is blurred)
     const tackSharp = mkFocusPhoto("tack-sharp", 72, 88, 86, 2.3, "tack_sharp", 74);
-    // Soft player with slightly better pose & higher blind L1 score (sharp boards!)
     const softPlayer = mkFocusPhoto("soft-player", 86, 48, 44, 0.95, "soft", 88);
-    // Back-focused player: very high L1 score from crisp boards, soft player off focal plane
     const backFocused = mkFocusPhoto("back-focused", 90, 49, 42, 0.62, "back_focused", 88);
-    // Blurry player even though blind L1 saw crisp boards (l1Sharp = 88)
     const blurryPlayer = mkFocusPhoto("blurry-player", 88, 28, 22, 0.45, "blurry", 92);
 
     const sTack = computePhotoScores(tackSharp, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
@@ -1703,11 +1651,9 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     const sBack = computePhotoScores(backFocused, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
     const sBlur = computePhotoScores(blurryPlayer, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
 
-    // Sharp Layer 1 boards must NEVER rescue a blurry framed player
     expect(sBlur.isBlurry).toBe(true);
     expect(sBlur.finalScore).toBeLessThanOrEqual(24.9);
 
-    // Back-focused framed player is strongly demoted / gated out despite l1Sharp = 90
     expect(sBack.sharpnessSubScore).toBeLessThan(DEFAULT_PORTFOLIO_CONFIG.minSharpnessGate);
     expect(sBack.isBlurry).toBe(true);
 
@@ -1808,15 +1754,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
       layer1: {
         width: 5472,
         height: 3648,
-        sharpnessScore: 90.9,
-        globalSharpnessScore: 88.2,
-        backgroundBlurRatio: 1.8,
         opticalMotionScore: 48,
         exposureScore: 96,
         technicalQuality: 89,
         dHashHex: "abcdef0123456789",
         dominantSwatchHex: "#224466",
-        isBlurry: false,
       },
       layer2: {
         playerCount: 0,
@@ -1839,15 +1781,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
       layer1: {
         width: 5472,
         height: 3648,
-        sharpnessScore: 52,
-        globalSharpnessScore: 44,
-        backgroundBlurRatio: 3.1,
         opticalMotionScore: 55,
         exposureScore: 94,
         technicalQuality: 63,
         dHashHex: "1122334455667788",
         dominantSwatchHex: "#162850",
-        isBlurry: false,
       },
       layer2: {
         playerCount: 1,
@@ -1934,15 +1872,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
         layer1: {
           width: 6000,
           height: 4000,
-          sharpnessScore: quality,
-          globalSharpnessScore: quality,
-          backgroundBlurRatio: 1.5,
           opticalMotionScore: quality,
           exposureScore: quality,
           technicalQuality: quality,
           dHashHex: "abcdef0123456789",
           dominantSwatchHex: "#1b2d59",
-          isBlurry: false,
         },
         layer2: {
           playerCount: 1,
@@ -1950,6 +1884,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
           jerseyCropBox: null,
           eyeFocusBox: null,
           primaryKeypoints: null,
+          playerSharpnessScore: quality,
           faceEyeScore: quality,
           eyesVisible: true,
           faceOrientation: "frontal",
@@ -2139,19 +2074,15 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(inferredOnly.rosterCoverage.every((c) => c.status === "missing")).toBe(true);
   });
 
-  it("rewards shallow-DOF telephoto isolation, avoids framing ceiling saturation, and reflects calibrated optical motion", () => {
+  it("keeps framing and optical motion separate from player focus", () => {
     const baseLayer1 = {
       width: 5472,
       height: 3648,
-      sharpnessScore: 78,
-      globalSharpnessScore: 54,
-      backgroundBlurRatio: 2.8,
       opticalMotionScore: 46,
       exposureScore: 95,
       technicalQuality: 80,
       dHashHex: "abcdef0123456789",
       dominantSwatchHex: "#1b2d59",
-      isBlurry: false,
     };
     const baseLayer2 = {
       playerCount: 2,
@@ -2175,7 +2106,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     });
     const isolatedFast = makePhotoRecord({
       id: "telephoto-pan",
-      layer1: { ...baseLayer1, backgroundBlurRatio: 4.5, opticalMotionScore: 68 },
+      layer1: { ...baseLayer1, opticalMotionScore: 68 },
       layer2: { ...baseLayer2, framingScore: 96 },
       layer3: null,
     });
@@ -2183,8 +2114,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     const sFlat = computePhotoScores(flat, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
     const sIso = computePhotoScores(isolatedFast, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
 
-    // Background blur ratio > 2.75 continues differentiating telephoto isolation (up to +7)
-    expect(sIso.sharpnessSubScore).toBeGreaterThan(sFlat.sharpnessSubScore + 2);
+    expect(sIso.sharpnessSubScore).toBe(sFlat.sharpnessSubScore);
     // Whole-body framingScore=92 should not saturate to 100, preserving headroom vs framingScore=96
     expect(sFlat.framingSubScore).toBeLessThan(100);
     expect(sIso.framingSubScore).toBeGreaterThan(sFlat.framingSubScore);
@@ -2958,12 +2888,32 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     expect(cr3Handle.fullFileArrayBufferReads).toBe(0);
   });
 
-  it("moves legacy sharpness to player focus once, preserving custom totals and explicit zeros", () => {
+  it("migrates the original single slider but drops the split frame weight even with player focus set to zero", () => {
     const restored = restoreScoringWeights({ sharpness: 78, faceEyes: 10 });
-    expect(restored).toMatchObject({ sharpness: 0, playerSharpness: 78, faceEyes: 10 });
+    expect(restored).toEqual({ ...DEFAULT_SCORING_WEIGHTS, playerSharpness: 78, faceEyes: 10 });
     expect(restoreScoringWeights(restored)).toEqual(restored);
-    expect(restoreScoringWeights({ sharpness: 0 })).toMatchObject({ sharpness: 0, playerSharpness: 0 });
+    expect(restoreScoringWeights({ sharpness: 0 }).playerSharpness).toBe(0);
+    expect(restoreScoringWeights({ sharpness: 80, playerSharpness: 0 })).toEqual({
+      ...DEFAULT_SCORING_WEIGHTS, playerSharpness: 0,
+    });
     expect(restoreScoringWeights({ sharpness: 36 })).toEqual(DEFAULT_SCORING_WEIGHTS);
+  });
+
+  it("reopens old frame rejections for pose analysis without clearing player rejections", async () => {
+    const frame = makePhotoRecord({ id: "frame", sessionId: "legacy", stageStatus: "rejected_blur", layer2: null, layer3: null });
+    const player = makePhotoRecord({ id: "player", sessionId: "legacy", stageStatus: "rejected_blur" });
+    const oldMetrics = { ...frame.layer1!, sharpnessScore: 9, globalSharpnessScore: 15, technicalQuality: 10, isBlurry: true };
+    frame.layer1 = oldMetrics;
+    const playerMetrics = { ...oldMetrics, isBlurry: false };
+    player.layer1 = playerMetrics;
+    await savePhotosBatch([frame, player]);
+    const photos = await loadSessionPhotos("legacy");
+    const restored = photos.find((p) => p.id === "frame")!;
+    expect(restored.stageStatus).toBe("layer1_passed");
+    expect(restored.layer1!.technicalQuality).toBeGreaterThan(70);
+    expect(restored.layer1).not.toHaveProperty("sharpnessScore");
+    expect(photos.find((p) => p.id === "player")?.stageStatus).toBe("rejected_blur");
+    await clearSession("legacy");
   });
 
   it("persists and clears session checkpoints, blobs, handles, and settings via storage helpers", async () => {
@@ -3012,15 +2962,14 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
 
     const updatedSettings = await saveUserSettings({
       scoringWeights: {
-        sharpness: 30,
-        playerSharpness: 0,
+        playerSharpness: 30,
         faceEyes: 30,
         movement: 15,
         framing: 15,
         editorial: 10,
       },
     });
-    expect(updatedSettings.scoringWeights.sharpness).toBe(30);
+    expect(updatedSettings.scoringWeights.playerSharpness).toBe(30);
     expect((await loadUserSettings()).scoringWeights).toEqual(updatedSettings.scoringWeights);
 
     await clearSession("sess-a");

@@ -4,6 +4,7 @@ import {
   type PhotoRecord,
 } from "../types.ts";
 import { hammingDistanceHex } from "./imageMetrics.ts";
+import { hasPreview, isPhotoBlurry, measuredPlayerSharpness } from "./photoAnalysis.ts";
 
 const SKIPPED_NAMES_UPPER = new Set([
   "MISC",
@@ -321,17 +322,10 @@ function getEffectiveTimestampMs(photo: PhotoRecord): number {
   return photo.exif.captureTimeMs ?? photo.lastModified;
 }
 
-function isFrameBlurryOrInvalid(photo: PhotoRecord): boolean {
-  if (photo.stageStatus === "rejected_blur" || photo.stageStatus === "error") {
-    return true;
-  }
-  return photo.layer1?.isBlurry === true;
-}
-
 /**
  * Chronologically sorts photos, clusters consecutive shots within `burstGapMs`,
  * splits sub-bursts when `dHashHex` Hamming distance exceeds `maxHashDistance`,
- * and marks top-K sharpest non-blurry survivors vs `"burst_duplicate"` frames.
+ * and marks the top-K player focus candidates vs `"burst_duplicate"` frames.
  */
 export function assignBursts(
   photos: PhotoRecord[],
@@ -401,11 +395,10 @@ export function assignBursts(
       frame.burstSize = burstSize;
       frame.isBurstLeader = false;
 
-      if (frame.layer1?.isBlurry === true && frame.stageStatus !== "error") {
-        frame.stageStatus = "rejected_blur";
+      if (frame.stageStatus === "burst_duplicate") {
+        frame.stageStatus = frame.layer3 ? "layer3_scored" : frame.layer2 ? "layer2_scored" : "layer1_passed";
       }
-
-      if (!isFrameBlurryOrInvalid(frame)) {
+      if (hasPreview(frame) && frame.layer2 && frame.operatorDecision !== "reject" && !isPhotoBlurry(frame)) {
         eligibleIndices.push(i);
       }
     }
@@ -413,9 +406,10 @@ export function assignBursts(
     eligibleIndices.sort((idxA, idxB) => {
       const a = group[idxA]!;
       const b = group[idxB]!;
-      const sharpDiff =
-        (b.layer1?.sharpnessScore ?? 0) - (a.layer1?.sharpnessScore ?? 0);
-      if (Math.abs(sharpDiff) > 1e-6) return sharpDiff;
+      const focusDiff = (measuredPlayerSharpness(b) ?? -1) - (measuredPlayerSharpness(a) ?? -1);
+      if (focusDiff !== 0) return focusDiff;
+      const posedDiff = Number(!!b.layer2?.playerCount) - Number(!!a.layer2?.playerCount);
+      if (posedDiff !== 0) return posedDiff;
       const techDiff =
         (b.layer1?.technicalQuality ?? 0) - (a.layer1?.technicalQuality ?? 0);
       if (Math.abs(techDiff) > 1e-6) return techDiff;
@@ -427,14 +421,7 @@ export function assignBursts(
       if (rank === 0) {
         frame.isBurstLeader = true;
       }
-      if (rank < kSurvivors) {
-        if (
-          frame.stageStatus === "discovered" ||
-          frame.stageStatus === "burst_duplicate"
-        ) {
-          frame.stageStatus = frame.layer1 ? "layer1_passed" : "discovered";
-        }
-      } else {
+      if (rank >= kSurvivors && frame.operatorDecision !== "pick") {
         frame.stageStatus = "burst_duplicate";
       }
     }

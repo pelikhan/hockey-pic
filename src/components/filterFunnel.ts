@@ -1,12 +1,11 @@
-import { isPhotoBlurry, isPlayerBlurry } from "../lib/photoAnalysis";
+import { hasPreview, isPhotoBlurry, measuredPlayerSharpness } from "../lib/photoAnalysis";
 import type { PhotoRecord, PipelineProgress } from "../types";
 
 export const FUNNEL_STEPS = [
   "captured",
-  "sharp",
-  "distinct",
   "pose",
   "player_sharp",
+  "distinct",
   "jersey",
   "selected",
 ] as const;
@@ -15,10 +14,9 @@ export type DroppableStepId = Exclude<FunnelStepId, "captured">;
 
 export const FUNNEL_LABELS: Record<FunnelStepId, string> = {
   captured: "Captured",
-  sharp: "Sharp",
-  distinct: "Distinct",
   pose: "Pose & Eyes",
   player_sharp: "Player Sharp",
+  distinct: "Distinct",
   jersey: "Action & Jersey",
   selected: "Selected",
 };
@@ -39,19 +37,12 @@ export interface FunnelStep {
  * survived all of them, even if it was too low in the queue for a later model to check.
  */
 export function funnelDepth(photo: PhotoRecord): number {
-  if (photo.selectedForGame) return 6;
-  if (
-    photo.stageStatus === "error" ||
-    !photo.layer1 ||
-    photo.layer1.isBlurry ||
-    (photo.stageStatus === "rejected_blur" && !photo.layer2)
-  ) {
-    return 0;
-  }
-  if (photo.layer2 && isPlayerBlurry(photo)) return 3;
-  if (photo.layer3) return 5;
-  if (photo.layer2) return 4;
-  return photo.stageStatus === "burst_duplicate" ? 1 : 2;
+  if (photo.selectedForGame) return 5;
+  if (!hasPreview(photo) || !photo.layer2) return 0;
+  if (isPhotoBlurry(photo)) return 1;
+  if (photo.stageStatus === "burst_duplicate") return 2;
+  if (photo.layer3) return 4;
+  return 3;
 }
 
 /** Includes photos that continued on to later steps. */
@@ -72,25 +63,24 @@ export function currentStepIndex(p: PipelineProgress): number {
     case "complete":
       return FUNNEL_STEPS.length;
     case "layer4_ranking":
-      return 6;
+      return 5;
     case "scanning":
       return 0;
-    case "layer1_metrics":
-      return 1;
     case "layer2_pose":
-      return 3;
+      return 1;
     case "layer2_player_sharp":
-      return 4;
+      return 2;
+    case "grouping_bursts":
+      return 3;
     case "layer3_siglip":
     case "layer3_vlm":
     case "roster_recovery":
-      return 5;
+      return 4;
     default:
-      if (p.layer3Total > 0) return 5;
-      if (p.layer2Completed < p.layer2Total) return 3;
-      if (p.playerSharpTotal > 0) return 4;
-      if (p.layer2Total > 0) return 3;
-      return p.layer1Completed > 0 ? 1 : 0;
+      if (p.layer3Total > 0) return 4;
+      if (p.layer2Completed < p.layer2Total) return 1;
+      if (p.playerSharpTotal > 0) return 2;
+      return p.layer2Total > 0 ? 1 : 0;
   }
 }
 
@@ -106,25 +96,20 @@ export function summarizeFunnel(
   }
   const current = currentStepIndex(p);
   const captured = Math.max(p.totalDiscovered, photos.length);
+  // The first ranked snapshot arrives after grouping. Until then, the gallery
+  // may still contain only the original, unprocessed photo records.
+  if (p.phase === "layer2_player_sharp" || p.phase === "grouping_bursts") {
+    reached[0] = p.layer1Completed;
+    reached[1] = p.playerSharpTotal;
+    reached[2] = p.playerSharpSurvivors;
+  }
 
   return FUNNEL_STEPS.map((id, i) => {
     const status = i < current ? "done" : i === current ? "current" : "upcoming";
     const base = { id, status, done: null, total: null } as const;
-    if (id === "captured") return { ...base, kept: captured, dropped: null };
-    if (id === "sharp") {
-      const progress = { done: p.layer1Completed, total: captured };
-      // Photo records only change between layers, so live counts come from progress.
-      if (status === "current") {
-        return {
-          ...base,
-          ...progress,
-          kept: p.layer1Survivors,
-          dropped: p.layer1Completed - p.layer1Survivors,
-        };
-      }
-      return status === "done"
-        ? { ...base, ...progress, kept: reached[1]!, dropped: reached[0]! - reached[1]! }
-        : { ...base, kept: null, dropped: null };
+    if (id === "captured") {
+      const reading = p.phase === "scanning" || p.phase === "paused";
+      return { ...base, kept: captured, dropped: null, done: reading ? p.layer1Completed : null, total: captured };
     }
     if (id === "player_sharp") {
       const progress =
@@ -198,7 +183,7 @@ export function bucketByCaptureTime(
     const slot = Math.floor(((captureTime(photo) - start) * count) / span);
     const bucket = buckets[Math.min(count - 1, slot)]!;
     bucket.captured += 1;
-    if (photo.layer1 && !isPhotoBlurry(photo)) bucket.sharp += 1;
+    if (measuredPlayerSharpness(photo) !== null && !isPhotoBlurry(photo)) bucket.sharp += 1;
     if (photo.selectedForGame) bucket.selected += 1;
   }
   return buckets;
