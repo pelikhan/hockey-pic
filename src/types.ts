@@ -1387,6 +1387,23 @@ export type InferenceWorkerResponse =
       error: string;
     };
 
+export interface WhiteBalanceGains {
+  gr: number;
+  gg: number;
+  gb: number;
+}
+
+export interface EnhancementMetrics {
+  whiteBalance: WhiteBalanceGains;
+  low: number;
+  median: number;
+  high: number;
+  black: number;
+  white: number;
+  gamma: number;
+  contrastStretched: boolean;
+}
+
 export type ComputeWorkerRequest =
   | {
       type: "scan_directory";
@@ -1426,6 +1443,13 @@ export type ComputeWorkerRequest =
       destination: FileSystemDirectoryHandle;
       source: EnhancementSource;
       organizePanoramicSubfolders?: boolean;
+    }
+  | {
+      type: "enhance_preview";
+      requestId: string;
+      blob: Blob;
+      cropRect?: BoundingBoxNormalized | null;
+      maxDim?: number;
     }
   | {
       type: "save_metadata";
@@ -1485,6 +1509,15 @@ export type ComputeWorkerResponse =
       ok: true;
       cropped?: boolean;
       panoramic?: boolean;
+    }
+  | {
+      type: "enhance_preview_result";
+      requestId: string;
+      ok: true;
+      bitmap: ImageBitmap;
+      width: number;
+      height: number;
+      metrics: EnhancementMetrics;
     }
   | {
       type: "save_metadata_result";

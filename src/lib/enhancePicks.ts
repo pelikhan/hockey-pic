@@ -1,4 +1,9 @@
-import type { EnhancementSource } from "../types";
+import type {
+  BoundingBoxNormalized,
+  EnhancementMetrics,
+  EnhancementSource,
+  WhiteBalanceGains,
+} from "../types";
 import { inspectPhotoContainer } from "./canonContainer";
 import { stripFinderPrefix, writeChunksToNewFile } from "./exporter";
 import {
@@ -11,11 +16,27 @@ import { isSameFile } from "./photoAnalysis";
 import { computeSmartCrop, normalizedRectToPixelRect } from "./smartCrop";
 import { lumaAt } from "./teamJersey";
 
-export interface WhiteBalanceGains {
-  gr: number;
-  gg: number;
-  gb: number;
+export type { EnhancementMetrics, WhiteBalanceGains };
+
+export interface EnhancedPreviewResult {
+  bitmap: ImageBitmap;
+  width: number;
+  height: number;
+  metrics: EnhancementMetrics;
 }
+
+interface ToneCurve {
+  scale: Float32Array;
+  low: number;
+  median: number;
+  high: number;
+  black: number;
+  white: number;
+  gamma: number;
+  contrastStretched: boolean;
+}
+
+const DEFAULT_PREVIEW_MAX_DIM = 2048;
 
 /**
  * Measure rink white-balance gains from bright neutral pixels (ice/boards).
@@ -49,6 +70,55 @@ export function measureRinkWhiteBalance(data: Uint8ClampedArray): WhiteBalanceGa
   return { gr: gain(red), gg: gain(green), gb: gain(blue) };
 }
 
+function buildToneCurve(histogram: Uint32Array, samples: number): ToneCurve {
+  // Bounded percentile stretch with a soft toe and shoulder: retain detail
+  // beyond both percentiles and don't stretch noise in nearly flat frames.
+  const low = percentileFromHistogram(histogram, samples, 0.01);
+  const median = percentileFromHistogram(histogram, samples, 0.5);
+  const high = percentileFromHistogram(histogram, samples, 0.995);
+  const black = low - Math.min(12, low * 0.35);
+  const white = high + Math.min(35, high * 0.3, (255 - high) * 0.5);
+  const contrastStretched = high - low >= 32;
+  // Lift dark midtones without forcing naturally high-key ice to middle gray.
+  const rawGamma = median >= 105 ? 1
+    : Math.max(0.85, Math.log(105 / 255) / Math.log(Math.max(1, median) / 255));
+  const gamma = contrastStretched ? rawGamma : 1;
+  const scale = new Float32Array(256);
+  scale[0] = 1;
+  for (let y = 1; y < 256; y++) {
+    if (!contrastStretched) {
+      scale[y] = 1;
+      continue;
+    }
+    const target = y < low ? y * black / low
+      : y > high ? white + (y - high) * (255 - white) / (255 - high)
+      : black + (y - low) * (white - black) / (high - low);
+    scale[y] = 255 * (target / 255) ** gamma / y;
+  }
+  return { scale, low, median, high, black, white, gamma, contrastStretched };
+}
+
+function applyRebalance(
+  data: Uint8ClampedArray,
+  whiteBalance: WhiteBalanceGains,
+  scale: Float32Array,
+): void {
+  const { gr, gg, gb } = whiteBalance;
+  for (let i = 0; i < data.length; i += 4) {
+    const y = lumaAt(data, i);
+    // Fade out color correction near clipped white, where no cast can be measured.
+    const amount = Math.min(1, (255 - y) / 24);
+    const r = data[i] * (1 + (gr - 1) * amount);
+    const g = data[i + 1] * (1 + (gg - 1) * amount);
+    const b = data[i + 2] * (1 + (gb - 1) * amount);
+    // Scale all channels together to keep saturated jerseys in gamut.
+    const factor = Math.min(scale[y], 255 / Math.max(1, r, g, b));
+    data[i] = r * factor;
+    data[i + 1] = g * factor;
+    data[i + 2] = b * factor;
+  }
+}
+
 /** Estimate white balance from rink neutrals, not the average jersey color. */
 export function rebalancePixels(
   data: Uint8ClampedArray,
@@ -62,42 +132,114 @@ export function rebalancePixels(
     samples++;
   }
 
-  const { gr, gg, gb } = whiteBalance ?? measureRinkWhiteBalance(data);
+  const wb = whiteBalance ?? measureRinkWhiteBalance(data);
+  const curve = buildToneCurve(histogram, samples);
+  applyRebalance(data, wb, curve.scale);
+}
 
-  // Bounded percentile stretch with a soft toe and shoulder: retain detail
-  // beyond both percentiles and don't stretch noise in nearly flat frames.
-  const low = percentileFromHistogram(histogram, samples, 0.01);
-  const median = percentileFromHistogram(histogram, samples, 0.5);
-  const high = percentileFromHistogram(histogram, samples, 0.995);
-  const black = low - Math.min(12, low * 0.35);
-  const white = high + Math.min(35, high * 0.3, (255 - high) * 0.5);
-  // Lift dark midtones without forcing naturally high-key ice to middle gray.
-  const gamma = median >= 105 ? 1
-    : Math.max(0.85, Math.log(105 / 255) / Math.log(Math.max(1, median) / 255));
-  const scale = new Float32Array(256);
-  scale[0] = 1;
-  for (let y = 1; y < 256; y++) {
-    if (high - low < 32) {
-      scale[y] = 1;
-      continue;
+/**
+ * Rebalance a full-frame RGBA buffer in place using the exact export enhancement
+ * math: rink white balance measured on the full frame, and the tone curve
+ * measured on `cropRect` when an active crop reduces the frame. Because the
+ * pixel transform is pointwise, pixels inside `cropRect` are bit-for-bit
+ * identical to cropping first and running `rebalancePixels`.
+ */
+export function enhanceFramePixels(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  cropRect?: BoundingBoxNormalized | null,
+): EnhancementMetrics {
+  const whiteBalance = measureRinkWhiteBalance(data);
+  const histogram = new Uint32Array(256);
+  let samples = 0;
+
+  const cropPixels = cropRect ? normalizedRectToPixelRect(cropRect, width, height) : null;
+  if (cropPixels && (cropPixels.sw < width || cropPixels.sh < height)) {
+    const { sx, sy, sw, sh } = cropPixels;
+    const cropPixelCount = sw * sh;
+    const pixelStride = Math.max(1, Math.floor(cropPixelCount / 200_000));
+    for (let p = 0; p < cropPixelCount; p += pixelStride) {
+      const row = sy + Math.floor(p / sw);
+      const col = sx + (p % sw);
+      histogram[lumaAt(data, (row * width + col) * 4)]++;
+      samples++;
     }
-    const target = y < low ? y * black / low
-      : y > high ? white + (y - high) * (255 - white) / (255 - high)
-      : black + (y - low) * (white - black) / (high - low);
-    scale[y] = 255 * (target / 255) ** gamma / y;
+  } else {
+    const stride = 4 * Math.max(1, Math.floor(data.length / (4 * 200_000)));
+    for (let i = 0; i < data.length; i += stride) {
+      histogram[lumaAt(data, i)]++;
+      samples++;
+    }
   }
-  for (let i = 0; i < data.length; i += 4) {
-    const y = lumaAt(data, i);
-    // Fade out color correction near clipped white, where no cast can be measured.
-    const amount = Math.min(1, (255 - y) / 24);
-    const r = data[i] * (1 + (gr - 1) * amount);
-    const g = data[i + 1] * (1 + (gg - 1) * amount);
-    const b = data[i + 2] * (1 + (gb - 1) * amount);
-    // Scale all channels together to keep saturated jerseys in gamut.
-    const factor = Math.min(scale[y], 255 / Math.max(1, r, g, b));
-    data[i] = r * factor;
-    data[i + 1] = g * factor;
-    data[i + 2] = b * factor;
+
+  const curve = buildToneCurve(histogram, samples);
+  applyRebalance(data, whiteBalance, curve.scale);
+  return {
+    whiteBalance,
+    low: curve.low,
+    median: curve.median,
+    high: curve.high,
+    black: curve.black,
+    white: curve.white,
+    gamma: curve.gamma,
+    contrastStretched: curve.contrastStretched,
+  };
+}
+
+export function formatWhiteBalanceSummary(wb: WhiteBalanceGains): string {
+  const pct = (gain: number) => Math.round((gain - 1) * 100);
+  const r = pct(wb.gr);
+  const g = pct(wb.gg);
+  const b = pct(wb.gb);
+  if (r === 0 && g === 0 && b === 0) return "Neutral";
+  const signed = (n: number) => (n > 0 ? `+${n}%` : `${n}%`);
+  return `R ${signed(r)} · G ${signed(g)} · B ${signed(b)}`;
+}
+
+async function decodeOrientedBitmap(blob: Blob): Promise<ImageBitmap> {
+  try {
+    return await createImageBitmap(blob, { imageOrientation: "from-image" });
+  } catch {
+    return createImageBitmap(blob);
+  }
+}
+
+/**
+ * Decode an oriented photo blob and apply the export enhancement pipeline into
+ * an `ImageBitmap` sized for fast, sharp display in the Loupe preview.
+ */
+export async function createEnhancedPreview(
+  blob: Blob,
+  options?: {
+    cropRect?: BoundingBoxNormalized | null;
+    maxDim?: number;
+  },
+): Promise<EnhancedPreviewResult> {
+  const bitmap = await decodeOrientedBitmap(blob);
+  try {
+    const maxDim = options?.maxDim ?? DEFAULT_PREVIEW_MAX_DIM;
+    const scale = Math.min(1, maxDim / Math.max(1, bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const { canvas, ctx } = createCanvasSurface(width, height);
+    try {
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      const frame = ctx.getImageData(0, 0, width, height);
+      const metrics = enhanceFramePixels(frame.data, width, height, options?.cropRect);
+      ctx.putImageData(frame, 0, 0);
+      const outBitmap =
+        typeof OffscreenCanvas !== "undefined" &&
+        canvas instanceof OffscreenCanvas &&
+        typeof canvas.transferToImageBitmap === "function"
+          ? canvas.transferToImageBitmap()
+          : await createImageBitmap(canvas);
+      return { bitmap: outBitmap, width, height, metrics };
+    } finally {
+      canvas.width = 0;
+    }
+  } finally {
+    bitmap.close();
   }
 }
 

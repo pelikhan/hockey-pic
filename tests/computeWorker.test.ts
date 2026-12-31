@@ -335,4 +335,95 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
       client.terminate();
     }
   });
+
+  it("runs enhance_preview in the compute worker, transfers ImageBitmap, and coalesces rapid preview requests", async () => {
+    const transferred: Array<Transferable[] | undefined> = [];
+    const outputBitmap = { width: 4, height: 2, close: vi.fn() } as unknown as ImageBitmap;
+    const inputBitmap = { width: 4, height: 2, close: vi.fn() } as unknown as ImageBitmap;
+    const pixels = new Uint8ClampedArray(4 * 2 * 4);
+    for (let i = 0; i < pixels.length; i += 4) {
+      pixels[i] = 205;
+      pixels[i + 1] = 195;
+      pixels[i + 2] = 155;
+      pixels[i + 3] = 255;
+    }
+
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => inputBitmap));
+    vi.stubGlobal(
+      "OffscreenCanvas",
+      class MockOffscreenCanvas {
+        constructor(public width: number, public height: number) {}
+        getContext() {
+          return {
+            drawImage() {},
+            getImageData: () => ({ data: pixels.slice(), width: this.width, height: this.height }),
+            putImageData() {},
+          };
+        }
+        transferToImageBitmap() {
+          return outputBitmap;
+        }
+      },
+    );
+
+    const dispatched: Array<() => void> = [];
+    const requests: ComputeWorkerRequest[] = [];
+    const delayedWorker: WorkerLike = {
+      onmessage: null,
+      onerror: null,
+      terminate() {},
+      postMessage(msg: unknown) {
+        const req = msg as ComputeWorkerRequest;
+        requests.push(req);
+        dispatched.push(() => {
+          void handleComputeWorkerRequest(req, (response, transfer) => {
+            transferred.push(transfer);
+            delayedWorker.onmessage?.({ data: response });
+          });
+        });
+      },
+    };
+
+    const client = new ComputeWorkerClient(() => delayedWorker);
+    try {
+      const p1 = client.enhancePreviewLatest({
+        blob: new Blob([new Uint8Array([1])]),
+        maxDim: 768,
+      });
+      const p2 = client.enhancePreviewLatest({
+        blob: new Blob([new Uint8Array([2])]),
+        maxDim: 1024,
+      });
+      const p3 = client.enhancePreviewLatest({
+        blob: new Blob([new Uint8Array([3])]),
+        cropRect: { x1: 0.1, y1: 0.1, x2: 0.9, y2: 0.9 },
+        maxDim: 2400,
+      });
+
+      // Only p1 is dispatched immediately; p2 is superseded and resolves null.
+      expect(requests).toHaveLength(1);
+      expect(await p2).toBeNull();
+
+      dispatched.shift()!();
+      const r1 = await p1;
+      expect(r1?.bitmap).toBe(outputBitmap);
+      expect(r1?.metrics.whiteBalance.gb).toBeGreaterThan(r1!.metrics.whiteBalance.gr);
+      expect(transferred[0]).toEqual([outputBitmap]);
+
+      // After p1 completes, only the latest queued request (p3) is dispatched.
+      await vi.waitFor(() => expect(requests).toHaveLength(2));
+      expect(requests[1]).toMatchObject({
+        type: "enhance_preview",
+        cropRect: { x1: 0.1, y1: 0.1, x2: 0.9, y2: 0.9 },
+        maxDim: 2400,
+      });
+      dispatched.shift()!();
+      const r3 = await p3;
+      expect(r3?.bitmap).toBe(outputBitmap);
+      expect(transferred[1]).toEqual([outputBitmap]);
+    } finally {
+      client.terminate();
+      vi.unstubAllGlobals();
+    }
+  });
 });
