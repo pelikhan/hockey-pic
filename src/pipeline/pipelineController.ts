@@ -1,5 +1,6 @@
 import type {
   DiscoveredAsset,
+  EnhanceCropMode,
   Layer2PoseAnalysis,
   Layer3SemanticAnalysis,
   MetricsWorkerAnalyzeSuccess,
@@ -23,6 +24,7 @@ import { hasPreview, isPhotoBlurry, isSameFile } from "../lib/photoAnalysis";
 import { POSE_IDENTITY_VERSION } from "../lib/poseIdentity";
 import { coverageNotice, isConfirmedMatch, normalizeJerseyNumber } from "../lib/roster";
 import { applyBurstSelectionToGroup, scanFileList } from "../lib/sdScanner";
+import { computePhotoAutoCrop } from "../lib/smartCrop";
 import { matchPhotoPlayers } from "../lib/teamJersey";
 import {
   loadAnalysisPreview,
@@ -291,6 +293,7 @@ export interface RunPipelineParams {
   pipelineConfig: PipelineConfig;
   scoringWeights: ScoringWeights;
   portfolioConfig: PortfolioConfig;
+  enhanceCropMode?: EnhanceCropMode;
   signal: AbortSignal;
   pauseController: PauseController;
   onProgress: (progress: PipelineProgress, photosPerSecond?: number) => void;
@@ -333,6 +336,7 @@ export async function runLayeredPipeline(
     pipelineConfig,
     scoringWeights,
     portfolioConfig,
+    enhanceCropMode = "original",
     signal,
     pauseController,
     onProgress,
@@ -673,6 +677,7 @@ export async function runLayeredPipeline(
       analysis: Layer2PoseAnalysis,
     ) => {
       photo.layer2 = analysis;
+      photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
       if (photo.stageStatus !== "layer3_scored") {
         photo.stageStatus = "layer2_scored";
       }
@@ -723,6 +728,8 @@ export async function runLayeredPipeline(
       } else {
         photo.layer2 = { ...l2, playerSharpnessChecked: true };
       }
+
+      photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
     };
 
     speedMeter.reset();
@@ -969,6 +976,9 @@ export async function runLayeredPipeline(
       }
 
       photo.layer3 = layer3;
+      if (photo.layer2) {
+        photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
+      }
       if (model === "vlm") {
         photo.matchedPlayers = matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName);
       }
@@ -1188,6 +1198,11 @@ export async function runLayeredPipeline(
     // LAYER 4: Final Portfolio Ranking + Guaranteed Per-Player Quotas
     // -------------------------------------------------------------------------
     throwIfAborted(signal);
+    for (const photo of workingPhotos) {
+      if (photo.layer2 && (!photo.autoCrop || photo.autoCrop.mode !== enhanceCropMode)) {
+        photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
+      }
+    }
     emitProgress({
       phase: "layer4_ranking",
       message: "Layer 4: optimizing top game portfolio with per-player quotas...",

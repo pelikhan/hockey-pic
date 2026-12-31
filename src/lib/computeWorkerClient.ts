@@ -328,15 +328,16 @@ export class ComputeWorkerClient {
   }
 
   async enhancePicks({
-    photos, assetMap, destination, signal, onProgress,
+    photos, assetMap, destination, cropMode = "original", signal, onProgress,
   }: SaveOptions & {
     assetMap: ReadonlyMap<string, DiscoveredAsset>;
     destination: FileSystemDirectoryHandle;
+    cropMode?: import("../types").EnhanceCropMode;
   }): Promise<SaveSummary> {
     signal.throwIfAborted();
     const picks = selectPhotosForExportScope(photos, "selected_only");
     const summary: SaveSummary = {
-      enhancedFolder: destination.name, saved: 0, unchanged: 0, skippedNoJpeg: 0,
+      enhancedFolder: destination.name, saved: 0, cropped: 0, unchanged: 0, skippedNoJpeg: 0,
       skippedOtherEdits: 0, failedFiles: [], stopped: false, error: null,
     };
     let next = 0;
@@ -351,11 +352,30 @@ export class ComputeWorkerClient {
           const original = asset?.primaryHandle ?? asset?.primaryFile;
           if (!asset || !original) throw new Error("Original not found. Reopen the source folder.");
           const { fileSize, lastModified } = asset;
-          await client.send((requestId) => ({
+          const crop =
+            cropMode !== "none" && !photo.disableAutoCrop
+              ? {
+                  mode: cropMode,
+                  layer2: photo.layer2,
+                  actions: photo.layer3?.actions,
+                  iso: photo.exif.iso,
+                  foregroundObstructionRatio: photo.layer1?.foregroundObstructionRatio,
+                }
+              : undefined;
+          const res = await client.send<
+            Extract<ComputeWorkerResponse, { type: "enhance_pick_result" }>
+          >((requestId) => ({
             type: "enhance_pick", requestId, destination,
-            source: { original, fileSize, lastModified, rank: photo.selectionRank ?? photo.globalRank },
+            source: {
+              original,
+              fileSize,
+              lastModified,
+              rank: photo.selectionRank ?? photo.globalRank,
+              ...(crop ? { crop } : {}),
+            },
           }));
           summary.saved++;
+          if (res.cropped) summary.cropped = (summary.cropped ?? 0) + 1;
           consecutiveFailures = 0;
         } catch (error) {
           summary.failedFiles.push(photo.fileName);

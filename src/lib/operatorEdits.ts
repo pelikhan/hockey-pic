@@ -5,7 +5,12 @@ import { savedFileFields } from "./photoAnalysis";
 /** The fields the operator controls. Everything else comes from the pipeline. */
 export type OperatorFields = Pick<
   PhotoRecord,
-  "operatorDecision" | "operatorBlurry" | "starRating" | "manualJerseyNumber" | "manualPlayerName"
+  | "operatorDecision"
+  | "operatorBlurry"
+  | "disableAutoCrop"
+  | "starRating"
+  | "manualJerseyNumber"
+  | "manualPlayerName"
 >;
 
 /** A decision as the operator sees it. "blurry" is stored as a "reject" with a reason. */
@@ -67,10 +72,18 @@ const MAX_ENTRIES = 1000;
 export const operatorFields = (photo: OperatorFields): OperatorFields => ({
   operatorDecision: photo.operatorDecision,
   operatorBlurry: photo.operatorBlurry,
+  disableAutoCrop: photo.disableAutoCrop,
   starRating: photo.starRating,
   manualJerseyNumber: photo.manualJerseyNumber,
   manualPlayerName: photo.manualPlayerName,
 });
+
+export function autoCropEdit(photo: PhotoRecord, disabled: boolean): OperatorEdit {
+  return {
+    photoId: photo.id,
+    patch: { disableAutoCrop: disabled || undefined },
+  };
+}
 
 /** Preserve edits and JPEG writes made since the worker received its copy. */
 export function livePhotoFields(analysis: PhotoRecord, current: PhotoRecord | OperatorFields) {
@@ -154,7 +167,8 @@ const isSame = (a: OperatorFields, b: OperatorFields) =>
   Boolean(a.operatorBlurry) === Boolean(b.operatorBlurry) &&
   a.starRating === b.starRating &&
   a.manualJerseyNumber === b.manualJerseyNumber &&
-  a.manualPlayerName === b.manualPlayerName;
+  a.manualPlayerName === b.manualPlayerName &&
+  Boolean(a.disableAutoCrop) === Boolean(b.disableAutoCrop);
 
 /** Records one undoable action. Returns null when it would change nothing. */
 export function recordEdits(
