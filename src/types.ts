@@ -55,6 +55,18 @@ export type PipelineStageStatus =
 
 export type OperatorDecision = "auto" | "pick" | "reject";
 
+export type BurstSelectionPolicy = "control" | "shadow" | "distinct-v1";
+
+export type BurstDecisionReason =
+  | "outside_scope"
+  | "control_policy"
+  | "operator_protected"
+  | "insufficient_evidence"
+  | "not_repeat"
+  | "no_safe_alternative"
+  | "different_pose"
+  | "hockey_aesthetic";
+
 export type SelectionReason =
   | "manual_pick"
   | "player_quota_1"
@@ -700,6 +712,7 @@ export interface PipelineConfig {
   burstGapMs: number;            // Default 450
   burstHashSplitDistance: number; // Default 14
   maxSurvivorsPerSubBurst: number; // Default 2
+  burstSelectionPolicy?: BurstSelectionPolicy; // Default "distinct-v1"
   maxVlmCandidates: number;      // Shared jersey read limit, including recovery (default 450)
   enableRosterRecoveryPass: boolean; // Default true
   poseModelId: string;
@@ -752,6 +765,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   burstGapMs: 450,
   burstHashSplitDistance: 28,
   maxSurvivorsPerSubBurst: 2,
+  burstSelectionPolicy: "distinct-v1",
   maxVlmCandidates: 450,
   enableRosterRecoveryPass: true,
   poseModelId: "Xenova/RTMO-l",
@@ -1137,6 +1151,8 @@ export type ComputeWorkerRequest =
       burstGapMs: number;
       burstHashSplitDistance: number;
       maxSurvivorsPerSubBurst: number;
+      burstSelectionPolicy?: BurstSelectionPolicy;
+      minSharpnessGate?: number;
     }
   | {
       type: "score_and_rank";

@@ -635,12 +635,16 @@ describe("Phase 2 & 4: Stage-2 confirmation, ranking guardrails, bursts, recover
     burst[1]!.layer2!.playerSharpnessScore = 88;
     const groupPhoto = makeConfirmedCelebrationPhoto("b-2");
     burst[2]!.layer2 = groupPhoto.layer2;
-    burst[2]!.layer2!.playerSharpnessScore = 76;
+    burst[2]!.layer2!.playerSharpnessScore = 85;
+    burst[3]!.layer2!.playerSharpnessScore = 74;
 
-    assignBursts(burst, 1500, 12, 2);
+    const assigned = assignBursts(burst, 1500, 12, 2);
+    const byId = new Map(assigned.map((p) => [p.id, p]));
     // Slot 1 goes to sharpest solo b-0; slot 2 preserves the high-value group frame b-2 over b-1
-    expect(burst[0]!.isBurstLeader).toBe(true);
-    expect(burst[2]!.isBurstLeader).toBe(true);
+    expect(byId.get("b-0")!.isBurstLeader).toBe(true);
+    expect(byId.get("b-0")!.stageStatus).not.toBe("burst_duplicate");
+    expect(byId.get("b-2")!.stageStatus).not.toBe("burst_duplicate");
+    expect(byId.get("b-1")!.stageStatus).toBe("burst_duplicate");
 
     // Pre-SigLIP recovery planner keeps high-interaction groupMoment cues even when solo ranks fill top budget
     const soloPool = Array.from({ length: 12 }, (_, idx) => {

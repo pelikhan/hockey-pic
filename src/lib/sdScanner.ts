@@ -1,8 +1,14 @@
 import {
   DEFAULT_PIPELINE_CONFIG,
+  type BurstSelectionPolicy,
   type DiscoveredAsset,
   type PhotoRecord,
 } from "../types.ts";
+import {
+  getControlEligibleIndices,
+  selectBurstSurvivors,
+  type BurstSelectionOptions,
+} from "./burstSelection.ts";
 import { hammingDistanceHex } from "./imageMetrics.ts";
 import { hasPreview, isPhotoBlurry, measuredPlayerSharpness } from "./photoAnalysis.ts";
 
@@ -323,15 +329,158 @@ function getEffectiveTimestampMs(photo: PhotoRecord): number {
 }
 
 /**
+ * Applies burst metadata and survivor selection (`isBurstLeader` / `burst_duplicate`)
+ * in place to a single chronologically ordered sub-burst group.
+ */
+export function applyBurstSelectionToGroup(
+  group: PhotoRecord[],
+  burstId: string,
+  maxSurvivorsPerSubBurst: number = DEFAULT_PIPELINE_CONFIG.maxSurvivorsPerSubBurst,
+  policy: BurstSelectionPolicy = DEFAULT_PIPELINE_CONFIG.burstSelectionPolicy ?? "distinct-v1",
+  options?: BurstSelectionOptions,
+): void {
+  const burstSize = group.length;
+  const kSurvivors = Math.max(1, Math.floor(maxSurvivorsPerSubBurst));
+
+  for (let i = 0; i < group.length; i++) {
+    const frame = group[i]!;
+    frame.burstId = burstId;
+    frame.burstIndex = i;
+    frame.burstSize = burstSize;
+    frame.isBurstLeader = false;
+
+    if (frame.stageStatus === "burst_duplicate") {
+      frame.stageStatus = frame.layer3
+        ? "layer3_scored"
+        : frame.layer2
+          ? "layer2_scored"
+          : "layer1_passed";
+    }
+
+    if (options?.minSharpnessGate !== undefined && hasPreview(frame) && frame.layer2) {
+      if (isPhotoBlurry(frame, options.minSharpnessGate)) {
+        frame.stageStatus = "rejected_blur";
+      } else if (frame.stageStatus === "rejected_blur") {
+        frame.stageStatus = frame.layer3 ? "layer3_scored" : "layer2_scored";
+      }
+    }
+  }
+
+  const eligibleIndices = getControlEligibleIndices(group, options?.minSharpnessGate);
+  if (eligibleIndices.length === 0) return;
+
+  const decision = selectBurstSurvivors(
+    group,
+    eligibleIndices,
+    kSurvivors,
+    policy,
+    options,
+  );
+  const keptIndices = [...decision.keptIndices];
+
+  // When keeping >= 2 survivors from a sub-burst of >= 3 sharp frames under active policies,
+  // preserve a qualifying multi-subject group upgrade in the final non-pinned survivor slot
+  // if the hockey-aesthetic selector did not already include one.
+  if (
+    policy !== "control" &&
+    policy !== "shadow" &&
+    kSurvivors >= 2 &&
+    eligibleIndices.length >= 3 &&
+    decision.leaderIndex !== null &&
+    keptIndices.length >= 2
+  ) {
+    const leaderFrame = group[decision.leaderIndex]!;
+    const keptSetSoFar = new Set(keptIndices);
+    const hasQualifyingGroup = (frame: PhotoRecord): boolean => {
+      const gi = frame.layer2?.groupInteraction;
+      return Boolean(
+        gi &&
+          gi.subjects.length >= 2 &&
+          gi.primaryCategory !== "incidental_group" &&
+          gi.primaryCategory !== "unknown",
+      );
+    };
+    const alreadyKeptGroup = keptIndices.some((idx) => hasQualifyingGroup(group[idx]!));
+    const replaceSlotPos = keptIndices.length - 1;
+    const replaceIdx = keptIndices[replaceSlotPos]!;
+    const replaceFrame = group[replaceIdx]!;
+    const replaceFocus = measuredPlayerSharpness(replaceFrame);
+
+    if (
+      !alreadyKeptGroup &&
+      replaceFrame.operatorDecision !== "pick" &&
+      replaceFocus !== null
+    ) {
+      const s1Group = leaderFrame.layer2?.groupInteraction ?? null;
+      const s1Subjects = s1Group?.subjects.length ?? 1;
+      const s1SharpFaces =
+        s1Group?.sharpness.sharpVisibleFaceCount ?? (leaderFrame.layer2?.eyesVisible ? 1 : 0);
+      const s1Embrace = s1Group?.geometry.contactEmbraceScore ?? 0;
+
+      let bestGroupIdx = -1;
+      let bestGroupScore = -1;
+      for (const candIdx of eligibleIndices) {
+        if (keptSetSoFar.has(candIdx)) continue;
+        const cand = group[candIdx]!;
+        if (!hasQualifyingGroup(cand)) continue;
+        const gi = cand.layer2!.groupInteraction!;
+        const primarySharp = measuredPlayerSharpness(cand);
+        const geoBest = gi.categories[0]?.geometricScore ?? 0;
+        const weightedSharp = gi.sharpness.weightedSharpness ?? primarySharp ?? 0;
+        if (
+          primarySharp === null ||
+          primarySharp < replaceFocus - 6 ||
+          geoBest < 55 ||
+          weightedSharp < 52
+        ) {
+          continue;
+        }
+        const upgradesComposition =
+          gi.subjects.length > s1Subjects ||
+          gi.sharpness.sharpVisibleFaceCount > s1SharpFaces ||
+          gi.geometry.contactEmbraceScore >= s1Embrace + 15 ||
+          !s1Group ||
+          s1Group.primaryCategory === "incidental_group" ||
+          s1Group.primaryCategory === "unknown";
+        if (!upgradesComposition) continue;
+
+        if (gi.groupInteractionScore > bestGroupScore) {
+          bestGroupScore = gi.groupInteractionScore;
+          bestGroupIdx = candIdx;
+        }
+      }
+
+      if (bestGroupIdx >= 0) {
+        keptIndices[replaceSlotPos] = bestGroupIdx;
+      }
+    }
+  }
+
+  const keptSet = new Set(keptIndices);
+  if (decision.leaderIndex !== null) {
+    group[decision.leaderIndex]!.isBurstLeader = true;
+  }
+
+  for (const idx of eligibleIndices) {
+    const frame = group[idx]!;
+    if (!keptSet.has(idx) && frame.operatorDecision !== "pick") {
+      frame.stageStatus = "burst_duplicate";
+    }
+  }
+}
+
+/**
  * Chronologically sorts photos, clusters consecutive shots within `burstGapMs`,
  * splits sub-bursts when `dHashHex` Hamming distance exceeds `maxHashDistance`,
- * and marks the top-K player focus candidates vs `"burst_duplicate"` frames.
+ * and selects burst leaders and distinct hockey-aesthetic survivors vs `"burst_duplicate"`.
  */
 export function assignBursts(
   photos: PhotoRecord[],
   burstGapMs: number = DEFAULT_PIPELINE_CONFIG.burstGapMs,
   maxHashDistance: number = DEFAULT_PIPELINE_CONFIG.burstHashSplitDistance,
   maxSurvivorsPerSubBurst: number = DEFAULT_PIPELINE_CONFIG.maxSurvivorsPerSubBurst,
+  policy: BurstSelectionPolicy = DEFAULT_PIPELINE_CONFIG.burstSelectionPolicy ?? "distinct-v1",
+  options?: BurstSelectionOptions,
 ): PhotoRecord[] {
   if (photos.length === 0) return [];
 
@@ -380,130 +529,16 @@ export function assignBursts(
     }
   }
 
-  const kSurvivors = Math.max(1, Math.floor(maxSurvivorsPerSubBurst));
-
   for (let bIdx = 0; bIdx < subBursts.length; bIdx++) {
     const group = subBursts[bIdx]!;
     const burstId = `burst_${String(bIdx + 1).padStart(4, "0")}`;
-    const burstSize = group.length;
-
-    const eligibleIndices: number[] = [];
-    for (let i = 0; i < group.length; i++) {
-      const frame = group[i]!;
-      frame.burstId = burstId;
-      frame.burstIndex = i;
-      frame.burstSize = burstSize;
-      frame.isBurstLeader = false;
-
-      if (frame.stageStatus === "burst_duplicate") {
-        frame.stageStatus = frame.layer3 ? "layer3_scored" : frame.layer2 ? "layer2_scored" : "layer1_passed";
-      }
-      if (hasPreview(frame) && frame.layer2 && frame.operatorDecision !== "reject" && !isPhotoBlurry(frame)) {
-        eligibleIndices.push(i);
-      }
-    }
-
-    eligibleIndices.sort((idxA, idxB) => {
-      const a = group[idxA]!;
-      const b = group[idxB]!;
-      const focusDiff = (measuredPlayerSharpness(b) ?? -1) - (measuredPlayerSharpness(a) ?? -1);
-      if (focusDiff !== 0) return focusDiff;
-      const posedDiff = Number(!!b.layer2?.playerCount) - Number(!!a.layer2?.playerCount);
-      if (posedDiff !== 0) return posedDiff;
-      const techDiff =
-        (b.layer1?.technicalQuality ?? 0) - (a.layer1?.technicalQuality ?? 0);
-      if (Math.abs(techDiff) > 1e-6) return techDiff;
-      return idxA - idxB;
-    });
-
-    // When keeping >= 2 survivors from a sub-burst of >= 3 sharp frames, keep slot 1 as the
-    // sharpest leader; first preserve a qualifying multi-subject group upgrade in slot 2 when
-    // present, otherwise promote the best non-adjacent sharp frame within 5 player-focus points.
-    if (kSurvivors >= 2 && eligibleIndices.length >= 3) {
-      const slot1Idx = eligibleIndices[0]!;
-      const slot2Idx = eligibleIndices[1]!;
-      const slot1Frame = group[slot1Idx]!;
-      const slot2Focus = measuredPlayerSharpness(group[slot2Idx]!);
-      let promotedGroup = false;
-
-      if (slot2Focus !== null) {
-        const s1Group = slot1Frame.layer2?.groupInteraction ?? null;
-        const s1Subjects = s1Group?.subjects.length ?? 1;
-        const s1SharpFaces = s1Group?.sharpness.sharpVisibleFaceCount ?? (slot1Frame.layer2?.eyesVisible ? 1 : 0);
-        const s1Embrace = s1Group?.geometry.contactEmbraceScore ?? 0;
-
-        let bestGroupPos = -1;
-        let bestGroupScore = -1;
-        for (let pos = 1; pos < eligibleIndices.length; pos++) {
-          const cand = group[eligibleIndices[pos]!]!;
-          const gi = cand.layer2?.groupInteraction;
-          if (
-            !gi ||
-            gi.subjects.length < 2 ||
-            gi.primaryCategory === "incidental_group" ||
-            gi.primaryCategory === "unknown"
-          ) {
-            continue;
-          }
-          const primarySharp = measuredPlayerSharpness(cand);
-          const geoBest = gi.categories[0]?.geometricScore ?? 0;
-          const weightedSharp = gi.sharpness.weightedSharpness ?? primarySharp ?? 0;
-          if (
-            primarySharp === null ||
-            primarySharp < slot2Focus - 6 ||
-            geoBest < 55 ||
-            weightedSharp < 52
-          ) {
-            continue;
-          }
-          const upgradesComposition =
-            gi.subjects.length > s1Subjects ||
-            gi.sharpness.sharpVisibleFaceCount > s1SharpFaces ||
-            gi.geometry.contactEmbraceScore >= s1Embrace + 15 ||
-            !s1Group ||
-            s1Group.primaryCategory === "incidental_group" ||
-            s1Group.primaryCategory === "unknown";
-          if (!upgradesComposition) continue;
-
-          if (gi.groupInteractionScore > bestGroupScore) {
-            bestGroupScore = gi.groupInteractionScore;
-            bestGroupPos = pos;
-          }
-        }
-
-        if (bestGroupPos >= 1) {
-          if (bestGroupPos >= 2) {
-            const [promotedIdx] = eligibleIndices.splice(bestGroupPos, 1);
-            eligibleIndices.splice(1, 0, promotedIdx!);
-          }
-          promotedGroup = true;
-        }
-      }
-
-      if (!promotedGroup && Math.abs(slot2Idx - slot1Idx) <= 1 && slot2Focus !== null) {
-        const minFocus = slot2Focus - 5;
-        const promotedPos = eligibleIndices.findIndex(
-          (candIdx, pos) =>
-            pos >= 2 &&
-            Math.abs(candIdx - slot1Idx) >= 2 &&
-            (measuredPlayerSharpness(group[candIdx]!) ?? -Infinity) >= minFocus,
-        );
-        if (promotedPos >= 2) {
-          const [promotedIdx] = eligibleIndices.splice(promotedPos, 1);
-          eligibleIndices.splice(1, 0, promotedIdx!);
-        }
-      }
-    }
-
-    for (let rank = 0; rank < eligibleIndices.length; rank++) {
-      const frame = group[eligibleIndices[rank]!]!;
-      if (rank === 0) {
-        frame.isBurstLeader = true;
-      }
-      if (rank >= kSurvivors && frame.operatorDecision !== "pick") {
-        frame.stageStatus = "burst_duplicate";
-      }
-    }
+    applyBurstSelectionToGroup(
+      group,
+      burstId,
+      maxSurvivorsPerSubBurst,
+      policy,
+      options,
+    );
   }
 
   return sorted;
