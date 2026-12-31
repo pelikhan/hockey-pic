@@ -109,7 +109,9 @@ Open **Enhance picks → Choose output folder** and choose a folder **outside th
 
 Up to three local workers decode, correct and encode photos in parallel, depending on available cores and reported device memory. Each worker opens only one original at a time and finishes writing its JPEG before requesting another. The export does not queue decoded images or accumulate finished JPEGs in memory.
 
-Each worker estimates white balance from bright, nearly neutral areas such as ice, applies a limited percentile contrast stretch and lifts dark midtones with gamma correction. It uses the original image at its oriented dimensions, not the small analysis preview. RAW+JPEG pairs use the JPEG; RAW-only picks use the camera’s embedded JPEG, which can be smaller than the sensor image.
+Each worker estimates white balance from bright, nearly neutral areas such as ice, applies a limited percentile contrast stretch and lifts dark midtones with gamma correction. If that correction would darken an already shaded eye area, a shadow guard gently lifts shadows around the main player's visible eyes. It skips uncertain detections, tiny or cropped-off eye regions and well-lit faces. The Loupe's Before/After view previews the same correction.
+
+Export uses the original image at its oriented dimensions, not the small analysis preview. RAW+JPEG pairs use the JPEG; RAW-only picks use the camera’s embedded JPEG, which can be smaller than the sensor image.
 
 The output is a new high-quality JPEG named by rank and source, such as `R0001_IMG_1234.jpg`. If the name is taken, the new copy gets a numeric suffix. Camera metadata and roster names are not added. Originals, rankings and gallery previews stay unchanged. After the first photo, the progress bar shows time remaining and the expected local finish time based on recent export speed. **Stop** lets the active workers finish their current photos and keeps completed copies.
 

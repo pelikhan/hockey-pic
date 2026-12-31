@@ -35,6 +35,7 @@ import {
   injectOrientedExifApp1,
   measureRinkWhiteBalance,
   rebalancePixels,
+  shadowGuardEyeBox,
 } from "../src/lib/enhancePicks";
 import { normalizedRectToPixelRect } from "../src/lib/smartCrop";
 import { inspectPhotoContainer } from "../src/lib/canonContainer";
@@ -554,6 +555,61 @@ class MockDirectoryHandle {
 /* ---------------- Test Suites ---------------- */
 
 describe("Enhanced picks", () => {
+  const eyes = { x1: 0.5, y1: 0.25, x2: 0.7, y2: 0.5 };
+
+  function cageFrame(face: number, iceRows = 80) {
+    const data = new Uint8ClampedArray(200 * 120 * 4);
+    for (let y = 0; y < 120; y++) {
+      for (let x = 0; x < 200; x++) {
+        let value = y < iceRows ? 220 : 30;
+        if (x >= 100 && x < 140 && y >= 30 && y < 60) {
+          value = x % 20 === 0 || y % 16 === 0 ? 10 : face;
+          if (x === 120 && y === 45) value = 210;
+        }
+        data.set([value, value, value, 255], (y * 200 + x) * 4);
+      }
+    }
+    return data;
+  }
+
+  it("lifts only shaded eyes darkened by the rink correction, preserving cage shadows and glints", () => {
+    const original = cageFrame(60);
+    const global = original.slice();
+    const guarded = original.slice();
+    enhanceFramePixels(global, 200, 120);
+    enhanceFramePixels(guarded, 200, 120, null, eyes);
+    const at = (x: number, y: number) => (y * 200 + x) * 4;
+    const center = at(119, 45);
+    expect(global[center]).toBeLessThan(original[center]);
+    expect(guarded[center]).toBeGreaterThan(original[center]);
+    expect(guarded[center]).toBeLessThanOrEqual(Math.round(global[center] * 1.25));
+    expect(guarded[at(103, 45)]).toBeLessThan(guarded[center]);
+    for (const i of [at(120, 44), at(120, 45), at(101, 31), at(20, 10), at(20, 110)]) {
+      expect(guarded.slice(i, i + 4)).toEqual(global.slice(i, i + 4));
+    }
+  });
+
+  it("leaves well-lit, already lifted, unresolved or partially cropped eyes alone", () => {
+    for (const [source, box, crop] of [
+      [cageFrame(130), eyes, null],
+      [cageFrame(60, 25), eyes, null],
+      [cageFrame(60), { ...eyes, x2: 0.54 }, null],
+      [cageFrame(60), eyes, { x1: 0, y1: 0, x2: 0.6, y2: 1 }],
+    ] as const) {
+      const global = source.slice();
+      enhanceFramePixels(global, 200, 120, crop);
+      enhanceFramePixels(source, 200, 120, crop, box);
+      expect(source.every((value, i) => value === global[i])).toBe(true);
+    }
+  });
+
+  it("ignores unreliable pose estimates even when they have a head box", () => {
+    const pose = makePhotoRecord({ id: "skater" }).layer2!;
+    expect(shadowGuardEyeBox({ ...pose, eyesVisible: false })).toBeNull();
+    expect(shadowGuardEyeBox({ ...pose, faceOrientation: "away" })).toBeNull();
+    expect(shadowGuardEyeBox({ ...pose, fallbackReason: "silhouette" })).toBeNull();
+  });
+
   it("neutralizes cool ice, expands contrast and protects white and black", () => {
     const data = new Uint8ClampedArray([
       ...Array(50).fill([160, 180, 200, 255]).flat(),

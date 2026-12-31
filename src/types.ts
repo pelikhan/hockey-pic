@@ -157,6 +157,13 @@ export interface EnhancementSource {
   lastModified: number;
   rank: number;
   crop?: SmartCropInput;
+  eyeBox?: BoundingBoxNormalized | null;
+}
+
+export interface EnhancementPreviewOptions {
+  cropRect?: BoundingBoxNormalized | null;
+  eyeBox?: BoundingBoxNormalized | null;
+  maxDim?: number;
 }
 
 export interface Layer1Metrics {
@@ -1444,13 +1451,11 @@ export type ComputeWorkerRequest =
       source: EnhancementSource;
       organizePanoramicSubfolders?: boolean;
     }
-  | {
+  | ({
       type: "enhance_preview";
       requestId: string;
       blob: Blob;
-      cropRect?: BoundingBoxNormalized | null;
-      maxDim?: number;
-    }
+    } & EnhancementPreviewOptions)
   | {
       type: "save_metadata";
       requestId: string;

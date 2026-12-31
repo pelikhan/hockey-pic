@@ -33,6 +33,7 @@ import {
 import { getPreviewEnhancementWorkerClient } from "../lib/computeWorkerClient";
 import {
   formatWhiteBalanceSummary,
+  shadowGuardEyeBox,
   type EnhancementMetrics,
 } from "../lib/enhancePicks";
 import {
@@ -242,7 +243,7 @@ function useLoupeOriginal(
 interface EnhancedLayerState {
   photoId: string;
   fingerprint: string;
-  cropKey: string;
+  enhancementKey: string;
   source: "preview" | "original";
   bitmap: ImageBitmap;
   width: number;
@@ -265,7 +266,8 @@ function useEnhancedPreview(
 ): EnhancedLayerState | null {
   const [state, setState] = useState<EnhancedLayerState | null>(null);
   const stateRef = useRef<EnhancedLayerState | null>(null);
-  const cropKey = cropRectKey(cropRect);
+  const eyeBox = shadowGuardEyeBox(photo?.layer2);
+  const enhancementKey = `${cropRectKey(cropRect)}:${cropRectKey(eyeBox)}`;
   const photoId = photo?.id ?? null;
   const fingerprint = photo?.fingerprint ?? null;
 
@@ -292,7 +294,7 @@ function useEnhancedPreview(
       current !== null &&
       current.photoId === photoId &&
       current.fingerprint === fingerprint &&
-      current.cropKey === cropKey;
+      current.enhancementKey === enhancementKey;
 
     if (samePhotoAndCrop && current.source === "original") return;
     if (samePhotoAndCrop && current.source === "preview" && !originalBlob) return;
@@ -315,13 +317,14 @@ function useEnhancedPreview(
           const res = await getPreviewEnhancementWorkerClient().enhancePreviewLatest({
             blob: originalBlob,
             cropRect,
+            eyeBox,
             maxDim: 2400,
           });
           if (!res) return;
           commit({
             photoId,
             fingerprint,
-            cropKey,
+            enhancementKey,
             source: "original",
             ...res,
           });
@@ -339,13 +342,14 @@ function useEnhancedPreview(
         const res = await getPreviewEnhancementWorkerClient().enhancePreviewLatest({
           blob: previewBlob,
           cropRect,
+          eyeBox,
           maxDim: 2048,
         });
         if (!res) return;
         commit({
           photoId,
           fingerprint,
-          cropKey,
+          enhancementKey,
           source: "preview",
           ...res,
         });
@@ -360,9 +364,10 @@ function useEnhancedPreview(
     };
     // Reranking and unrelated operator edits replace `photo` without changing image pixels or crop.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, photoId, fingerprint, cropKey, originalBlob, loadImage]);
+  }, [enabled, photoId, fingerprint, enhancementKey, originalBlob, loadImage]);
 
-  if (state && state.photoId === photoId && state.fingerprint === fingerprint) {
+  if (state && state.photoId === photoId && state.fingerprint === fingerprint &&
+      state.enhancementKey === enhancementKey) {
     return state;
   }
   return null;
@@ -652,7 +657,6 @@ export function LoupeModal({
   const shownId = photo && !finished ? photo.id : null;
   const original = useLoupeOriginal(finished ? undefined : photo, loadOriginal);
   const activeCrop = photo ? effectivePhotoAutoCrop(photo) : null;
-  const activeCropKey = cropRectKey(activeCrop?.rect ?? null);
   const enhanced = useEnhancedPreview(
     finished ? undefined : photo,
     enhancePreview,
@@ -660,8 +664,7 @@ export function LoupeModal({
     loadImage,
     original?.blob ?? null,
   );
-  const enhancedMetrics =
-    enhanced && enhanced.cropKey === activeCropKey ? enhanced.metrics : null;
+  const enhancedMetrics = enhanced?.metrics ?? null;
   const isShown =
     shownId !== null && (original != null || sizes.get(shownId) != null || enhanced != null);
   useEffect(() => {
