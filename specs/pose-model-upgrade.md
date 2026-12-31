@@ -131,3 +131,31 @@ All Hugging Face repositories, ONNX file sizes, graph input/output shapes, opera
 
 ### Phase 3 — Optional High-Accuracy Two-Stage Refinement (M5 / Fast WebGPU)
 - If Phase 2 still exhibits noisy eye/head/stick-arm keypoints through goalie masks, player cages, or heavy net-front occlusion, add an opt-in Stage-2 refinement pass using **`onnx-community/vitpose-plus-base-ONNX`** (`fp16` `251.1 MB` or `q4f16` `78.1 MB`) applied only to the primary (or top-3) skaters detected by Stage 1, using custom padded 3:4 cropping and argmax + subpixel heatmap decoding.
+
+---
+
+## 6. Implementation Status & Empirical M5 GPU Findings
+
+All three phases above are now implemented and integrated into the default Layer 2 pipeline (see [Pipeline & Evaluation Spec](pipeline-and-eval.md) and `scripts/eval-pose-models.mjs`).
+
+### 6.1 Empirical Findings & Production Fixes
+
+1. **`onnx-community/yolo26*-pose-ONNX` keypoint confidence bug:** Verified live outputs for `[1, 300, 57]` contain normalized `[0..1]` boxes and keypoint confidences divided by `640` (`maxKc ≈ 0.00156`). `postProcessYolo26End2EndPoseOutput` detects and rescales `1/640` confidences automatically so YOLO26 models remain accurately selectable.
+2. **Naive ViTPose back-of-helmet eye hallucination:** On 120 stratified hockey game photos, `Xenova/RTMO-l` / `RTMO-m` accurately emitted `0.00–0.02` visibility on occluded backs of helmets (`49–52/120` `away`), whereas ViTPose's Gaussian heatmaps emitted `0.42–0.93` peaks on the same occluded faces, dropping `away` to `4/120` and inflating `eyesVisible` from `44%` to `78%`.
+   - **Fix (`FRONT_FACE_VISIBILITY_FLOOR = 0.12` in `src/lib/vitposeRefinement.ts`):** `mergeRefinedKeypoints` preserves Stage-1's occluded keypoints for indices `0..2` (`nose`, `left_eye`, `right_eye`) whenever `orig.score < 0.12`, while adopting ViTPose's subpixel peaks for all 12 body joints (`5..16`), ears (`3..4`), and visible front-face points (`orig.score >= 0.12`).
+3. **WebGPU `fp16` parity:** Benchmarked `fp16`, `fp32`, and `q8` on `Xenova/RTMO-{s,m,l}` and `onnx-community/yolo26l-pose-ONNX`; `fp16` matched `fp32` within `0.1` points with zero `NaN`s or overflow. `loadVisionSessionOnce` now tries WebGPU `fp16` → WebGPU `fp32` before falling back to WASM.
+4. **Shipped GPU-first default (`DEFAULT_PIPELINE_CONFIG`):**
+   - `poseModelId: "Xenova/RTMO-l"` (Apache-2.0)
+   - `poseRefinementModelId: "onnx-community/vitpose-plus-base-ONNX"` (Apache-2.0, `maxDetections: 2`, `gpuOnly: true` so WASM-only devices skip Stage-2 cleanly; unloaded on stage transitions via `unloadVitPoseRefinementSession()`).
+
+### 6.2 Empirical 120-Photo Apple Silicon M5 Benchmark
+
+Stratified sample of 120 real hockey game keepers (`<= 1024 px`, evaluated with production `evaluatePoseAndFraming` + `evaluatePlayerSharpnessOnRgba`):
+
+| Configuration | License | Players / Frame | Visible Body KPs | `eyesVisible` | Facing `away` | Median Sharpness | Median Movement | Action-Pose Rate |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `Xenova/yolov8n-pose` *(old baseline)* | AGPL-3.0 | `3.17` | `10.88` | `56.7%` *(inflated)* | `24` | `77.8` | `38.9` | `45.0%` |
+| `Xenova/RTMO-l` *(Stage 1 only)* | Apache-2.0 | `4.12` | `10.47` | `47.5%` | `52` | `79.2` | `61.5` | `55.0%` |
+| **`Xenova/RTMO-l` + calibrated `vitpose-plus-base-ONNX`** *(shipped default)* | **Apache-2.0** | **`4.12`** | **`10.74`** | **`48.3%`** | **`51`** | **`78.0`** | **`62.9`** | **`61.7%`** |
+| `onnx-community/yolo26x-pose-ONNX` + calibrated `vitpose-plus-base-ONNX` | AGPL-3.0 | `3.60` | `10.66` | `46.7%` | `47` | `77.9` | `60.7` | `52.5%` |
+

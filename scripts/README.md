@@ -26,4 +26,42 @@ Dry-run lists eligible files and sizes without a token or network access. For a 
 
 The uploader selects visible, top-level regular image files by extension, ignores subfolders and symlinks, and stops on errors or same-name conflicts without overwriting files. After an interruption, check the destination and retry with only the missing files.
 
-Run the offline transfer tests with `node --test scripts/*.test.mjs`.
+Run the offline script tests with `node --test scripts/*.test.mjs`.
+
+---
+
+## Offline pipeline & pose evaluation scripts
+
+See [`specs/pipeline-and-eval.md`](../specs/pipeline-and-eval.md) for the full 4-tier evaluation strategy and promotion gates. Both evaluation scripts run directly against the live TypeScript modules in `src/lib/` on Node.js 22.18+ (zero extra runner required) and print aggregate Markdown tables without exposing private filenames or paths.
+
+### Pose model, Stage-2 ViTPose calibration & dtype parity benchmark
+
+```sh
+node scripts/eval-pose-models.mjs \
+  --dir /path/to/local/photos \
+  --limit 120 \
+  --models Xenova/yolov8n-pose,Xenova/RTMO-l \
+  --refine onnx-community/vitpose-plus-base-ONNX \
+  --refine-modes none,calibrated,uncalibrated
+```
+
+Test `fp16` vs `fp32` vs `q8` quantization parity on any pose model:
+
+```sh
+node scripts/eval-pose-models.mjs \
+  --dir /path/to/local/photos \
+  --limit 40 \
+  --models Xenova/RTMO-l \
+  --dtypes fp16,fp32,q8
+```
+
+### End-to-end Layer 1–4 ranking & funnel evaluation
+
+```sh
+node scripts/eval-ranking.mjs \
+  --dir /path/to/local/photos \
+  --limit 200 \
+  --siglip
+```
+
+Pass `--refine none` to compare Stage-1 pose alone, `--min-sharpness <n>` to sweep blur gates, or `--json /tmp/report.json` to save aggregate metrics outside the repository.
