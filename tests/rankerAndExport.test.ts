@@ -595,11 +595,11 @@ describe("Enhanced picks", () => {
           makePhotoRecord({ id: "second", selectedForGame: true, selectionRank: 2 }),
           photo,
         ],
-        assets: [{
+        assetMap: new Map([[photo.id, {
           id: photo.id, fileName: photo.fileName, stemKey: photo.stemKey, relativePath: photo.relativePath,
           fileSize: file.size, lastModified: file.lastModified,
           primaryHandle: source as unknown as FileSystemFileHandle,
-        }],
+        }]]),
         destination: destination.asHandle(),
         signal: controller.signal,
         onProgress: (progress, savedFile) => {
@@ -623,7 +623,7 @@ describe("Enhanced picks", () => {
     const destination = new MockDirectoryHandle("Prints");
     const photo = makePhotoRecord({ id: "missing", selectedForGame: true });
     const result = await new ComputeWorkerClient().enhancePicks({
-      photos: [photo], assets: [], destination: destination.asHandle(),
+      photos: [photo], assetMap: new Map(), destination: destination.asHandle(),
       signal: new AbortController().signal, onProgress: vi.fn(),
     });
     expect(result).toMatchObject({ saved: 0, failedFiles: [photo.fileName] });

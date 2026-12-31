@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
@@ -74,6 +74,60 @@ function makePhoto(id: string, captureTimeMs: number, sharp: number): PhotoRecor
 }
 
 describe("ComputeWorkerClient off-main-thread execution", () => {
+  it("keeps one pick per worker, refills the first free worker and drains active writes on stop", async () => {
+    vi.stubGlobal("navigator", { hardwareConcurrency: 16, deviceMemory: 4 });
+    const photos = Array.from({ length: 20 }, (_, i) => ({
+      ...makePhoto(`pick-${i}`, 1, 80), selectedForGame: true, selectionRank: i + 1,
+    }));
+    const assetMap = new Map(photos.map((p) => [p.id, {
+      id: p.id, stemKey: p.stemKey, fileName: p.fileName, relativePath: p.relativePath,
+      fileSize: p.fileSize, lastModified: p.lastModified,
+      primaryFile: new File([], p.fileName),
+      primaryHandle: { name: p.fileName } as FileSystemFileHandle,
+    }]));
+    const controller = new AbortController();
+    const progress: number[] = [];
+    const jobs: Array<{ worker: WorkerLike; finish: () => void; request: ComputeWorkerRequest }> = [];
+    const terminate = vi.fn();
+    const client = new ComputeWorkerClient(() => {
+      const worker: WorkerLike = {
+        onmessage: null, onerror: null, terminate,
+        postMessage(request: ComputeWorkerRequest) {
+          jobs.push({ worker, request, finish: () => worker.onmessage?.({
+            data: { type: "enhance_pick_result", requestId: request.requestId, ok: true },
+          }) });
+        },
+      };
+      return worker;
+    });
+    try {
+      const run = client.enhancePicks({
+        photos, assetMap, destination: { name: "Prints" } as FileSystemDirectoryHandle,
+        signal: controller.signal, onProgress: ({ completed }) => progress.push(completed),
+      });
+      expect(jobs).toHaveLength(2);
+      expect(jobs[0].worker).not.toBe(jobs[1].worker);
+      expect(jobs[0].request).toMatchObject({
+        type: "enhance_pick", source: { rank: 1, original: assetMap.get(photos[0].id)?.primaryHandle },
+      });
+      expect(jobs[0].request).not.toHaveProperty("assets");
+      jobs[1].finish();
+      await vi.waitFor(() => expect(jobs).toHaveLength(3));
+      expect(jobs[2].worker).toBe(jobs[1].worker);
+      expect(jobs[2].request).toMatchObject({ source: { rank: 3 } });
+      controller.abort();
+      jobs[0].finish();
+      jobs[2].finish();
+      expect(await run).toMatchObject({ saved: 3, failedFiles: [], stopped: true });
+      expect(jobs).toHaveLength(3);
+      expect(progress).toEqual([1, 2, 3]);
+      expect(terminate).toHaveBeenCalledTimes(1);
+    } finally {
+      client.terminate();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("stops a running save", async () => {
     const photos = ["a", "b", "c"].map((id) => makePhoto(id, 1, 80));
     const controller = new AbortController();

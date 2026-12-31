@@ -3,7 +3,7 @@ import { assignBursts, scanDirectoryHandle } from "../lib/sdScanner";
 import { scoreAndRankAllPhotos } from "../lib/portfolioRanker";
 import { runPoseLearningAndInference } from "../lib/poseIdentity";
 import { saveMetadataToOriginals } from "../lib/metadataSave";
-import { enhancePicks } from "../lib/enhancePicks";
+import { enhancePick } from "../lib/enhancePicks";
 import { isSameFile } from "../lib/photoAnalysis";
 import { photoIdentity } from "../learning/identity";
 
@@ -105,21 +105,17 @@ export async function handleComputeWorkerRequest(
         return;
       }
 
-      case "enhance_picks":
+      case "enhance_pick":
+        await enhancePick(request.source, request.destination);
+        emit({ type: "enhance_pick_result", requestId: request.requestId, ok: true });
+        return;
+
       case "save_metadata": {
         const { requestId } = request;
         const controller = new AbortController();
         activeSaves.set(requestId, controller);
         try {
           const assetMap = new Map(request.assets.map((asset) => [asset.id, asset]));
-          if (request.type === "enhance_picks") {
-            const summary = await enhancePicks(
-              request.photos, assetMap, request.destination, controller.signal,
-              (progress) => emit({ type: "save_progress", requestId, progress, savedFile: null }),
-            );
-            emit({ type: "enhance_picks_result", requestId, ok: true, summary });
-            return;
-          }
           const summary = await saveMetadataToOriginals({
             photos: request.photos,
             sourceDir: request.sourceDir,

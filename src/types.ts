@@ -103,6 +103,13 @@ export interface DiscoveredAsset {
   lastModified: number;
 }
 
+export interface EnhancementSource {
+  original: FileSystemFileHandle | File;
+  fileSize: number;
+  lastModified: number;
+  rank: number;
+}
+
 export interface Layer1Metrics {
   width: number;
   height: number;
@@ -876,11 +883,10 @@ export type ComputeWorkerRequest =
       roster: RosterPlayer[];
     }
   | {
-      type: "enhance_picks";
+      type: "enhance_pick";
       requestId: string;
       destination: FileSystemDirectoryHandle;
-      photos: PhotoRecord[];
-      assets: DiscoveredAsset[];
+      source: EnhancementSource;
     }
   | {
       type: "save_metadata";
@@ -935,7 +941,12 @@ export type ComputeWorkerResponse =
       savedFile: SavedFile | null;
     }
   | {
-      type: "save_metadata_result" | "enhance_picks_result";
+      type: "enhance_pick_result";
+      requestId: string;
+      ok: true;
+    }
+  | {
+      type: "save_metadata_result";
       requestId: string;
       ok: true;
       summary: SaveSummary;

@@ -1,6 +1,6 @@
-import type { DiscoveredAsset, PhotoRecord, SaveProgress, SaveSummary } from "../types";
+import type { EnhancementSource } from "../types";
 import { inspectPhotoContainer } from "./canonContainer";
-import { selectPhotosForExportScope, stripFinderPrefix, writeChunksToNewFile } from "./exporter";
+import { stripFinderPrefix, writeChunksToNewFile } from "./exporter";
 import { drawOrientedImage, encodeSurfaceToJpeg, percentileFromHistogram } from "./imageMetrics";
 import { isSameFile } from "./photoAnalysis";
 import { lumaAt } from "./teamJersey";
@@ -69,12 +69,12 @@ export function rebalancePixels(data: Uint8ClampedArray): void {
   }
 }
 
-async function enhancedJpeg(asset: DiscoveredAsset): Promise<Blob> {
-  const file = asset.primaryHandle ? await asset.primaryHandle.getFile() : asset.primaryFile;
-  if (!file || !isSameFile(asset, { fileSize: file.size, lastModified: file.lastModified })) {
+async function enhancedJpeg(source: EnhancementSource): Promise<Blob> {
+  const file = source.original instanceof File ? source.original : await source.original.getFile();
+  if (!isSameFile(source, { fileSize: file.size, lastModified: file.lastModified })) {
     throw new Error("Original missing or changed. Reopen the source folder.");
   }
-  const { previewBlob, previewHasOwnOrientation, exif } = await inspectPhotoContainer(file, asset.fileName);
+  const { previewBlob, previewHasOwnOrientation, exif } = await inspectPhotoContainer(file, file.name);
   const { canvas, ctx } = await drawOrientedImage(previewBlob, previewHasOwnOrientation ? 1 : exif.orientation);
   try {
     const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
@@ -86,10 +86,10 @@ async function enhancedJpeg(asset: DiscoveredAsset): Promise<Blob> {
   }
 }
 
-async function availableName(dir: FileSystemDirectoryHandle, photo: PhotoRecord): Promise<string> {
+async function availableName(dir: FileSystemDirectoryHandle, source: EnhancementSource): Promise<string> {
   // Keep roster names out of shareable copies.
-  const rank = String(photo.selectionRank ?? photo.globalRank).padStart(4, "0");
-  const stem = stripFinderPrefix(photo.fileName).replace(/\.[^.]+$/, "");
+  const rank = String(source.rank).padStart(4, "0");
+  const stem = stripFinderPrefix(source.original.name).replace(/\.[^.]+$/, "");
   for (let n = 1; ; n++) {
     const candidate = `R${rank}_${stem}${n === 1 ? "" : `-${n}`}.jpg`;
     try {
@@ -101,43 +101,11 @@ async function availableName(dir: FileSystemDirectoryHandle, photo: PhotoRecord)
   }
 }
 
-export async function enhancePicks(
-  photos: PhotoRecord[],
-  assets: ReadonlyMap<string, DiscoveredAsset>,
+export async function enhancePick(
+  source: EnhancementSource,
   destination: FileSystemDirectoryHandle,
-  signal: AbortSignal,
-  onProgress: (progress: SaveProgress) => void,
-): Promise<SaveSummary> {
-  const picks = selectPhotosForExportScope(photos, "selected_only");
-  const summary: SaveSummary = {
-    enhancedFolder: destination.name, saved: 0, unchanged: 0, skippedNoJpeg: 0,
-    skippedOtherEdits: 0, failedFiles: [], stopped: false, error: null,
-  };
-  let consecutiveFailures = 0;
-  for (const [index, photo] of picks.entries()) {
-    if (signal.aborted) {
-      summary.stopped = true;
-      break;
-    }
-    try {
-      const asset = assets.get(photo.id);
-      if (!asset) throw new Error("Original not found. Reopen the source folder.");
-      const jpeg = await enhancedJpeg(asset);
-      const name = await availableName(destination, photo);
-      await writeChunksToNewFile(destination, name, [jpeg]);
-      summary.saved++;
-      consecutiveFailures = 0;
-    } catch (error) {
-      summary.failedFiles.push(photo.fileName);
-      summary.error = error instanceof Error ? error.message : String(error);
-      if (++consecutiveFailures >= 3) {
-        summary.stopped = true;
-        break;
-      }
-    }
-    onProgress({
-      enhancedFolder: destination.name, completed: index + 1, total: picks.length, currentFile: photo.fileName,
-    });
-  }
-  return summary;
+): Promise<void> {
+  const jpeg = await enhancedJpeg(source);
+  const name = await availableName(destination, source);
+  await writeChunksToNewFile(destination, name, [jpeg]);
 }

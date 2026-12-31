@@ -1257,7 +1257,6 @@ export function App() {
       let lastUpdate = -Infinity;
       const options = {
         photos,
-        assets: photos.flatMap((p) => files.get(p.id) ?? []),
         signal: controller.signal,
         onProgress: (next: SaveProgress, savedFile: SavedFile | null) => {
           if (savedFile) keepSavedFile(savedFile);
@@ -1268,8 +1267,10 @@ export function App() {
         },
       };
       const summary = enhance
-        ? await client.enhancePicks({ ...options, destination: enhance.destination })
-        : await client.saveMetadata({ ...options, sourceDir: dirHandle ?? undefined });
+        ? await client.enhancePicks({ ...options, assetMap: files, destination: enhance.destination })
+        : await client.saveMetadata({
+            ...options, assets: photos.flatMap((p) => files.get(p.id) ?? []), sourceDir: dirHandle ?? undefined,
+          });
       setSaveSummary(summary);
       const { title, notes } = describeSave(summary);
       const announce = summary.failedFiles.length > 0 || summary.finderError
