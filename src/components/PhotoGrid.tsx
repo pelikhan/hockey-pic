@@ -688,6 +688,22 @@ const PhotoCard = memo(function PhotoCard({
                 Pose ID
               </span>
             )}
+            {activeCrop ? (
+              <span
+                className="chip chip--crop"
+                title={`Auto-crop (${cropProfileLabel(activeCrop.profile)}, ${formatCropAspectLabel(activeCrop.aspectRatio)}, ${activeCrop.zoomFactor.toFixed(2)}×)`}
+              >
+                {activeCrop.aspectRatio < 0.95
+                  ? activeCrop.zoomFactor >= 1.05
+                    ? `4:5 · ${activeCrop.zoomFactor.toFixed(1)}×`
+                    : "4:5 portrait"
+                  : `Crop ${activeCrop.zoomFactor.toFixed(1)}×`}
+              </span>
+            ) : photo.autoCrop?.applied && photo.disableAutoCrop ? (
+              <span className="chip" title="Auto-crop disabled on this photo">
+                Crop off
+              </span>
+            ) : null}
             {photo.layer2 && (
               <span className="chip">{FRAMING_LABELS[photo.layer2.framingType]}</span>
             )}
@@ -706,22 +722,6 @@ const PhotoCard = memo(function PhotoCard({
                 <Eye size={12} /> Eyes ✓
               </span>
             )}
-            {activeCrop ? (
-              <span
-                className="chip chip--crop"
-                title={`Auto-crop (${cropProfileLabel(activeCrop.profile)}, ${formatCropAspectLabel(activeCrop.aspectRatio)}, ${activeCrop.zoomFactor.toFixed(2)}×)`}
-              >
-                {activeCrop.aspectRatio < 0.95
-                  ? activeCrop.zoomFactor >= 1.05
-                    ? `4:5 · ${activeCrop.zoomFactor.toFixed(1)}×`
-                    : "4:5 portrait"
-                  : `Crop ${activeCrop.zoomFactor.toFixed(1)}×`}
-              </span>
-            ) : photo.autoCrop?.applied && photo.disableAutoCrop ? (
-              <span className="chip" title="Auto-crop disabled on this photo">
-                Crop off
-              </span>
-            ) : null}
             {action && <span className="chip">{action}</span>}
           </span>
           <span className="card__exif num">
