@@ -121,3 +121,35 @@ test("off-balance evaluation separates raw pose recall from safety-screened matc
   assert.equal(screened.labeled.precision, 1);
   assert.equal(screened.labeled.recall, 1);
 });
+
+test("off-balance labeled metrics break down misses and unsafe matches by framing and pose", async () => {
+  const { summarize } = await import("./eval-off-balance.mjs");
+  const sample = (label, framingType, foul, hasCue = true, lossOfControl = 85) => ({
+    label,
+    photo: {
+      layer2: {
+        playerCount: 1, playerSharpnessScore: 85, framingType,
+        candidatePoses: hasCue ? [{
+          box: { x1: 0.1, y1: 0.2, x2: 0.8, y2: 0.6 }, score: 0.9,
+          offBalance: { kind: "fall", score: 85, possibleContact: false },
+        }] : [],
+      },
+      layer3: { actions: [], siglipMoments: { offBalance: { lossOfControl, injury: 3, foul } } },
+    },
+  });
+  const report = summarize([
+    sample("off_balance", "whole_body", 5),
+    sample("unsafe", "whole_body", 5),
+    sample("controlled", "awkward_crop", 5),
+    sample("off_balance", "awkward_crop", 5, false),
+  ], false).labeled;
+
+  assert.equal(report.byFraming.whole_body.unsafeMatches, 1);
+  assert.equal(report.byFraming.whole_body.precision, 0.5);
+  assert.equal(report.byFraming.awkward_crop.recall, 0);
+  assert.equal(report.byPose.fall.falsePositives, 2);
+  assert.equal(report.byPose.fall.unsafeMatches, 1);
+  assert.equal(report.byPose.no_candidate.positives, 1);
+  assert.equal(report.byPose.no_candidate.falsePositives, 0);
+  assert.equal(report.byPose.no_candidate.recall, 0);
+});

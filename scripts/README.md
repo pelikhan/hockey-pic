@@ -79,6 +79,8 @@ The first command runs the studio's pose, refinement and SigLIP models on a stra
 
 For precision and recall on manually reviewed pictures, add `--labels /path/to/labels.json`. Map slash-separated paths relative to `--dir` to `off_balance` (clear, non-contact loss of control), `controlled`, or `unsafe` (possible injury or foul). Only labeled samples count toward these metrics. `unsafeMatches` counts unsafe examples detected at the evaluated stage. Without labels, counts describe the sample, not accuracy. Keep pictures and labels outside the repository; reports contain aggregates only.
 
+Labeled reports also include precision, recall, and unsafe-match counts by detected framing and pose cue (`no_candidate` captures missed pose cues). Run calibration and held-out evaluation as separate invocations against separately selected game folders; the script does not infer game boundaries or burst membership from filenames.
+
 ### Synthetic auto-crop, panoramic crop & panoramic action benchmarks
 
 ```sh
