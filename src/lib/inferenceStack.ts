@@ -3,12 +3,14 @@ import {
   AutoProcessor,
   AutoModelForImageTextToText,
   RawImage,
+  SiglipVisionModel,
   env,
   pipeline,
   type PreTrainedModel,
   type Processor,
   type ProgressCallback,
   type ProgressInfo,
+  type Tensor,
   type ZeroShotImageClassificationOutput,
   type ZeroShotImageClassificationPipeline,
 } from "@huggingface/transformers";
@@ -21,6 +23,8 @@ import type {
   PipelineConfig,
   PoseDetection,
   RosterPlayer,
+  SiglipEmbeddingRequest,
+  SiglipEmbeddingResult,
   WebGpuCapabilityReport,
 } from "../types";
 import {
@@ -38,6 +42,8 @@ import {
   transposeYoloOutput,
 } from "./poseScoring";
 import { applyTeamJersey } from "./teamJersey";
+import { defaultExifMetadata } from "./canonContainer";
+import { computeLayer1MetricsFromRgba } from "./imageMetrics";
 
 /**
  * Configure ONNX Runtime / Transformers.js for static hosting (e.g. GitHub Pages)
@@ -108,7 +114,7 @@ const ALL_SIGLIP_LABELS: string[] = [
   SIGLIP_CANDIDATE_LABELS.framingNeg,
 ];
 
-interface PoseModelSession {
+interface VisionModelSession {
   modelId: string;
   device: "webgpu" | "wasm";
   model: PreTrainedModel;
@@ -128,10 +134,11 @@ interface VlmModelSession {
   processor: Processor;
 }
 
-type ModelStage = "pose" | "siglip" | "vlm";
+type VisionStage = "pose" | "encoder";
+type ModelStage = VisionStage | "siglip" | "vlm";
 
 let cachedCapabilities: WebGpuCapabilityReport | null = null;
-let poseSession: PoseModelSession | null = null;
+const visionSessions: Partial<Record<VisionStage, VisionModelSession>> = {};
 let siglipSession: SiglipModelSession | null = null;
 let vlmSession: VlmModelSession | null = null;
 const failedModelLoads = new Map<string, string>();
@@ -212,9 +219,12 @@ function modelFailureKey(stage: ModelStage, modelId: string): string {
 }
 
 function hasOtherResidentSessions(stage: ModelStage): boolean {
-  if (stage === "pose") return siglipSession !== null || vlmSession !== null;
-  if (stage === "siglip") return poseSession !== null || vlmSession !== null;
-  return poseSession !== null || siglipSession !== null;
+  return Boolean(
+    (stage !== "encoder" && visionSessions.encoder) ||
+    (stage !== "pose" && visionSessions.pose) ||
+    (stage !== "siglip" && siglipSession) ||
+    (stage !== "vlm" && vlmSession),
+  );
 }
 
 function isLikelyNetworkOrNotFoundError(err: unknown): boolean {
@@ -225,7 +235,8 @@ function isLikelyNetworkOrNotFoundError(err: unknown): boolean {
 }
 
 async function unloadOtherSessions(stage: ModelStage): Promise<void> {
-  if (stage !== "pose") await unloadPoseSession();
+  if (stage !== "encoder") await unloadVisionSession("encoder");
+  if (stage !== "pose") await unloadVisionSession("pose");
   if (stage !== "siglip") await unloadSiglipSession();
   if (stage !== "vlm") await unloadVlmSession();
 }
@@ -333,12 +344,12 @@ function disposeTensors(target: unknown, visited = new Set<unknown>()): void {
   }
 }
 
-async function unloadPoseSession(): Promise<void> {
-  if (!poseSession) {
+async function unloadVisionSession(stage: VisionStage): Promise<void> {
+  const current = visionSessions[stage];
+  if (!current) {
     return;
   }
-  const current = poseSession;
-  poseSession = null;
+  delete visionSessions[stage];
   try {
     await current.model.dispose();
   } catch {
@@ -380,7 +391,8 @@ export async function unloadAllModels(): Promise<void> {
     failedModelLoads.clear();
     inferredActiveGoalieByTeam.clear();
     await Promise.all([
-      unloadPoseSession(),
+      unloadVisionSession("pose"),
+      unloadVisionSession("encoder"),
       unloadSiglipSession(),
       unloadVlmSession(),
     ]);
@@ -775,22 +787,24 @@ function computeDeterministicSiglipFallback(
   };
 }
 
-async function loadPoseSessionOnce(
+async function loadVisionSessionOnce(
+  stage: VisionStage,
   modelId: string,
   onProgress?: ModelProgressCallback,
-): Promise<PoseModelSession> {
+): Promise<VisionModelSession> {
   const caps = await getCapabilities();
   const progress_callback = createProgressBridge(modelId, onProgress);
 
   const processor = await AutoProcessor.from_pretrained(modelId, {
     progress_callback,
   });
+  const Model = stage === "encoder" ? SiglipVisionModel : AutoModel;
 
   if (caps.webgpuAvailable) {
     try {
-      const model = await AutoModel.from_pretrained(modelId, {
+      const model = await Model.from_pretrained(modelId, {
         device: "webgpu",
-        dtype: caps.fp16Supported ? "fp16" : "fp32",
+        dtype: stage === "pose" && caps.fp16Supported ? "fp16" : "fp32",
         progress_callback,
       });
       return { modelId, device: "webgpu", model, processor };
@@ -799,59 +813,52 @@ async function loadPoseSessionOnce(
     }
   }
 
-  const model = await AutoModel.from_pretrained(modelId, {
-    device: "wasm",
-    dtype: "q8",
-    progress_callback,
-  }).catch(() =>
-    AutoModel.from_pretrained(modelId, {
+  // Keep the same frozen fp32 vision graph on both devices for comparable vectors.
+  const loadWasm = (dtype: "fp32" | "q8") =>
+    Model.from_pretrained(modelId, {
       device: "wasm",
-      dtype: "fp32",
+      dtype,
       progress_callback,
-    }),
-  );
+    });
+  const model = stage === "encoder"
+    ? await loadWasm("fp32")
+    : await loadWasm("q8").catch(() => loadWasm("fp32"));
 
   return { modelId, device: "wasm", model, processor };
 }
 
-async function ensurePoseSession(
+async function ensureVisionSession(
+  stage: VisionStage,
   modelId: string,
   onProgress?: ModelProgressCallback,
-): Promise<PoseModelSession> {
-  if (poseSession && poseSession.modelId === modelId) {
-    return poseSession;
-  }
+): Promise<VisionModelSession> {
+  const current = visionSessions[stage];
+  if (current?.modelId === modelId) return current;
 
-  const failKey = modelFailureKey("pose", modelId);
+  const failKey = modelFailureKey(stage, modelId);
   const priorError = failedModelLoads.get(failKey);
   if (priorError !== undefined) {
     throw new Error(priorError);
   }
 
-  await unloadPoseSession();
+  await unloadVisionSession(stage);
 
   try {
-    poseSession = await loadPoseSessionOnce(modelId, onProgress);
-    return poseSession;
-  } catch (err) {
-    if (
-      hasOtherResidentSessions("pose") &&
-      !isLikelyNetworkOrNotFoundError(err)
-    ) {
-      await unloadOtherSessions("pose");
-      try {
-        poseSession = await loadPoseSessionOnce(modelId, onProgress);
-        return poseSession;
-      } catch (retryErr) {
-        const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
-        failedModelLoads.set(failKey, msg);
-        onProgress?.(modelId, 100, "Unavailable — using fallback");
-        throw retryErr;
-      }
+    const load = () => loadVisionSessionOnce(stage, modelId, onProgress);
+    let session: VisionModelSession;
+    try {
+      session = await load();
+    } catch (err) {
+      if (!hasOtherResidentSessions(stage) || isLikelyNetworkOrNotFoundError(err)) throw err;
+      await unloadOtherSessions(stage);
+      session = await load();
     }
+    visionSessions[stage] = session;
+    return session;
+  } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     failedModelLoads.set(failKey, msg);
-    onProgress?.(modelId, 100, "Unavailable — using fallback");
+    onProgress?.(modelId, 100, stage === "pose" ? "Unavailable — using fallback" : "Encoder unavailable");
     throw err;
   }
 }
@@ -1038,6 +1045,7 @@ export async function runPoseInference(
   imageBlob: Blob,
   modelId: string,
   onProgress?: ModelProgressCallback,
+  includePlayerSharpness = false,
 ): Promise<Layer2PoseAnalysis> {
   configureTransformersEnv();
 
@@ -1053,7 +1061,7 @@ export async function runPoseInference(
     const rgbaData = new Uint8ClampedArray(rawImage.clone().rgba().data);
 
     try {
-      const session = await ensurePoseSession(modelId, onProgress);
+      const session = await ensureVisionSession("pose", modelId, onProgress);
       let inputs: Record<string, unknown> | null = null;
       let outputs: Record<string, unknown> | null = null;
 
@@ -1142,7 +1150,7 @@ export async function runPoseInference(
           rawImage.width,
           rawImage.height,
           rgbaData,
-          { includePlayerSharpness: false },
+          { includePlayerSharpness },
         );
       } finally {
         disposeTensors(inputs);
@@ -1154,6 +1162,84 @@ export async function runPoseInference(
         fallbackReason: describeFallback("Pose", err),
       };
     }
+  });
+}
+
+/** The standalone SigLIP vision graph exports pooled features, not label scores. */
+async function encodeSiglipImage(
+  session: VisionModelSession,
+  image: RawImage,
+): Promise<Float32Array> {
+  const inputs = await session.processor(image) as { pixel_values: Tensor };
+  let outputs: Record<string, Tensor> | undefined;
+  try {
+    if (inputs.pixel_values?.dims.join(",") !== "1,3,256,256") {
+      throw new Error("Expected SigLIP 2 RGB input [1,3,256,256].");
+    }
+    outputs = await session.model({ pixel_values: inputs.pixel_values }) as Record<string, Tensor>;
+    const pooled = outputs.pooler_output;
+    if (pooled?.dims.join(",") !== "1,768" ||
+        !(pooled.data instanceof Float32Array) || pooled.data.length !== 768) {
+      throw new Error("SigLIP 2 vision graph did not return pooler_output [1,768] float32.");
+    }
+    const norm = Math.hypot(...pooled.data);
+    if (!(norm > 0) || !Number.isFinite(norm)) {
+      throw new Error("SigLIP 2 returned an invalid image embedding.");
+    }
+    return Float32Array.from(pooled.data, value => value / norm);
+  } finally {
+    disposeTensors(inputs);
+    disposeTensors(outputs);
+  }
+}
+
+function paddedPlayerCrop(
+  image: RawImage,
+  box: BoundingBoxNormalized | null,
+  padding: number,
+): RawImage | null {
+  if (!box || ![box.x1, box.y1, box.x2, box.y2].every(Number.isFinite)) return null;
+  const width = box.x2 - box.x1;
+  const height = box.y2 - box.y1;
+  if (width <= 0 || height <= 0 || box.x1 < 0 || box.y1 < 0 || box.x2 > 1 || box.y2 > 1) {
+    return null;
+  }
+  return cropRawImageNormalized(image, {
+    x1: box.x1 - width * padding,
+    x2: box.x2 + width * padding,
+    y1: box.y1 - height * padding,
+    y2: box.y2 + height * padding,
+  });
+}
+
+export async function runSiglipEmbeddings(
+  request: SiglipEmbeddingRequest,
+  onProgress?: ModelProgressCallback,
+): Promise<SiglipEmbeddingResult> {
+  const { imageBlob, poseModelId, siglipModelId, padding } = request;
+  // Pose inference has its own serialized operation. Never queue it inside another.
+  const layer2 = poseModelId
+    ? await runPoseInference(imageBlob, poseModelId, onProgress, true)
+    : undefined;
+  return serializeInference(async () => {
+    const raw = await decodeImageSafely(imageBlob);
+    if (!raw || raw.width < 4 || raw.height < 4) {
+      throw new Error("Cannot embed an undecodable or empty preview.");
+    }
+    const layer1 = request.measureFrame
+      ? computeLayer1MetricsFromRgba(
+          new Uint8ClampedArray(raw.clone().rgba().data), raw.width, raw.height, defaultExifMetadata(),
+        )
+      : undefined;
+    const box = layer2
+      ? (layer2.fallbackReason ? null : layer2.primarySubjectBox)
+      : request.playerBox;
+    const image = raw.rgb();
+    const crop = paddedPlayerCrop(image, box, padding);
+    const session = await ensureVisionSession("encoder", siglipModelId, onProgress);
+    const fullFrameEmbedding = await encodeSiglipImage(session, image);
+    const playerEmbedding = crop ? await encodeSiglipImage(session, crop) : undefined;
+    return { fullFrameEmbedding, playerEmbedding, layer1, layer2 };
   });
 }
 

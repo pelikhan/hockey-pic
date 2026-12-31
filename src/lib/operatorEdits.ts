@@ -1,3 +1,4 @@
+import type { CullingDecision } from "../learning/contracts";
 import type { OperatorDecision, PhotoRecord } from "../types";
 import { savedFileFields } from "./photoAnalysis";
 
@@ -20,14 +21,31 @@ export const VERDICT_LABELS: Record<OperatorVerdict, string> = {
 export const operatorVerdict = (photo: OperatorFields): OperatorVerdict =>
   photo.operatorDecision === "reject" && photo.operatorBlurry ? "blurry" : photo.operatorDecision;
 
+type Surface = CullingDecision["context"]["surface"];
+
+/** Explicit input only. IDs here are local until the history step is captured. */
+interface OperatorIntent {
+  surface: Surface;
+  action: Exclude<CullingDecision["action"], "undo" | "redo">;
+  preferredOver?: string[];
+  rating?: number;
+  tie?: boolean;
+}
+
 export interface OperatorEdit {
   photoId: string;
   patch: Partial<OperatorFields>;
+  intents?: OperatorIntent[];
 }
 
 export interface OperatorHistoryEntry {
   label: string;
-  changes: Array<{ photoId: string; before: OperatorFields; after: OperatorFields }>;
+  changes: Array<{
+    photoId: string;
+    before: OperatorFields;
+    after: OperatorFields;
+    intents?: OperatorIntent[];
+  }>;
 }
 
 export interface OperatorHistory {
@@ -62,7 +80,11 @@ export function livePhotoFields(analysis: PhotoRecord, current: PhotoRecord | Op
 }
 
 /** A favorite rates the photo at least 4 stars, and an exclusion removes its stars. */
-export function decisionEdit(photo: PhotoRecord, verdict: OperatorVerdict): OperatorEdit {
+export function decisionEdit(
+  photo: PhotoRecord,
+  verdict: OperatorVerdict,
+  surface: Surface = "gallery",
+): OperatorEdit {
   const operatorBlurry = verdict === "blurry";
   const decision = operatorBlurry ? "reject" : verdict;
   const starRating =
@@ -71,7 +93,60 @@ export function decisionEdit(photo: PhotoRecord, verdict: OperatorVerdict): Oper
       : decision === "reject"
         ? 0
         : photo.starRating;
-  return { photoId: photo.id, patch: { operatorDecision: decision, operatorBlurry, starRating } };
+  const action = verdict === "blurry" ? "reject_blurry" : verdict === "auto" ? "restore" : verdict;
+  return {
+    photoId: photo.id,
+    patch: { operatorDecision: decision, operatorBlurry, starRating },
+    intents: [{ surface, action }],
+  };
+}
+
+export function ratingEdit(photo: PhotoRecord, rating: number, surface: Surface = "loupe"): OperatorEdit {
+  return {
+    photoId: photo.id,
+    patch: { starRating: rating },
+    intents: [{ surface, action: "rate", rating }],
+  };
+}
+
+/** Only the frames the operator compared. For best/replace the first frame wins. */
+export function burstEdits(
+  action: "best" | "tie" | "none" | "keep" | "replace" | "duplicate",
+  frames: readonly PhotoRecord[],
+): OperatorEdit[] {
+  const [first, ...others] = frames;
+  if (!first || frames.some((p) => p.burstId !== first.burstId)) return [];
+  const surface = "burst";
+  const duplicate = (photo: PhotoRecord): OperatorEdit => ({
+    ...decisionEdit(photo, "reject", surface),
+    intents: [{ surface, action: "reject_duplicate" }],
+  });
+  if (action === "duplicate") return [duplicate(first)];
+  if (action === "none" || action === "keep") {
+    return frames.map((p) => decisionEdit(p, action === "none" ? "reject" : "pick", surface));
+  }
+  if (!others.length) return [];
+  if (action === "tie") {
+    return frames.slice(0, -1).map((p, i) => ({
+      photoId: p.id,
+      patch: {},
+      intents: [{
+        surface, action: "prefer", tie: true,
+        preferredOver: frames.slice(i + 1).map((other) => other.id),
+      }],
+    }));
+  }
+  const preferredOver = others.map((p) => p.id);
+  if (action === "replace") {
+    return [
+      { ...decisionEdit(first, "pick", surface), intents: [{ surface, action, preferredOver }] },
+      ...others.map((p) =>
+        operatorVerdict(p) === "blurry" ? decisionEdit(p, "blurry", surface) : duplicate(p),
+      ),
+    ];
+  }
+  // A preference within a burst isn't necessarily an album pick.
+  return [{ photoId: first.id, patch: {}, intents: [{ surface, action: "prefer", preferredOver }] }];
 }
 
 const isSame = (a: OperatorFields, b: OperatorFields) =>
@@ -88,12 +163,17 @@ export function recordEdits(
   label: string,
   edits: readonly OperatorEdit[],
 ): OperatorHistoryStep | null {
-  const changes = edits.flatMap(({ photoId, patch }) => {
+  const changes = edits.flatMap(({ photoId, patch, intents }) => {
     const photo = findPhoto(photoId);
     if (!photo) return [];
     const before = operatorFields(photo);
     const after = { ...before, ...patch };
-    return isSame(before, after) ? [] : [{ photoId, before, after }];
+    // Comparisons need not change the displayed verdict. An explicit rating can
+    // also equal a value set automatically by a favorite or loaded from XMP.
+    const explicit = intents?.some((i) =>
+      i.surface === "burst" || i.action === "rate" || i.action === "confirm",
+    );
+    return !explicit && isSame(before, after) ? [] : [{ photoId, before, after, intents }];
   });
   if (changes.length === 0) return null;
   const entry = { label, changes };

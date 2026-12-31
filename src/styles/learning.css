@@ -1,0 +1,76 @@
+.learning-bar,
+.learning-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.learning-bar {
+  flex: none;
+  padding: 4px 16px;
+  border-block-end: 1px solid var(--line);
+  background: var(--surface-1);
+}
+
+.learning-bar .button {
+  min-block-size: 26px;
+  padding: 2px 9px;
+}
+
+.sheet.sheet--learning {
+  inline-size: min(960px, calc(100vw - 32px));
+}
+
+.sheet--learning .sheet__body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.sheet--learning .stack {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-x: auto;
+}
+
+.sheet--learning .button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.sheet--learning input[type="number"] {
+  inline-size: 68px;
+}
+
+.sheet--learning :is(select, input:not([type])) {
+  padding: 6px;
+  border-radius: var(--radius-s);
+  background: var(--surface-1);
+  border: 1px solid var(--control-line);
+}
+
+.sheet--learning :is(th, td) {
+  padding: 5px;
+  border-block-end: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+}
+
+.learning-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 8px;
+}
+
+.learning-grid button {
+  overflow: hidden;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-s);
+  background: var(--surface-1);
+  cursor: pointer;
+}
+
+.learning-grid .photo-image,
+.learning-example {
+  object-fit: contain;
+  inline-size: 100%;
+  block-size: 110px;
+}

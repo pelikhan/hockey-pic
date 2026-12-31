@@ -3,6 +3,8 @@ import { assignBursts, scanDirectoryHandle } from "../lib/sdScanner";
 import { scoreAndRankAllPhotos } from "../lib/portfolioRanker";
 import { runPoseLearningAndInference } from "../lib/poseIdentity";
 import { saveMetadataToOriginals } from "../lib/metadataSave";
+import { isSameFile } from "../lib/photoAnalysis";
+import { photoIdentity } from "../learning/identity";
 
 const activeSaves = new Map<string, AbortController>();
 
@@ -32,6 +34,16 @@ export async function handleComputeWorkerRequest(
             });
           }
         });
+        if (request.verifyCached?.size) {
+          for (const asset of assets) {
+            const previous = request.verifyCached.get(asset.id);
+            if (!previous?.learningId || !isSameFile(previous, asset)) continue;
+            const file = asset.primaryFile ?? await asset.primaryHandle?.getFile();
+            if (!file || await photoIdentity(file, asset.fileName) !== previous.learningId) {
+              asset.cachedIdentityMismatch = true;
+            }
+          }
+        }
         emit({
           type: "scan_directory_result",
           requestId: request.requestId,

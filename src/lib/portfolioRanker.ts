@@ -26,6 +26,7 @@ import {
   teamsFuzzyMatch,
 } from "./roster";
 import { isMainPlayerOpponentByJersey, matchPhotoPlayers } from "./teamJersey";
+import { adjustedScore } from "../learning/ranking";
 
 const HIGH_INTENSITY_ACTIONS = new Set<HockeyAction>([
   "goal",
@@ -1202,11 +1203,37 @@ export function scoreAndRankAllPhotos(
       ? roster[0].team
       : targetTeamName);
 
-  return selectGamePortfolio(
-    scored,
-    roster,
-    portfolioConfig,
-    effectiveTargetTeam,
-    blurryIds,
-  );
+  const select = (rows: PhotoRecord[]) =>
+    selectGamePortfolio(rows, roster, portfolioConfig, effectiveTargetTeam, blurryIds);
+  const mode = scored.find((p) => p.personalization)?.personalization?.mode;
+  if (!mode) return select(scored);
+
+  const start = performance.now();
+  const personalized = scored.map((photo) => {
+    const settings = photo.personalization;
+    if (!settings) return { ...photo };
+    photo.personalization = { ...settings, baselineRank: photo.globalRank, baselineScore: photo.finalScore };
+    const eligible = photo.operatorDecision === "auto" && !blurryIds.has(photo.id);
+    return { ...photo, finalScore: eligible
+      ? adjustedScore(photo.finalScore, settings.prediction.contribution, settings.strength)
+      : photo.finalScore };
+  }).sort(comparePhotosDeterministic);
+  for (const [i, photo] of personalized.entries()) {
+    photo.globalRank = i + 1;
+    if (photo.personalization) photo.personalization.personalizedRank = i + 1;
+  }
+  const proposed = select(personalized);
+  const comparisonMs = performance.now() - start;
+  const baseline = select(scored);
+  const covered = (output: RankedGameOutput) => new Set(output.rosterCoverage
+    .filter((row) => row.selectedCount > 0).map((row) => row.player.jerseyNumber));
+  const before = covered(baseline);
+  const after = covered(proposed);
+  const preservedBaseline = [...before].some((player) => !after.has(player));
+  const result = mode === "assisted" && !preservedBaseline ? proposed : baseline;
+  result.learningComparison = {
+    baselineCovered: before.size, personalizedCovered: after.size,
+    eligiblePlayers: baseline.rosterCoverage.length, comparisonMs, preservedBaseline,
+  };
+  return result;
 }

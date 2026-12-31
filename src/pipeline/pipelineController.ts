@@ -183,7 +183,7 @@ export function buildDiscoveryResult(
 
   const knownPhoto = (asset: DiscoveredAsset) => {
     const prev = existingById?.get(asset.id);
-    return prev && isSameFile(prev, asset) ? prev : undefined;
+    return prev && !asset.cachedIdentityMismatch && isSameFile(prev, asset) ? prev : undefined;
   };
 
   const games = detectGameSessions(
@@ -203,6 +203,13 @@ export function buildDiscoveryResult(
       ? { ...prev, sessionId, lastModified: asset.lastModified }
       : buildInitialPhotoRecord(asset, sessionId);
   });
+  const byId = new Map(initialPhotos.map((p) => [p.id, p]));
+  for (const game of games) {
+    for (const id of game.photoIds) {
+      const photo = byId.get(id)!;
+      photo.learningGameId ??= `game-${game.startTimeMs}`;
+    }
+  }
 
   return { assets, assetMap, games, initialPhotos };
 }
@@ -214,7 +221,9 @@ export async function discoverAssetsFromDirectory(
   existingById?: Map<string, PhotoRecord>,
   computeClient: ComputeWorkerClient = getSharedComputeWorkerClient(),
 ): Promise<DiscoveryResult> {
-  const assets = await computeClient.scanDirectory(dirHandle, onProgress);
+  const verifyCached = new Map([...existingById?.values() ?? []].filter((p) => p.learningId)
+    .map(({ id, fileSize, lastModified, learningId }) => [id, { fileSize, lastModified, learningId }]));
+  const assets = await computeClient.scanDirectory(dirHandle, onProgress, verifyCached);
   return buildDiscoveryResult(assets, sessionId, existingById);
 }
 
@@ -274,6 +283,7 @@ export function createCancelledProgress(prev: PipelineProgress): PipelineProgres
 }
 
 export interface RunPipelineParams {
+  collectIdentity?: boolean;
   sessionId: string;
   sourceName: string;
   photos: PhotoRecord[];
@@ -567,6 +577,7 @@ export async function runLayeredPipeline(
       await waitToDispatch();
       try {
         const res: MetricsWorkerAnalyzeSuccess = await metricsPool.analyzeFile({
+          collectIdentity: params.collectIdentity,
           file: fileBlob,
           fileName: asset.fileName,
           relativePath: asset.relativePath,
@@ -576,6 +587,10 @@ export async function runLayeredPipeline(
         });
         throwIfAborted(signal);
         photo.fingerprint = res.fingerprint;
+        if (params.collectIdentity) {
+          photo.learningId = res.learningId;
+          photo.identityError = res.identityError;
+        }
         photo.exif = res.exif;
         photo.layer1 = res.layer1;
         photo.stageStatus = res.layer1.isBlurry ? "rejected_blur" : "layer1_passed";

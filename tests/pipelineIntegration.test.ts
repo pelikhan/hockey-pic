@@ -479,6 +479,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
             measure_player_sharpness: 7,
             run_layer2_pose: 4,
             run_layer3_siglip: 3,
+            run_siglip_embeddings: 3,
             run_layer3_vlm: 8,
             check_capabilities: 0,
             unload_models: 0,

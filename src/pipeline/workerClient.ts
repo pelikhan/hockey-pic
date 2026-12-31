@@ -13,6 +13,8 @@ import type {
   MetricsWorkerResponse,
   PipelineConfig,
   RosterPlayer,
+  SiglipEmbeddingRequest,
+  SiglipEmbeddingResult,
   WebGpuCapabilityReport,
 } from "../types";
 
@@ -201,6 +203,7 @@ export class MetricsWorkerPool {
   }
 
   analyzeFile(params: {
+    collectIdentity?: boolean;
     file: Blob;
     fileName: string;
     relativePath: string;
@@ -446,6 +449,19 @@ export class InferenceWorkerClient {
       signal,
     );
     return res.analysis;
+  }
+
+  async runSiglipEmbeddings(
+    params: SiglipEmbeddingRequest,
+    signal?: AbortSignal,
+  ): Promise<SiglipEmbeddingResult> {
+    const res = await this.send<
+      Extract<InferenceWorkerResponse, { type: "siglip_embeddings_result" }>
+    >(
+      (requestId) => ({ type: "run_siglip_embeddings", requestId, ...params }),
+      signal,
+    );
+    return res.result;
   }
 
   async runLayer3Siglip(

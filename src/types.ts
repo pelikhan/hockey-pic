@@ -88,6 +88,7 @@ export interface ContainerInspection {
 
 export interface DiscoveredAsset {
   id: string;
+  cachedIdentityMismatch?: boolean;
   stemKey: string;
   fileName: string;
   relativePath: string;
@@ -331,6 +332,20 @@ export interface Layer3SemanticAnalysis {
 
 export interface PhotoRecord {
   id: string;
+  /** Content identity, distinct from the scanner's path and the analysis cache key. */
+  learningId?: string;
+  learningGameId?: string;
+  learningKey?: string;
+  identityError?: string;
+  /** Transient: supplied only to the live portfolio worker, never used by analysis. */
+  personalization?: {
+    prediction: import("./learning/contracts").PersonalizedPrediction;
+    mode: "shadow" | "assisted";
+    strength: number;
+    baselineRank?: number;
+    personalizedRank?: number;
+    baselineScore?: number;
+  };
   sessionId: string;
   stemKey: string;
   fileName: string;
@@ -504,6 +519,13 @@ export interface RankedGameOutput {
   selectedPhotos: PhotoRecord[]; // Ordered 1..M
   rosterCoverage: RosterCoverageSummary[];
   underrepresentedPlayers: RosterPlayer[]; // Players with candidateCount < preferredMinPerPlayer
+  learningComparison?: {
+    baselineCovered: number;
+    personalizedCovered: number;
+    eligiblePlayers: number;
+    comparisonMs: number;
+    preservedBaseline: boolean;
+  };
 }
 
 export interface PipelineProgress {
@@ -626,6 +648,7 @@ export interface SaveSummary {
 
 export interface MetricsWorkerAnalyzeRequest {
   type: "analyze_file";
+  collectIdentity?: boolean;
   requestId: string;
   file: Blob;
   fileName: string;
@@ -655,6 +678,8 @@ export type MetricsWorkerRequest =
 
 export interface MetricsWorkerAnalyzeSuccess {
   type: "analyze_result";
+  learningId?: string;
+  identityError?: string;
   requestId: string;
   ok: true;
   fingerprint: string;
@@ -701,7 +726,27 @@ export type MetricsWorkerResponse =
   | MetricsWorkerPlayerSharpSuccess
   | MetricsWorkerPlayerSharpError;
 
+export interface SiglipEmbeddingRequest {
+  photoId: string;
+  imageBlob: Blob;
+  siglipModelId: string;
+  playerBox: BoundingBoxNormalized | null;
+  /** Fraction of the subject width/height added to each side. */
+  padding: number;
+  /** Historical previews can arrive without prior frame or pose measurements. */
+  measureFrame: boolean;
+  poseModelId?: string;
+}
+
+export interface SiglipEmbeddingResult {
+  fullFrameEmbedding: Float32Array;
+  playerEmbedding?: Float32Array;
+  layer1?: Layer1Metrics;
+  layer2?: Layer2PoseAnalysis;
+}
+
 export type InferenceWorkerRequest =
+  | ({ type: "run_siglip_embeddings"; requestId: string } & SiglipEmbeddingRequest)
   | {
       type: "check_capabilities";
       requestId: string;
@@ -737,6 +782,13 @@ export type InferenceWorkerRequest =
     };
 
 export type InferenceWorkerResponse =
+  | {
+      type: "siglip_embeddings_result";
+      requestId: string;
+      photoId: string;
+      ok: true;
+      result: SiglipEmbeddingResult;
+    }
   | {
       type: "model_progress";
       modelId: string;
@@ -794,6 +846,7 @@ export type ComputeWorkerRequest =
       type: "scan_directory";
       requestId: string;
       dirHandle: FileSystemDirectoryHandle;
+      verifyCached?: Map<string, Pick<PhotoRecord, "fileSize" | "lastModified" | "learningId">>;
     }
   | {
       type: "assign_bursts";
