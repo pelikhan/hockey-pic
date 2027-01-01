@@ -249,13 +249,13 @@ describe("Funnel telemetry", () => {
     const photos = [{ layer1: { exposureScore: 80 }, exif: {} } as PhotoRecord];
     const complete = render({ phase: "complete" }, { photos });
     expect(complete).toMatch(/aria-expanded="false" aria-controls="(\S+)-stages \1-details"/);
-    expect(complete).toContain("Show details");
+    expect(complete).toContain('class="icon-button" aria-label="Show details"');
     expect(complete).toContain('class="funnel__stages" role="list" hidden=""');
     expect(complete).toContain('class="funnel__details" hidden=""');
 
     const running = render({ phase: "layer2_pose" }, { photos });
     expect(running).toContain('aria-expanded="true"');
-    expect(running).toContain("Hide details");
+    expect(running).toContain('class="icon-button" aria-label="Hide details"');
     expect(running).toContain('class="funnel__stages" role="list">');
     expect(running).toContain('class="funnel__details">');
   });
