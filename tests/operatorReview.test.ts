@@ -736,6 +736,21 @@ describe("filter funnel", () => {
     expect(bucketByCaptureTime([at("a", 0), at("b", 48 * 3_600_000)], 10)).toBeNull();
   });
 
+  it("counts each multi-frame burst once per occupied slot and ignores single photos", () => {
+    const at = (id: string, offset: number, burstId = "", burstSize = 1) =>
+      photo(id, { lastModified: 1_700_000_000_000 + offset, burstId, burstSize });
+    const buckets = bucketByCaptureTime([
+      at("a", 0, "first", 3),
+      at("b", 100, "first", 3),
+      at("c", 550, "first", 3),
+      at("d", 600, "second", 2),
+      at("e", 800, "second", 2),
+      at("f", 900, "single"),
+      at("g", 1000),
+    ], 2);
+    expect(buckets?.map(({ captured, bursts }) => [captured, bursts])).toEqual([[2, 1], [5, 2]]);
+  });
+
   it("shows exactly the photos that a timeline slot counts", () => {
     const shots = Array.from({ length: 500 }, (_, i) =>
       photo(`p${i}`, { lastModified: 1_700_000_000_000 + ((i * 7919) % 5_400_001) }),

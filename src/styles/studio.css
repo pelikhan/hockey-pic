@@ -1091,6 +1091,10 @@ button.platform-pill:hover {
   --swatch: var(--pass);
 }
 
+.timeline__key--bursts {
+  --swatch: var(--warn);
+}
+
 .timeline__plot {
   display: flex;
   gap: 1px;
@@ -1104,6 +1108,14 @@ button.platform-pill:hover {
   gap: 1px;
   flex: 1;
   min-inline-size: 0;
+}
+
+.timeline__plot[data-bursts] {
+  block-size: 89px;
+}
+
+.timeline__plot[data-bursts] .timeline__slot {
+  grid-template-rows: 2fr 1fr 1fr;
 }
 
 button.timeline__slot {
@@ -1158,6 +1170,17 @@ button.timeline__slot:focus-visible {
 .timeline__selected {
   display: block;
   background: var(--pass);
+}
+
+.timeline__burst-lane {
+  display: flex;
+  align-items: end;
+  border-block-start: 1px solid var(--line-specular);
+}
+
+.timeline__burst-bar {
+  inline-size: 100%;
+  background: var(--warn);
 }
 
 .timeline__axis {
