@@ -596,12 +596,14 @@ export class InferenceWorkerClient {
     imageBlob: Blob,
     siglipModelId: string,
     signal?: AbortSignal,
+    primarySubjectBox?: BoundingBoxNormalized | null,
   ): Promise<{
     siglipActionScore: number;
     siglipPortraitScore: number;
     siglipFramingScore: number;
     siglipMoments?: SiglipMomentScores;
     siglipGroup?: SiglipGroupScores;
+    playerAppearance?: import("../types").PlayerAppearanceFeatures | null;
     siglipPromptVersion?: number;
     siglipFallbackReason: string | null;
   }> {
@@ -614,6 +616,7 @@ export class InferenceWorkerClient {
         photoId,
         imageBlob,
         siglipModelId,
+        ...(primarySubjectBox !== undefined ? { primarySubjectBox } : {}),
       }),
       signal,
     );
@@ -623,6 +626,7 @@ export class InferenceWorkerClient {
       siglipFramingScore: res.siglipFramingScore,
       ...(res.siglipMoments ? { siglipMoments: res.siglipMoments } : {}),
       ...(res.siglipGroup ? { siglipGroup: res.siglipGroup } : {}),
+      ...(res.playerAppearance ? { playerAppearance: res.playerAppearance } : {}),
       ...(res.siglipPromptVersion !== undefined
         ? { siglipPromptVersion: res.siglipPromptVersion }
         : {}),

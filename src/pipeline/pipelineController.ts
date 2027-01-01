@@ -942,6 +942,7 @@ export async function runLayeredPipeline(
             previewBlob,
             pipelineConfig.siglipModelId,
             activeSignal,
+            photo.layer2?.primarySubjectBox ?? null,
           );
           throwIfAborted(activeSignal);
           if (scores.siglipFallbackReason) {

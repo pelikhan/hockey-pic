@@ -77,6 +77,7 @@ export async function handleInferenceWorkerRequest(
           request.imageBlob,
           request.siglipModelId,
           onProgress,
+          request.primarySubjectBox,
         );
         emit({
           type: "layer3_siglip_result",
@@ -88,6 +89,9 @@ export async function handleInferenceWorkerRequest(
           siglipFramingScore: scores.siglipFramingScore,
           ...(scores.siglipMoments ? { siglipMoments: scores.siglipMoments } : {}),
           ...(scores.siglipGroup ? { siglipGroup: scores.siglipGroup } : {}),
+          ...(scores.playerAppearance
+            ? { playerAppearance: scores.playerAppearance }
+            : {}),
           ...(scores.siglipPromptVersion !== undefined
             ? { siglipPromptVersion: scores.siglipPromptVersion }
             : {}),

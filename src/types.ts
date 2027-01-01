@@ -765,6 +765,56 @@ export interface PoseFeatureVector {
   observedDims: number;
 }
 
+export type HairLengthCategory = "long" | "short" | "hidden" | "unknown";
+
+export type HairColorCategory = "blonde" | "brown" | "black" | "red" | "unknown";
+
+export type StickColorCategory =
+  | "black"
+  | "white"
+  | "yellow"
+  | "orange"
+  | "green"
+  | "blue"
+  | "red"
+  | "silver"
+  | "unknown";
+
+export interface PlayerAppearanceFeatures {
+  hairLength: HairLengthCategory;
+  hairLengthConfidence: number; // 0..1
+  hairColor: HairColorCategory;
+  hairColorConfidence: number; // 0..1
+  stickColor: StickColorCategory;
+  stickColorConfidence: number; // 0..1
+  /** Optional L2-normalized visual Re-ID embedding from a player crop (SigLIP 2 / DINOv3). */
+  visualEmbedding?: number[] | null;
+  /** Model(s) that produced these attributes (e.g. "siglip2", "segformer_clothes", "dinov3"). */
+  source?: string;
+}
+
+export interface PlayerAppearancePrototype {
+  hairLength: HairLengthCategory;
+  hairLengthConfidence: number;
+  hairLengthVotes: Partial<Record<Exclude<HairLengthCategory, "unknown">, number>>;
+  hairColor: HairColorCategory;
+  hairColorConfidence: number;
+  hairColorVotes: Partial<Record<Exclude<HairColorCategory, "unknown">, number>>;
+  stickColor: StickColorCategory;
+  stickColorConfidence: number;
+  stickColorVotes: Partial<Record<Exclude<StickColorCategory, "unknown">, number>>;
+  /** L2-normalized mean visual Re-ID centroid across confirmed player crops. */
+  visualEmbedding: number[] | null;
+  embeddingSampleCount: number;
+}
+
+export interface PlayerAppearanceMatchSummary {
+  hairLengthMatch: boolean | null;
+  hairColorMatch: boolean | null;
+  stickColorMatch: boolean | null;
+  embeddingSimilarity: number | null;
+}
+
 export interface PlayerPosePrototype {
   jerseyNumber: string;
   playerName: string | null;
@@ -783,6 +833,8 @@ export interface PlayerPosePrototype {
   handednessConfidence: number;
   leftGripVotes: number;
   rightGripVotes: number;
+  /** Learned hair, stick, and visual Re-ID cues across confirmed frames in this game. */
+  appearance?: PlayerAppearancePrototype;
   /** Capture timestamps (ms) of confirmed appearances for on-ice shift proximity tie-breaking. */
   seenTimestampsMs: number[];
 }
@@ -810,6 +862,7 @@ export interface PosePlayerInference {
   distance: number; // Normalized diagonal Mahalanobis distance
   runnerUpGap: number; // Margin over the next-best comparable player
   handednessMatch: boolean | null;
+  appearanceMatch?: PlayerAppearanceMatchSummary;
   sampleCount: number; // Number of confirmed frames that built the matched player's pose model
 }
 
@@ -893,6 +946,8 @@ export interface Layer3SemanticAnalysis {
   siglipMoments?: SiglipMomentScores;
   /** Group interaction SigLIP-2 v3 semantic contrast axes captured in the same full-frame pass. */
   siglipGroup?: SiglipGroupScores;
+  /** Per-player appearance & equipment cues (hair length/color, stick color, Re-ID embedding). */
+  playerAppearance?: PlayerAppearanceFeatures | null;
   /** Version marker for SigLIP prompt sets so cached runs remain distinguishable. */
   siglipPromptVersion?: number;
   /** Set when the SigLIP model could not run and the three scores are a pixel estimate. */
@@ -1064,6 +1119,10 @@ export interface PipelineConfig {
   siglipModelId: string;
   /** Optional lightweight OCR model front-ending the 2B VLM on rectified jersey crops; null disables OCR. */
   jerseyOcrModelId?: string | null;
+  /** Optional Hugging Face hair/human-parsing model (e.g. "Xenova/segformer_b0_clothes" or "jonathandinu/face-parsing"). */
+  hairParsingModelId?: string | null;
+  /** Optional Hugging Face player Re-ID backbone (e.g. "onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX"). */
+  playerReidModelId?: string | null;
   vlmModelId: string;
 }
 
@@ -1465,6 +1524,8 @@ export type InferenceWorkerRequest =
       photoId: string;
       imageBlob: Blob;
       siglipModelId: string;
+      /** Optional primary player bounding box for player-crop hair/stick/Re-ID feature extraction. */
+      primarySubjectBox?: BoundingBoxNormalized | null;
     }
   | {
       type: "run_layer3_jersey_ocr";
@@ -1538,6 +1599,7 @@ export type InferenceWorkerResponse =
       siglipFramingScore: number;
       siglipMoments?: SiglipMomentScores;
       siglipGroup?: SiglipGroupScores;
+      playerAppearance?: PlayerAppearanceFeatures | null;
       siglipPromptVersion?: number;
       siglipFallbackReason: string | null;
     }

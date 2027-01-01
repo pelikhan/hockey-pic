@@ -3,6 +3,8 @@ import type {
   Keypoint2D,
   MatchedPlayer,
   PhotoRecord,
+  PlayerAppearanceFeatures,
+  PlayerAppearanceMatchSummary,
   PlayerPoseCorpus,
   PlayerPosePrototype,
   PoseFeatureVector,
@@ -10,6 +12,11 @@ import type {
   RosterPlayer,
 } from "../types";
 import { isPhotoBlurry } from "./photoAnalysis";
+import {
+  appearanceConsistencyCompatible,
+  evaluatePlayerAppearanceMatch,
+  learnPlayerAppearancePrototype,
+} from "./playerAppearance";
 import {
   findRosterPlayer,
   isConfirmedMatch,
@@ -20,10 +27,10 @@ import type { SessionMeta } from "./storage";
 import { isMainPlayerOpponentByJersey } from "./teamJersey";
 
 /**
- * Increment whenever the pose feature representation or inference rules change
- * so previously processed sessions without learned poses automatically re-run.
+ * Increment whenever the pose/appearance feature representation or inference rules change
+ * so previously processed sessions without learned player models automatically re-run.
  */
-export const POSE_IDENTITY_VERSION = 2;
+export const POSE_IDENTITY_VERSION = 3;
 
 // COCO-17 keypoint indices
 const KP_NOSE = 0;
@@ -478,6 +485,15 @@ export function poseConsistencyCompatible(
     return false;
   }
 
+  if (
+    !appearanceConsistencyCompatible(
+      anchorPhoto.layer3?.playerAppearance,
+      candidatePhoto.layer3?.playerAppearance,
+    )
+  ) {
+    return false;
+  }
+
   return true;
 }
 
@@ -565,6 +581,7 @@ export function learnPlayerPoseCorpus(
     playerName: string | null;
     team: string;
     features: PoseFeatureVector[];
+    appearances: PlayerAppearanceFeatures[];
     timestamps: number[];
   }
 
@@ -607,6 +624,7 @@ export function learnPlayerPoseCorpus(
         playerName: confirmed.playerName,
         team: confirmed.team,
         features: [],
+        appearances: [],
         timestamps: [],
       };
       buckets.set(key, bucket);
@@ -615,6 +633,9 @@ export function learnPlayerPoseCorpus(
     }
 
     bucket.features.push(feat);
+    if (photo.layer3?.playerAppearance) {
+      bucket.appearances.push(photo.layer3.playerAppearance);
+    }
     const ts = captureTimeMs(photo);
     if (ts !== null) {
       bucket.timestamps.push(ts);
@@ -705,6 +726,7 @@ export function learnPlayerPoseCorpus(
     }
 
     bucket.timestamps.sort((a, b) => a - b);
+    const appearance = learnPlayerAppearancePrototype(bucket.appearances);
 
     prototypes.push({
       jerseyNumber: bucket.jerseyNumber,
@@ -716,6 +738,7 @@ export function learnPlayerPoseCorpus(
       handednessConfidence,
       leftGripVotes,
       rightGripVotes,
+      ...(appearance ? { appearance } : {}),
       seenTimestampsMs: bucket.timestamps,
     });
     totalSamplesUsed += bucket.features.length;
@@ -808,6 +831,20 @@ function isEligibleForPoseInference(
   return Boolean(feat && feat.observedDims >= 3 && feat.visibleBodyCount >= 6);
 }
 
+function appearanceMatchEquals(
+  a: PlayerAppearanceMatchSummary | undefined,
+  b: PlayerAppearanceMatchSummary | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.hairLengthMatch === b.hairLengthMatch &&
+    a.hairColorMatch === b.hairColorMatch &&
+    a.stickColorMatch === b.stickColorMatch &&
+    a.embeddingSimilarity === b.embeddingSimilarity
+  );
+}
+
 function poseInferenceEquals(
   a: PosePlayerInference | null | undefined,
   b: PosePlayerInference | null | undefined,
@@ -826,6 +863,7 @@ function poseInferenceEquals(
     a.distance === b.distance &&
     a.runnerUpGap === b.runnerUpGap &&
     a.handednessMatch === b.handednessMatch &&
+    appearanceMatchEquals(a.appearanceMatch, b.appearanceMatch) &&
     a.sampleCount === b.sampleCount
   );
 }
@@ -918,6 +956,7 @@ export function inferPlayersFromPoseCorpus(
       rawDistance: number;
       effectiveDistance: number;
       handednessMatch: boolean | null;
+      appearanceMatch?: PlayerAppearanceMatchSummary;
     }
 
     const scores: CandidateScore[] = [];
@@ -960,6 +999,18 @@ export function inferPlayersFromPoseCorpus(
         }
       }
 
+      // Learned appearance cues (hair length, hair color, stick color, Re-ID embedding)
+      const { distanceDelta, matchSummary } = evaluatePlayerAppearanceMatch(
+        photo.layer3?.playerAppearance,
+        proto.appearance,
+      );
+      effectiveDistance = Math.max(0, effectiveDistance + distanceDelta);
+      const hasAppearanceMatch =
+        matchSummary.hairLengthMatch !== null ||
+        matchSummary.hairColorMatch !== null ||
+        matchSummary.stickColorMatch !== null ||
+        matchSummary.embeddingSimilarity !== null;
+
       // Mild shift-proximity prior (same on-ice shift within ~60s)
       const dtMs = minTimeGapMs(queryTs, proto.seenTimestampsMs);
       if (dtMs <= 60_000) {
@@ -974,6 +1025,7 @@ export function inferPlayersFromPoseCorpus(
         rawDistance,
         effectiveDistance,
         handednessMatch,
+        ...(hasAppearanceMatch ? { appearanceMatch: matchSummary } : {}),
       });
     }
 
@@ -1029,6 +1081,7 @@ export function inferPlayersFromPoseCorpus(
       distance: round3(best.effectiveDistance),
       runnerUpGap: round3(runnerUpGap),
       handednessMatch: best.handednessMatch,
+      ...(best.appearanceMatch ? { appearanceMatch: best.appearanceMatch } : {}),
       sampleCount: best.prototype.sampleCount,
     };
 

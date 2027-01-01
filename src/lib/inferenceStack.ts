@@ -27,6 +27,7 @@ import type {
   Layer2PoseAnalysis,
   Layer3SemanticAnalysis,
   PipelineConfig,
+  PlayerAppearanceFeatures,
   PoseDetection,
   RosterPlayer,
   SiglipEmbeddingRequest,
@@ -35,6 +36,10 @@ import type {
   SiglipMomentScores,
   WebGpuCapabilityReport,
 } from "../types";
+import {
+  ALL_SIGLIP_APPEARANCE_LABELS,
+  scorePlayerAppearanceFromSiglip,
+} from "./playerAppearance";
 import { selectVitPoseMaxDetections } from "./groupInteraction";
 import {
   applyHockeyIdentityHeuristics,
@@ -97,7 +102,7 @@ export type ModelProgressCallback = (
   statusText: string,
 ) => void;
 
-export const SIGLIP_PROMPT_VERSION = 5;
+export const SIGLIP_PROMPT_VERSION = 6;
 
 export interface SiglipZeroShotScores {
   siglipActionScore: number;
@@ -107,6 +112,8 @@ export interface SiglipZeroShotScores {
   siglipMoments?: SiglipMomentScores;
   /** Group interaction SigLIP-2 v3 semantic contrast axes captured in the same full-frame pass. */
   siglipGroup?: SiglipGroupScores;
+  /** Player-crop hair length, hair color, stick color, and compact visual Re-ID embedding. */
+  playerAppearance?: PlayerAppearanceFeatures | null;
   /** Prompt-set version marker (omitted when falling back to pixel estimates). */
   siglipPromptVersion?: number;
   /** Set when the scores are a pixel estimate because the model could not run. */
@@ -290,6 +297,7 @@ const ALL_SIGLIP_LABELS: string[] = [
   SIGLIP_MOMENT_LABELS.penaltyPos2,
   SIGLIP_MOMENT_LABELS.penaltyNeg1,
   SIGLIP_MOMENT_LABELS.penaltyNeg2,
+  ...ALL_SIGLIP_APPEARANCE_LABELS,
 ];
 
 type RuntimeDevice = "webgpu" | "wasm" | "cpu";
@@ -1939,11 +1947,82 @@ export function scoreSkatingBalance(scores: Map<string, number>): SiglipMomentSc
   };
 }
 
-/** Runs Stage 3A SigLIP2 zero-shot image aesthetic/action/cage-portrait scoring. */
+async function scoreSiglipImageWithSession(
+  session: SiglipModelSession,
+  bounded: RawImage,
+  fallbackLabels: readonly string[],
+): Promise<{ scoreMap: Map<string, number>; imageEmbed: Float32Array | null }> {
+  const scoreMap = new Map<string, number>();
+  let imageEmbed: Float32Array | null = null;
+
+  if (session.fastTextBank) {
+    let imageInputs: Record<string, unknown> | null = null;
+    let modelOutputs: Record<string, unknown> | null = null;
+    try {
+      const processorFn = session.classifier.processor as unknown as (
+        image: RawImage,
+      ) => Promise<Record<string, unknown>>;
+      const modelFn = session.classifier.model as unknown as (
+        inputs: Record<string, unknown>,
+      ) => Promise<Record<string, unknown>>;
+      imageInputs = await processorFn(bounded);
+      modelOutputs = await modelFn({
+        ...session.fastTextBank.singleTextInputs,
+        pixel_values: imageInputs.pixel_values,
+      });
+      const imageEmbeds = modelOutputs.image_embeds as
+        | { dims?: number[]; data?: Float32Array }
+        | undefined;
+      const { embedDim, textEmbeds, logitScale, logitBias } = session.fastTextBank;
+      if (
+        imageEmbeds?.data instanceof Float32Array &&
+        imageEmbeds.dims?.[0] === 1 &&
+        imageEmbeds.dims?.[1] === embedDim
+      ) {
+        const imgVec = imageEmbeds.data;
+        imageEmbed = new Float32Array(imgVec);
+        for (let j = 0; j < ALL_SIGLIP_LABELS.length; j += 1) {
+          const offset = j * embedDim;
+          let dot = 0;
+          for (let k = 0; k < embedDim; k += 1) {
+            dot += imgVec[k] * textEmbeds[offset + k];
+          }
+          const logit = logitScale * dot + logitBias;
+          const prob = 1 / (1 + Math.exp(-logit));
+          scoreMap.set(ALL_SIGLIP_LABELS[j]!, clamp(prob, 0, 1));
+        }
+      }
+    } finally {
+      disposeTensors(imageInputs);
+      disposeTensors(modelOutputs);
+    }
+  }
+
+  if (scoreMap.size === 0) {
+    const rawOutput = await session.classifier(bounded, [...fallbackLabels]);
+    type SiglipOutputItem = ZeroShotImageClassificationOutput[number];
+    const items: SiglipOutputItem[] = Array.isArray(rawOutput)
+      ? Array.isArray(rawOutput[0])
+        ? (rawOutput[0] as SiglipOutputItem[])
+        : (rawOutput as SiglipOutputItem[])
+      : [];
+
+    for (const item of items) {
+      if (item && typeof item.label === "string" && Number.isFinite(item.score)) {
+        scoreMap.set(item.label, clamp(item.score, 0, 1));
+      }
+    }
+  }
+
+  return { scoreMap, imageEmbed };
+}
+
+/** Runs Stage 3A SigLIP2 zero-shot image aesthetic/action/cage-portrait scoring (+ optional player-crop appearance). */
 export async function runSiglipZeroShot(
   imageBlob: Blob,
   modelId: string,
   onProgress?: ModelProgressCallback,
+  primarySubjectBox?: BoundingBoxNormalized | null,
 ): Promise<SiglipZeroShotScores> {
   configureTransformersEnv();
 
@@ -1963,63 +2042,27 @@ export async function runSiglipZeroShot(
       const session = await ensureSiglipSession(modelId, onProgress);
       const rgbSource = rawImage.channels === 3 ? rawImage : rawImage.clone().rgb();
       const bounded = boundRawImageDimensions(rgbSource, 224, 512);
-      const scoreMap = new Map<string, number>();
+      const { scoreMap } = await scoreSiglipImageWithSession(
+        session,
+        bounded,
+        ALL_SIGLIP_LABELS,
+      );
 
-      if (session.fastTextBank) {
-        let imageInputs: Record<string, unknown> | null = null;
-        let modelOutputs: Record<string, unknown> | null = null;
-        try {
-          const processorFn = session.classifier.processor as unknown as (
-            image: RawImage,
-          ) => Promise<Record<string, unknown>>;
-          const modelFn = session.classifier.model as unknown as (
-            inputs: Record<string, unknown>,
-          ) => Promise<Record<string, unknown>>;
-          imageInputs = await processorFn(bounded);
-          modelOutputs = await modelFn({
-            ...session.fastTextBank.singleTextInputs,
-            pixel_values: imageInputs.pixel_values,
-          });
-          const imageEmbeds = modelOutputs.image_embeds as
-            | { dims?: number[]; data?: Float32Array }
-            | undefined;
-          const { embedDim, textEmbeds, logitScale, logitBias } = session.fastTextBank;
-          if (
-            imageEmbeds?.data instanceof Float32Array &&
-            imageEmbeds.dims?.[0] === 1 &&
-            imageEmbeds.dims?.[1] === embedDim
-          ) {
-            const imgVec = imageEmbeds.data;
-            for (let j = 0; j < ALL_SIGLIP_LABELS.length; j += 1) {
-              const offset = j * embedDim;
-              let dot = 0;
-              for (let k = 0; k < embedDim; k += 1) {
-                dot += imgVec[k] * textEmbeds[offset + k];
-              }
-              const logit = logitScale * dot + logitBias;
-              const prob = 1 / (1 + Math.exp(-logit));
-              scoreMap.set(ALL_SIGLIP_LABELS[j]!, clamp(prob, 0, 1));
-            }
-          }
-        } finally {
-          disposeTensors(imageInputs);
-          disposeTensors(modelOutputs);
-        }
-      }
-
-      if (scoreMap.size === 0) {
-        const rawOutput = await session.classifier(bounded, ALL_SIGLIP_LABELS);
-        type SiglipOutputItem = ZeroShotImageClassificationOutput[number];
-        const items: SiglipOutputItem[] = Array.isArray(rawOutput)
-          ? Array.isArray(rawOutput[0])
-            ? (rawOutput[0] as SiglipOutputItem[])
-            : (rawOutput as SiglipOutputItem[])
-          : [];
-
-        for (const item of items) {
-          if (item && typeof item.label === "string" && Number.isFinite(item.score)) {
-            scoreMap.set(item.label, clamp(item.score, 0, 1));
-          }
+      let playerAppearance: PlayerAppearanceFeatures | null = null;
+      if (primarySubjectBox) {
+        const playerCrop = paddedPlayerCrop(rgbSource, primarySubjectBox, 0.14);
+        if (playerCrop && playerCrop.width >= 16 && playerCrop.height >= 16) {
+          const boundedCrop = boundRawImageDimensions(playerCrop, 224, 384);
+          const { scoreMap: cropScores, imageEmbed } = await scoreSiglipImageWithSession(
+            session,
+            boundedCrop,
+            ALL_SIGLIP_APPEARANCE_LABELS,
+          );
+          playerAppearance = scorePlayerAppearanceFromSiglip(
+            cropScores,
+            imageEmbed,
+            "siglip2",
+          );
         }
       }
 
@@ -2114,6 +2157,7 @@ export async function runSiglipZeroShot(
         ),
         siglipMoments,
         siglipGroup,
+        ...(playerAppearance ? { playerAppearance } : {}),
         siglipPromptVersion: SIGLIP_PROMPT_VERSION,
         siglipFallbackReason: null,
       };
