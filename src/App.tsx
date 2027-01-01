@@ -201,6 +201,18 @@ function progressFromResults(photos: readonly PhotoRecord[]): PipelineProgress {
   };
 }
 
+function detectPhotoGames(photos: readonly PhotoRecord[]): DetectedGameSession[] {
+  return detectGameSessions(
+    photos.map((p) => ({
+      id: p.id,
+      fileName: p.fileName,
+      relativePath: p.relativePath,
+      lastModified: p.cameraLastModified ?? p.lastModified,
+      sizeBytes: p.fileSize,
+    })),
+  );
+}
+
 export function App() {
   const [learning] = useState(() => new LearningSession());
   const { settings: learningSettings, results, corpus, writing, progress: learningProgress } = useSyncExternalStore(
@@ -400,6 +412,7 @@ export function App() {
           poseInferredCount: latestMeta.poseInferredCount,
         });
         loadPhotos(hydratedPhotos);
+        setDetectedGames(detectPhotoGames(hydratedPhotos));
         setProgress({
           ...progressFromResults(cachedPhotos),
           capturePaused: latestMeta.capturePaused,
@@ -461,17 +474,7 @@ export function App() {
         setPoseCorpusMeta({});
       }
       if (link.game && !detectedGames.length && allPhotos.length) {
-        setDetectedGames(
-          detectGameSessions(
-            allPhotos.map((p) => ({
-              id: p.id,
-              fileName: p.fileName,
-              relativePath: p.relativePath,
-              lastModified: p.cameraLastModified ?? p.lastModified,
-              sizeBytes: p.fileSize,
-            })),
-          ),
-        );
+        setDetectedGames(detectPhotoGames(allPhotos));
       }
       if (link.game !== gameStart || link.team !== team.id) setRankedOutput(EMPTY_RANKED_OUTPUT);
       changeGame(link.game);

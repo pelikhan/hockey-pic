@@ -343,36 +343,75 @@ export interface TimelineBucket extends TimeRange {
   selected: number;
   /** Distinct multi-frame bursts with at least one photo in this slot. */
   bursts: number;
+  /** Index of the game this slot belongs to. Breaks between games are left out of the timeline. */
+  game: number;
 }
 
-const MAX_GAME_SPAN_MS = 12 * 60 * 60 * 1000;
+/** Same break as game detection: a longer pause in shooting starts another game. */
+const GAME_GAP_MS = 45 * 60 * 1000;
 
-/** Null when the photos have no usable time range, or cover more than one game day. */
+/** Splits `count` slots between the games by their length, at least one slot each. */
+function slotsPerGame(spans: readonly number[], count: number): number[] {
+  const total = spans.reduce((sum, span) => sum + span, 0);
+  const free = Math.max(0, count - spans.length);
+  const shares = spans.map((span) => (total > 0 ? (span * free) / total : free / spans.length));
+  const slots = shares.map((share) => 1 + Math.floor(share));
+  const order = shares
+    .map((share, i) => [share - Math.floor(share), i] as const)
+    .sort((a, b) => b[0] - a[0]);
+  let left = Math.max(count, spans.length) - slots.reduce((sum, n) => sum + n, 0);
+  for (const [, i] of order) {
+    if (left-- <= 0) break;
+    slots[i]! += 1;
+  }
+  return slots;
+}
+
+/** Null when the photos have no usable time range. */
 export function bucketByCaptureTime(
   photos: readonly PhotoRecord[],
   count: number,
 ): TimelineBucket[] | null {
-  let start = Infinity;
-  let end = -Infinity;
-  for (const photo of photos) {
-    start = Math.min(start, captureTime(photo));
-    end = Math.max(end, captureTime(photo));
+  const times = photos.map(captureTime).sort((a, b) => a - b);
+  if (!(times.length > 1 && times[times.length - 1]! > times[0]!)) return null;
+  const games: { start: number; end: number }[] = [];
+  for (const time of times) {
+    const last = games[games.length - 1];
+    if (last && time - last.end < GAME_GAP_MS) last.end = time;
+    else games.push({ start: time, end: time });
   }
-  const span = end - start;
-  if (!(span > 0) || span > MAX_GAME_SPAN_MS) return null;
-  // Times are whole milliseconds, so rounding up keeps each photo in the slot that counts it.
-  const edge = (i: number) => start + Math.ceil((span * i) / count);
-  const buckets = Array.from({ length: count }, (_, i) => ({
-    startMs: edge(i),
-    endMs: i === count - 1 ? end + 1 : edge(i + 1),
-    captured: 0,
-    sharp: 0,
-    selected: 0,
-    bursts: 0,
-  }));
+  const slots = slotsPerGame(games.map((g) => g.end - g.start), count);
+  const buckets: TimelineBucket[] = [];
+  const firstSlot: number[] = [];
+  games.forEach(({ start, end }, game) => {
+    const n = slots[game]!;
+    const span = end - start;
+    firstSlot.push(buckets.length);
+    // Times are whole milliseconds, so rounding up keeps each photo in the slot that counts it.
+    const edge = (i: number) => start + Math.ceil((span * i) / n);
+    for (let i = 0; i < n; i++) {
+      buckets.push({
+        startMs: edge(i),
+        endMs: i === n - 1 ? end + 1 : edge(i + 1),
+        captured: 0,
+        sharp: 0,
+        selected: 0,
+        bursts: 0,
+        game,
+      });
+    }
+  });
+  const slotOf = (time: number) => {
+    let game = games.length - 1;
+    while (game > 0 && time < games[game]!.start) game -= 1;
+    const { start, end } = games[game]!;
+    const n = slots[game]!;
+    const span = end - start;
+    return firstSlot[game]! + (span > 0 ? Math.min(n - 1, Math.floor(((time - start) * n) / span)) : 0);
+  };
   const burstsBySlot = new Map<number, Set<string>>();
   for (const photo of photos) {
-    const slot = Math.min(count - 1, Math.floor(((captureTime(photo) - start) * count) / span));
+    const slot = slotOf(captureTime(photo));
     const bucket = buckets[slot]!;
     bucket.captured += 1;
     if (measuredPlayerSharpness(photo) !== null && !isPhotoBlurry(photo)) bucket.sharp += 1;

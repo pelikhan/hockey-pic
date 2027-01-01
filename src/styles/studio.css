@@ -1190,6 +1190,25 @@ button.timeline__slot:focus-visible {
   font-size: 0.6875rem;
 }
 
+.timeline__gap {
+  flex: none;
+  inline-size: 7px;
+  margin-inline: 2px;
+  border-inline: 1px dashed var(--line-specular);
+}
+
+.timeline__axis--games {
+  gap: 11px;
+}
+
+.timeline__axis--games span {
+  flex-basis: 0;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .funnel__model {
   display: grid;
   grid-template-columns: auto 1fr auto;
