@@ -162,6 +162,39 @@ export function summarizeFunnel(
         status = "current";
       }
     }
+    // Upstream stages with pending queued work must stay "current" rather than "done"
+    // while the pipeline is still draining separate phase queues.
+    if (
+      status === "done" &&
+      p.phase !== "complete" &&
+      p.phase !== "idle" &&
+      p.phase !== "error"
+    ) {
+      if (
+        id === "captured" &&
+        !p.capturePaused &&
+        p.totalDiscovered > 0 &&
+        p.layer1Completed < p.totalDiscovered
+      ) {
+        status = "current";
+      } else if (id === "pose" && p.layer2Total > 0 && p.layer2Completed < p.layer2Total) {
+        status = "current";
+      } else if (
+        id === "player_sharp" &&
+        p.playerSharpTotal > 0 &&
+        p.playerSharpCompleted < p.playerSharpTotal
+      ) {
+        status = "current";
+      } else if (id === "distinct" && distinctTotal > 0 && p.distinctCompleted < distinctTotal) {
+        status = "current";
+      } else if (
+        id === "jersey_ocr" &&
+        (p.jerseyOcrTotal ?? 0) > 0 &&
+        (p.jerseyOcrCompleted ?? 0) < (p.jerseyOcrTotal ?? 0)
+      ) {
+        status = "current";
+      }
+    }
     const base = { id, status, done: null, total: null } as const;
     if (id === "captured") {
       const reading =

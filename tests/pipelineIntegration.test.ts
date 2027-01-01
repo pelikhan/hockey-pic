@@ -551,10 +551,9 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     }
   }, 15_000);
 
-  it("refills metrics lanes and overlaps ordered poses with bounded focus checks without changing ranks", async () => {
+  it("refills metrics lanes and decouples ordered poses from Player Sharp via separate queues without changing ranks", async () => {
     const params = await syntheticRun(96);
     const reference = await runLayeredPipeline(await syntheticRun(96));
-    const reads = vi.spyOn(params.hooks.memoryBlobs.previews, "get");
     let workers = 0;
     let metricsStarted = 0;
     let metricsAtFirstReturn = 0;
@@ -564,7 +563,6 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     let activeGpu = 0;
     let peakGpu = 0;
     let focusAtSiglip = 0;
-    let previewReadsAtSiglip = 0;
     const focusProgress: number[] = [];
     const ranked = await runLayeredPipeline({
       ...params,
@@ -598,24 +596,22 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
         else activeGpu--;
       },
       onProgress: (p) => {
-        if (p.phase === "layer2_pose" && p.layer2Completed < p.layer2Total) {
+        if (p.phase === "layer2_player_sharp") {
           focusProgress.push(p.playerSharpCompleted);
         }
         if (p.phase === "layer3_siglip" && p.layer3Completed === 0) {
           focusAtSiglip = focusDone;
-          previewReadsAtSiglip = reads.mock.calls.length;
         }
       },
     });
     expect(metricsAtFirstReturn).toBeGreaterThan(12);
     expect(poses).toBe(48);
     expect(peakGpu).toBe(1);
-    expect(maxPendingFocus).toBeGreaterThan(1);
-    expect(maxPendingFocus).toBeLessThanOrEqual(workers + 1);
-    expect(focusProgress.at(-1)).toBeGreaterThan(0);
+    // Pose queues into Player Sharp's dedicated PhaseQueue without stalling on slower focus workers.
+    expect(maxPendingFocus).toBeGreaterThan(workers);
+    expect(focusProgress.at(-1)).toBe(poses);
     expect(focusProgress).toEqual([...focusProgress].sort((a, b) => a - b));
     expect(focusAtSiglip).toBe(poses);
-    expect(previewReadsAtSiglip).toBe(0);
     expect(ranked).toEqual(reference);
     expect(ranked.selectedPhotos.map((p) => p.fileName)).toEqual(
       [89, 52, 71, 87, 68, 47, 12, 28].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
@@ -2811,6 +2807,157 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ranked.photos.every((p) => p.layer2?.playerSharpnessChecked === true)).toBe(true);
     expect(ranked.photos.every((p) => p.burstId !== null)).toBe(true);
     const distinctSurvivors = ranked.photos.filter((p) => p.stageStatus !== "burst_duplicate");
+    expect(distinctSurvivors.length).toBeGreaterThan(0);
+    expect(distinctSurvivors.every((p) => p.layer3?.siglipActionScore != null)).toBe(true);
+    expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
+  });
+
+  it("completes Capture ahead of deep multi-window queues and drains Pose, Player Sharp, Distinct, Jersey OCR, and Action", async () => {
+    // 60 photos = 5 Capture windows of 12 (exceeds old capacity-2 captureToPoseChannel).
+    const params = await syntheticRun(60);
+    const previewReads = vi.spyOn(params.hooks.memoryBlobs.previews, "get");
+    let poseDoneWhenCaptureFinished = -1;
+    let focusDoneWhenCaptureFinished = -1;
+    let ocrDoneWhenCaptureFinished = -1;
+    let actionDoneWhenCaptureFinished = -1;
+    let ocrCalls = 0;
+    const seenPhases: PipelineProgress["phase"][] = [];
+
+    const ranked = await runLayeredPipeline({
+      ...params,
+      roster: coverageRoster,
+      pipelineConfig: {
+        ...params.pipelineConfig,
+        jerseyOcrModelId: "onnx-community/Florence-2-base-ft",
+        maxVlmCandidates: 60,
+      },
+      portfolioConfig: { ...params.portfolioConfig, targetCount: 20 },
+      onProgress: (p) => {
+        if (seenPhases.at(-1) !== p.phase) seenPhases.push(p.phase);
+        if (poseDoneWhenCaptureFinished < 0 && p.layer1Completed === 60 && p.phase === "layer2_pose") {
+          poseDoneWhenCaptureFinished = p.layer2Completed;
+          focusDoneWhenCaptureFinished = p.playerSharpCompleted;
+          ocrDoneWhenCaptureFinished = p.jerseyOcrCompleted ?? 0;
+          actionDoneWhenCaptureFinished = p.layer3Completed;
+        }
+      },
+      hooks: {
+        ...params.hooks,
+        createMetricsWorker: () =>
+          intercept(createFakeMetricsWorker(), (req, send) => {
+            if (req.type === "measure_player_sharpness") {
+              setTimeout(send, 6);
+              return;
+            }
+            send();
+          }),
+        createInferenceWorker: () =>
+          intercept(
+            createFakeInferenceWorker(["14", "88"], (photoId) => ({
+              number: photoId.endsWith("0") ? "88" : "14",
+            })),
+            (req, send) => {
+              if (req.type === "run_layer3_jersey_ocr") {
+                ocrCalls += 1;
+              }
+              if (
+                req.type === "run_layer2_pose" ||
+                req.type === "run_layer3_jersey_ocr" ||
+                req.type === "run_layer3_siglip"
+              ) {
+                setTimeout(send, 8);
+                return;
+              }
+              send();
+            },
+          ),
+      },
+    });
+
+    // Capture finished all 60 photos across 5 windows without blocking on Pose.
+    expect(poseDoneWhenCaptureFinished).toBeGreaterThanOrEqual(0);
+    expect(poseDoneWhenCaptureFinished).toBeLessThan(12);
+    expect(focusDoneWhenCaptureFinished).toBeLessThan(12);
+    expect(ocrDoneWhenCaptureFinished).toBeLessThan(12);
+    expect(actionDoneWhenCaptureFinished).toBe(0);
+
+    // Inline blobs beyond MAX_INLINE_PREVIEW_CHUNKS were evicted and lazily reloaded cleanly.
+    expect(previewReads.mock.calls.length).toBeGreaterThan(0);
+
+    // Every downstream phase drained 100% of its queued work after Capture completed.
+    expect(ranked.photos).toHaveLength(60);
+    expect(ranked.photos.every((p) => p.layer1 !== null)).toBe(true);
+    const posed = ranked.photos.filter((p) => p.layer2 !== null);
+    expect(posed.length).toBeGreaterThan(20);
+    expect(posed.every((p) => p.layer2?.playerSharpnessChecked === true)).toBe(true);
+    expect(ranked.photos.every((p) => p.burstId !== null)).toBe(true);
+    const burstLeaders = posed.filter(
+      (p) => p.isBurstLeader && p.stageStatus !== "rejected_blur",
+    );
+    expect(burstLeaders.length).toBeGreaterThan(0);
+    expect(ocrCalls).toBeGreaterThan(0);
+    expect(burstLeaders.every((p) => p.layer3?.siglipActionScore != null)).toBe(true);
+    expect(ranked.photos.some((p) => p.layer3?.vlmAnalyzed === true)).toBe(true);
+    expect(ranked.rosterCoverage.every((c) => c.candidateCount >= 1)).toBe(true);
+    expect(seenPhases).toContain("layer2_pose");
+    expect(seenPhases).toContain("layer3_siglip");
+    expect(seenPhases.at(-1)).toBe("complete");
+  });
+
+  it("drains all separate downstream queues when Capture pauses mid-run with multiple windows queued", async () => {
+    const params = await syntheticRun(48);
+    const pause = createPauseController();
+    let capturePausedAtLayer1 = -1;
+    let poseDoneAtPause = -1;
+
+    const ranked = await runLayeredPipeline({
+      ...params,
+      pauseController: pause.controller,
+      pipelineConfig: { ...params.pipelineConfig, maxVlmCandidates: 48 },
+      portfolioConfig: { ...params.portfolioConfig, targetCount: 16 },
+      onProgress: (p) => {
+        if (capturePausedAtLayer1 < 0 && p.layer1Completed >= 24) {
+          capturePausedAtLayer1 = p.layer1Completed;
+          poseDoneAtPause = p.layer2Completed;
+          pause.pauseCapture();
+        }
+      },
+      hooks: {
+        ...params.hooks,
+        createMetricsWorker: () =>
+          intercept(createFakeMetricsWorker(), (req, send) => {
+            if (req.type === "measure_player_sharpness") {
+              setTimeout(send, 6);
+              return;
+            }
+            send();
+          }),
+        createInferenceWorker: () =>
+          intercept(createFakeInferenceWorker(["14"]), (req, send) => {
+            if (req.type === "run_layer2_pose" || req.type === "run_layer3_siglip") {
+              setTimeout(send, 8);
+              return;
+            }
+            send();
+          }),
+      },
+    });
+
+    expect(capturePausedAtLayer1).toBeGreaterThanOrEqual(24);
+    expect(capturePausedAtLayer1).toBeLessThan(48);
+    expect(poseDoneAtPause).toBeLessThan(capturePausedAtLayer1);
+
+    // Every captured photo drained cleanly through Pose, Player Sharp, Distinct, and Action.
+    expect(ranked.photos.length).toBeGreaterThanOrEqual(24);
+    expect(ranked.photos.length).toBeLessThan(48);
+    expect(ranked.photos.every((p) => p.layer1 !== null)).toBe(true);
+    const posed = ranked.photos.filter((p) => p.layer2 !== null);
+    expect(posed.length).toBeGreaterThan(0);
+    expect(posed.every((p) => p.layer2?.playerSharpnessChecked === true)).toBe(true);
+    expect(ranked.photos.every((p) => p.burstId !== null)).toBe(true);
+    const distinctSurvivors = posed.filter(
+      (p) => p.stageStatus !== "burst_duplicate" && p.stageStatus !== "rejected_blur",
+    );
     expect(distinctSurvivors.length).toBeGreaterThan(0);
     expect(distinctSurvivors.every((p) => p.layer3?.siglipActionScore != null)).toBe(true);
     expect(ranked.selectedPhotos.length).toBeGreaterThan(0);

@@ -399,13 +399,268 @@ export class PreviewPipelineStore {
   }
 }
 
-export type ChunkSource<T> = ChunkChannel<T[]> | readonly StageChunk<T>[];
+export interface PhaseQueueOptions<T> {
+  readonly name?: string;
+  /**
+   * Optional hook invoked when a chunk is queued into the buffer (not handed directly
+   * to a waiting consumer). Used by preview queues to clear inline `previewBlob`
+   * references beyond a small in-memory window so deep queues stay memory-bounded
+   * while `PreviewPipelineStore` reloads blobs on demand.
+   */
+  readonly onBufferItem?: (value: T, bufferedChunkCount: number) => void;
+  /** Optional cleanup hook invoked for buffered items discarded on fatal failure. */
+  readonly onDiscardItem?: (value: T) => void;
+}
+
+export interface PhaseChunkOutput<T> {
+  push(value: T, signal?: AbortSignal): Promise<void>;
+  close(): void;
+  fail(err: unknown): void;
+}
+
+export interface PhaseQueueProducer<T> extends PhaseChunkOutput<T> {
+  readonly name: string;
+  readonly isClosed: boolean;
+  enqueue(value: T): void;
+}
+
+interface PendingQueuePuller<T> {
+  resolve: (value: T | null) => void;
+  reject: (err: unknown) => void;
+  cleanup?: () => void;
+}
+
+export const MAX_INLINE_PREVIEW_CHUNKS = 2;
+
+/**
+ * Dedicated per-phase FIFO work queue with non-blocking enqueue and explicit
+ * multi-producer completion tracking.
+ *
+ * Each downstream phase owns its own `PhaseQueue`. Upstream phases open a
+ * `PhaseQueueProducer` handle via `openProducer()` and enqueue work without
+ * stalling on downstream throughput. The queue only signals EOF (`null`) after
+ * EVERY registered producer has closed AND every enqueued chunk has been drained.
+ */
+export class PhaseQueue<T> {
+  readonly name: string;
+  private readonly buffer: T[] = [];
+  private readonly pullers: PendingQueuePuller<T>[] = [];
+  private readonly openProducers = new Set<PhaseQueueProducer<T>>();
+  private readonly onBufferItem?: (value: T, bufferedChunkCount: number) => void;
+  private readonly onDiscardItem?: (value: T) => void;
+  private hasOpenedProducer = false;
+  private closed = false;
+  private failed = false;
+  private failureError: unknown = null;
+  private enqueuedTotal = 0;
+  private dequeuedTotal = 0;
+
+  constructor(options: PhaseQueueOptions<T> = {}) {
+    this.name = options.name ?? "phase_queue";
+    this.onBufferItem = options.onBufferItem;
+    this.onDiscardItem = options.onDiscardItem;
+  }
+
+  get pendingCount(): number {
+    return this.buffer.length;
+  }
+
+  get bufferedCount(): number {
+    return this.buffer.length;
+  }
+
+  get openProducerCount(): number {
+    return this.openProducers.size;
+  }
+
+  get hasWaitingConsumer(): boolean {
+    return this.pullers.length > 0;
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  get isDrained(): boolean {
+    return this.closed && this.buffer.length === 0;
+  }
+
+  get enqueuedCount(): number {
+    return this.enqueuedTotal;
+  }
+
+  get dequeuedCount(): number {
+    return this.dequeuedTotal;
+  }
+
+  openProducer(producerName = `${this.name}:producer`): PhaseQueueProducer<T> {
+    if (this.failed) {
+      throw this.failureError instanceof Error
+        ? this.failureError
+        : new Error(`PhaseQueue "${this.name}" has failed`);
+    }
+    if (this.closed) {
+      throw new Error(`Cannot open producer "${producerName}" on closed PhaseQueue "${this.name}"`);
+    }
+    let producerClosed = false;
+    const producer: PhaseQueueProducer<T> = {
+      name: producerName,
+      get isClosed() {
+        return producerClosed;
+      },
+      enqueue: (value: T) => {
+        if (this.failed) throw this.failureError;
+        if (producerClosed) {
+          throw new Error(
+            `Cannot enqueue on closed producer "${producerName}" for PhaseQueue "${this.name}"`,
+          );
+        }
+        this.enqueueInternal(value);
+      },
+      push: (value: T, signal?: AbortSignal) => {
+        if (this.failed) return Promise.reject(this.failureError);
+        if (signal?.aborted) return Promise.reject(createAbortError());
+        try {
+          producer.enqueue(value);
+          return Promise.resolve();
+        } catch (err) {
+          return Promise.reject(err);
+        }
+      },
+      close: () => {
+        if (producerClosed) return;
+        producerClosed = true;
+        this.openProducers.delete(producer);
+        if (this.openProducers.size === 0) {
+          this.closeInternal();
+        }
+      },
+      fail: (err: unknown) => {
+        producerClosed = true;
+        this.openProducers.delete(producer);
+        this.fail(err);
+      },
+    };
+    this.hasOpenedProducer = true;
+    this.openProducers.add(producer);
+    return producer;
+  }
+
+  pull(signal?: AbortSignal): Promise<T | null> {
+    if (this.failed) return Promise.reject(this.failureError);
+    if (signal?.aborted) return Promise.reject(createAbortError());
+
+    if (this.buffer.length > 0) {
+      const value = this.buffer.shift()!;
+      this.dequeuedTotal += 1;
+      return Promise.resolve(value);
+    }
+
+    if (this.closed) return Promise.resolve(null);
+
+    return new Promise<T | null>((resolve, reject) => {
+      const entry: PendingQueuePuller<T> = { resolve, reject };
+      if (signal) {
+        const onAbort = () => {
+          const idx = this.pullers.indexOf(entry);
+          if (idx >= 0) this.pullers.splice(idx, 1);
+          reject(createAbortError());
+        };
+        entry.cleanup = () => signal.removeEventListener("abort", onAbort);
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      this.pullers.push(entry);
+    });
+  }
+
+  /** Closes a queue directly when it has no open producers remaining. */
+  close(): void {
+    if (this.openProducers.size > 0) return;
+    this.closeInternal();
+  }
+
+  fail(err: unknown): void {
+    if (this.failed) return;
+    this.failed = true;
+    this.failureError = err;
+    this.closed = true;
+    this.openProducers.clear();
+    if (this.onDiscardItem) {
+      while (this.buffer.length > 0) {
+        this.onDiscardItem(this.buffer.shift()!);
+      }
+    } else {
+      this.buffer.length = 0;
+    }
+    while (this.pullers.length > 0) {
+      const puller = this.pullers.shift()!;
+      puller.cleanup?.();
+      puller.reject(err);
+    }
+  }
+
+  private enqueueInternal(value: T): void {
+    this.enqueuedTotal += 1;
+    const puller = this.pullers.shift();
+    if (puller) {
+      puller.cleanup?.();
+      this.dequeuedTotal += 1;
+      puller.resolve(value);
+      return;
+    }
+    this.onBufferItem?.(value, this.buffer.length + 1);
+    this.buffer.push(value);
+  }
+
+  private closeInternal(): void {
+    if (this.closed || this.failed) return;
+    if (this.hasOpenedProducer && this.openProducers.size > 0) return;
+    this.closed = true;
+    while (this.pullers.length > 0) {
+      const puller = this.pullers.shift()!;
+      puller.cleanup?.();
+      puller.resolve(null);
+    }
+  }
+}
+
+/**
+ * Creates a dedicated `PhaseQueue` for preview-bearing chunks (`PhotoChunkItem[]`).
+ * Keeps up to `maxInlineChunks` chunks with inline `previewBlob`s for zero-overhead
+ * hot handoff and releases inline blobs on deeper backlog chunks so `PreviewPipelineStore`
+ * reloads them lazily from memory LRU / IndexedDB without stalling upstream phases.
+ */
+export function createPreviewPhaseQueue(
+  name: string,
+  maxInlineChunks = MAX_INLINE_PREVIEW_CHUNKS,
+): PhaseQueue<PhotoChunkItem[]> {
+  return new PhaseQueue<PhotoChunkItem[]>({
+    name,
+    onBufferItem: (chunk, bufferedChunkCount) => {
+      if (bufferedChunkCount > maxInlineChunks) {
+        for (const item of chunk) {
+          item.previewBlob = null;
+        }
+      }
+    },
+    onDiscardItem: (chunk) => {
+      for (const item of chunk) {
+        item.previewBlob = null;
+      }
+    },
+  });
+}
+
+export type ChunkSource<T> =
+  | PhaseQueue<T[]>
+  | ChunkChannel<T[]>
+  | readonly StageChunk<T>[];
 
 export function createChunkPuller<T>(
   source: ChunkSource<T>,
   signal: AbortSignal,
 ): () => Promise<StageChunk<T> | null> {
-  if (source instanceof ChunkChannel) {
+  if (source instanceof PhaseQueue || source instanceof ChunkChannel) {
     let nextIndex = 0;
     return async () => {
       const items = await source.pull(signal);
@@ -516,7 +771,7 @@ export interface PhaseStageRuntime<TOut = never> {
 export interface PhaseStageSpec<TIn, TOut = never> {
   readonly id: PhaseId;
   readonly source: ChunkSource<TIn>;
-  readonly output?: ChunkChannel<TOut[]>;
+  readonly output?: PhaseChunkOutput<TOut[]>;
   readonly lanes?: number;
   readonly shouldStop?: () => boolean;
   readonly releaseChunk?: (items: readonly TIn[]) => void;
@@ -648,7 +903,7 @@ export async function runPhaseGraph(
 
   const allChannels = new Set<FailSafeChannel>(options?.channels ?? []);
   for (const stage of stages) {
-    if (stage.source instanceof ChunkChannel) {
+    if (stage.source instanceof PhaseQueue || stage.source instanceof ChunkChannel) {
       allChannels.add(stage.source);
     }
     if (stage.output) {
@@ -705,7 +960,7 @@ export interface PreviewPhaseStageSpec<TOut = never> {
   readonly source: ChunkSource<PhotoRecord>;
   readonly previewStore: PreviewPipelineStore;
   readonly prefetchBufferSize?: number;
-  readonly output?: ChunkChannel<TOut[]>;
+  readonly output?: PhaseChunkOutput<TOut[]>;
   readonly lanes?: number;
   readonly shouldStop?: () => boolean;
   readonly onBeforeStart?: (ctx: PhaseStageRuntime<TOut>) => Promise<void> | void;
@@ -883,7 +1138,7 @@ export function createPreviewStageNode<TOut = never>(
   return {
     id: spec.id,
     source: spec.source as ChunkSource<unknown>,
-    output: spec.output as ChunkChannel<unknown> | undefined,
+    output: spec.output as FailSafeChannel | undefined,
     run: (coordinator, signal) => runPreviewPhaseStage(spec, coordinator, signal),
   };
 }

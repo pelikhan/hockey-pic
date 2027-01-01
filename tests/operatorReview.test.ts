@@ -636,6 +636,35 @@ describe("filter funnel", () => {
     });
     expect(grouping[2]).toMatchObject({ status: "done", kept: 42, dropped: 8 });
     expect(grouping[3]).toMatchObject({ id: "distinct", status: "current" });
+
+    // When Capture finishes while Pose, Player Sharp, Distinct, and Jersey OCR still have
+    // pending items in their separate queues, none of those draining steps are marked "done".
+    const drainingQueues = summarizeFunnel([], {
+      ...createInitialProgress(100),
+      phase: "layer3_siglip",
+      layer1Completed: 100,
+      layer2Total: 60,
+      layer2Completed: 45,
+      poseSurvivors: 40,
+      playerSharpTotal: 40,
+      playerSharpCompleted: 30,
+      playerSharpSurvivors: 25,
+      distinctTotal: 25,
+      distinctCompleted: 15,
+      distinctSurvivors: 12,
+      distinctDuplicates: 3,
+      jerseyOcrTotal: 12,
+      jerseyOcrCompleted: 8,
+      layer3Total: 12,
+      layer3Completed: 4,
+      layer3Survivors: 4,
+    });
+    expect(drainingQueues[0]).toMatchObject({ id: "captured", status: "done" });
+    expect(drainingQueues[1]).toMatchObject({ id: "pose", status: "current", done: 45, total: 60 });
+    expect(drainingQueues[2]).toMatchObject({ id: "player_sharp", status: "current", done: 30, total: 40 });
+    expect(drainingQueues[3]).toMatchObject({ id: "distinct", status: "current", done: 15, total: 25 });
+    expect(drainingQueues[4]).toMatchObject({ id: "jersey_ocr", status: "current", done: 8, total: 12 });
+    expect(drainingQueues[5]).toMatchObject({ id: "action", status: "current", done: 4, total: 12 });
   });
 
   it("places photos on the game timeline and refuses spans of several days", () => {

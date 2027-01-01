@@ -16,9 +16,12 @@ import {
   PoseOutputChunker,
 } from "../src/pipeline/stageChunks";
 import {
+  createPreviewPhaseQueue,
   createPreviewStageNode,
+  MAX_INLINE_PREVIEW_CHUNKS,
   PhaseCoordinator,
   PhaseCounter,
+  PhaseQueue,
   PreviewPipelineStore,
   runPhaseGraph,
 } from "../src/pipeline/phasePipeline";
@@ -765,4 +768,213 @@ describe("phasePipeline shared construct", () => {
     ]);
   });
 });
+
+describe("PhaseQueue & separate per-phase queues", () => {
+  it("drains 100% of buffered items after producer closes without blocking upstream", async () => {
+    const queue = new PhaseQueue<number[]>({ name: "pose" });
+    const producer = queue.openProducer("capture");
+
+    for (let i = 0; i < 6; i += 1) {
+      producer.enqueue([i * 2, i * 2 + 1]);
+    }
+    producer.close();
+
+    expect(queue.isClosed).toBe(true);
+    expect(queue.isDrained).toBe(false);
+    expect(queue.pendingCount).toBe(6);
+
+    const drained: number[] = [];
+    while (true) {
+      const next = await queue.pull();
+      if (next === null) break;
+      drained.push(...next);
+    }
+
+    expect(drained).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    expect(queue.isDrained).toBe(true);
+    expect(queue.enqueuedCount).toBe(6);
+    expect(queue.dequeuedCount).toBe(6);
+  });
+
+  it("keeps multi-producer queues open until every producer closes and throws on enqueue after close", async () => {
+    const distinctQueue = new PhaseQueue<string[]>({ name: "distinct" });
+    const captureProducer = distinctQueue.openProducer("capture");
+    const poseProducer = distinctQueue.openProducer("pose");
+    const focusProducer = distinctQueue.openProducer("player_sharp");
+
+    captureProducer.enqueue(["c1"]);
+    captureProducer.close();
+
+    expect(distinctQueue.isClosed).toBe(false);
+    expect(distinctQueue.openProducerCount).toBe(2);
+    expect(() => captureProducer.enqueue(["c2"])).toThrow(/closed producer/);
+
+    // Consumer pulls Capture's item, then waits for Pose & Player Sharp instead of seeing EOF.
+    expect(await distinctQueue.pull()).toEqual(["c1"]);
+    const waitingPull = distinctQueue.pull();
+    expect(distinctQueue.hasWaitingConsumer).toBe(true);
+
+    poseProducer.enqueue(["p1"]);
+    poseProducer.close();
+    expect(await waitingPull).toEqual(["p1"]);
+    expect(distinctQueue.isClosed).toBe(false);
+
+    focusProducer.enqueue(["f1"]);
+    focusProducer.close();
+    expect(distinctQueue.isClosed).toBe(true);
+    expect(await distinctQueue.pull()).toEqual(["f1"]);
+    expect(await distinctQueue.pull()).toBeNull();
+  });
+
+  it("bounds inline preview blobs in createPreviewPhaseQueue and releases blobs on failure", async () => {
+    const queue = createPreviewPhaseQueue("pose", MAX_INLINE_PREVIEW_CHUNKS);
+    const producer = queue.openProducer("capture");
+
+    const chunks = Array.from({ length: MAX_INLINE_PREVIEW_CHUNKS + 2 }, (_, idx) => [
+      {
+        photo: makePhoto(`p${idx + 1}`),
+        previewBlob: new Blob([`blob_${idx + 1}`], { type: "image/jpeg" }),
+      },
+    ]);
+    for (const chunk of chunks) {
+      producer.enqueue(chunk);
+    }
+
+    // Hot chunks retain inline blobs; deeper backlog chunks release them for lazy reload.
+    for (let i = 0; i < MAX_INLINE_PREVIEW_CHUNKS; i += 1) {
+      expect(chunks[i]![0]!.previewBlob).not.toBeNull();
+    }
+    for (let i = MAX_INLINE_PREVIEW_CHUNKS; i < chunks.length; i += 1) {
+      expect(chunks[i]![0]!.previewBlob).toBeNull();
+    }
+
+    // Aborting a waiting pull rejects immediately without corrupting the queue.
+    const abortController = new AbortController();
+    const emptyQueue = createPreviewPhaseQueue("player_sharp");
+    const emptyProducer = emptyQueue.openProducer("pose");
+    const abortedPull = emptyQueue.pull(abortController.signal);
+    abortController.abort();
+    await expect(abortedPull).rejects.toMatchObject({ name: "AbortError" });
+    emptyProducer.close();
+
+    // Fatal failure discards remaining buffered inline blobs and rejects pulls immediately.
+    const err = new Error("gpu crash");
+    queue.fail(err);
+    for (const chunk of chunks) {
+      expect(chunk[0]!.previewBlob).toBeNull();
+    }
+    await expect(queue.pull()).rejects.toThrow("gpu crash");
+  });
+
+  it("finishes upstream Capture immediately while slower downstream stages drain separate PhaseQueues", async () => {
+    const poseQueue = new PhaseQueue<number[]>({ name: "pose" });
+    const focusQueue = new PhaseQueue<number[]>({ name: "player_sharp" });
+    const distinctQueue = new PhaseQueue<string[]>({ name: "distinct" });
+
+    const captureToPose = poseQueue.openProducer("capture");
+    const captureToDistinct = distinctQueue.openProducer("capture");
+    const poseToFocus = focusQueue.openProducer("pose");
+    const focusToDistinct = distinctQueue.openProducer("player_sharp");
+
+    const coordinator = new PhaseCoordinator({
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      waitToDispatch: async () => {},
+    });
+
+    const events: string[] = [];
+    const distinctReceived: string[] = [];
+    let poseDoneAtCaptureEnd = -1;
+    let poseProcessed = 0;
+
+    const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    await runPhaseGraph(
+      [
+        {
+          id: "capture",
+          source: [
+            { index: 0, items: [1, 2] },
+            { index: 1, items: [3, 4] },
+            { index: 2, items: [5, 6] },
+          ],
+          output: captureToPose,
+          processChunk: async (chunk) => {
+            captureToPose.enqueue([...chunk.items]);
+            captureToDistinct.enqueue([`skip_${chunk.index}`]);
+          },
+          onAfterDrain: () => {
+            poseDoneAtCaptureEnd = poseProcessed;
+            events.push("capture:done");
+            captureToDistinct.close();
+            captureToPose.close();
+          },
+        },
+        {
+          id: "pose",
+          source: poseQueue,
+          output: poseToFocus,
+          processChunk: async (chunk) => {
+            await delay(8);
+            poseProcessed += chunk.items.length;
+            poseToFocus.enqueue([...chunk.items]);
+          },
+          onAfterDrain: () => {
+            events.push("pose:done");
+            poseToFocus.close();
+          },
+        },
+        {
+          id: "player_sharp",
+          source: focusQueue,
+          output: focusToDistinct,
+          processChunk: async (chunk) => {
+            await delay(6);
+            focusToDistinct.enqueue(chunk.items.map((n) => `focus_${n}`));
+          },
+          onAfterDrain: () => {
+            events.push("player_sharp:done");
+            focusToDistinct.close();
+          },
+        },
+        {
+          id: "distinct",
+          source: distinctQueue,
+          processChunk: async (chunk) => {
+            distinctReceived.push(...chunk.items);
+          },
+          onAfterDrain: () => {
+            events.push("distinct:done");
+          },
+        },
+      ],
+      coordinator,
+      { channels: [poseQueue, focusQueue, distinctQueue] },
+    );
+
+    // Capture finished completely before Pose finished even the first chunk.
+    expect(poseDoneAtCaptureEnd).toBe(0);
+    expect(events).toEqual([
+      "capture:done",
+      "pose:done",
+      "player_sharp:done",
+      "distinct:done",
+    ]);
+    expect(distinctReceived).toHaveLength(9);
+    expect(distinctReceived.filter((item) => item.startsWith("skip_"))).toEqual([
+      "skip_0",
+      "skip_1",
+      "skip_2",
+    ]);
+    expect(distinctReceived.filter((item) => item.startsWith("focus_"))).toEqual([
+      "focus_1",
+      "focus_2",
+      "focus_3",
+      "focus_4",
+      "focus_5",
+      "focus_6",
+    ]);
+  });
+});
+
 
