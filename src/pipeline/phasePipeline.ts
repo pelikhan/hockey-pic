@@ -25,6 +25,7 @@ export type PhaseId =
   | "distinct"
   | "action"
   | "panoramic_verify"
+  | "jersey_ocr"
   | "jersey_finalists"
   | "jersey_recovery";
 

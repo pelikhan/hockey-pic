@@ -712,17 +712,28 @@ export interface DetectedJerseyPlayer {
   isPrimary: boolean;
   /** Jersey as described by the vision model. */
   jerseyColor?: JerseyColor | null;
-  /** A number deduced from another frame, partial cues, or roster constraints, not read directly in full. */
-  source?: "burst_propagation" | "goalie_backfill" | "partial_deduction";
+  /** Origin of the read when produced by lightweight OCR or deduced from other cues. */
+  source?: "jersey_ocr" | "burst_propagation" | "goalie_backfill" | "partial_deduction";
 }
 
 export type PlayerMatchSource =
   | "manual"
   | "vlm"
+  | "jersey_ocr"
   | "burst_propagation"
   | "goalie_backfill"
   | "partial_deduction"
   | "pose_inference";
+
+export interface JerseyOcrInferenceResult {
+  /** True when lightweight OCR resolved the player cleanly, skipping Qwen3-VL-2B. */
+  resolved: boolean;
+  semantic: Omit<
+    Layer3SemanticAnalysis,
+    "siglipActionScore" | "siglipPortraitScore" | "siglipFramingScore"
+  >;
+  escalationReason?: string;
+}
 
 export interface MatchedPlayer {
   team: string;
@@ -1051,6 +1062,8 @@ export interface PipelineConfig {
   /** Optional Stage-2 WebGPU top-down pose refinement model (e.g. ViTPose); null disables refinement. */
   poseRefinementModelId?: string | null;
   siglipModelId: string;
+  /** Optional lightweight OCR model front-ending the 2B VLM on rectified jersey crops; null disables OCR. */
+  jerseyOcrModelId?: string | null;
   vlmModelId: string;
 }
 
@@ -1103,6 +1116,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   poseModelId: "Xenova/RTMO-l",
   poseRefinementModelId: "onnx-community/vitpose-plus-base-ONNX",
   siglipModelId: "onnx-community/siglip2-base-patch16-256-ONNX",
+  jerseyOcrModelId: "onnx-community/Florence-2-base-ft",
   vlmModelId: "onnx-community/Qwen3-VL-2B-Instruct-ONNX",
 };
 
@@ -1453,6 +1467,21 @@ export type InferenceWorkerRequest =
       siglipModelId: string;
     }
   | {
+      type: "run_layer3_jersey_ocr";
+      requestId: string;
+      photoId: string;
+      imageBlob: Blob;
+      jerseyCropBox: BoundingBoxNormalized | null;
+      /** Optional COCO-17 keypoints for upright-rectifying tilted jersey/nameplate ROIs. */
+      primaryKeypoints?: Keypoint2D[] | null;
+      /** Optional primary subject bounding box paired with `primaryKeypoints`. */
+      primarySubjectBox?: BoundingBoxNormalized | null;
+      /** Null when the operator has not set what the team wears. */
+      gameJersey: GameJersey | null;
+      config: PipelineConfig;
+      rosterHint: RosterPlayer[];
+    }
+  | {
       type: "run_layer3_vlm";
       requestId: string;
       photoId: string;
@@ -1511,6 +1540,13 @@ export type InferenceWorkerResponse =
       siglipGroup?: SiglipGroupScores;
       siglipPromptVersion?: number;
       siglipFallbackReason: string | null;
+    }
+  | {
+      type: "layer3_jersey_ocr_result";
+      requestId: string;
+      photoId: string;
+      ok: true;
+      result: JerseyOcrInferenceResult;
     }
   | {
       type: "layer3_vlm_result";

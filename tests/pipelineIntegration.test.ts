@@ -266,6 +266,31 @@ function createFakeInferenceWorker(
           });
           return;
         }
+        if (req.type === "run_layer3_jersey_ocr") {
+          worker.onmessage?.({
+            data: {
+              type: "layer3_jersey_ocr_result",
+              requestId: req.requestId,
+              ok: true,
+              photoId: req.photoId,
+              result: {
+                resolved: false,
+                semantic: {
+                  vlmAnalyzed: false,
+                  detectedPlayers: [],
+                  actions: [],
+                  caption: "",
+                  vlmCoolnessScore: null,
+                  vlmFaceEyesVisible: null,
+                  needsJerseyReview: false,
+                  modelUsed: null,
+                },
+                escalationReason: "mock_escalate_to_vlm",
+              },
+            },
+          });
+          return;
+        }
         if (req.type === "run_layer3_vlm") {
           const idx = Number(req.photoId.replace(/\D+/g, "")) || 1;
           const read = readJersey?.(req.photoId);
@@ -496,6 +521,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
             run_layer2_pose: 4,
             run_layer3_siglip: 3,
             run_siglip_embeddings: 3,
+            run_layer3_jersey_ocr: 2,
             run_layer3_vlm: 8,
             check_capabilities: 0,
             unload_models: 0,
@@ -1406,7 +1432,12 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     });
 
     // Each model must see every photo in one pass: switching models reloads gigabytes.
-    expect(modelOrder).toEqual(["run_layer2_pose", "run_layer3_siglip", "run_layer3_vlm"]);
+    expect(modelOrder).toEqual([
+      "run_layer2_pose",
+      "run_layer3_siglip",
+      "run_layer3_jersey_ocr",
+      "run_layer3_vlm",
+    ]);
 
     const result = new Map(ranked.photos.map((p) => [p.id, p]));
     expect(result.get(rejectedId)).toMatchObject({
@@ -1612,7 +1643,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       photos: initialPhotos,
       assetMap,
       roster: coverageRoster,
-      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, jerseyOcrModelId: null },
       scoringWeights: DEFAULT_SCORING_WEIGHTS,
       portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 6 },
       signal: abortController.signal,
@@ -2353,5 +2384,206 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       jerseyNumber: "87",
       playerName: "Riley MacDonald",
     });
+  });
+
+  it("front-ends Qwen3-VL with lightweight jersey OCR so VLM only runs on ambiguous frames", async () => {
+    const files = Array.from(
+      { length: 4 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 1)], `OCR_000${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 19) + i * 30_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "ocr-front-end");
+    const ocrRequestedIds: string[] = [];
+    const vlmRequestedIds: string[] = [];
+    const targetTeam = DEFAULT_PIPELINE_CONFIG.targetTeamName;
+
+    const ranked = await runLayeredPipeline({
+      sessionId: "ocr-front-end",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: coverageRoster, // #14 Casey and #88 Robin
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4 },
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      onProgress: () => {},
+      onRankedSnapshot: () => {},
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["88"]);
+          const custom: WorkerLike = {
+            onmessage: null,
+            onerror: null,
+            terminate: () => worker.terminate(),
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              if (req.type === "run_layer3_jersey_ocr") {
+                ocrRequestedIds.push(req.photoId);
+                // First two frames resolve cleanly via fast OCR (#14); remaining two are ambiguous.
+                const isClearFrame =
+                  req.photoId === initialPhotos[0]!.id || req.photoId === initialPhotos[1]!.id;
+                queueMicrotask(() => {
+                  custom.onmessage?.({
+                    data: {
+                      type: "layer3_jersey_ocr_result",
+                      requestId: req.requestId,
+                      ok: true,
+                      photoId: req.photoId,
+                      result: isClearFrame
+                        ? {
+                            resolved: true,
+                            semantic: {
+                              vlmAnalyzed: true,
+                              detectedPlayers: [
+                                {
+                                  team: targetTeam,
+                                  jerseyNumber: "14",
+                                  confidence: 0.88,
+                                  isPrimary: true,
+                                  source: "jersey_ocr",
+                                },
+                              ],
+                              actions: [],
+                              caption: "",
+                              vlmCoolnessScore: null,
+                              vlmFaceEyesVisible: null,
+                              needsJerseyReview: false,
+                              modelUsed: "Xenova/trocr-small-printed",
+                            },
+                          }
+                        : {
+                            resolved: false,
+                            semantic: {
+                              vlmAnalyzed: false,
+                              detectedPlayers: [],
+                              actions: [],
+                              caption: "",
+                              vlmCoolnessScore: null,
+                              vlmFaceEyesVisible: null,
+                              needsJerseyReview: false,
+                              modelUsed: null,
+                            },
+                            escalationReason: "no_roster_match",
+                          },
+                    },
+                  });
+                });
+                return;
+              }
+              if (req.type === "run_layer3_vlm") {
+                vlmRequestedIds.push(req.photoId);
+              }
+              worker.onmessage = custom.onmessage;
+              worker.postMessage(raw);
+            },
+          };
+          return custom;
+        },
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+
+    // OCR ran across finalists; VLM NEVER ran on the two OCR-resolved frames and only handled ambiguous frames.
+    expect(ocrRequestedIds.length).toBeGreaterThanOrEqual(2);
+    expect(vlmRequestedIds).not.toContain(initialPhotos[0]!.id);
+    expect(vlmRequestedIds).not.toContain(initialPhotos[1]!.id);
+    expect(vlmRequestedIds.length).toBeGreaterThanOrEqual(1);
+    expect(ranked.rosterCoverage.every((c) => c.selectedCount >= 1)).toBe(true);
+  });
+
+  it("skips loading Qwen3-VL completely when lightweight jersey OCR satisfies all roster coverage", async () => {
+    const files = Array.from(
+      { length: 2 },
+      (_, i) =>
+        new File([buildMinimalJpeg(i + 10)], `OCR_ALL_${i + 1}.JPG`, {
+          type: "image/jpeg",
+          lastModified: Date.UTC(2026, 2, 14, 20) + i * 30_000,
+        }),
+    );
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "ocr-full-coverage");
+    let vlmCalls = 0;
+    const targetTeam = DEFAULT_PIPELINE_CONFIG.targetTeamName;
+
+    const ranked = await runLayeredPipeline({
+      sessionId: "ocr-full-coverage",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster: coverageRoster,
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 2 },
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      onProgress: () => {},
+      onRankedSnapshot: () => {},
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["14", "88"]);
+          const custom: WorkerLike = {
+            onmessage: null,
+            onerror: null,
+            terminate: () => worker.terminate(),
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              if (req.type === "run_layer3_jersey_ocr") {
+                const jersey = req.photoId === initialPhotos[0]!.id ? "14" : "88";
+                queueMicrotask(() => {
+                  custom.onmessage?.({
+                    data: {
+                      type: "layer3_jersey_ocr_result",
+                      requestId: req.requestId,
+                      ok: true,
+                      photoId: req.photoId,
+                      result: {
+                        resolved: true,
+                        semantic: {
+                          vlmAnalyzed: true,
+                          detectedPlayers: [
+                            {
+                              team: targetTeam,
+                              jerseyNumber: jersey,
+                              confidence: 0.9,
+                              isPrimary: true,
+                              source: "jersey_ocr",
+                            },
+                          ],
+                          actions: [],
+                          caption: "",
+                          vlmCoolnessScore: null,
+                          vlmFaceEyesVisible: null,
+                          needsJerseyReview: false,
+                          modelUsed: "Xenova/trocr-small-printed",
+                        },
+                      },
+                    },
+                  });
+                });
+                return;
+              }
+              if (req.type === "run_layer3_vlm") {
+                vlmCalls += 1;
+              }
+              worker.onmessage = custom.onmessage;
+              worker.postMessage(raw);
+            },
+          };
+          return custom;
+        },
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+
+    expect(vlmCalls).toBe(0);
+    expect(ranked.rosterCoverage.every((c) => c.selectedCount >= 1)).toBe(true);
   });
 });
