@@ -47,6 +47,8 @@ import {
   useKeyboardGuard,
   usePlatformGate,
   WeightControls,
+  WorkspaceStatus,
+  describeImport,
   type DetectedGame,
   type GalleryView,
   type GameJerseyOption,
@@ -54,6 +56,7 @@ import {
 import { linkedPhoto } from "./components/galleryLink";
 import { useGalleryLink } from "./components/useGalleryLink";
 import { useLatestCallback } from "./components/useLatestCallback";
+import { useWorkspace } from "./components/useWorkspace";
 import { LearningWorkspace, LearningDetails } from "./components/LearningWorkspace";
 import { ModalDialog } from "./components/ModalDialog";
 import { JerseySetup } from "./components/JerseySetup";
@@ -73,6 +76,21 @@ import {
   type OperatorHistory,
   type OperatorHistoryStep,
 } from "./lib/operatorEdits";
+import {
+  exportRow,
+  gameRows,
+  photoChangeRows,
+  runRows,
+  type SavedAnnotations,
+} from "./lib/workspaceLog";
+import {
+  gameFolderOf,
+  loadOriginalTimes,
+  photoKey,
+  workspaceIdOfSession,
+  workspaceSessionId,
+  type PhotoWorkspace,
+} from "./lib/workspace";
 import {
   clearAnalysis,
   hasPreview,
@@ -316,11 +334,15 @@ export function App() {
     previews: new Map<string, Blob>(),
   });
   const [settingsReady, setSettingsReady] = useState(false);
+  const photoWorkspace = useWorkspace();
+  const { stopImport } = photoWorkspace;
+  const workspaceLog = photoWorkspace.logRef;
 
   useEffect(() => () => {
     abortRef.current?.abort();
     saveAbortRef.current?.abort();
-  }, []);
+    stopImport();
+  }, [stopImport]);
 
   useKeyboardGuard();
 
@@ -564,103 +586,253 @@ export function App() {
     });
   }, [allPhotos, loupeState, photoByIdMap]);
 
-  const handleOpenFolder = useCallback(async () => {
-    if (!platformReport?.allRequiredPassed || !window.showDirectoryPicker) {
-      setDiagnosticsOpen(true);
+  const withCurrentCrop = useCallback((photo: PhotoRecord): PhotoRecord => {
+    if (!photo.layer2) return photo;
+    // Preserve objective photo.panoramicAction so Reject->Undo never drops hi-res
+    // verification and hockey-3 learning features never leak operator overrides.
+    const panoramicAction =
+      photo.panoramicAction === undefined ? evaluatePanoramicAction(photo) : photo.panoramicAction;
+    const nextPhoto: PhotoRecord = { ...photo, panoramicAction };
+    return {
+      ...nextPhoto,
+      autoCrop: computePhotoAutoCrop(nextPhoto, enhanceCropMode, cropAggressiveness),
+    };
+  }, [cropAggressiveness, enhanceCropMode]);
+
+  /** Photos with all annotations from the workspace files. */
+  const withSavedAnnotations = (photos: PhotoRecord[], saved: SavedAnnotations): PhotoRecord[] => {
+    const annotated = new Set<string>();
+    const edits = photos.flatMap((photo): OperatorEdit[] => {
+      const fields = saved.photos.get(photoKey(photo).toUpperCase());
+      if (!fields) return [];
+      annotated.add(photo.id);
+      const { teamJersey: _jersey, ...patch } = fields;
+      return [{ photoId: photo.id, patch }];
+    });
+    const withJerseys = photos.map((photo) => {
+      const fields = saved.photos.get(photoKey(photo).toUpperCase());
+      return fields && "teamJersey" in fields
+        ? withTeamJersey(photo, fields.teamJersey ?? null, [], pipelineConfig.targetTeamName)
+        : photo;
+    });
+    return applyEdits(withJerseys, edits, (photo) =>
+      syncMatchedPlayers(photo, [], pipelineConfig.targetTeamName),
+    ).map((photo) => annotated.has(photo.id) ? withCurrentCrop(photo) : photo);
+  };
+
+  /** Scans a card, a folder or the games of a workspace, and shows its photos. */
+  const loadSource = useLatestCallback(async (
+    dirHandle: FileSystemDirectoryHandle,
+    { workspace, keepView = false }: { workspace?: PhotoWorkspace; keepView?: boolean } = {},
+  ) => {
+    const sourceLabel = workspace?.name ?? dirHandle.name;
+    const workspaceSession = workspace && workspaceSessionId(workspace.id);
+    const isSameWorkspace = workspaceSession === sessionId;
+    const wasWorkspace = workspaceIdOfSession(sessionId) !== null;
+    const restoring = keepView || keepLinkedView.current || missingGame || !!linkedFingerprint;
+    const previousPhase = progress.phase;
+    setProgress({
+      ...createInitialProgress(0),
+      phase: "scanning",
+      message: `Scanning "${sourceLabel}" for Canon JPG/CR3/CR2 files...`,
+      startedAtMs: Date.now(),
+    });
+
+    const savedMeta = workspaceSession ? await loadSessionMeta(workspaceSession).catch(() => null) : null;
+    // Photos of different workspaces and cards can have the same path, so they never mix.
+    const known = workspaceSession
+      ? isSameWorkspace
+        ? allPhotosRef.current
+        : await loadSessionPhotos(workspaceSession).catch(() => [])
+      : wasWorkspace ? [] : allPhotosRef.current;
+    const discovered = await discoverAssetsFromDirectory(
+      dirHandle,
+      workspaceSession ?? sessionId,
+      (count) => {
+        setProgress((prev) => ({
+          ...prev,
+          totalDiscovered: count,
+          message: `Scanning "${sourceLabel}" — found ${count.toLocaleString()} photos...`,
+        }));
+      },
+      new Map(known.map((p) => [p.id, p])),
+      undefined,
+      workspace && await loadOriginalTimes(workspace),
+    );
+
+    let photos = discovered.initialPhotos;
+    let savedExclusions: Set<string> | null = null;
+    const log = workspace && photoWorkspace.logFor(workspace.id);
+    if (workspace && log) {
+      await log.connect(workspace);
+      const saved = await log.read();
+      photos = withSavedAnnotations(photos, saved);
+      const folders = new Map(photos.map((p) => [p.id, gameFolderOf(p)]));
+      savedExclusions = new Set(discovered.games
+        .filter((game) => [...game.photoIds].every((id) => saved.excludedGames.has(folders.get(id) ?? "")))
+        .map((game) => game.id));
+    }
+
+    // The same card or folder opened again continues its session.
+    const isNewSession = workspaceSession
+      ? !isSameWorkspace
+      : matchPhotoFiles(known, discovered.assetMap).size === 0;
+    if (isNewSession) {
+      const nextSessionId = workspaceSession ?? `card_${dirHandle.name}_${Date.now()}`;
+      setSessionId(nextSessionId);
+      memoryBlobsRef.current.thumbnails.clear();
+      memoryBlobsRef.current.previews.clear();
+      for (const photo of photos) photo.sessionId = nextSessionId;
+    }
+    await saveDirectoryHandle("source_dir", dirHandle).catch(() => {});
+    setSourceDirHandle(dirHandle);
+    setSourceName(sourceLabel);
+    if (workspace && log) {
+      if (photoWorkspace.workspace?.id !== workspace.id) setEnhancedFolder(workspace.exports);
+      photoWorkspace.attach(workspace, log);
+    } else if (wasWorkspace) {
+      photoWorkspace.close();
+      setEnhancedFolder(null);
+    }
+
+    const reused = photos.filter(isProcessed).length;
+    const lastPhase = isSameWorkspace || !workspace ? previousPhase : savedMeta?.phase;
+    const isFinished = lastPhase === "complete" && photos.length > 0 && reused === photos.length;
+
+    setAssetMap(discovered.assetMap);
+    setDetectedGames(discovered.games);
+    const gameIds = new Set(discovered.games.map((game) => game.id));
+    setExcludedGameIds((previous) => savedExclusions ??
+      (isNewSession ? new Set() : new Set([...previous].filter((id) => gameIds.has(id)))));
+    setRankedOutput(EMPTY_RANKED_OUTPUT);
+    if (!keepView) setLoupeState(null);
+    if (!restoring) {
+      setGameStart(discovered.games.length === 1 ? discovered.games[0].startTimeMs : null);
+      setGalleryView(DEFAULT_GALLERY_VIEW);
+    }
+    keepLinkedView.current = false;
+    loadPhotos(photos);
+    const phase = isFinished ? "complete" : "idle";
+    setProgress({
+      ...progressFromResults(photos),
+      phase,
+      message: workspace && photos.length === 0
+        ? `The workspace "${sourceLabel}" has no photos yet. Press Import Photos to add some.`
+        : (reused > 0 ? `Kept the results of ${reused.toLocaleString()} photos. ` : "") +
+        (discovered.games.length > 1
+          ? `Found ${photos.length.toLocaleString()} photos across ${discovered.games.length} games on "${sourceLabel}". Choose a game or run all.`
+          : `Found ${photos.length.toLocaleString()} photos in "${sourceLabel}".${isFinished || photos.some(missingTeamJersey) ? "" : " Press Run to rank them."}`),
+    });
+    setPoliteAnnouncement(`Opened ${sourceLabel} with ${photos.length} photos.`);
+
+    if (workspaceSession && photos.length > 0) {
+      // A page reload then restores the workspace, also before the first Run.
+      void savePhotosBatch(allPhotosRef.current).then(() => saveSessionMeta({
+        createdAtMs: Date.now(),
+        ...savedMeta,
+        id: workspaceSession,
+        name: sourceLabel,
+        sourceFolderName: sourceLabel,
+        totalPhotos: photos.length,
+        selectedCount: photos.filter((p) => p.selectedForGame).length,
+        phase,
+        updatedAtMs: Date.now(),
+      })).catch(() => {
+        setAssertiveAnnouncement("Could not save the workspace photos in this browser.");
+      });
+    }
+  });
+
+  const reportOpenProblem = (err: unknown, before: PipelineProgress) => {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      setProgress(before);
       return;
     }
+    const message = err instanceof Error ? err.message : String(err);
+    setProgress({ ...before, phase: "error", message: "Failed to open folder", errorDetail: message });
+    setAssertiveAnnouncement(`Failed to open folder: ${message}`);
+  };
+
+  const canOpenFolders = () => {
+    if (platformReport?.allRequiredPassed && window.showDirectoryPicker) return true;
+    setDiagnosticsOpen(true);
+    return false;
+  };
+
+  const handleOpenFolder = async () => {
+    if (!canOpenFolders()) return;
     setCaptureResumeQueued(false);
     try {
-      const dirHandle = await window.showDirectoryPicker({
-        id: "hockey-pic-source",
-        mode: "read",
-      });
-      await saveDirectoryHandle("source_dir", dirHandle).catch(() => {});
-
-      const known = allPhotosRef.current;
-      const restoring = keepLinkedView.current || missingGame || !!linkedFingerprint;
-      setSourceDirHandle(dirHandle);
-      setSourceName(dirHandle.name);
-      setProgress({
-        ...createInitialProgress(0),
-        phase: "scanning",
-        message: `Scanning "${dirHandle.name}" for Canon JPG/CR3/CR2 files...`,
-        startedAtMs: Date.now(),
-      });
-
-      const discovered = await discoverAssetsFromDirectory(
-        dirHandle,
-        sessionId,
-        (count) => {
-          setProgress((prev) => ({
-            ...prev,
-            totalDiscovered: count,
-            message: `Scanning "${dirHandle.name}" — found ${count.toLocaleString()} photos...`,
-          }));
-        },
-        new Map(known.map((p) => [p.id, p])),
-      );
-      // The same card or folder opened again continues its session.
-      const isNewSession = matchPhotoFiles(known, discovered.assetMap).size === 0;
-      if (isNewSession) {
-        setExcludedGameIds(new Set());
-        const nextSessionId = `card_${dirHandle.name}_${Date.now()}`;
-        setSessionId(nextSessionId);
-        memoryBlobsRef.current.thumbnails.clear();
-        memoryBlobsRef.current.previews.clear();
-        for (const photo of discovered.initialPhotos) photo.sessionId = nextSessionId;
-      }
-      const reused = discovered.initialPhotos.filter(isProcessed).length;
-      const isFinished =
-        progress.phase === "complete" && reused === discovered.initialPhotos.length;
-
-      setAssetMap(discovered.assetMap);
-      setDetectedGames(discovered.games);
-      if (!isNewSession) {
-        const gameIds = new Set(discovered.games.map((game) => game.id));
-        setExcludedGameIds((previous) => new Set([...previous].filter((id) => gameIds.has(id))));
-      }
-      setRankedOutput(EMPTY_RANKED_OUTPUT);
-      setLoupeState(null);
-      if (!restoring) {
-        setGameStart(discovered.games.length === 1 ? discovered.games[0].startTimeMs : null);
-        setGalleryView(DEFAULT_GALLERY_VIEW);
-      }
-      keepLinkedView.current = false;
-      loadPhotos(discovered.initialPhotos);
-      setProgress({
-        ...progressFromResults(discovered.initialPhotos),
-        phase: isFinished ? "complete" : "idle",
-        message:
-          (reused > 0 ? `Kept the results of ${reused.toLocaleString()} photos. ` : "") +
-          (discovered.games.length > 1
-            ? `Found ${discovered.initialPhotos.length.toLocaleString()} photos across ${discovered.games.length} games on "${dirHandle.name}". Choose a game or run all.`
-            : `Found ${discovered.initialPhotos.length.toLocaleString()} photos in "${dirHandle.name}".${isFinished || discovered.initialPhotos.some(missingTeamJersey) ? "" : " Press Run to rank them."}`),
-      });
-      setPoliteAnnouncement(
-        `Opened ${dirHandle.name} with ${discovered.initialPhotos.length} photos.`,
-      );
+      await loadSource(await window.showDirectoryPicker!({ id: "hockey-pic-source", mode: "read" }));
     } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return;
-      }
-      const message = err instanceof Error ? err.message : String(err);
-      setProgress((prev) => ({
-        ...prev,
-        phase: "error",
-        message: "Failed to open folder",
-        errorDetail: message,
-      }));
-      setAssertiveAnnouncement(`Failed to open folder: ${message}`);
+      reportOpenProblem(err, progress);
     }
-  }, [
-    linkedFingerprint,
-    loadPhotos,
-    missingGame,
-    platformReport,
-    progress.phase,
-    sessionId,
-  ]);
+  };
+
+  const showWorkspaceProblem = (err: unknown, before: PipelineProgress) => {
+    setProgress(before);
+    if (err instanceof DOMException && err.name === "AbortError") return;
+    const message = err instanceof Error ? err.message : String(err);
+    photoWorkspace.showError(message);
+    setAssertiveAnnouncement(message);
+  };
+
+  const handleOpenWorkspace = async () => {
+    if (!canOpenFolders()) return;
+    setCaptureResumeQueued(false);
+    try {
+      const workspace = await photoWorkspace.pick();
+      await loadSource(workspace.games, { workspace });
+    } catch (err) {
+      showWorkspaceProblem(err, progress);
+    }
+  };
+
+  const handleReconnectWorkspace = async () => {
+    const id = workspaceIdOfSession(sessionId);
+    if (!id || !canOpenFolders()) return;
+    try {
+      const workspace = await photoWorkspace.reconnect(id);
+      await loadSource(workspace.games, { workspace, keepView: true });
+    } catch (err) {
+      showWorkspaceProblem(err, progress);
+    }
+  };
+
+  const handleImportPhotos = async () => {
+    const { workspace } = photoWorkspace;
+    if (!workspace || !canOpenFolders()) return;
+    setCaptureResumeQueued(false);
+    try {
+      const source = await window.showDirectoryPicker!({ id: "hockey-pic-source", mode: "read" });
+      setProgress((prev) => ({ ...prev, phase: "scanning", message: `Importing photos from "${source.name}"...` }));
+      const summary = await photoWorkspace.importFrom(workspace, source);
+      if (summary.files > 0) await loadSource(workspace.games, { workspace });
+      else setProgress(progress);
+      photoWorkspace.showImport(summary);
+      const { title, notes } = describeImport(summary);
+      (summary.failedFiles.length > 0 ? setAssertiveAnnouncement : setPoliteAnnouncement)([title, ...notes].join(" "));
+    } catch (err) {
+      showWorkspaceProblem(err, progress);
+    }
+  };
+
+  const restoreWorkspace = useLatestCallback(async () => {
+    const id = workspaceIdOfSession(sessionId);
+    if (!id) return;
+    const before = progress;
+    const workspace = await photoWorkspace.restore(id);
+    if (!workspace) return;
+    try {
+      await loadSource(workspace.games, { workspace, keepView: true });
+    } catch {
+      // The status panel still offers to reconnect.
+      setProgress(before);
+    }
+  });
+  useEffect(() => {
+    if (settingsReady) void restoreWorkspace();
+  }, [restoreWorkspace, settingsReady]);
 
   /**
    * Finds the original files of the given photos. After a page reload the app has only
@@ -674,14 +846,21 @@ export function App() {
       const isConnected = photos.every((p) => assetMap.has(p.id));
       if (isConnected) return { files: assetMap, dirHandle: sourceDirHandle };
       const options = { id: "hockey-pic-source", mode: "read" } as const;
-      let dirHandle =
+      const workspaceId = workspaceIdOfSession(sessionId);
+      const workspace = workspaceId
+        ? photoWorkspace.workspace ?? (await photoWorkspace.reconnect(workspaceId))
+        : undefined;
+      let dirHandle = workspace?.games ??
         sourceDirHandle ?? (await loadDirectoryHandle("source_dir").catch(() => null));
-      const permission = await dirHandle?.requestPermission?.(options);
-      if (!dirHandle || permission === "denied") {
-        if (!window.showDirectoryPicker) throw new Error("This browser cannot open folders.");
-        dirHandle = await window.showDirectoryPicker(options);
+      if (!workspace) {
+        const permission = await dirHandle?.requestPermission?.(options);
+        if (!dirHandle || permission === "denied") {
+          if (!window.showDirectoryPicker) throw new Error("This browser cannot open folders.");
+          dirHandle = await window.showDirectoryPicker(options);
+        }
       }
-      const { name } = dirHandle;
+      if (!dirHandle) throw new Error("This browser cannot open folders.");
+      const name = workspace?.name ?? dirHandle.name;
       if (showScanProgress) {
         setProgress((prev) => ({
           ...prev,
@@ -700,10 +879,16 @@ export function App() {
       }
       await saveDirectoryHandle("source_dir", dirHandle).catch(() => {});
       setSourceDirHandle(dirHandle);
+      if (workspace && !photoWorkspace.workspace) {
+        const log = photoWorkspace.logFor(workspace.id);
+        await log.connect(workspace);
+        photoWorkspace.attach(workspace, log);
+        setEnhancedFolder((folder) => folder ?? workspace.exports);
+      }
       setAssetMap(files);
       return { files, dirHandle };
     },
-    [assetMap, sessionId, sourceDirHandle],
+    [assetMap, photoWorkspace, sessionId, sourceDirHandle],
   );
 
   const reportSourceProblem = useCallback((err: unknown, before: PipelineProgress) => {
@@ -860,6 +1045,13 @@ export function App() {
       });
       if (!isCurrentRun()) return;
       clearRun();
+      if (workspaceLog.current) {
+        const { annotations, results } = runRows(ranked, {
+          weights, portfolio: portfolioConfig, pipeline: pipelineConfig,
+          cropMode: enhanceCropMode, cropAggressiveness,
+        });
+        workspaceLog.current.append(annotations, results);
+      }
       if (learningSettings.collect) {
         void learning.prepare(ranked.photos, pipelineConfig.targetTeamName, portfolioConfig.minSharpnessGate,
           (p) => resolvePhotoDisplayBlob(p, "preview", null, memoryBlobsRef.current), learningSettings.autoVisual);
@@ -911,6 +1103,7 @@ export function App() {
     sourceName,
     updatePhotos,
     weights,
+    workspaceLog,
   ]);
 
   const handlePause = useCallback(() => {
@@ -1011,7 +1204,11 @@ export function App() {
         memoryBlobsRef.current.thumbnails.delete(id);
         memoryBlobsRef.current.previews.delete(id);
       }
-      const photos = allPhotosRef.current.map((p) => (ids.has(p.id) ? clearAnalysis(p) : p));
+      const before = allPhotosRef.current;
+      const photos = before.map((p) => (ids.has(p.id) ? clearAnalysis(p) : p));
+      workspaceLog.current?.append(photoChangeRows({
+        type: "reset", before, after: photos, details: { photos: ids.size },
+      }));
       updatePhotos(photos);
       updateHistory(EMPTY_OPERATOR_HISTORY);
       setRecentPhotos([]);
@@ -1052,6 +1249,7 @@ export function App() {
       sessionId,
       updateHistory,
       updatePhotos,
+      workspaceLog,
     ],
   );
 
@@ -1061,7 +1259,8 @@ export function App() {
       jersey: JerseyColor | null,
       gameLabel?: string,
     ) => {
-      const photos = allPhotosRef.current.map((p) =>
+      const before = allPhotosRef.current;
+      const photos = before.map((p) =>
         targetIds.has(p.id)
           ? withTeamJersey(p, jersey, [], pipelineConfig.targetTeamName)
           : p,
@@ -1094,6 +1293,9 @@ export function App() {
         : jersey
           ? `Our team wears ${jersey}.`
           : "Jersey setting removed.";
+      workspaceLog.current?.append(
+        photoChangeRows({ type: "jersey", label: setting, before, after: changed }),
+      );
       // Results from an older version of the filters have no measured jersey.
       const needsReset =
         jersey !== null && changed.some((p) => p.layer2 && p.layer2.jerseyColor === undefined);
@@ -1108,6 +1310,7 @@ export function App() {
       sessionId,
       sourceName,
       updatePhotos,
+      workspaceLog,
     ],
   );
 
@@ -1136,34 +1339,31 @@ export function App() {
       learning.capture(step, direction, photoByIdMap, allPhotosRef.current);
       updateHistory(step.history);
       const changedIds = new Set(step.edits.map((e) => e.photoId));
-      const patched = applyEdits(allPhotosRef.current, step.edits, (photo) =>
+      const before = allPhotosRef.current;
+      const patched = applyEdits(before, step.edits, (photo) =>
         syncMatchedPlayers(photo, [], pipelineConfig.targetTeamName),
       );
       const photos = patched.map((photo) => {
-        if (!changedIds.has(photo.id) || !photo.layer2) return photo;
-        // Preserve objective photo.panoramicAction so Reject->Undo never drops hi-res
-        // verification and hockey-3 learning features never leak operator overrides.
-        const panoramicAction =
-          photo.panoramicAction === undefined ? evaluatePanoramicAction(photo) : photo.panoramicAction;
-        const nextPhoto: PhotoRecord = { ...photo, panoramicAction };
-        return {
-          ...nextPhoto,
-          autoCrop: computePhotoAutoCrop(nextPhoto, enhanceCropMode, cropAggressiveness),
-        };
+        return changedIds.has(photo.id) ? withCurrentCrop(photo) : photo;
       });
       updatePhotos(photos);
-      void savePhotosBatch(photos.filter((p) => changedIds.has(p.id))).catch(() => {
+      const changed = photos.filter((p) => changedIds.has(p.id));
+      workspaceLog.current?.append(photoChangeRows({
+        type: "edit", action: direction, label: step.entry.label, before, after: changed,
+        intents: step.entry.changes,
+      }));
+      void savePhotosBatch(changed).catch(() => {
         setAssertiveAnnouncement("Could not save the last decision in this browser.");
       });
     },
     [
-      cropAggressiveness,
-      enhanceCropMode,
       learning,
       photoByIdMap,
       pipelineConfig.targetTeamName,
       updateHistory,
       updatePhotos,
+      withCurrentCrop,
+      workspaceLog,
     ],
   );
 
@@ -1309,6 +1509,8 @@ export function App() {
         throw new Error("Choose an output folder outside the source folder.");
       }
       setPoliteAnnouncement(`Exporting ${total.toLocaleString()} photos.`);
+      const log = workspaceLog.current;
+      const transaction = crypto.randomUUID();
       const meter = new SpeedMeter();
       meter.add(0, performance.now());
       let lastUpdate = -Infinity;
@@ -1328,6 +1530,9 @@ export function App() {
         cropMode: enhanceCropMode,
         cropAggressiveness,
         backgroundBlur,
+        gameFolderOf: log ? gameFolderOf : undefined,
+        onSaved: (photo, file, edits) =>
+          log?.append([exportRow(transaction, photo, `${destination.name}/${file}`, edits)]),
       });
       setSaveSummary(summary);
       const { title, notes } = describeSave(summary);
@@ -1384,6 +1589,8 @@ export function App() {
   ]);
 
   const isSaving = saveProgress !== null;
+  const { logStatus } = photoWorkspace;
+  const isImporting = photoWorkspace.importProgress !== null;
   const pipelineStopped = ["idle", "complete", "error"].includes(progress.phase);
   const isSaveBusy = isSaving;
   const captureResumeBlocked =
@@ -1407,11 +1614,11 @@ export function App() {
   }, [captureResumeQueued, progress.capturePaused, progress.phase, runInFlight, isSaveBusy, handleRunPipeline]);
 
   useEffect(() => {
-    if (!isSaving && !writing) return;
+    if (!isSaving && !writing && !isImporting && !logStatus.atRisk) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [isSaving, writing]);
+  }, [isSaving, writing, isImporting, logStatus.atRisk]);
 
   const forecast = useMemo(
     () =>
@@ -1424,6 +1631,14 @@ export function App() {
       }),
     [progress, activePhase, rankedOutput.photos, pipelineConfig, stageSpeeds],
   );
+
+  const logGameChoice = (gameId: string, included: boolean) => {
+    const photoIds = detectedGames.find((game) => game.id === gameId)?.photoIds;
+    if (!photoIds) return;
+    workspaceLog.current?.append(
+      gameRows(allPhotosRef.current.filter((photo) => photoIds.has(photo.id)), included),
+    );
+  };
 
   const handleOpenLabelling = useCallback(async () => {
     if (!platformReport?.canReadWriteFilesystem || !window.showDirectoryPicker) {
@@ -1472,6 +1687,7 @@ export function App() {
         onSelectGame={(id) => {
           setLinkedFingerprint(null);
           if (excludedGameIds.has(id)) {
+            logGameChoice(id, true);
             setExcludedGameIds((previous) => {
               const next = new Set(previous);
               next.delete(id);
@@ -1488,6 +1704,7 @@ export function App() {
           if (included) next.delete(id);
           else next.add(id);
           setExcludedGameIds(next);
+          logGameChoice(id, included);
           const scope = selectedGame && (included || selectedGame.id !== id) ? selectedGame : null;
           const excludedPhotos = new Set(detectedGames.filter((game) => next.has(game.id))
             .flatMap((game) => [...game.photoIds]));
@@ -1519,6 +1736,9 @@ export function App() {
         onOpenFolder={() => {
           void handleOpenFolder();
         }}
+        workspaceName={photoWorkspace.workspace?.name ?? null}
+        onOpenWorkspace={() => void handleOpenWorkspace()}
+        onImportPhotos={() => void handleImportPhotos()}
         onOpenLabelling={() => {
           void handleOpenLabelling();
         }}
@@ -1547,6 +1767,23 @@ export function App() {
           </button>
         </div>
       ) : null}
+
+      <WorkspaceStatus
+        isDisconnected={photoWorkspace.isDisconnected && settingsReady && progress.phase !== "scanning"}
+        reconnectBlocked={!pipelineStopped || runInFlight ? "Wait for the current run to finish." :
+          isSaving ? "Wait for saving to finish." : null}
+        logStatus={logStatus}
+        importProgress={photoWorkspace.importProgress}
+        importSummary={photoWorkspace.importSummary}
+        error={photoWorkspace.error}
+        onReconnect={() => void handleReconnectWorkspace()}
+        onRetry={() => void workspaceLog.current?.flush()}
+        onStop={stopImport}
+        onDismiss={() => {
+          photoWorkspace.dismiss();
+          document.getElementById("photo-gallery-main")?.focus();
+        }}
+      />
 
       <SaveStatus
         progress={saveProgress}

@@ -15,6 +15,7 @@ flowchart LR
   L3 --> L4["Layer 4: portfolio ranking"]
   L4 --> Save["Ratings and keywords"]
   L4 --> Enhance["Optional enhanced JPEGs"]
+  L4 --> Workspace["Optional photo workspace: JSONL data"]
 ```
 
 ## Worker stages

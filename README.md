@@ -12,6 +12,8 @@ The [social preview PNG](public/rinkrank-social.png) is sized for GitHub's repos
 4. Check the sample photos and choose **White** or **Color** for your team, then click **Run** beside the phase status. For **All games**, set a jersey for each game first.
 5. Review the gallery or Loupe, mark favorites and exclusions, and save metadata to the originals.
 
+To keep photos, exports and decisions together, choose **Open Workspace** and then **Import Photos** instead of step 3. See [Photo workspace](docs/workspace.md).
+
 On a card with multiple games, use **Games** to uncheck games you want to ignore. Select them again to include them; the selection lasts while the card is open.
 
 Open **Scoring controls** with the chevron to adjust scoring weights, the blur gate, auto-crop aggressiveness, or portfolio quotas. The pane starts collapsed, and closing it keeps your settings.
@@ -34,6 +36,7 @@ For local debugging, filter the browser console for `[hockey-pic]` to see the or
 - **Five-stage ranking pipeline**: from Canon previews and technical filtering through pose, semantic scoring, and the Best photos of each game (200 by default).
 - **Team filtering**: the team preset and your selected jersey color help prioritize your team's photos.
 - **Manual control**: favorites, exclusions, ratings, assignments, blur flags, and Loupe comparisons remain operator-controlled.
+- **Photo workspace**: import photos into one folder, sorted by game, with a place for exports and JSONL files of all decisions for data analysis.
 - **Optional learning**: improve rankings from your own culling decisions using a local, private learning library.
 - **Export**: create enhanced JPEG copies of the photos shown in the gallery. Originals are never changed.
 
@@ -52,6 +55,7 @@ Studio includes **SnoKing Jr Thunderbirds** as one organization with shared home
 - [Architecture and ranking pipeline](docs/architecture.md)
 - [Privacy and browser requirements](docs/privacy.md)
 - [Learning from culling decisions](docs/learning.md)
+- [Photo workspace](docs/workspace.md)
 - [Exporting photos](docs/export-and-metadata.md)
 - [Development and testing](docs/development.md)
 - [Ranking research and rollout plan](docs/hockey-ranking-plan.md)

@@ -1,5 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import {
+  FolderDown,
+  FolderOpen,
   Github,
   HardDrive,
   ImagePlus,
@@ -72,6 +74,10 @@ export interface PipelineHeaderProps {
   teamJersey: JerseyColor | "mixed" | null;
   onSelectTeamJersey: (jersey: JerseyColor | null) => void;
   onOpenFolder: () => void;
+  /** Name of the open photo workspace. */
+  workspaceName?: string | null;
+  onOpenWorkspace?: () => void;
+  onImportPhotos?: () => void;
   onOpenLabelling?: () => void;
   onOpenDiagnostics: () => void;
   onOpenDoctor?: () => void;
@@ -418,6 +424,24 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         >
           Open SD Card / Folder
         </ActionButton>
+        {props.onOpenWorkspace && (
+          <ActionButton
+            icon={<FolderOpen size={16} />}
+            disabledReason={folderBlocked}
+            onClick={props.onOpenWorkspace}
+          >
+            {props.workspaceName ? `Workspace: ${props.workspaceName}` : "Open Workspace"}
+          </ActionButton>
+        )}
+        {props.onImportPhotos && (
+          <ActionButton
+            icon={<FolderDown size={16} />}
+            disabledReason={folderBlocked ?? (props.workspaceName ? null : "Open a workspace first.")}
+            onClick={props.onImportPhotos}
+          >
+            Import Photos
+          </ActionButton>
+        )}
       </div>
     </header>
   );

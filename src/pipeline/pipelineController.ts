@@ -163,6 +163,7 @@ export function buildInitialPhotoRecord(
     fingerprint: `${asset.relativePath}:${asset.fileSize}:${asset.lastModified}`,
     fileSize: asset.fileSize,
     lastModified: asset.lastModified,
+    cameraLastModified: asset.cameraLastModified,
     stageStatus: "discovered",
     burstId: asset.id,
     burstIndex: 0,
@@ -222,7 +223,7 @@ export function buildDiscoveryResult(
       fileName: asset.fileName,
       relativePath: asset.relativePath,
       // Saved photos stay in their game.
-      lastModified: knownPhoto(asset)?.cameraLastModified ?? asset.lastModified,
+      lastModified: knownPhoto(asset)?.cameraLastModified ?? asset.cameraLastModified ?? asset.lastModified,
       sizeBytes: asset.fileSize,
     })),
   );
@@ -250,10 +251,15 @@ export async function discoverAssetsFromDirectory(
   onProgress?: (count: number) => void,
   existingById?: Map<string, PhotoRecord>,
   computeClient: ComputeWorkerClient = getSharedComputeWorkerClient(),
+  /** Original time of a copied photo by its path, when it is known. */
+  originalTimeOf?: (relativePath: string) => number | undefined,
 ): Promise<DiscoveryResult> {
   const verifyCached = new Map([...existingById?.values() ?? []].filter((p) => p.learningId)
     .map(({ id, fileSize, lastModified, learningId }) => [id, { fileSize, lastModified, learningId }]));
   const assets = await computeClient.scanDirectory(dirHandle, onProgress, verifyCached);
+  if (originalTimeOf) {
+    for (const asset of assets) asset.cameraLastModified = originalTimeOf(asset.relativePath);
+  }
   return buildDiscoveryResult(assets, sessionId, existingById);
 }
 

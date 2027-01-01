@@ -55,6 +55,9 @@ Doctor does not save a Studio session or write to the photos.
 With Chrome installed, run `npm run build && node --test tests/doctor.browser.mjs`
 to check the Doctor page with a synthetic six-frame, two-burst batch.
 
+Run `npm run build && node --test tests/workspace.browser.mjs` to check photo import,
+decisions, export and restore in a photo workspace with synthetic photos.
+
 Run `node --test tests/tooltips.browser.mjs` with Chrome installed to check that
 Studio's custom tooltips are visible on hover and keyboard focus, have accessible
 descriptions, and dismiss with Escape at desktop and narrow viewport sizes. This

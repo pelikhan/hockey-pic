@@ -4,6 +4,8 @@ RinkRank never changes the original photos. **Export Photos** writes edited copi
 
 ## Export Photos
 
+In a [photo workspace](workspace.md), exports go to its `exports` folder by default, always with one subfolder per game.
+
 Open **Export Photos → Choose output folder** and select a folder outside the source folder.
 
 Export Photos writes the photos that the gallery shows: the current tab (for example **Best**, **Panoramic** or **Favorites**), time range, group filter and search. Change the gallery view to export other photos. The dialog and the **Export now** button show how many photos will be written.
@@ -33,3 +35,21 @@ When the picks span multiple detected games, Export Photos writes each game's pi
 With **All games** selected, each game is ranked on its own, so **Photos per game** applies to every game. Three games with a target of 200 give about 600 picks. Ranks restart at 1 in each game, so each game folder starts at `R0001`. The **Best** tab, the funnel target and the Export Photos dialog show the total and the number of games.
 
 The export does not modify originals or ranking data.
+
+## Editing operations in EXIF
+
+Each exported JPEG records its edits as JSON in the EXIF `UserComment` field. The other EXIF fields that RinkRank writes do not change. Originals, including the copies in a workspace, never get this field.
+
+```json
+{
+  "app": "RinkRank",
+  "v": 1,
+  "source": "IMG_1234.JPG",
+  "crop": null,
+  "whiteBalance": { "red": 1.0558, "green": 0.9929, "blue": 0.9563 },
+  "toneBalanced": true,
+  "backgroundBlur": false
+}
+```
+
+`crop` is `null` for a full frame. Otherwise it has `x`, `y`, `width` and `height` as fractions of the upright photo, and the crop settings. `whiteBalance` has the gain of each channel. The record has no player names or folder names. To read it, run `exiftool -UserComment photo.jpg`.

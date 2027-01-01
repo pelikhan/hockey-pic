@@ -1,12 +1,15 @@
 import type {
   BlurSubject,
   BoundingBoxNormalized,
+  EnhancedPickResult,
   EnhancementMetrics,
   EnhancementPreviewOptions,
   EnhancementSource,
+  ExportEdits,
   Layer2PoseAnalysis,
   WhiteBalanceGains,
 } from "../types";
+import { DEFAULT_CROP_AGGRESSIVENESS } from "../types";
 import { blurBackground, hasDetailedRinkBackground } from "./backgroundBlur";
 import { inspectPhotoContainer } from "./canonContainer";
 import { stripFinderPrefix, writeChunksToNewFile } from "./exporter";
@@ -340,11 +343,24 @@ export async function createEnhancedPreview(
 
 const EXIF_APP1_PREFIX = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00] as const; // "Exif\0\0"
 
-function buildOrientedExifApp1Segment(width: number, height: number): Uint8Array {
+/** UserComment value: an 8-byte character code, then JSON in plain ASCII. */
+function encodeEditComment(edits: ExportEdits): Uint8Array {
+  const json = JSON.stringify(edits).replace(
+    /[\u007f-\uffff]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+  return new TextEncoder().encode(`ASCII\0\0\0${json}`);
+}
+
+function buildOrientedExifApp1Segment(width: number, height: number, edits?: ExportEdits): Uint8Array {
   const w = Math.max(1, Math.round(width));
   const h = Math.max(1, Math.round(height));
-  // TIFF payload: 8-byte header + IFD0 (4 entries = 54B) + ExifIFD (3 entries = 42B) = 104B
-  const tiffLen = 104;
+  const comment = edits && encodeEditComment(edits);
+  const commentEntryLen = comment ? 12 : 0;
+  // TIFF payload: 8-byte header + IFD0 (4 entries = 54B) + ExifIFD (3 entries = 42B) = 104B,
+  // plus one ExifIFD entry and its value when there are edits to record.
+  const commentOffset = 104 + commentEntryLen;
+  const tiffLen = commentOffset + (comment?.length ?? 0);
   const app1PayloadLen = 2 + EXIF_APP1_PREFIX.length + tiffLen; // 112B
   const out = new Uint8Array(2 + app1PayloadLen); // 114B
   out[0] = 0xff;
@@ -390,7 +406,7 @@ function buildOrientedExifApp1Segment(width: number, height: number): Uint8Array
   view.setUint32(58, 0, true); // Next IFD = 0
 
   // ExifIFD @ offset 62 (tags strictly ascending)
-  view.setUint16(62, 3, true);
+  view.setUint16(62, comment ? 4 : 3, true);
   // ExifVersion 0x9000 (UNDEFINED, count 4, "0232")
   view.setUint16(64, 0x9000, true);
   view.setUint16(66, 7, true);
@@ -399,9 +415,13 @@ function buildOrientedExifApp1Segment(width: number, height: number): Uint8Array
   out[tiffStart + 73] = 0x32;
   out[tiffStart + 74] = 0x33;
   out[tiffStart + 75] = 0x32;
-  writeEntry(76, 0xa002, 4, 1, w); // PixelXDimension (LONG)
-  writeEntry(88, 0xa003, 4, 1, h); // PixelYDimension (LONG)
-  view.setUint32(100, 0, true); // Next IFD = 0
+  if (comment) {
+    writeEntry(76, 0x9286, 7, comment.length, commentOffset); // UserComment (UNDEFINED)
+    out.set(comment, tiffStart + commentOffset);
+  }
+  writeEntry(76 + commentEntryLen, 0xa002, 4, 1, w); // PixelXDimension (LONG)
+  writeEntry(88 + commentEntryLen, 0xa003, 4, 1, h); // PixelYDimension (LONG)
+  view.setUint32(100 + commentEntryLen, 0, true); // Next IFD = 0
 
   return out;
 }
@@ -409,13 +429,15 @@ function buildOrientedExifApp1Segment(width: number, height: number): Uint8Array
 /**
  * Splice an upright EXIF APP1 header (`Orientation = 1`, `ImageWidth`, `ImageLength`,
  * `PixelXDimension`, `PixelYDimension`) into an encoded JPEG so portrait or landscape
- * crops always carry matching orientation and dimension metadata.
+ * crops always carry matching orientation and dimension metadata. `edits` is added as
+ * `UserComment` and leaves the other fields as they are.
  * Non-JPEG inputs are returned unchanged.
  */
 export function injectOrientedExifApp1(
   jpegBytes: Uint8Array,
   width: number,
   height: number,
+  edits?: ExportEdits,
 ): Uint8Array {
   if (jpegBytes.length < 4 || jpegBytes[0] !== 0xff || jpegBytes[1] !== 0xd8) {
     return jpegBytes;
@@ -456,7 +478,7 @@ export function injectOrientedExifApp1(
     break;
   }
 
-  const exifApp1 = buildOrientedExifApp1Segment(width, height);
+  const exifApp1 = buildOrientedExifApp1Segment(width, height, edits);
   const rest = jpegBytes.subarray(offset);
   let totalLen = 2 + exifApp1.length + rest.length;
   for (const seg of leading) totalLen += seg.length;
@@ -479,17 +501,36 @@ async function encodeOrientedJpeg(
   canvas: OffscreenCanvas | HTMLCanvasElement,
   width: number,
   height: number,
-  quality = 0.95,
+  edits: ExportEdits,
 ): Promise<Blob> {
-  const rawBlob = await encodeSurfaceToJpeg(canvas, quality);
+  const rawBlob = await encodeSurfaceToJpeg(canvas, 0.95);
   const rawBytes = new Uint8Array(await rawBlob.arrayBuffer());
-  const withExif = injectOrientedExifApp1(rawBytes, width, height);
+  const withExif = injectOrientedExifApp1(rawBytes, width, height, edits);
   return withExif === rawBytes ? rawBlob : new Blob([withExif as BlobPart], { type: "image/jpeg" });
+}
+
+function describeEdits(
+  fileName: string,
+  { whiteBalance, backgroundBlurApplied }: Pick<EnhancementMetrics, "whiteBalance" | "backgroundBlurApplied">,
+  crop: ExportEdits["crop"],
+): ExportEdits {
+  const gain = (value: number) => Number(value.toFixed(4));
+  return {
+    app: "RinkRank",
+    v: 1,
+    source: stripFinderPrefix(fileName),
+    crop,
+    whiteBalance: {
+      red: gain(whiteBalance.gr), green: gain(whiteBalance.gg), blue: gain(whiteBalance.gb),
+    },
+    toneBalanced: true,
+    backgroundBlur: backgroundBlurApplied,
+  };
 }
 
 async function enhancedJpeg(
   source: EnhancementSource,
-): Promise<{ blob: Blob; cropped: boolean; panoramic: boolean }> {
+): Promise<Omit<EnhancedPickResult, "file"> & { blob: Blob }> {
   const file = source.original instanceof File ? source.original : await source.original.getFile();
   if (!isSameFile(source, { fileSize: file.size, lastModified: file.lastModified })) {
     throw new Error("Original missing or changed. Reopen the source folder.");
@@ -510,24 +551,39 @@ async function enhancedJpeg(
         canvas.height,
       );
       const { sx, sy, sw, sh } = crop;
+      const round = (value: number) => Number(value.toFixed(5));
       if (sw < canvas.width || sh < canvas.height) {
         const target = createCanvasSurface(sw, sh);
         try {
+          let metrics: Pick<EnhancementMetrics, "whiteBalance" | "backgroundBlurApplied">;
           if (source.blurSubject) {
-            enhanceFramePixels(
+            metrics = enhanceFramePixels(
               fullFrame.data, canvas.width, canvas.height, decision.rect, source.eyeBox, source.blurSubject,
             );
             target.ctx.putImageData(fullFrame, -sx, -sy);
           } else {
             const cropped = ctx.getImageData(sx, sy, sw, sh);
             const eyes = eyeRegion(source.eyeBox, canvas.width, canvas.height, crop);
-            rebalancePixels(cropped.data, measureRinkWhiteBalance(fullFrame.data), eyes && {
+            const whiteBalance = measureRinkWhiteBalance(fullFrame.data);
+            metrics = { whiteBalance, backgroundBlurApplied: false };
+            rebalancePixels(cropped.data, whiteBalance, eyes && {
               ...eyes, sx: eyes.sx - sx, sy: eyes.sy - sy, stride: sw,
             });
             target.ctx.putImageData(cropped, 0, 0);
           }
+          const edits = describeEdits(file.name, metrics, {
+            x: round(sx / canvas.width),
+            y: round(sy / canvas.height),
+            width: round(sw / canvas.width),
+            height: round(sh / canvas.height),
+            profile: decision.profile,
+            mode: source.crop!.mode,
+            aggressiveness: source.crop!.aggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS,
+            adjustment: source.crop!.cropAdjustment ?? 0,
+          });
           return {
-            blob: await encodeOrientedJpeg(target.canvas, sw, sh, 0.95),
+            blob: await encodeOrientedJpeg(target.canvas, sw, sh, edits),
+            edits,
             cropped: true,
             panoramic: decision.profile === "panoramic_action",
           };
@@ -537,10 +593,14 @@ async function enhancedJpeg(
       }
     }
 
-    enhanceFramePixels(fullFrame.data, canvas.width, canvas.height, null, source.eyeBox, source.blurSubject);
+    const metrics = enhanceFramePixels(
+      fullFrame.data, canvas.width, canvas.height, null, source.eyeBox, source.blurSubject,
+    );
     ctx.putImageData(fullFrame, 0, 0);
+    const edits = describeEdits(file.name, metrics, null);
     return {
-      blob: await encodeOrientedJpeg(canvas, canvas.width, canvas.height, 0.95),
+      blob: await encodeOrientedJpeg(canvas, canvas.width, canvas.height, edits),
+      edits,
       cropped: false,
       panoramic: false,
     };
@@ -568,12 +628,13 @@ export async function enhancePick(
   source: EnhancementSource,
   destination: FileSystemDirectoryHandle,
   options?: { organizePanoramicSubfolders?: boolean },
-): Promise<{ cropped: boolean; panoramic: boolean }> {
-  const { blob, cropped, panoramic } = await enhancedJpeg(source);
-  const targetDir = options?.organizePanoramicSubfolders
-    ? await destination.getDirectoryHandle(panoramic ? "Panoramic" : "Standard", { create: true })
-    : destination;
+): Promise<EnhancedPickResult> {
+  const { blob, ...result } = await enhancedJpeg(source);
+  const folder = options?.organizePanoramicSubfolders
+    ? (result.panoramic ? "Panoramic" : "Standard")
+    : null;
+  const targetDir = folder ? await destination.getDirectoryHandle(folder, { create: true }) : destination;
   const name = await availableName(targetDir, source);
   await writeChunksToNewFile(targetDir, name, [blob]);
-  return { cropped, panoramic };
+  return { ...result, file: folder ? `${folder}/${name}` : name };
 }
