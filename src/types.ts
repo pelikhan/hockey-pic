@@ -1236,6 +1236,8 @@ export interface PipelineProgress {
   jerseyOcrPlannedTotal?: number;
   /** Photos where Jersey OCR resolved a confirmed roster player number. */
   jerseyOcrResolved?: number;
+  /** Identifies the pass owning the shared semantic counters (including panoramic verification). */
+  semanticPass?: "action" | "panoramic_verify" | "jersey_ocr" | "jersey_finalists" | "jersey_recovery";
   /** Layer 3 counters now track jersey verification rather than Action, including during pause. */
   verifyingJerseys?: boolean;
   layer3Completed: number;

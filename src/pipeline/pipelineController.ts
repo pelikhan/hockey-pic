@@ -1690,6 +1690,7 @@ export async function runLayeredPipeline(
           emitProgress(
             {
               phase,
+              semanticPass: stageId,
               jerseyOcrCompleted: done,
               jerseyOcrTotal: total,
               jerseyOcrPlannedTotal: total,
@@ -1705,6 +1706,7 @@ export async function runLayeredPipeline(
         emitProgress(
           {
             phase,
+            semanticPass: stageId,
             layer3Completed: done,
             verifyingJerseys: model === "vlm",
             layer3Total: total,
@@ -1858,6 +1860,7 @@ export async function runLayeredPipeline(
       const reportPanoVerify = () =>
         emitProgress({
           phase: "layer3_siglip",
+          semanticPass: "panoramic_verify",
           layer3Completed: panoVerified,
           layer3Total: panoTotal,
           layer3PlannedTotal: panoTotal,

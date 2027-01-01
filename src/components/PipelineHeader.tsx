@@ -201,6 +201,9 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           )}
         </p>
         <nav className="app-header__links" aria-label="About">
+          <a href="?view=doctor" target="_blank" rel="noopener noreferrer" aria-label="Doctor (opens in a new tab)">
+            Doctor
+          </a>
           <button type="button" aria-haspopup="dialog" onClick={() => setShowGear(true)}>
             Photographic gear
           </button>

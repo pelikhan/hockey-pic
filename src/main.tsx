@@ -1,19 +1,23 @@
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { migrateLegacyLocalStorage } from "./lib/storage";
 
 const rootEl = document.getElementById("root");
+const doctor = new URLSearchParams(window.location.search).get("view") === "doctor";
+const DoctorPage = lazy(() => import("./components/DoctorPage"));
+
 // Move old preferences first so the app reads them from IndexedDB, but never wait
 // indefinitely (an older tab can hold the database open during the upgrade).
-void Promise.race([
+const ready = doctor ? Promise.resolve() : Promise.race([
   migrateLegacyLocalStorage().catch(() => {}),
   new Promise((resolve) => setTimeout(resolve, 2000)),
-]).finally(() => {
+]);
+void ready.finally(() => {
   if (rootEl) {
     createRoot(rootEl).render(
       <StrictMode>
-        <App />
+        {doctor ? <Suspense fallback={<p>Opening Doctor…</p>}><DoctorPage /></Suspense> : <App />}
       </StrictMode>,
     );
   }
