@@ -410,6 +410,12 @@ describe("Save and import actions", () => {
     }));
   };
 
+  it("keeps the folder action without a subtitle under the Studio title", async () => {
+    const markup = studioHeader(await runPlatformPreflight(chromeScope()));
+    expect(markup).toContain("Open SD Card / Folder");
+    expect(markup).not.toContain("Insert a Canon card");
+  });
+
   it("shows one organization and keeps the jersey color selector without a roster action", async () => {
     const markup = studioHeader(await runPlatformPreflight(chromeScope()));
     expect(markup).toContain(">Organization</span>");

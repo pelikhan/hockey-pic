@@ -56,8 +56,6 @@ export interface PipelineHeaderProps {
   modelFailures?: PipelineProgress["modelFailures"];
   modelLoads?: PipelineProgress["modelLoads"];
   isSaving: boolean;
-  /** Name of the opened folder or card, for example "EOS_DIGITAL". */
-  sourceName?: string | null;
   photoCount: number;
   organization: { name: string; url: string };
   /** Games found on the opened card. The picker appears when there are two or more. */
@@ -193,17 +191,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             onOpenDiagnostics={props.onOpenDiagnostics}
           />
         </div>
-        <p className="muted">
-          {props.sourceName ? (
-            <>
-              <span className="sr-only">Source: </span>
-              {props.sourceName}, <span className="num">{photoCount.toLocaleString("en-US")}</span>{" "}
-              photos
-            </>
-          ) : (
-            "Insert a Canon card (EOS_DIGITAL) or choose a folder"
-          )}
-        </p>
         <nav className="app-header__links" aria-label="Studio links">
           {props.onOpenLabelling && (
             <ActionButton
