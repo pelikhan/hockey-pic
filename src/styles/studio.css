@@ -588,14 +588,9 @@ input[type="range"]::-webkit-slider-thumb {
   background: var(--surface-1);
 }
 
-.save-status--pass,
 .save-status--fail {
   grid-template-columns: 1fr auto;
-  border-inline-start: 4px solid var(--pass);
-}
-
-.save-status--fail {
-  border-inline-start-color: var(--fail);
+  border-inline-start: 4px solid var(--fail);
 }
 
 .save-status__title {
@@ -617,6 +612,48 @@ input[type="range"]::-webkit-slider-thumb {
   max-block-size: 30vh;
   overflow-y: auto;
   overflow-wrap: anywhere;
+}
+
+.notification-stack {
+  position: fixed;
+  z-index: 15;
+  inset-block-end: max(16px, env(safe-area-inset-bottom));
+  inset-inline-end: 16px;
+  inline-size: min(400px, calc(100% - 32px));
+  display: grid;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.notification-toast {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line-specular);
+  border-inline-start: 4px solid var(--pass);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
+  pointer-events: auto;
+}
+
+.notification-toast--fail {
+  border-inline-start-color: var(--fail);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .notification-toast {
+    animation: notification-slide-up 220ms var(--ease) both;
+  }
+
+  @keyframes notification-slide-up {
+    from {
+      opacity: 0;
+      transform: translateY(24px);
+    }
+  }
 }
 
 .finder-help {

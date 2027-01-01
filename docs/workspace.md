@@ -11,6 +11,8 @@ A photo workspace is one folder for imported photos, exported photos, and a reco
 
 Once copying starts, the progress bar estimates the time remaining and the local finish time based on the current import speed. For a large card, choose **Stop** to finish the current photo and keep the copies so far. To continue, choose **Import Photos** again and select the same card or folder, even after reopening the workspace. RinkRank verifies and skips existing copies, restores missing copies, and adds later photos of a game to its folder. If two photos have the same name but different content, RinkRank keeps both.
 
+Import and export results pop up in the bottom corner. Choose **Close** to dismiss them.
+
 After a page reload, the browser may ask for access to the folder again. Until you choose **Reconnect**, new decisions wait in this browser.
 
 **Open SD Card / Folder** still works without a workspace. Decisions made there are not recorded in a workspace.

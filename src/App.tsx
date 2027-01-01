@@ -60,6 +60,7 @@ import { useWorkspace } from "./components/useWorkspace";
 import { WorkspaceStorage } from "./components/WorkspaceStorage";
 import { LearningWorkspace, LearningDetails } from "./components/LearningWorkspace";
 import { ModalDialog } from "./components/ModalDialog";
+import { NotificationToast } from "./components/NotificationToast";
 import { JerseySetup } from "./components/JerseySetup";
 import { SourcePhotoPreviews } from "./components/SourcePhotoPreviews";
 import { LearningSession } from "./learning/session";
@@ -1777,6 +1778,14 @@ export function App() {
     );
   }
 
+  const { importProgress, importSummary, error: workspaceError } = photoWorkspace;
+  const importReport = !importProgress && (workspaceError
+    ? { title: workspaceError, notes: [] }
+    : importSummary && describeImport(importSummary));
+  const exportReport = !saveProgress && (saveError
+    ? { title: saveError, notes: [] }
+    : saveSummary && describeSave(saveSummary));
+
   return (
     <div className="studio">
       <PipelineHeader
@@ -1864,28 +1873,15 @@ export function App() {
         reconnectBlocked={!pipelineStopped || runInFlight ? "Wait for the current run to finish." :
           isSaving ? "Wait for saving to finish." : null}
         logStatus={logStatus}
-        importProgress={photoWorkspace.importProgress}
-        importSummary={photoWorkspace.importSummary}
-        error={photoWorkspace.error}
+        importProgress={importProgress}
         onReconnect={() => void handleReconnectWorkspace()}
         onRetry={() => void workspaceLog.current?.flush()}
         onStop={stopImport}
-        onDismiss={() => {
-          photoWorkspace.dismiss();
-          document.getElementById("photo-gallery-main")?.focus();
-        }}
       />
 
       <SaveStatus
         progress={saveProgress}
-        summary={saveSummary}
-        error={saveError}
         onStop={() => saveAbortRef.current?.abort()}
-        onDismiss={() => {
-          setSaveSummary(null);
-          setSaveError(null);
-          document.getElementById("photo-gallery-main")?.focus();
-        }}
       />
 
       {showJerseySetup && (
@@ -2084,6 +2080,34 @@ export function App() {
           onCloseDiagnostics={() => setDiagnosticsOpen(false)}
         />
       ) : null}
+
+      {(importReport || exportReport) && (
+        <div className="notification-stack">
+          {importReport && (
+            <NotificationToast
+              label="Import Photos"
+              report={importReport}
+              failed={Boolean(workspaceError || importSummary?.failedFiles.length)}
+              onDismiss={() => {
+                photoWorkspace.dismiss();
+                document.getElementById("photo-gallery-main")?.focus();
+              }}
+            />
+          )}
+          {exportReport && (
+            <NotificationToast
+              label="Export Photos"
+              report={exportReport}
+              failed={Boolean(saveError || saveSummary?.failedFiles.length)}
+              onDismiss={() => {
+                setSaveSummary(null);
+                setSaveError(null);
+                document.getElementById("photo-gallery-main")?.focus();
+              }}
+            />
+          )}
+        </div>
+      )}
 
       <LiveAnnouncer
         politeMessage={politeAnnouncement}
