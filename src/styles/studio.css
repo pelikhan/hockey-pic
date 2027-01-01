@@ -2187,6 +2187,72 @@ details[open] > .controls__toggle svg {
   background: var(--surface-0);
 }
 
+.sheet--gate {
+  inline-size: min(720px, calc(100vw - 32px));
+  max-block-size: min(900px, calc(100dvh - 32px));
+  background:
+    radial-gradient(circle at 92% 8%, rgb(125 211 252 / 0.10), transparent 28%),
+    linear-gradient(145deg, var(--surface-2), var(--surface-1));
+}
+
+.sheet--gate .sheet__header {
+  border-block-end: 0;
+  padding: 22px 24px 10px;
+  background: linear-gradient(135deg, rgb(125 211 252 / 0.055), transparent 55%);
+}
+
+.sheet--gate .sheet__title {
+  font-size: 1.25rem;
+}
+
+.sheet--gate .sheet__description {
+  max-inline-size: 560px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.gate__title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.gate__title img {
+  flex: none;
+  border: 1px solid rgb(125 211 252 / 0.32);
+  border-radius: 11px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
+}
+
+.gate__eyebrow {
+  display: block;
+  margin-block-end: 2px;
+  color: var(--accent);
+  font-size: 0.6875rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.sheet--gate .sheet__body {
+  gap: 14px;
+  padding: 8px 24px 18px;
+}
+
+.gate__intro {
+  display: grid;
+  gap: 14px;
+}
+
+.gate__intro-copy {
+  max-inline-size: 620px;
+}
+
+.gate__intro-copy > p:last-child {
+  color: var(--text-2);
+  line-height: 1.55;
+}
+
 @keyframes sheet-in {
   from {
     opacity: 0;
@@ -2279,15 +2345,73 @@ details[open] > .controls__toggle svg {
 /* Preflight checklist */
 
 .gate__summary {
-  color: var(--fail);
-  font-weight: 600;
+  margin-block-end: 4px;
+  color: var(--text-1);
+  font-size: 1.0625rem;
+  font-weight: 750;
+}
+
+.gate__privacy {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.gate__privacy > div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-block-size: 62px;
+  padding: 10px;
+  border: 1px solid var(--line-specular);
+  border-radius: var(--radius-m);
+  background: rgb(255 255 255 / 0.025);
+}
+
+.gate__privacy svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.gate__privacy span,
+.gate__privacy strong,
+.gate__privacy small {
+  display: block;
+}
+
+.gate__privacy strong {
+  font-size: 0.8125rem;
+}
+
+.gate__privacy small {
+  margin-block-start: 2px;
+  color: var(--text-2);
+  font-size: 0.6875rem;
+  line-height: 1.25;
+}
+
+.gate__progress {
+  block-size: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-4);
+}
+
+.gate__progress span {
+  display: block;
+  block-size: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--success));
+  transition: inline-size 220ms var(--ease);
 }
 
 .checklist__item {
   display: grid;
   grid-template-columns: auto 1fr auto;
   gap: 0 12px;
-  padding-block: 10px;
+  align-items: start;
+  padding-block: 12px;
+  border-radius: var(--radius-m);
 }
 
 .checklist__item + .checklist__item {
@@ -2297,6 +2421,13 @@ details[open] > .controls__toggle svg {
 .checklist__label,
 .status-text {
   font-weight: 600;
+}
+
+.checklist__why {
+  margin-block-end: 3px;
+  color: var(--text-1);
+  font-size: 0.8125rem;
+  line-height: 1.4;
 }
 
 .checklist__fix {
@@ -3517,6 +3648,44 @@ details[open] > .controls__toggle svg {
 @media (max-width: 480px) {
   .funnel__stages {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sheet--gate {
+    inline-size: calc(100vw - 16px);
+    max-block-size: calc(100dvh - 16px);
+  }
+
+  .sheet--gate .sheet__header {
+    padding: 16px 16px 8px;
+  }
+
+  .sheet--gate .sheet__title {
+    font-size: 1.0625rem;
+  }
+
+  .sheet--gate .sheet__body {
+    padding: 8px 16px 16px;
+  }
+
+  .gate__title img {
+    inline-size: 34px;
+    block-size: 34px;
+  }
+
+  .gate__privacy {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gate__privacy > div {
+    min-block-size: 54px;
+  }
+
+  .checklist__item {
+    grid-template-columns: auto 1fr;
+  }
+
+  .checklist__item .status-text {
+    grid-column: 2;
   }
 }
 
