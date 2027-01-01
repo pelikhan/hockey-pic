@@ -2,7 +2,7 @@
 
 ## Supported browsers
 
-Hockey Pic Studio requires Google Chrome or Microsoft Edge 124 or newer. Startup checks verify:
+RinkRank requires Google Chrome or Microsoft Edge 124 or newer. Startup checks verify:
 
 - `window.showDirectoryPicker` for the File System Access API
 - WebGPU through `navigator.gpu` and adapter inspection

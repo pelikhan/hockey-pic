@@ -4,6 +4,47 @@ import test from "node:test";
 import { chromium } from "playwright-core";
 import { preview } from "vite";
 
+test("RinkRank shows a static loader before the studio and handles a failed bundle", async t => {
+  const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ reducedMotion: "reduce" });
+  const url = server.resolvedUrls.local[0];
+  let releaseBundle;
+  const bundleReady = new Promise(resolve => { releaseBundle = resolve; });
+  const entry = /\/assets\/index-[^/]+\.js$/;
+  await page.route(entry, async route => {
+    await bundleReady;
+    await route.continue();
+  });
+  await page.goto(url, { waitUntil: "commit" });
+  const loader = page.locator(".boot-loader");
+  try {
+    await loader.getByRole("status").getByText("Opening the studio…").waitFor();
+    assert.equal(await loader.locator(".boot-progress").evaluate(el =>
+      getComputedStyle(el, "::after").animationName), "none");
+  } finally {
+    releaseBundle();
+  }
+  await page.getByRole("heading", { name: "RinkRank" }).waitFor();
+  assert.equal(await loader.count(), 0);
+  const banner = await page.locator('meta[property="og:image"]').getAttribute("content");
+  assert.equal((await page.request.get(new URL(new URL(banner).pathname.split("/").pop(), url).href))
+    .headers()["content-type"], "image/png");
+
+  await page.unroute(entry);
+  await page.route(entry, route => route.abort());
+  await page.reload();
+  await loader.getByRole("link", { name: "Reload the page" }).waitFor();
+  assert.equal(await loader.locator(".boot-progress").isVisible(), false);
+
+  const noScript = await browser.newPage({ javaScriptEnabled: false });
+  await noScript.goto(url);
+  await noScript.getByRole("heading", { name: "RinkRank needs JavaScript" }).waitFor();
+  assert.equal(await noScript.locator(".boot-loader").isVisible(), false);
+});
+
 test("Studio opens System check from a single icon beside the title", async t => {
   const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
   t.after(() => server.close());
@@ -14,7 +55,14 @@ test("Studio opens System check from a single icon beside the title", async t =>
 
   const header = page.locator("header.app-header");
   const titleRow = header.locator(".app-header__title");
-  await titleRow.getByRole("heading", { name: "Hockey Pic Studio" }).waitFor();
+  await titleRow.getByRole("heading", { name: "RinkRank" }).waitFor();
+  assert.equal(await page.title(), "RinkRank: hockey photo culling");
+  const favicon = await page.locator('link[rel="icon"]').evaluate(link => link.href);
+  const logo = await titleRow.locator("img").evaluate(async image => {
+    await image.decode();
+    return image.currentSrc;
+  });
+  assert.equal(logo, favicon);
   const button = titleRow.getByRole("button", { name: "System check", exact: true });
   await button.waitFor();
   assert.equal(await header.getByRole("button", { name: /System check/ }).count(), 1);

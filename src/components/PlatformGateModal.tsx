@@ -63,7 +63,7 @@ export function PlatformGateModal({
     <ModalDialog
       key={isBlocking ? "gate" : "diagnostics"}
       className={isBlocking ? "sheet--gate" : "sheet--diagnostics"}
-      title={isBlocking ? "This browser can’t run Hockey Pic Studio" : "System check"}
+      title={isBlocking ? "This browser can’t run RinkRank" : "System check"}
       description={
         isBlocking
           ? "The studio reads your SD card and runs its models locally. That needs Google Chrome or Microsoft Edge with File System Access and WebGPU."
@@ -122,7 +122,7 @@ function ClearDatabasesButton({ busy }: { busy: boolean }) {
       </ActionButton>
       {state === "confirm" && (
         <ModalDialog title="Clear all databases?" onClose={cancel}
-          description="This permanently deletes Hockey Pic Studio’s databases in this browser and reloads the page."
+          description="This permanently deletes RinkRank’s databases in this browser and reloads the page."
           footer={<>
             <ActionButton onClick={cancel}>Cancel</ActionButton>
             <ActionButton variant="danger" disabledReason={disabledReason} onClick={clear}>
@@ -139,7 +139,7 @@ function ClearDatabasesButton({ busy }: { busy: boolean }) {
           footer={state === "failed" && <ActionButton onClick={() => window.location.reload()}>Reload</ActionButton>}>
           <p role="status">
             {state === "failed" ? "Some data may already be cleared. Reload and try again."
-              : state === "blocked" ? "Close other Hockey Pic Studio tabs to finish clearing databases."
+              : state === "blocked" ? "Close other RinkRank tabs to finish clearing databases."
                 : "The page will reload when finished."}
           </p>
         </ModalDialog>

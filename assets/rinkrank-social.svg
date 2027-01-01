@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">RinkRank</title>
+  <desc id="desc">Find the best frames from every game. A gold hockey puck sits inside an ice-blue camera viewfinder over a faint flying-bird silhouette.</desc>
+  <defs>
+    <linearGradient id="ice" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#09131e"/>
+      <stop offset="1" stop-color="#17394f"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="640" fill="url(#ice)"/>
+  <g fill="none" stroke="#7dd3fc" stroke-width="3" opacity=".14">
+    <rect x="48" y="48" width="1184" height="544" rx="124"/>
+    <path d="M640 48v544M400 48v544M880 48v544"/>
+    <circle cx="640" cy="320" r="94"/>
+    <circle cx="1040" cy="193" r="68"/>
+    <circle cx="1040" cy="447" r="68"/>
+  </g>
+  <path transform="translate(655 136) scale(.99 1.15)" fill="#7dd3fc" opacity=".1"
+        d="M20 44c94 4 183 39 265 101l15-33 26-15 27 7 19 20-31 4-12 25C418 88 512 51 620 44l-71 78-68 25 36 1-61 44-77 19-36 17 24 22-47 30-47-30 24-22-36-17-77-19-61-44 36-1-68-25Z"/>
+  <g font-family="system-ui, sans-serif">
+    <text x="116" y="238" fill="#7dd3fc" font-size="22" font-weight="700" letter-spacing="5">HOCKEY PHOTO CULLING</text>
+    <text x="108" y="362" fill="#f2f5f8" font-size="128" font-weight="750" letter-spacing="-7">RinkRank</text>
+    <rect x="116" y="398" width="56" height="5" rx="2.5" fill="#ffc45d"/>
+    <text x="116" y="458" fill="#b4c6d8" font-size="29" font-weight="500">Find the best frames from every game.</text>
+  </g>
+  <g transform="translate(812 160) scale(5)">
+    <rect width="64" height="64" rx="14" fill="#09131e" stroke="#335267" stroke-width=".5"/>
+    <path d="M12 22v-6a4 4 0 0 1 4-4h6m20 0h6a4 4 0 0 1 4 4v6m0 20v6a4 4 0 0 1-4 4h-6m-20 0h-6a4 4 0 0 1-4-4v-6"
+          fill="none" stroke="#7dd3fc" stroke-width="5" stroke-linecap="round"/>
+    <g transform="rotate(-12 32 32)">
+      <path d="M14 29v8c0 4.4 8 8 18 8s18-3.6 18-8v-8Z" fill="#b96d17"/>
+      <ellipse cx="32" cy="29" rx="18" ry="8" fill="#ffc45d"/>
+      <path d="M20 29c1.6-2.3 6.4-4 12-4" fill="none" stroke="#ffe5a8" stroke-width="2" stroke-linecap="round"/>
+    </g>
+  </g>
+</svg>

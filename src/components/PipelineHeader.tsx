@@ -173,7 +173,8 @@ export function PipelineHeader(props: PipelineHeaderProps) {
 
       <div className="app-header__brand">
         <div className="app-header__title">
-          <h1>Hockey Pic Studio</h1>
+          <img src={`${import.meta.env.BASE_URL}favicon.svg`} width={24} height={24} alt="" />
+          <h1>RinkRank</h1>
           <a
             className="app-header__github"
             href={publishedCommit ? `${GITHUB_REPO_URL}/commit/${publishedCommit}` : GITHUB_REPO_URL}
@@ -220,7 +221,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         </nav>
         {showGear && (
           <ModalDialog title="Photographic gear" onClose={() => setShowGear(false)}>
-            <p>Hockey Pic Studio’s photo ranking was optimized using hockey photos shot with:</p>
+            <p>RinkRank’s photo ranking was optimized using hockey photos shot with:</p>
             <ul>
               <li>Canon EOS 7D Mark II</li>
               <li>Tamron SP 70–200mm f/2.8 G2 — Canon EF</li>
