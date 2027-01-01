@@ -48,6 +48,7 @@ import {
   WeightControls,
   type DetectedGame,
   type GalleryView,
+  type GameJerseyOption,
 } from "./components";
 import { linkedPhoto } from "./components/galleryLink";
 import { useGalleryLink } from "./components/useGalleryLink";
@@ -501,6 +502,24 @@ export function App() {
       })),
     ];
   }, [detectedGames, allPhotos.length]);
+
+  const gameJerseys: GameJerseyOption[] = useMemo(() => {
+    if (detectedGames.length <= 1) return [];
+    const photoById = new Map(allPhotos.map((p) => [p.id, p]));
+    return detectedGames.map((game) => {
+      const photos: PhotoRecord[] = [];
+      for (const id of game.photoIds) {
+        const photo = photoById.get(id);
+        if (photo) photos.push(photo);
+      }
+      return {
+        id: game.id,
+        label: game.label,
+        photoCount: game.photoCount,
+        teamJersey: sharedTeamJersey(photos),
+      };
+    });
+  }, [allPhotos, detectedGames]);
 
   // Export Photos writes exactly the photos that the gallery shows.
   const galleryPhotos = useMemo(
@@ -1012,16 +1031,19 @@ export function App() {
     ],
   );
 
-  const handleSelectTeamJersey = useCallback(
-    (jersey: JerseyColor | null) => {
-      const ids = new Set(activeGamePhotos.map((p) => p.id));
+  const applyTeamJerseyToPhotos = useCallback(
+    (
+      targetIds: ReadonlySet<string>,
+      jersey: JerseyColor | null,
+      gameLabel?: string,
+    ) => {
       const photos = allPhotosRef.current.map((p) =>
-        ids.has(p.id)
+        targetIds.has(p.id)
           ? withTeamJersey(p, jersey, [], pipelineConfig.targetTeamName)
           : p,
       );
       updatePhotos(photos);
-      const changed = photos.filter((p) => ids.has(p.id));
+      const changed = photos.filter((p) => targetIds.has(p.id));
       void (async () => {
         // Before the first Run there is no saved session, so save all of it.
         const isSaved = (await loadSessionMeta(sessionId)) !== null;
@@ -1041,7 +1063,13 @@ export function App() {
         setAssertiveAnnouncement("Could not save the jersey setting in this browser.");
       });
 
-      const setting = jersey ? `Our team wears ${jersey}.` : "Jersey setting removed.";
+      const setting = gameLabel
+        ? jersey
+          ? `${gameLabel}: our team wears ${jersey}.`
+          : `${gameLabel}: jersey setting removed.`
+        : jersey
+          ? `Our team wears ${jersey}.`
+          : "Jersey setting removed.";
       // Results from an older version of the filters have no measured jersey.
       const needsReset =
         jersey !== null && changed.some((p) => p.layer2 && p.layer2.jerseyColor === undefined);
@@ -1052,12 +1080,31 @@ export function App() {
       setPoliteAnnouncement(message);
     },
     [
-      activeGamePhotos,
-      pipelineConfig,
+      pipelineConfig.targetTeamName,
       sessionId,
       sourceName,
       updatePhotos,
     ],
+  );
+
+  const handleSelectTeamJersey = useCallback(
+    (jersey: JerseyColor | null) => {
+      applyTeamJerseyToPhotos(
+        new Set(activeGamePhotos.map((p) => p.id)),
+        jersey,
+        selectedGame ? `Game ${selectedGame.index}` : undefined,
+      );
+    },
+    [activeGamePhotos, applyTeamJerseyToPhotos, selectedGame],
+  );
+
+  const handleSelectGameTeamJersey = useCallback(
+    (gameId: string, jersey: JerseyColor | null) => {
+      const game = detectedGames.find((g) => g.id === gameId);
+      if (!game) return;
+      applyTeamJerseyToPhotos(game.photoIds, jersey, `Game ${game.index}`);
+    },
+    [applyTeamJerseyToPhotos, detectedGames],
   );
 
   const applyHistoryStep = useCallback(
@@ -1401,6 +1448,8 @@ export function App() {
           changeGame(detectedGames.find((game) => game.id === id)?.startTimeMs ?? null);
           setGalleryView((prev) => ({ ...prev, time: null }));
         }}
+        gameJerseys={gameJerseys}
+        onSelectGameTeamJersey={handleSelectGameTeamJersey}
         teamJersey={sharedTeamJersey(activeGamePhotos)}
         onSelectTeamJersey={handleSelectTeamJersey}
         onOpenFolder={() => {
