@@ -253,7 +253,6 @@ export function App() {
   );
   const [runInFlight, setRunInFlight] = useState(false);
   const [captureResumeQueued, setCaptureResumeQueued] = useState(false);
-  const [captureLimitInput, setCaptureLimitInput] = useState<string | null>(null);
   const [photosPerSecond, setPhotosPerSecond] = useState<number | undefined>(
     undefined,
   );
@@ -396,7 +395,6 @@ export function App() {
   );
   const keepLinkedView = useRef(false);
   const changeGame = (start: number | null) => {
-    if (start !== gameStart) setCaptureLimitInput(null);
     if (progress.capturePaused && detectedGames.length > 1 && start !== gameStart) {
       const game = detectedGames.find((g) => g.startTimeMs === start);
       setCaptureResumeQueued(false);
@@ -455,14 +453,6 @@ export function App() {
     () => getActiveGamePhotos(allPhotos),
     [allPhotos, getActiveGamePhotos],
   );
-  const captureLimitMin = Math.max(1, activeGamePhotos.filter((p) => p.layer1 !== null).length);
-  const captureLimitValue = captureLimitInput ?? String(activeGamePhotos.length);
-  const captureLimit = Number(captureLimitValue);
-  const captureLimitError = activeGamePhotos.length > 0 &&
-    (!/^\d+$/.test(captureLimitValue) || !Number.isSafeInteger(captureLimit) ||
-      captureLimit < captureLimitMin || captureLimit > activeGamePhotos.length)
-    ? `Enter a whole number from ${captureLimitMin} to ${activeGamePhotos.length}. Already captured photos are included.`
-    : null;
   const learningIds = useMemo(() => activeGamePhotos.flatMap((p) => p.learningId && p.layer1
     ? [p.learningId] : []).join(","), [activeGamePhotos]);
   useEffect(() => {
@@ -596,7 +586,6 @@ export function App() {
         progress.phase === "complete" && reused === discovered.initialPhotos.length;
 
       setAssetMap(discovered.assetMap);
-      setCaptureLimitInput(null);
       setDetectedGames(discovered.games);
       setRankedOutput(EMPTY_RANKED_OUTPUT);
       setLoupeState(null);
@@ -698,9 +687,9 @@ export function App() {
     JSON.stringify([weights, portfolioConfig]) !==
     JSON.stringify([DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG]);
 
-  const handleRunPipeline = useCallback(async (resumeCapture = false) => {
+  const handleRunPipeline = useCallback(async () => {
     const gamePhotos = getActiveGamePhotos();
-    if (gamePhotos.length === 0 || (!resumeCapture && captureLimitError)) return;
+    if (gamePhotos.length === 0) return;
     abortRef.current?.abort();
 
     setCaptureResumeQueued(false);
@@ -774,7 +763,6 @@ export function App() {
         sessionId,
         sourceName: sourceName ?? "Hockey Game",
         photos: gamePhotos,
-        captureLimit: resumeCapture ? undefined : captureLimit,
         assetMap: files,
         roster: [],
         pipelineConfig,
@@ -870,8 +858,6 @@ export function App() {
     }
   }, [
     assetMap,
-    captureLimit,
-    captureLimitError,
     connectSource,
     cropAggressiveness,
     enhanceCropMode,
@@ -1362,9 +1348,8 @@ export function App() {
     activeGamePhotos.length === 0 ? "Open a card or folder first." : null;
   const handleResumeCapture = () => {
     if (captureResumeBlocked || captureResumeQueued) return;
-    setCaptureLimitInput(null);
     if (pipelineStopped) {
-      void handleRunPipeline(true);
+      void handleRunPipeline();
     } else {
       setCaptureResumeQueued(true);
       setPoliteAnnouncement("Capture will resume after the current analysis finishes.");
@@ -1372,7 +1357,7 @@ export function App() {
   };
   useEffect(() => {
     if (captureResumeQueued && progress.capturePaused && progress.phase === "complete" && !runInFlight && !isSaveBusy) {
-      void handleRunPipeline(true);
+      void handleRunPipeline();
     }
   }, [captureResumeQueued, progress.capturePaused, progress.phase, runInFlight, isSaveBusy, handleRunPipeline]);
 
@@ -1437,7 +1422,6 @@ export function App() {
         isSaving={isSaveBusy}
         sourceName={sourceName}
         photoCount={activeGamePhotos.length}
-        runBlocked={captureLimitError}
         exportCount={galleryPhotos.length}
         exportGameCount={exportGameCount}
         organization={SNOKING_ORGANIZATION}
@@ -1537,12 +1521,6 @@ export function App() {
         onResumeCapture={handleResumeCapture}
         captureResumeQueued={captureResumeQueued}
         captureResumeBlocked={captureResumeBlocked}
-        captureLimit={captureLimitValue}
-        captureLimitMin={captureLimitMin}
-        captureLimitMax={activeGamePhotos.length}
-        captureLimitError={captureLimitError}
-        captureLimitDisabled={!pipelineStopped || isSaveBusy || runInFlight}
-        onCaptureLimitChange={setCaptureLimitInput}
         targetCount={portfolioConfig.targetCount * rankedGameCount}
         gameCount={rankedGameCount}
         photosPerSecond={photosPerSecond}

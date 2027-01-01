@@ -78,7 +78,6 @@ export interface PipelineHeaderProps {
   onOpenFolder: () => void;
   onOpenLabelling?: () => void;
   onRun: () => void;
-  runBlocked?: string | null;
   onPause: () => void;
   onResume: () => void;
   onCancel: () => void;
@@ -149,7 +148,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const openReason = fsBlocked ?? busy;
   const enhanceReason = openReason ?? (!props.enhancedFolder ? "Choose an output folder first." : null);
   const runReason = isStopped
-    ? saving ?? (photoCount === 0 ? "Open a card or folder first." : props.runBlocked ?? null)
+    ? saving ?? (photoCount === 0 ? "Open a card or folder first." : null)
     : null;
   const exportReason =
     fsBlocked ??

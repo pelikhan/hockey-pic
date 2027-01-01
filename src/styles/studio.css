@@ -884,20 +884,6 @@ input[type="range"]::-webkit-slider-thumb {
   column-gap: 8px;
 }
 
-.funnel__capture-limit {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  font-size: 0.8rem;
-}
-
-.funnel__capture-limit input {
-  width: 5rem;
-  max-width: 100%;
-}
-
 .funnel__stage[data-state="paused"] .funnel__label,
 .funnel__capture-actions .text-button {
   color: var(--accent-strong);
@@ -945,6 +931,11 @@ input[type="range"]::-webkit-slider-thumb {
   color: var(--text-2);
   font-size: 0.6875rem;
   line-height: 24px;
+}
+
+.funnel__note--compact {
+  padding-block: 4px;
+  line-height: 16px;
 }
 
 .text-button {

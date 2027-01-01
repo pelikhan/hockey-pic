@@ -36,12 +36,6 @@ export interface FunnelTelemetryProps {
   onResumeCapture: () => void;
   captureResumeQueued: boolean;
   captureResumeBlocked: string | null;
-  captureLimit: string;
-  captureLimitMin: number;
-  captureLimitMax: number;
-  captureLimitError: string | null;
-  captureLimitDisabled: boolean;
-  onCaptureLimitChange: (value: string) => void;
   /** Total target across the games in scope. */
   targetCount: number;
   /** Games ranked separately, each with its own portfolio. */
@@ -120,12 +114,6 @@ export function FunnelTelemetry({
   onResumeCapture,
   captureResumeQueued,
   captureResumeBlocked,
-  captureLimit,
-  captureLimitMin,
-  captureLimitMax,
-  captureLimitError,
-  captureLimitDisabled,
-  onCaptureLimitChange,
   targetCount,
   gameCount = 1,
   photosPerSecond,
@@ -252,24 +240,6 @@ export function FunnelTelemetry({
             onFilterChange={onFilterChange}
             remaining={step.id === "captured" ? remaining : 0}
             captureAction={step.id === "captured" ? captureAction : null}
-            captureLimitControl={step.id === "captured" && captureLimitMax > 0 ? (
-              <div className="funnel__capture-limit">
-                <label htmlFor={`${id}-capture-limit`}>Process up to</label>
-                <input
-                  id={`${id}-capture-limit`}
-                  type="number"
-                  min={captureLimitMin}
-                  max={captureLimitMax}
-                  step={1}
-                  value={captureLimit}
-                  disabled={captureLimitDisabled}
-                  aria-invalid={!!captureLimitError}
-                  aria-describedby={captureLimitError ? `${id}-capture-error` : undefined}
-                  onChange={(event) => onCaptureLimitChange(event.target.value)}
-                />
-                {captureLimitError && <span id={`${id}-capture-error`}>{captureLimitError}</span>}
-              </div>
-            ) : null}
           />
         ))}
       </ol>
@@ -337,7 +307,6 @@ function Step({
   captured,
   remaining,
   captureAction,
-  captureLimitControl,
   targetCount,
   gameCount,
   isRunning,
@@ -351,7 +320,6 @@ function Step({
   captured: number;
   remaining: number;
   captureAction: ReactNode;
-  captureLimitControl: ReactNode;
   targetCount: number;
   gameCount: number;
   isRunning: boolean;
@@ -380,6 +348,14 @@ function Step({
                 ? ([LoaderCircle, "In progress"] as const)
                 : ([CircleDashed, "Not finished"] as const);
   const showsWork = isCurrent && step.total !== null && step.done !== null;
+  const compactCapture = id === "captured" && remaining === 0 && !showsWork;
+  const captureEstimate = secondsLeft < 60 ? "<1 min" : formatForecast(secondsLeft);
+  const captureNote = compactCapture
+    ? [
+        gameCount > 1 ? `${fmt(gameCount)} games` : null,
+        secondsLeft > 0 ? captureEstimate : null,
+      ].filter(Boolean).join(" · ")
+    : null;
   const share = step.kept !== null && captured > 0 ? (step.kept / captured) * 100 : 0;
   const work = showsWork && step.total! > 0 ? (step.done! / step.total!) * 100 : 0;
 
@@ -407,9 +383,9 @@ function Step({
           <span className="sr-only"> kept{canFilter && ", show them in the gallery"}</span>
         </span>
       </button>
-      <span className="funnel__note num">
+      <span className={`funnel__note num${compactCapture ? " funnel__note--compact" : ""}`}>
         {id === "captured" ? (
-          remaining > 0 ? `Paused · ${fmt(remaining)} left` : !showsWork && (gameCount > 1 ? `in ${gameCount} games` : "in this game")
+          remaining > 0 ? `Paused · ${fmt(remaining)} left` : captureNote
         ) : step.dropped !== null && step.dropped > 0 && step.status === "done" ? (
           <button
             type="button"
@@ -441,13 +417,12 @@ function Step({
             {remaining <= 0 && secondsLeft > 0 && `${formatForecast(secondsLeft)} left`}
             {captureAction}
           </span>
-        ) : secondsLeft > 0 && (
+        ) : !compactCapture && secondsLeft > 0 && (
           <span className="funnel__time">
             {showsWork ? `${formatForecast(secondsLeft)} left` : `needs ${formatForecast(secondsLeft)}`}
           </span>
         )}
       </span>
-      {captureLimitControl}
       {/* The solid bar is the share of the game that is left, at true scale. */}
       <div className="funnel__share" aria-hidden="true">
         <span style={{ inlineSize: `${share}%` }} />
