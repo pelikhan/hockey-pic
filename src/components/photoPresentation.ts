@@ -92,7 +92,10 @@ export function formatScoreboardSecondsBefore(deltaMs: number): string {
   return rem === 0 ? `${mins}m` : `${mins}m ${rem}s`;
 }
 
+import { matchesReviewFilters } from "../lib/review";
+
 export interface GalleryView {
+  review?: import("../lib/review").ReviewFilter[];
   filter: GalleryFilter;
   sort: GallerySort;
   reverse?: boolean;
@@ -207,17 +210,14 @@ export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
     : null;
 }
 
-/** The photo and its sharp burst neighbors in shooting order, best `limit` by score. */
+/** Include filtered and blurry alternatives; the virtual strip bounds mounted previews. */
 export function burstAlternatives(
   photos: readonly PhotoRecord[],
   photo: PhotoRecord,
-  limit = 12,
 ): PhotoRecord[] {
   if (photo.burstSize <= 1) return [photo];
   return photos
-    .filter((p) => p.burstId === photo.burstId && p.id !== photo.id && p.layer1 !== null && !isPhotoBlurry(p))
-    .sort((a, b) => b.finalScore - a.finalScore)
-    .slice(0, limit - 1)
+    .filter((p) => p.burstId === photo.burstId && p.id !== photo.id)
     .concat(photo)
     .sort((a, b) => a.burstIndex - b.burstIndex);
 }
@@ -381,6 +381,7 @@ export function filterAndSortPhotos(
   const visible = photos.filter((photo) => {
     if (
       !matchesFilter(photo, view.filter) ||
+      !matchesReviewFilters(photo, view.review) ||
       !photoMatchesGroupFilter(photo, groupFilter) ||
       !isInRange(photo, view.time)
     ) {

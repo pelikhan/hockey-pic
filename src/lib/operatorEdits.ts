@@ -15,6 +15,10 @@ import { normalizeCropAdjustment } from "./smartCrop";
 export type OperatorFields = Pick<
   PhotoRecord,
   | "operatorDecision"
+  | "humanReview"
+  | "reviewNote"
+  | "reviewReconsider"
+  | "burstChoice"
   | "operatorBlurry"
   | "operatorWrongTeam"
   | "disableAutoCrop"
@@ -96,6 +100,10 @@ const MAX_ENTRIES = 1000;
 
 export const operatorFields = (photo: OperatorFields): OperatorFields => ({
   operatorDecision: photo.operatorDecision,
+  humanReview: photo.humanReview,
+  reviewNote: photo.reviewNote,
+  reviewReconsider: photo.reviewReconsider,
+  burstChoice: photo.burstChoice,
   operatorBlurry: photo.operatorBlurry,
   operatorWrongTeam: photo.operatorWrongTeam,
   disableAutoCrop: photo.disableAutoCrop,
@@ -114,6 +122,14 @@ export const operatorFields = (photo: OperatorFields): OperatorFields => ({
   manualPrimarySubjectId: photo.manualPrimarySubjectId,
   exceptionalGroup: photo.exceptionalGroup,
 });
+
+export function confirmReviewEdit(photo: PhotoRecord): OperatorEdit {
+  return {
+    photoId: photo.id,
+    patch: {},
+    intents: [{ surface: "loupe", action: "confirm" }],
+  };
+}
 
 export function autoCropEdit(photo: PhotoRecord, disabled: boolean): OperatorEdit {
   return {
@@ -319,7 +335,10 @@ export function decisionEdit(
           : verdict;
   return {
     photoId: photo.id,
-    patch: { operatorDecision: decision, operatorBlurry, operatorWrongTeam, starRating },
+    patch: {
+      operatorDecision: decision, operatorBlurry, operatorWrongTeam, starRating,
+      burstChoice: decision === "pick" ? photo.burstChoice : undefined,
+    },
     intents: [{ surface, action }],
   };
 }
@@ -346,7 +365,11 @@ export function burstEdits(
   });
   if (action === "duplicate") return [duplicate(first)];
   if (action === "none" || action === "keep") {
-    return frames.map((p) => decisionEdit(p, action === "none" ? "reject" : "pick", surface));
+    return frames.map((p) => {
+      const edit = decisionEdit(p, action === "none" ? "reject" : "pick", surface);
+      if (action === "keep") edit.patch.burstChoice = "distinct";
+      return edit;
+    });
   }
   if (!others.length) return [];
   if (action === "tie") {
@@ -362,7 +385,11 @@ export function burstEdits(
   const preferredOver = others.map((p) => p.id);
   if (action === "replace") {
     return [
-      { ...decisionEdit(first, "pick", surface), intents: [{ surface, action, preferredOver }] },
+      {
+        ...decisionEdit(first, "pick", surface),
+        patch: { ...decisionEdit(first, "pick", surface).patch, burstChoice: "replacement" },
+        intents: [{ surface, action, preferredOver }],
+      },
       ...others.map((p) => {
         const current = operatorVerdict(p);
         return current === "blurry" || current === "wrong_team"
@@ -387,6 +414,10 @@ const samePanoramicOverride = (
 ) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 const isSame = (a: OperatorFields, b: OperatorFields) =>
+  a.humanReview === b.humanReview &&
+  a.reviewNote === b.reviewNote &&
+  a.reviewReconsider === b.reviewReconsider &&
+  a.burstChoice === b.burstChoice &&
   a.operatorDecision === b.operatorDecision &&
   Boolean(a.operatorBlurry) === Boolean(b.operatorBlurry) &&
   Boolean(a.operatorWrongTeam) === Boolean(b.operatorWrongTeam) &&
@@ -421,7 +452,45 @@ export function recordEdits(
     const explicit = intents?.some((i) =>
       i.surface === "burst" || i.action === "rate" || i.action === "confirm" || i.action === "group_confirm",
     );
-    return !explicit && isSame(before, after) ? [] : [{ photoId, before, after, intents }];
+    if (!explicit && isSame(before, after)) return [];
+    const fields = Object.keys(patch).filter((key) =>
+      key !== "humanReview" && before[key as keyof OperatorFields] !== after[key as keyof OperatorFields],
+    );
+    const flagOnly = fields.length === 1 && fields[0] === "reviewReconsider";
+    const annotation = fields.includes("reviewNote");
+    const correction = !flagOnly && (fields.some((key) => key !== "reviewNote") ||
+      intents?.some((i) => i.action === "replace" || i.action === "prefer") === true);
+    const timestamp = Date.now();
+    after.humanReview = {
+      confirmedAt: flagOnly ? before.humanReview?.confirmedAt : timestamp,
+      corrected: (before.humanReview?.corrected ?? false) || correction,
+      events: [...(before.humanReview?.events ?? []), {
+        id: crypto.randomUUID(),
+        timestamp,
+        kind: flagOnly ? "flag" : annotation ? "annotation" : correction ? "correction" : "confirmation",
+        fields,
+        changes: fields.map((field) => ({
+          field, before: before[field as keyof OperatorFields], after: after[field as keyof OperatorFields],
+        })),
+        comparisons: (intents ?? []).filter((intent) => intent.preferredOver?.length).map((intent) => ({
+          action: intent.action, preferredOver: intent.preferredOver!, tie: intent.tie === true,
+        })),
+        note: after.reviewNote,
+        reconsider: after.reviewReconsider === true,
+        assessment: {
+          score: photo.finalScore,
+          selected: photo.selectedForGame,
+          burstLeader: photo.isBurstLeader,
+          sharpness: photo.sharpnessSubScore,
+          semantic: photo.layer3 ? structuredClone(photo.layer3) : null,
+          version: {
+            build: import.meta.env.VITE_PUBLISHED_COMMIT_SHA || null,
+            prompt: photo.layer3?.siglipPromptVersion ?? null,
+          },
+        },
+      }],
+    };
+    return [{ photoId, before, after, intents }];
   });
   if (changes.length === 0) return null;
   const entry = { label, changes };

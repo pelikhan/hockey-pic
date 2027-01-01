@@ -6,6 +6,9 @@ export const hasPreview = (photo: PhotoRecord): boolean => !!photo.layer1 && pho
 export function hasOperatorEdits(photo: PhotoRecord): boolean {
   return (
     photo.operatorDecision !== "auto" ||
+    photo.humanReview !== undefined ||
+    photo.reviewReconsider === true ||
+    photo.reviewNote !== undefined ||
     Boolean(photo.operatorBlurry) ||
     Boolean(photo.operatorWrongTeam) ||
     photo.starRating !== 0 ||
@@ -97,6 +100,10 @@ export function clearAnalysis(photo: PhotoRecord): PhotoRecord {
     manualJerseyNumber: null,
     manualPlayerName: null,
     operatorDecision: "auto",
+    humanReview: undefined,
+    reviewNote: undefined,
+    reviewReconsider: undefined,
+    burstChoice: undefined,
     operatorBlurry: undefined,
     operatorWrongTeam: undefined,
     disableAutoCrop: undefined,

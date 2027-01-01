@@ -27,6 +27,8 @@ import { ModalDialog } from "./ModalDialog";
 import { PlatformStatusButton } from "./PlatformGateModal";
 import { GITHUB_REPO_URL, ReportIssue } from "./ReportIssue";
 import { useLatestCallback } from "./useLatestCallback";
+import { shortcutAction, useShortcuts } from "../lib/shortcuts";
+import { isTextEntry } from "./decisionGuard";
 
 export const PRIVACY_URL = "./privacy.html";
 
@@ -130,6 +132,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
     ? `View published commit ${shortCommit} on GitHub`
     : "Source code on GitHub";
   const [showGear, setShowGear] = useState(false);
+  const { bindings } = useShortcuts();
   const gearPromptId = useId();
   const gameSelectId = useId();
   const jerseySelectId = useId();
@@ -146,16 +149,12 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const { isActive, busy, folderBlocked } = pipelineAvailability(props);
 
   const handleShortcut = useLatestCallback((event: globalThis.KeyboardEvent) => {
-    if (!event.metaKey || event.shiftKey || event.altKey || event.ctrlKey) return;
-    const actions: Record<string, [string | null, () => void]> = {
-      o: [folderBlocked, props.onOpenFolder],
-    };
-    const action = actions[event.key.toLowerCase()];
-    if (!action) return;
+    if (isTextEntry(event.target)) return;
+    if (shortcutAction(event, bindings) !== "openFolder") return;
     // Always claimed, so that a disabled shortcut never reloads the page.
     event.preventDefault();
     if (event.repeat || document.querySelector("dialog[open]")) return;
-    if (!action[0]) action[1]();
+    if (!folderBlocked) props.onOpenFolder();
   });
 
   useEffect(() => {
@@ -410,8 +409,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
       <div className="app-header__actions" role="group" aria-label="Source">
         <ActionButton
           icon={<HardDrive size={16} />}
-          shortcut="⌘O"
-          aria-keyshortcuts="Meta+O"
+          action="openFolder"
           disabledReason={folderBlocked}
           onClick={props.onOpenFolder}
           variant={photoCount === 0 ? "primary" : "default"}

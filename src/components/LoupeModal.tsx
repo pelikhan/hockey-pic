@@ -49,6 +49,7 @@ import {
   burstEdits,
   cropAdjustmentEdit,
   cropModeOverrideEdit,
+  confirmReviewEdit,
   decisionEdit,
   groupAutoCropEdit,
   groupCategoryEdit,
@@ -128,6 +129,10 @@ import {
   type LoadPhotoImage,
 } from "./photoPresentation";
 import { ReviewSummary } from "./ReviewSummary";
+import { isHumanReviewed, nextUnreviewed, reviewProgress } from "../lib/review";
+import { shortcutAction, useShortcuts } from "../lib/shortcuts";
+import { ShortcutSettings } from "./ShortcutSettings";
+import { ReviewFilmstrip } from "./ReviewFilmstrip";
 
 export interface LoupeModalProps {
   /** Photos in navigation order, normally `orderedIds` from `PhotoGrid.onOpenPhoto`. */
@@ -135,6 +140,8 @@ export interface LoupeModalProps {
   /** Every photo in the game, for burst alternatives and replacements. */
   allPhotos: readonly PhotoRecord[];
   photoId: string;
+  initialFrameId?: string;
+  onPosition?: (queueId: string, activeFrameId: string) => void;
   /** Change it to show `photoId` even when the end-of-review summary is open. */
   revealCount?: number;
   history: OperatorHistoryControls;
@@ -156,7 +163,6 @@ export interface LoupeModalProps {
 }
 
 const ADVANCE_KEY = "review-auto-advance";
-const STRIP_RADIUS = 6;
 
 const SKELETON: ReadonlyArray<readonly [number, number]> = [
   [0, 1], [0, 2], [1, 3], [2, 4],
@@ -630,6 +636,8 @@ export function LoupeModal({
   photos,
   allPhotos,
   photoId,
+  initialFrameId,
+  onPosition,
   revealCount = 0,
   history,
   enhanceCropMode = "original",
@@ -647,6 +655,19 @@ export function LoupeModal({
   learningDetails,
 }: LoupeModalProps) {
   const id = useId();
+  const { bindings, label: keyLabel } = useShortcuts();
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [detailsExpanded, setDetailsExpanded] = useState(true);
+  const detailsEdited = useRef(false);
+  const [toolsExpanded, setToolsExpanded] = useState(false);
+  const toolsEdited = useRef(false);
+  const temporaryPlayerTools = useRef(false);
+  const [extraControlsOpen, setExtraControlsOpen] = useState(false);
+  const [annotationOpen, setAnnotationOpen] = useState(false);
+  const [noteDraft, setNoteDraft] = useState<{ id: string; value: string } | null>(null);
+  const annotationRef = useRef<HTMLInputElement>(null);
+  const [comparisonId, setComparisonId] = useState<string | null>(null);
+  const [comparisonView, setComparisonView] = useState({ scale: 1, x: 50, y: 50 });
   const [showOverlay, setShowOverlay] = useState(true);
   const [cropPreview, setCropPreview] = useState(true);
   const [cropAdjDraft, setCropAdjDraft] = useState<{ photoId: string; value: number } | null>(null);
@@ -658,15 +679,32 @@ export function LoupeModal({
   const [status, setStatus] = useState("");
   const [warning, setWarning] = useState("");
   const [sizes, setSizes] = useState<ReadonlyMap<string, ImageSize | null>>(new Map());
-  const [alternative, setAlternative] = useState<{ queueId: string; photoId: string } | null>(null);
+  const [alternative, setAlternative] = useState<{ queueId: string; photoId: string } | null>(
+    () => initialFrameId ? { queueId: photoId, photoId: initialFrameId } : null,
+  );
+  const positionKey = useRef(`${photoId}:${revealCount}`);
   const [checked, setChecked] = useState<string[]>([]);
   const [finished, setFinished] = useState(false);
   const [autoAdvance, setAutoAdvance] = useState(true);
   useEffect(() => {
     let active = true;
+    void loadPreference<boolean>("review-details-expanded").then((saved) => {
+      if (active && !detailsEdited.current && typeof saved === "boolean") setDetailsExpanded(saved);
+    }).catch(() => setStatus("Could not load details pane preference."));
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    let active = true;
+    void loadPreference<boolean>("review-tools-expanded").then((saved) => {
+      if (active && !toolsEdited.current && typeof saved === "boolean") setToolsExpanded(saved);
+    }).catch(() => setStatus("Could not load review tools preference."));
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    let active = true;
     void loadPreference<boolean>(ADVANCE_KEY)
       .then((saved) => { if (active && saved === false) setAutoAdvance(false); })
-      .catch(() => {});
+      .catch(() => setStatus("Could not load auto-advance preference."));
     return () => { active = false; };
   }, []);
   const [playerDraftState, setPlayerDraftState] = useState<{ key: string; value: string } | null>(
@@ -685,15 +723,22 @@ export function LoupeModal({
     () => (queued ? burstAlternatives(allPhotos, queued) : []),
     [allPhotos, queued],
   );
+  const queueIds = useMemo(() => new Set(photos.map((p) => p.id)), [photos]);
   const isAlternative = alternative?.queueId === photoId && alternative.photoId !== photoId;
   const photo =
     (isAlternative ? burst.find((p) => p.id === alternative.photoId) : undefined) ?? queued;
+  const comparisonPhoto = comparisonId ? burst.find((p) => p.id === comparisonId) : undefined;
+  const activeFrameId = photo?.id;
+  const reportPosition = useEffectEvent((queueId: string, frameId: string) => onPosition?.(queueId, frameId));
+  useEffect(() => {
+    if (activeFrameId) reportPosition(photoId, activeFrameId);
+  }, [photoId, activeFrameId]);
 
   // Neighbors stay decoded behind the current photo, so the next one appears at once.
   const at = burst.findIndex((p) => p.id === photo?.id);
   const stack = [
     ...new Map(
-      [photo, queued, photos[index + 1], photos[index + 2], photos[index - 1], burst[at - 1], burst[at + 1]]
+      [photo, queued, comparisonPhoto, photos[index + 1], photos[index + 2], photos[index - 1], burst[at - 1], burst[at + 1]]
         .filter((p): p is PhotoRecord => p !== undefined)
         .map((p) => [p.id, p]),
     ).values(),
@@ -716,9 +761,14 @@ export function LoupeModal({
   const slideNav = slide.dir ? `${slide.dir}-${slide.step % 2}` : undefined;
 
   useEffect(() => {
+    const key = `${photoId}:${revealCount}`;
+    if (positionKey.current === key) return;
+    positionKey.current = key;
     setFinished(false);
     setAlternative(null);
     setChecked([]);
+    setComparisonId(null);
+    setAnnotationOpen(false);
   }, [photoId, revealCount]);
 
   // An unmounted image has to decode again before it counts as seen.
@@ -859,15 +909,11 @@ export function LoupeModal({
   const verdict = operatorVerdict(photo);
   const surface = isAlternative ? "burst" : "loupe";
   const selectedFrames = burst.filter((p) => checked.includes(p.id));
-  const decidedCount = photos.filter((p) => p.operatorDecision !== "auto").length;
-  const nextUndecided =
-    photos.slice(index + 1).find((p) => p.operatorDecision === "auto") ??
-    photos.slice(0, index).find((p) => p.operatorDecision === "auto");
-  const stripStart = Math.max(
-    0,
-    Math.min(index - STRIP_RADIUS, photos.length - STRIP_RADIUS * 2 - 1),
-  );
-  const strip = photos.slice(stripStart, stripStart + STRIP_RADIUS * 2 + 1);
+  const decidedCount = reviewProgress(photos).reviewed;
+  const gameProgress = reviewProgress(allPhotos);
+  const nextUndecided = nextUnreviewed(photos, photoId);
+  const recommendation = burst.find((p) => p.isBurstLeader) ?? queued;
+  const operatorChoice = burst.find((p) => p.burstChoice === "replacement" && p.operatorDecision === "pick");
 
   const describe = (target: PhotoRecord) =>
     `Rank ${target.globalRank}, ${formatPlayer(resolvePhotoPlayer(target))}, score ${Math.round(target.finalScore)}` +
@@ -907,8 +953,29 @@ export function LoupeModal({
     setStatus(label);
   };
   const swap = () => {
-    compare(`Swapped ${queued.fileName} for ${photo.fileName}`, burstEdits("replace", [photo, queued]));
-    if (autoAdvance) goForward("Swapped. ");
+    if (operatorChoice?.id === photo.id) return;
+    const other = operatorChoice?.id !== photo.id ? operatorChoice ?? recommendation : recommendation;
+    if (other.id === photo.id) return;
+    const edits = burstEdits("replace", [photo, other]);
+    // A genuinely different moment remains a pick, even when another frame wins the comparison.
+    if (other.burstChoice === "distinct") edits.splice(1);
+    compare(`Replaced ${other.fileName} with ${photo.fileName}`, edits);
+  };
+  const confirm = () => {
+    onEdit(`Confirmed ${photo.fileName}`, [confirmReviewEdit(photo)]);
+    if (autoAdvance && !isAlternative) goForward("Confirmed. ");
+  };
+  const flag = () => onEdit(`Reconsider ${photo.fileName}`, [{
+    photoId: photo.id, patch: { reviewReconsider: !photo.reviewReconsider },
+  }]);
+  const keepDistinct = () => compare(`Kept distinct moment ${photo.fileName}`, [{
+    ...decisionEdit(photo, "pick", "burst"),
+    patch: { ...decisionEdit(photo, "pick", "burst").patch, burstChoice: "distinct" },
+  }]);
+  const toggleComparison = () => {
+    setComparisonView({ scale: 1, x: 50, y: 50 });
+    setComparisonId(comparisonId ? null :
+      (recommendation.id !== photo.id ? recommendation : burst.find((p) => p.id !== photo.id))?.id ?? null);
   };
   const rate = (rating: number) => {
     onEdit(
@@ -918,9 +985,26 @@ export function LoupeModal({
     setStatus(rating === 0 ? "Rating cleared" : `Rated ${rating} of 5`);
   };
   const toggleAdvance = () => {
-    void savePreference(ADVANCE_KEY, !autoAdvance).catch(() => {});
+    void savePreference(ADVANCE_KEY, !autoAdvance).catch(() => setStatus("Could not save auto-advance preference."));
     setAutoAdvance(!autoAdvance);
     setStatus(autoAdvance ? "Auto-advance off" : "Auto-advance on");
+  };
+  const toggleDetails = () => {
+    detailsEdited.current = true;
+    setDetailsExpanded(!detailsExpanded);
+    void savePreference("review-details-expanded", !detailsExpanded).catch(() =>
+      setStatus("Could not save details pane preference."),
+    );
+    if (detailsExpanded) homeRef.current?.focus();
+  };
+  const toggleTools = () => {
+    toolsEdited.current = true;
+    temporaryPlayerTools.current = false;
+    setToolsExpanded(!toolsExpanded);
+    void savePreference("review-tools-expanded", !toolsExpanded).catch(() =>
+      setStatus("Could not save review tools preference."),
+    );
+    if (toolsExpanded) homeRef.current?.focus();
   };
   const setAutoCropDisabled = (disabled: boolean) => {
     setCropAdjDraft(null);
@@ -1020,6 +1104,14 @@ export function LoupeModal({
     setPlayerDraftState({ key: playerDraftKey, value: rawValue });
   };
 
+  const finishPlayerEntry = () => {
+    setExtraControlsOpen(false);
+    if (temporaryPlayerTools.current) {
+      setToolsExpanded(false);
+      temporaryPlayerTools.current = false;
+    }
+    homeRef.current?.focus();
+  };
   const handlePlayerIdSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const resolved = resolvePlayerIdInput(playerDraft);
@@ -1030,17 +1122,24 @@ export function LoupeModal({
     }
     if (resolved.kind === "clear") {
       applyPlayerAssignment(null, null);
-      homeRef.current?.focus();
+      finishPlayerEntry();
       return;
     }
     applyPlayerAssignment(resolved.jerseyNumber, resolved.playerName);
-    homeRef.current?.focus();
+    finishPlayerEntry();
   };
 
   const playerPlaceholder =
     photo.manualJerseyNumber === null && player
       ? `Saved: #${player.jerseyNumber}${player.playerName ? ` ${player.playerName}` : ""}`
       : "# and optional name";
+  const focusPlayer = () => {
+    toolsEdited.current = true;
+    temporaryPlayerTools.current = !toolsExpanded;
+    setToolsExpanded(true);
+    setExtraControlsOpen(true);
+    requestAnimationFrame(() => { playerInputRef.current?.focus(); playerInputRef.current?.select(); });
+  };
 
   const toggleEnhancePreview = () => {
     const nextEnabled = !enhancePreview;
@@ -1059,7 +1158,10 @@ export function LoupeModal({
       repeat: event.repeat,
       now: performance.now(),
     });
-    if (result.accepted) run();
+    if (result.accepted) {
+      setWarning("");
+      run();
+    }
     else if (result.reason !== "repeat") {
       setWarning(result.message);
       setStatus(result.message);
@@ -1068,60 +1170,82 @@ export function LoupeModal({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
     if (blocksButtonKey(event)) return event.preventDefault();
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target as HTMLElement;
-    if (target.closest("select, input:not([type=checkbox]), textarea")) return;
-    const key = event.key.toLowerCase();
-    if (key === "arrowleft") {
+    if (target.closest("select, input, textarea, [contenteditable=true]")) return;
+    const action = shortcutAction(event, bindings);
+    if (!action) return;
+    if (action === "previous") {
       if (finished) setFinished(false);
       else go(previous);
     } else if (finished) {
       return;
-    } else if (key === "arrowright") {
+    } else if (action === "next") {
       // Holding the key stops at the last photo.
       if (next || !event.repeat) goForward();
-    } else if (key === "arrowup" || key === "arrowdown") {
-      // These keys scroll the details panel when it has focus.
-      if (target.closest(".loupe__inspector")) return;
-      stepBurst(key === "arrowup" ? -1 : 1);
-    } else if (key === "f" || key === "p") {
+    } else if (action === "burstPrevious" || action === "burstNext") {
+      stepBurst(action === "burstPrevious" ? -1 : 1);
+    } else if (action === "favorite") {
       guarded(event, "pick", () => decide("pick"));
-    } else if (key === "x") {
+    } else if (action === "exclude") {
       guarded(event, "reject", () => decide("reject"));
-    } else if (key === "b") {
+    } else if (action === "blurry") {
       guarded(event, "blurry", () => decide("blurry"));
-    } else if (key === "t") {
+    } else if (action === "wrongTeam") {
       guarded(event, "wrong_team", () => decide("wrong_team"));
-    } else if (key === "u") {
+    } else if (action === "clear") {
       guarded(event, "auto", () => decide("auto"));
-    } else if (key === "s") {
-      if (!isAlternative) return;
+    } else if (action === "replace") {
       guarded(event, "pick", swap);
-    } else if (/^[0-5]$/.test(key)) {
-      guarded(event, verdict, () => rate(Number(key)));
+    } else if (action.startsWith("rating")) {
+      guarded(event, verdict, () => rate(Number(action.slice(-1))));
     } else if (event.repeat) {
       return;
-    } else if (key === "n") {
+    } else if (action === "confirm") {
+      guarded(event, verdict, confirm);
+    } else if (action === "flag") {
+      guarded(event, verdict, flag);
+    } else if (action === "distinct") {
+      guarded(event, "pick", keepDistinct);
+    } else if (action === "compare") {
+      toggleComparison();
+    } else if (action === "select") {
+      setChecked((ids) => ids.includes(photo.id) ? ids.filter((id) => id !== photo.id) : [...ids, photo.id]);
+    } else if (action === "overlays") {
+      setControlsVisible((v) => !v);
+    } else if (action === "details") {
+      toggleDetails();
+    } else if (action === "tools") {
+      toggleTools();
+    } else if (action === "annotate") {
+      setControlsVisible(true);
+      setAnnotationOpen(true);
+      requestAnimationFrame(() => annotationRef.current?.focus());
+    } else if (action === "zoomIn" || action === "zoomOut" || action.startsWith("pan")) {
+      setComparisonView((view) => ({
+        scale: Math.max(1, Math.min(8, view.scale * (action === "zoomIn" ? 1.5 : action === "zoomOut" ? 1 / 1.5 : 1))),
+        x: Math.max(0, Math.min(100, view.x + (action === "panRight" ? 10 : action === "panLeft" ? -10 : 0))),
+        y: Math.max(0, Math.min(100, view.y + (action === "panDown" ? 10 : action === "panUp" ? -10 : 0))),
+      }));
+    } else if (action === "nextUnreviewed") {
       go(nextUndecided);
-    } else if (key === "a") {
+    } else if (action === "autoAdvance") {
       toggleAdvance();
-    } else if (key === "e") {
+    } else if (action === "enhance") {
       toggleEnhancePreview();
-    } else if (key === "o") {
+    } else if (action === "pose") {
       setShowOverlay((v) => !v);
-    } else if (key === "c" && canToggleAutoCrop) {
+    } else if (action === "crop" && canToggleAutoCrop) {
       setAutoCropDisabled(!photo.disableAutoCrop);
-    } else if (event.key === "[" && canAdjustCrop) {
+    } else if (action === "cropLooser" && canAdjustCrop) {
       nudgeCrop(-CROP_ADJUSTMENT_STEP);
-    } else if (event.key === "]" && canAdjustCrop) {
+    } else if (action === "cropTighter" && canAdjustCrop) {
       nudgeCrop(CROP_ADJUSTMENT_STEP);
-    } else if (key === "v" && activeCrop) {
+    } else if (action === "cropPreview" && activeCrop) {
       setCropPreview((v) => !v);
-    } else if (key === "z" && eyeBox) {
+    } else if (action === "zoom" && eyeBox) {
       toggleEyeZoom();
-    } else if ((key === "j" && !event.shiftKey) || event.key === "#") {
-      playerInputRef.current?.focus();
-      playerInputRef.current?.select();
+    } else if (action === "player") {
+      focusPlayer();
     } else {
       return;
     }
@@ -1143,7 +1267,7 @@ export function LoupeModal({
             queue={photos}
             allPhotos={allPhotos}
             onReview={onReview}
-            onReviewUndecided={() => go(photos.find((p) => p.operatorDecision === "auto"))}
+            onReviewUndecided={() => go(photos.find((p) => !isHumanReviewed(p)))}
             onBack={() => setFinished(false)}
           />
           <HistoryControls {...history} />
@@ -1177,7 +1301,18 @@ export function LoupeModal({
 
   return (
     <ModalDialog
-      className="sheet--loupe"
+      className={`sheet--loupe${detailsExpanded ? "" : " sheet--loupe-collapsed"}`}
+      headerActions={
+        <ActionButton
+          action="details"
+          icon={detailsExpanded ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+          aria-expanded={detailsExpanded}
+          aria-controls={`${id}-details`}
+          onClick={toggleDetails}
+        >
+          {detailsExpanded ? "Collapse details" : "Expand details"}
+        </ActionButton>
+      }
       title={
         <>
           <span className="num">#{photo.globalRank}</span> {formatPlayer(player)}
@@ -1201,6 +1336,7 @@ export function LoupeModal({
       fallbackFocusId="photo-gallery-main"
     >
       <div className="loupe__stage" ref={homeRef} tabIndex={-1}>
+        {warning && <p className="review-warning" role="alert">{warning}</p>}
         <div
           className="loupe__canvas"
           data-nav={slideNav}
@@ -1208,7 +1344,7 @@ export function LoupeModal({
           style={
             zoomed && eyeBox && natural
               ? eyeZoomStyle(eyeBox, natural.width / natural.height)
-              : scrollZoom > 1 ? { scale: scrollZoom } : undefined
+              : { scale: scrollZoom > 1 ? scrollZoom : undefined }
           }
         >
           {stack.map((p) => (
@@ -1266,7 +1402,7 @@ export function LoupeModal({
               />
             </div>
           )}
-          {showOverlay && natural && layer2 && (
+          {controlsVisible && showOverlay && natural && layer2 && (
             <PoseOverlay
               width={natural.width}
               height={natural.height}
@@ -1287,7 +1423,7 @@ export function LoupeModal({
             />
           )}
         </div>
-        {showEnhanced && (
+        {controlsVisible && showEnhanced && !comparisonPhoto && (
           <EnhanceCompareSlider
             split={enhanceSplit}
             aspectRatio={compareAspectRatio}
@@ -1297,7 +1433,25 @@ export function LoupeModal({
             onReset={() => setEnhanceSplit(DEFAULT_ENHANCE_SPLIT)}
           />
         )}
-        <div className="loupe__badges">
+        {comparisonPhoto && (
+          <div className="review-comparison" role="group" aria-label="Synchronized burst comparison">
+            {[comparisonPhoto, photo].map((frame, i) => (
+              <div key={`${i}-${frame.id}`} className="review-comparison__frame">
+                <div style={{ transform: `scale(${comparisonView.scale})`, transformOrigin: `${comparisonView.x}% ${comparisonView.y}%` }}>
+                  <PhotoImage photo={frame} variant="preview" loadImage={loadImage} alt={`Comparison ${i + 1}: ${frame.fileName}`} />
+                </div>
+                <span>{i === 0 ? "Reference" : "Current"} · {frame.fileName}</span>
+              </div>
+            ))}
+            <p>
+              Sync zoom {comparisonView.scale.toFixed(1)}x <kbd>{keyLabel("zoomIn")}</kbd>/<kbd>{keyLabel("zoomOut")}</kbd>
+              {" · "}Pan <kbd>{keyLabel("panLeft")}</kbd>/<kbd>{keyLabel("panRight")}</kbd>
+              /<kbd>{keyLabel("panUp")}</kbd>/<kbd>{keyLabel("panDown")}</kbd>
+              {" · "}Close <kbd>{keyLabel("compare")}</kbd>
+            </p>
+          </div>
+        )}
+        {controlsVisible && <div className="loupe__badges">
           {original === null && natural && <p>Preview only</p>}
           {previewActive && !(isShown && !natural) && (
             <p className="loupe__enhance-badge">
@@ -1344,37 +1498,117 @@ export function LoupeModal({
           )}
           {isAlternative && (
             <p>
-              Burst alternative. Press <kbd>S</kbd> to use it instead of {queued.fileName}.
+              Burst alternative. Press <kbd>{keyLabel("replace")}</kbd> to replace the recommendation.
             </p>
           )}
-        </div>
+        </div>}
+        {controlsVisible ? (
+          <div className="review-overlay" aria-label="Photo review controls">
+            <div className="review-overlay__row">
+              <ActionButton action="previous" disabledReason={previous ? null : "First photo."} onClick={() => go(previous)}>Previous</ActionButton>
+              <ActionButton action="next" onClick={() => goForward()}>{next ? "Next" : "Finish"}</ActionButton>
+              <span className="review-overlay__ai">AI · {Math.round(photo.finalScore ?? 0)} · {photo.selectedForGame ? "Selected" : "Alternative"}{photo.isBurstLeader ? " · Recommended" : ""}</span>
+              <ActionButton action="confirm" aria-pressed={isHumanReviewed(photo)} onClick={confirm}>
+                {isHumanReviewed(photo) ? "Human reviewed" : "Confirm review"}
+              </ActionButton>
+              <ActionButton action="flag" aria-pressed={Boolean(photo.reviewReconsider)} onClick={flag}>
+                {photo.reviewReconsider ? "Flagged for reconsideration" : "Flag"}
+              </ActionButton>
+              <ActionButton action="overlays" onClick={() => setControlsVisible(false)}>Hide controls</ActionButton>
+            </div>
+            <div className="review-overlay__row" data-decision="">
+              <ActionButton action="select" aria-pressed={checked.includes(photo.id)} onClick={() => setChecked((ids) =>
+                ids.includes(photo.id) ? ids.filter((id) => id !== photo.id) : [...ids, photo.id],
+              )}>{checked.includes(photo.id) ? "Selected for comparison" : "Select frame"}</ActionButton>
+              <ActionButton action="favorite" aria-pressed={verdict === "pick"} onClick={() => decide(verdict === "pick" ? "auto" : "pick")}>
+                {verdict === "pick" ? "Human favorite" : "Favorite"}
+              </ActionButton>
+              <ActionButton action="exclude" aria-pressed={verdict === "reject"} onClick={() => decide(verdict === "reject" ? "auto" : "reject")}>Exclude</ActionButton>
+              <span className="review-overlay__rating" role="group" aria-label="Human rating">
+                {([0, 1, 2, 3, 4, 5] as const).map((rating) => (
+                  <ActionButton key={rating} action={`rating${rating}`} aria-pressed={photo.starRating === rating} onClick={() => rate(rating)}>
+                    {rating === 0 ? "No stars" : `${rating}*`}
+                  </ActionButton>
+                ))}
+              </span>
+            </div>
+            <div className="review-overlay__row">
+              <ActionButton action="player" onClick={focusPlayer}>
+                {player?.isManual ? "Human" : "AI"} player · {formatPlayer(player)}
+              </ActionButton>
+              <ActionButton action="annotate" onClick={() => {
+                setAnnotationOpen((value) => !value);
+                requestAnimationFrame(() => annotationRef.current?.focus());
+              }}>Note · {photo.reviewNote || "None"}</ActionButton>
+              <span>Burst {at + 1}/{burst.length} <kbd>{keyLabel("burstPrevious")}</kbd>/<kbd>{keyLabel("burstNext")}</kbd></span>
+              <span>Game {gameProgress.reviewed}/{gameProgress.total} reviewed <kbd>{keyLabel("nextUnreviewed")}</kbd> next unreviewed</span>
+            </div>
+            {annotationOpen && <form className="review-overlay__row" onSubmit={(event) => {
+              event.preventDefault();
+              const value = noteDraft?.id === photo.id ? noteDraft.value : photo.reviewNote ?? "";
+              onEdit(`Annotated ${photo.fileName}`, [{ photoId: photo.id, patch: { reviewNote: value } }]);
+              setAnnotationOpen(false);
+              homeRef.current?.focus();
+            }}>
+              <label>Annotation <input
+                ref={annotationRef}
+                value={noteDraft?.id === photo.id ? noteDraft.value : photo.reviewNote ?? ""}
+                onChange={(event) => setNoteDraft({ id: photo.id, value: event.target.value })}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape") return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setAnnotationOpen(false);
+                  setNoteDraft(null);
+                  homeRef.current?.focus();
+                }}
+              /></label>
+              <button type="submit">Save note (Enter)</button>
+              <button type="button" onClick={() => { setAnnotationOpen(false); homeRef.current?.focus(); }}>Cancel</button>
+            </form>}
+          </div>
+        ) : <button type="button" className="review-overlay-restore" onClick={() => setControlsVisible(true)}>
+          Show controls <kbd>{keyLabel("overlays")}</kbd>
+        </button>}
       </div>
 
       <div className="loupe__controls">
-        <ul className="strip" role="list" aria-label="Nearby photos">
-          {strip.map((p) => (
-            <li key={p.id}>
-              <button
-                type="button"
-                className="thumb"
-                tabIndex={-1}
-                aria-current={p.id === photoId ? "true" : undefined}
-                aria-label={describe(p)}
-                data-value={p.operatorDecision}
-                onClick={() => go(p)}
-              >
-                <PhotoImage photo={p} variant="thumbnail" loadImage={loadImage} alt="" />
-                <DecisionBadge verdict={operatorVerdict(p)} />
-              </button>
-            </li>
-          ))}
-        </ul>
+        {burst.length > 1 && <>
+          <div className="review-burst-actions" data-decision="">
+            <span>Burst · {burst.length} frames, including filtered alternatives</span>
+            <ActionButton action="replace" onClick={swap} disabledReason={
+              photo.id === (operatorChoice ?? recommendation).id ? "Choose another frame first." : null
+            }>Replace recommendation</ActionButton>
+            <ActionButton action="distinct" aria-pressed={photo.burstChoice === "distinct"} onClick={keepDistinct}>Keep distinct moment</ActionButton>
+            <ActionButton action="compare" aria-pressed={Boolean(comparisonId)} onClick={toggleComparison}>Compare / close</ActionButton>
+          </div>
+          <ReviewFilmstrip photos={burst} activeId={photo.id} loadImage={loadImage} burst queueIds={queueIds} onSelect={(p) =>
+            setAlternative({ queueId: photoId, photoId: p.id })
+          } />
+        </>}
+        <div className="review-tools-toggle">
+          <ActionButton
+            action="tools"
+            className="button--small"
+            icon={toolsExpanded ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
+            aria-expanded={toolsExpanded}
+            aria-controls={`${id}-review-tools`}
+            onClick={toggleTools}
+          >{toolsExpanded ? "Collapse review tools" : "Expand review tools"}</ActionButton>
+        </div>
+        <div id={`${id}-review-tools`} className="review-tools" hidden={!toolsExpanded}>
+        <details className="review-queue" open={burst.length <= 1}>
+          <summary>Review queue · {index + 1}/{photos.length}</summary>
+          <ReviewFilmstrip photos={photos} activeId={photoId} loadImage={loadImage} onSelect={(p) => go(p)} />
+        </details>
 
+        <details className="review-extra-controls" open={extraControlsOpen}
+          onToggle={(event) => setExtraControlsOpen(event.currentTarget.open)}>
+          <summary>Photo controls and player assignment</summary>
         <div className="loupe__bar">
           <ActionButton
             icon={<ChevronLeft size={16} />}
-            shortcut="←"
-            aria-keyshortcuts="ArrowLeft"
+            action="previous"
             disabledReason={previous ? null : "This is the first photo."}
             onClick={() => go(previous)}
           >
@@ -1382,8 +1616,7 @@ export function LoupeModal({
           </ActionButton>
           <ActionButton
             icon={<ChevronRight size={16} />}
-            shortcut="→"
-            aria-keyshortcuts="ArrowRight"
+            action="next"
             onClick={() => goForward()}
           >
             {next ? "Next" : "Finish"}
@@ -1391,8 +1624,7 @@ export function LoupeModal({
           <span className="loupe__group" data-decision="">
             <ActionButton
               icon={<Heart size={16} />}
-              shortcut="F"
-              aria-keyshortcuts="F"
+              action="favorite"
               title="Always select this photo"
               aria-pressed={verdict === "pick"}
               onClick={() => decide(verdict === "pick" ? "auto" : "pick")}
@@ -1401,8 +1633,7 @@ export function LoupeModal({
             </ActionButton>
             <ActionButton
               icon={<Ban size={16} />}
-              shortcut="X"
-              aria-keyshortcuts="X"
+              action="exclude"
               aria-pressed={verdict === "reject"}
               onClick={() => decide(verdict === "reject" ? "auto" : "reject")}
             >
@@ -1410,8 +1641,7 @@ export function LoupeModal({
             </ActionButton>
             <ActionButton
               icon={<Droplet size={16} />}
-              shortcut="B"
-              aria-keyshortcuts="B"
+              action="blurry"
               aria-pressed={verdict === "blurry"}
               onClick={() => decide(verdict === "blurry" ? "auto" : "blurry")}
             >
@@ -1419,8 +1649,7 @@ export function LoupeModal({
             </ActionButton>
             <ActionButton
               icon={<Shirt size={16} />}
-              shortcut="T"
-              aria-keyshortcuts="T"
+              action="wrongTeam"
               title="Flag incorrect team or opponent-dominant photo"
               aria-pressed={verdict === "wrong_team"}
               onClick={() => decide(verdict === "wrong_team" ? "auto" : "wrong_team")}
@@ -1429,8 +1658,7 @@ export function LoupeModal({
             </ActionButton>
             <ActionButton
               icon={<Eraser size={16} />}
-              shortcut="U"
-              aria-keyshortcuts="U"
+              action="clear"
               disabledReason={
                 photo.operatorDecision === "auto" ? "This photo has no decision." : null
               }
@@ -1440,15 +1668,14 @@ export function LoupeModal({
             </ActionButton>
             <ActionButton
               icon={<ArrowLeftRight size={16} />}
-              shortcut="S"
-              aria-keyshortcuts="S"
+              action="replace"
               title="Replace the queued photo with this alternative"
               disabledReason={
                 isAlternative
                   ? null
                   : burst.length > 1
                     ? "First press ↑ or ↓ to view another photo in this burst."
-                    : "This photo has no sharp burst alternatives."
+                    : "This photo has no burst alternatives."
               }
               onClick={swap}
             >
@@ -1457,17 +1684,15 @@ export function LoupeModal({
           </span>
           <ActionButton
             icon={<SkipForward size={16} />}
-            shortcut="N"
-            aria-keyshortcuts="N"
-            disabledReason={nextUndecided ? null : "Every other photo is decided."}
+            action="nextUnreviewed"
+            disabledReason={nextUndecided ? null : "Every other photo is human reviewed."}
             onClick={() => go(nextUndecided)}
           >
-            Next Undecided
+            Next Unreviewed
           </ActionButton>
           <ActionButton
             icon={<ScanEye size={16} />}
-            shortcut="Z"
-            aria-keyshortcuts="Z"
+            action="zoom"
             aria-pressed={zoomed}
             disabledReason={eyeBox ? null : "No eyes were detected in this photo."}
             onClick={toggleEyeZoom}
@@ -1476,8 +1701,7 @@ export function LoupeModal({
           </ActionButton>
           <ActionButton
             icon={<Sparkles size={16} />}
-            shortcut="E"
-            aria-keyshortcuts="E"
+            action="enhance"
             aria-pressed={enhancePreview}
             title="Preview export color balance and contrast"
             onClick={toggleEnhancePreview}
@@ -1505,8 +1729,7 @@ export function LoupeModal({
           )}
           <ActionButton
             icon={<SquareDashed size={16} />}
-            shortcut="O"
-            aria-keyshortcuts="O"
+            action="pose"
             aria-pressed={showOverlay}
             onClick={() => setShowOverlay((v) => !v)}
           >
@@ -1514,8 +1737,7 @@ export function LoupeModal({
           </ActionButton>
           <ActionButton
             icon={<ZoomOut size={16} />}
-            shortcut="["
-            aria-keyshortcuts="["
+            action="cropLooser"
             disabledReason={
               !layer2
                 ? "Analyze this photo before adjusting crop tightness."
@@ -1532,8 +1754,7 @@ export function LoupeModal({
           </ActionButton>
           <ActionButton
             icon={<ZoomIn size={16} />}
-            shortcut="]"
-            aria-keyshortcuts="]"
+            action="cropTighter"
             disabledReason={
               !layer2
                 ? "Analyze this photo before adjusting crop tightness."
@@ -1550,8 +1771,7 @@ export function LoupeModal({
           </ActionButton>
           <ActionButton
             icon={<Maximize2 size={16} />}
-            shortcut="V"
-            aria-keyshortcuts="V"
+            action="cropPreview"
             aria-pressed={cropPreview}
             disabledReason={activeCrop ? null : "No active auto-crop on this photo."}
             title="Compare cropped preview with full frame"
@@ -1561,8 +1781,7 @@ export function LoupeModal({
           </ActionButton>
           <ActionButton
             icon={<Crop size={16} />}
-            shortcut="C"
-            aria-keyshortcuts="C"
+            action="crop"
             aria-pressed={Boolean(photo.disableAutoCrop)}
             disabledReason={
               canToggleAutoCrop ? null : "Auto-crop is already keeping the full frame on this photo."
@@ -1578,7 +1797,7 @@ export function LoupeModal({
                 key={n}
                 type="button"
                 aria-pressed={photo.starRating === n}
-                aria-keyshortcuts={String(n)}
+                aria-keyshortcuts={bindings[`rating${n as 1 | 2 | 3 | 4 | 5}`]}
                 aria-label={`${n} ${n === 1 ? "star" : "stars"}`}
                 data-filled={n <= photo.starRating || undefined}
                 onClick={() => rate(photo.starRating === n ? 0 : n)}
@@ -1606,10 +1825,10 @@ export function LoupeModal({
                 className="loupe__player-input num"
                 value={playerDraft}
                 placeholder={playerPlaceholder}
-                aria-keyshortcuts="J #"
+                aria-keyshortcuts={bindings.player}
                 aria-invalid={Boolean(playerError) || undefined}
                 aria-describedby={playerError ? `${id}-preview-player-error` : undefined}
-                title="Enter a jersey number and an optional name. Press J or # to edit."
+                title={`Enter a jersey number and an optional name. Press ${keyLabel("player")} to edit.`}
                 onChange={(e) => handlePlayerDraftChange(e.target.value)}
                 onFocus={(e) => e.currentTarget.select()}
                 onKeyDown={(e) => {
@@ -1618,15 +1837,15 @@ export function LoupeModal({
                     e.stopPropagation();
                     setPlayerDraftState(null);
                     setPlayerErrorState(null);
-                    homeRef.current?.focus();
+                    finishPlayerEntry();
                   } else if (e.key === "Enter" && !isPlayerDraftDirty) {
                     e.preventDefault();
-                    homeRef.current?.focus();
+                    finishPlayerEntry();
                   }
                 }}
               />
               <kbd className="loupe__player-kbd" aria-hidden="true">
-                J
+                {keyLabel("player")}
               </kbd>
             </span>
             <button
@@ -1657,11 +1876,12 @@ export function LoupeModal({
             )}
           </form>
         </div>
+        </details>
 
         <div className="loupe__bar loupe__bar--status">
           <div className="review-progress">
             <span id={`${id}-decided`} className="num">
-              {decidedCount} of {photos.length} decided
+              {decidedCount} of {photos.length} human reviewed
             </span>
             <div
               className="bar"
@@ -1678,16 +1898,34 @@ export function LoupeModal({
             <input
               type="checkbox"
               checked={autoAdvance}
-              aria-keyshortcuts="A"
+              aria-keyshortcuts={bindings.autoAdvance}
               onChange={toggleAdvance}
             />
-            Auto-advance <kbd aria-hidden="true">A</kbd>
+            Auto-advance <kbd aria-hidden="true">{keyLabel("autoAdvance")}</kbd>
           </label>
           <HistoryControls {...history} warning={warning} />
         </div>
+        </div>
       </div>
 
-      <div className="loupe__inspector" role="region" aria-label="Photo details" tabIndex={0}>
+      <div id={`${id}-details`} hidden={!detailsExpanded} className="loupe__inspector" role="region" aria-label="Photo details" tabIndex={0}>
+        <ShortcutSettings />
+        <section aria-label="Human review provenance">
+          <h3>Human review</h3>
+          <p>{isHumanReviewed(photo) ? `Reviewed ${new Date(photo.humanReview!.confirmedAt!).toLocaleString()}` : "AI only / unreviewed"}</p>
+          {photo.humanReview?.corrected && <p>Human corrected</p>}
+          {photo.reviewReconsider && <p>Flagged for reconsideration</p>}
+          {photo.reviewNote && <p>{photo.reviewNote}</p>}
+          <details>
+            <summary>{photo.humanReview?.events.length ?? 0} provenance events</summary>
+            {photo.humanReview?.events.map((event) => <p key={event.id}>
+              {new Date(event.timestamp).toLocaleString()} · {event.kind} · {event.fields.join(", ") || "confirmed"} ·
+              AI {Math.round(event.assessment.score)} · prompt {event.assessment.version.prompt ?? "unknown"} ·
+              build {event.assessment.version.build?.slice(0, 7) ?? "unversioned"}
+              {event.note && ` · ${event.note}`}
+            </p>)}
+          </details>
+        </section>
         <p className="hint">
           Capture time: {capture.source.replaceAll("_", " ")} · precision{" "}
           {capture.precisionMs === null ? "unknown" : `${capture.precisionMs} ms`} ·
@@ -1696,10 +1934,10 @@ export function LoupeModal({
         {burst.length > 1 && (
           <section aria-labelledby={`${id}-burst`}>
             <h3 id={`${id}-burst`}>
-              Same burst <kbd aria-hidden="true">↑</kbd> <kbd aria-hidden="true">↓</kbd>
+              Same burst <kbd aria-hidden="true">{keyLabel("burstPrevious")}</kbd> <kbd aria-hidden="true">{keyLabel("burstNext")}</kbd>
             </h3>
             <ul className="burst" role="list">
-              {burst.map((p) => (
+              {burst.slice(Math.max(0, at - 2), at + 3).map((p) => (
                 <li key={p.id}>
                   <button
                     type="button"
@@ -1716,7 +1954,7 @@ export function LoupeModal({
                     <DecisionBadge verdict={operatorVerdict(p)} />
                     <span className="thumb__score num">{Math.round(p.finalScore)}</span>
                   </button>
-                  {learningDetails && <label className="review-advance">
+                  {<label className="review-advance">
                     <input
                       type="checkbox"
                       aria-label={`Compare ${p.fileName}`}
@@ -1730,20 +1968,20 @@ export function LoupeModal({
                 </li>
               ))}
             </ul>
-            {learningDetails && <>
+            {<>
             <p className="hint">
-              Best and Tie compare only the {burst.length} frames shown without changing favorites.
-              Check frames to keep several or record a tie.
+              Select frames with {keyLabel("select")} to keep several, record a preference, or record a tie.
             </p>
             <div className="loupe__group" data-decision="">
               <ActionButton
-                title="Prefer the current frame over the others shown"
+                title="Prefer the current frame over the explicitly selected frames"
+                disabledReason={selectedFrames.some((p) => p.id !== photo.id) ? null : "Select another frame first."}
                 onClick={() => compare(
-                  `Chose ${photo.fileName} as best of ${burst.length}`,
-                  burstEdits("best", [photo, ...burst.filter((p) => p.id !== photo.id)]),
+                  `Preferred ${photo.fileName} over selected frames`,
+                  burstEdits("best", [photo, ...selectedFrames.filter((p) => p.id !== photo.id)]),
                 )}
               >
-                Best of shown
+                Prefer over checked
               </ActionButton>
               <ActionButton
                 disabledReason={selectedFrames.length < 2 ? "Check at least two frames." : null}
@@ -2109,7 +2347,7 @@ export function LoupeModal({
               checked={enhancePreview}
               onChange={toggleEnhancePreview}
             />
-            Preview export enhancements <kbd aria-hidden="true">E</kbd>
+            Preview export enhancements <kbd aria-hidden="true">{keyLabel("enhance")}</kbd>
           </label>
           {onBackgroundBlur && (
             <BackgroundBlurSelect value={backgroundBlur} disabled={isSaving} onChange={onBackgroundBlur} />

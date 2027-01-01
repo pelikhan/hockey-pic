@@ -992,6 +992,11 @@ export interface PhotoRecord {
   manualJerseyNumber: string | null;
   manualPlayerName: string | null;
   operatorDecision: OperatorDecision;
+  /** Human provenance is never an AI score and survives analysis/ranking updates. */
+  humanReview?: import("./lib/review").HumanReview;
+  reviewNote?: string;
+  reviewReconsider?: boolean;
+  burstChoice?: "replacement" | "distinct";
   /** The operator excluded this photo because it is blurry. Used only with "reject". */
   operatorBlurry?: boolean;
   /** The operator excluded this photo because the main player is on the wrong team. Used only with "reject". */
