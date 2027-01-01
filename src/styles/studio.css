@@ -362,7 +362,7 @@ kbd {
   background: var(--surface-3);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
   color: var(--text-1);
-  font-family: var(--font-sans);
+  font-family: var(--font);
   font-size: 0.75rem;
   font-weight: 400;
   line-height: 1.4;
@@ -896,6 +896,12 @@ button.platform-pill:hover {
   z-index: 1;
 }
 
+.funnel__label-tip:hover,
+.funnel__label-tip:focus-within,
+.funnel__kept:focus-visible .funnel__label-tip {
+  z-index: 4;
+}
+
 .funnel__kept:focus-visible .funnel__label-tip:not([data-dismissed]) > .tip {
   display: block;
 }
@@ -903,6 +909,11 @@ button.platform-pill:hover {
 .funnel__note .tip-anchor {
   position: relative;
   z-index: 1;
+}
+
+.funnel__note .tip-anchor:hover,
+.funnel__note .tip-anchor:focus-within {
+  z-index: 4;
 }
 
 .funnel__note .text-button {

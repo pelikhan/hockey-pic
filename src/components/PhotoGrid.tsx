@@ -630,7 +630,7 @@ export function PhotoGrid({
           </span>
         )}
         {FUNNEL_FILTER_LABELS[filter] && (
-          <Tooltip text={FUNNEL_FILTER_EXPLANATIONS[filter]} wide>
+          <Tooltip text={FUNNEL_FILTER_EXPLANATIONS[filter]} align="end" wide>
             {(tipId) => (
               <button
                 type="button"
