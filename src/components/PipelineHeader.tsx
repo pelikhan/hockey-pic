@@ -200,7 +200,15 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           )}
         </p>
         <nav className="app-header__links" aria-label="About">
-          {props.onOpenDoctor && <ActionButton disabledReason={props.doctorBlocked} onClick={props.onOpenDoctor}>Doctor</ActionButton>}
+          {props.onOpenDoctor && (
+            <ActionButton
+              disabledReason={props.doctorBlocked}
+              title="Run browser, WebGPU, and AI model health diagnostics"
+              onClick={props.onOpenDoctor}
+            >
+              Doctor
+            </ActionButton>
+          )}
           <button type="button" aria-haspopup="dialog" onClick={() => setShowGear(true)}>
             Photographic gear
           </button>

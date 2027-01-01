@@ -43,8 +43,13 @@ import {
 } from "../types";
 import { ActionButton } from "./ActionButton";
 import { blocksButtonKey, decisionGuard } from "./decisionGuard";
-import { FUNNEL_LABELS } from "./filterFunnel";
+import {
+  DROPPED_EXPLANATIONS,
+  FUNNEL_EXPLANATIONS,
+  FUNNEL_LABELS,
+} from "./filterFunnel";
 import { HistoryControls, type OperatorHistoryControls } from "./HistoryControls";
+import { Tooltip } from "./Tooltip";
 import {
   countByFilter,
   formatGroupBadge,
@@ -133,6 +138,33 @@ const FUNNEL_FILTER_LABELS: Partial<Record<GalleryFilter, string>> = {
   "dropped:player_sharp": "Dropped: player blurry or back-focused",
   "dropped:action": "Dropped: not finalists",
   "dropped:selected": "Dropped: finalists that were not chosen",
+};
+
+const FUNNEL_FILTER_EXPLANATIONS: Partial<Record<GalleryFilter, string>> = {
+  distinct: FUNNEL_EXPLANATIONS.distinct,
+  pose: FUNNEL_EXPLANATIONS.pose,
+  player_sharp: FUNNEL_EXPLANATIONS.player_sharp,
+  action: FUNNEL_EXPLANATIONS.action,
+  "dropped:distinct": DROPPED_EXPLANATIONS.distinct,
+  "dropped:pose": DROPPED_EXPLANATIONS.pose,
+  "dropped:player_sharp": DROPPED_EXPLANATIONS.player_sharp,
+  "dropped:action": DROPPED_EXPLANATIONS.action,
+  "dropped:selected": DROPPED_EXPLANATIONS.selected,
+};
+
+const GALLERY_TAB_EXPLANATIONS: Record<GalleryTab, string> = {
+  selected:
+    "Top-ranked picks balanced across the game up to your Photos per game target, plus any photos you Favorited.",
+  panoramic:
+    "Wide-angle action sequences (breakaways, rushes, net-front battles) detected for panoramic 21:9–32:9 framing.",
+  off_balance:
+    "Possible slips, falls, or collisions detected from player pose. Check for injuries or fouls before sharing.",
+  all: "Every analyzed photo in this game, sorted by your selected metric.",
+  assigned:
+    "Photos matched to a player jersey number (by pose inference or manual assignment).",
+  favorites: "Photos you marked Favorite (F). Favorites always stay in Best.",
+  rejected:
+    "Photos flagged as blurry, back-focused, wrong team, or manually excluded (X).",
 };
 
 const MIN_CARD_WIDTH = 216;
@@ -569,19 +601,27 @@ export function PhotoGrid({
       <div className="gallery__toolbar">
         <div className="segmented" role="group" aria-label="Show">
           {filters.map(({ value, label }) => (
-            <button
+            <Tooltip
               key={value}
-              type="button"
-              aria-pressed={filter === value}
-              onClick={() => onViewChange({ ...view, filter: value })}
+              text={GALLERY_TAB_EXPLANATIONS[value]}
+              align={value === "rejected" ? "end" : "start"}
             >
-              {label}
-              <span className="num segmented__count">
-                <span className="sr-only">, </span>
-                {counts[value].toLocaleString("en-US")}
-                <span className="sr-only"> photos</span>
-              </span>
-            </button>
+              {(tipId) => (
+                <button
+                  type="button"
+                  aria-pressed={filter === value}
+                  aria-describedby={tipId}
+                  onClick={() => onViewChange({ ...view, filter: value })}
+                >
+                  {label}
+                  <span className="num segmented__count">
+                    <span className="sr-only">, </span>
+                    {counts[value].toLocaleString("en-US")}
+                    <span className="sr-only"> photos</span>
+                  </span>
+                </button>
+              )}
+            </Tooltip>
           ))}
         </div>
         {filter === "off_balance" && (
@@ -590,18 +630,23 @@ export function PhotoGrid({
           </span>
         )}
         {FUNNEL_FILTER_LABELS[filter] && (
-          <button
-            type="button"
-            className="pill gallery__dropped"
-            onClick={() => {
-              onViewChange({ ...view, filter: "all" });
-              document.getElementById("photo-gallery-main")?.focus();
-            }}
-          >
-            {FUNNEL_FILTER_LABELS[filter]}
-            <X size={14} />
-            <span className="sr-only">, remove this filter</span>
-          </button>
+          <Tooltip text={FUNNEL_FILTER_EXPLANATIONS[filter]} wide>
+            {(tipId) => (
+              <button
+                type="button"
+                className="pill gallery__dropped"
+                aria-describedby={tipId}
+                onClick={() => {
+                  onViewChange({ ...view, filter: "all" });
+                  document.getElementById("photo-gallery-main")?.focus();
+                }}
+              >
+                {FUNNEL_FILTER_LABELS[filter]}
+                <X size={14} />
+                <span className="sr-only">, remove this filter</span>
+              </button>
+            )}
+          </Tooltip>
         )}
         {time && (
           <button
@@ -931,21 +976,55 @@ const PhotoCard = memo(function PhotoCard({
         </span>
         <span className="card__details">
           <span className="card__chips">
-            {balance && <span className="chip">Off balance · {balance}</span>}
+            {balance && (
+              <span
+                className="chip"
+                title="Possible slip, fall, or collision detected from player pose. Check for injuries or fouls before sharing."
+              >
+                Off balance · {balance}
+              </span>
+            )}
             {photo.layer2?.playerFocusQuality === "blurry" ||
             photo.layer2?.playerFocusQuality === "back_focused" ? (
-              <span className="chip chip--fail">
+              <span
+                className="chip chip--fail"
+                title={
+                  photo.layer2.playerFocusQuality === "back_focused"
+                    ? "Background is sharper than the player — camera focused behind the subject"
+                    : "Player’s head and jersey fell below the minimum sharpness gate"
+                }
+              >
                 {formatPlayerFocus(photo.layer2)}
               </span>
             ) : isPhotoBlurry(photo) || verdict === "blurry" ? (
-              <span className="chip chip--fail">Blurry</span>
+              <span
+                className="chip chip--fail"
+                title="Player fell below the minimum sharpness gate or was marked blurry"
+              >
+                Blurry
+              </span>
             ) : photo.layer2?.playerFocusQuality === "soft" ? (
-              <span className="chip">{formatPlayerFocus(photo.layer2)}</span>
+              <span
+                className="chip"
+                title="Slightly soft focus measured on the player’s head and jersey"
+              >
+                {formatPlayerFocus(photo.layer2)}
+              </span>
             ) : photo.layer2?.playerFocusQuality === "tack_sharp" ? (
-              <span className="chip chip--eyes">{formatPlayerFocus(photo.layer2)}</span>
+              <span
+                className="chip chip--eyes"
+                title="Crisp focus measured directly on the player’s head and jersey"
+              >
+                {formatPlayerFocus(photo.layer2)}
+              </span>
             ) : null}
             {verdict === "wrong_team" && (
-              <span className="chip chip--fail">Wrong team</span>
+              <span
+                className="chip chip--fail"
+                title="Flagged as opponent-dominant or wrong team (excluded from Best)"
+              >
+                Wrong team
+              </span>
             )}
             {player?.isPoseInferred && (
               <span className="chip" title="Player inferred from learned pose">

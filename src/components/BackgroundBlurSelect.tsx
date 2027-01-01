@@ -8,12 +8,13 @@ export function BackgroundBlurSelect({ value, onChange, disabled }: {
 }) {
   const id = useId();
   return (
-    <p className="field">
+    <div className="field">
       <label htmlFor={id}>Background blur for all picks</label>
       <select
         id={id}
         value={value}
         disabled={disabled}
+        aria-describedby={`${id}-hint`}
         onChange={(event) => {
           const mode = event.target.value;
           if (mode === "auto" || mode === "on" || mode === "off") onChange(mode);
@@ -23,6 +24,9 @@ export function BackgroundBlurSelect({ value, onChange, disabled }: {
         <option value="auto">Auto (portrait face closeups on rink)</option>
         <option value="on">On (portrait face closeups)</option>
       </select>
-    </p>
+      <p id={`${id}-hint`} className="hint">
+        Auto blurs distracting rink backgrounds on portrait closeups; On blurs all portrait face closeups.
+      </p>
+    </div>
   );
 }

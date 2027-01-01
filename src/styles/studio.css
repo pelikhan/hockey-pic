@@ -355,17 +355,38 @@ kbd {
   inset-inline-start: 0;
   z-index: 30;
   inline-size: max-content;
-  max-inline-size: 240px;
+  max-inline-size: 272px;
   padding: 6px 9px;
   border: 1px solid var(--control-line);
   border-radius: var(--radius-s);
   background: var(--surface-3);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
   color: var(--text-1);
+  font-family: var(--font-sans);
   font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.4;
   text-align: start;
+  text-decoration: none;
+  white-space: normal;
   /* Not `visibility`: a hidden box near the edge would still widen the page. */
   display: none;
+}
+
+.tip--end {
+  inset-inline: auto 0;
+}
+
+.tip--above {
+  inset-block: auto calc(100% + 6px);
+}
+
+.tip--above::before {
+  inset: 100% 0 -7px;
+}
+
+.tip--wide {
+  max-inline-size: min(340px, 85vw);
 }
 
 /* Bridges the gap so the pointer can move onto the tooltip. */
@@ -807,9 +828,8 @@ button.platform-pill:hover {
 
 .funnel__stages {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 2px;
-  overflow: hidden;
   border-radius: var(--radius-m);
 }
 
@@ -824,6 +844,21 @@ button.platform-pill:hover {
   background: var(--surface-2);
 }
 
+.funnel__stage:first-child {
+  border-start-start-radius: var(--radius-m);
+  border-end-start-radius: var(--radius-m);
+}
+
+.funnel__stage:last-child {
+  border-start-end-radius: var(--radius-m);
+  border-end-end-radius: var(--radius-m);
+}
+
+.funnel__stage:hover,
+.funnel__stage:focus-within {
+  z-index: 2;
+}
+
 .funnel__kept {
   display: flex;
   align-items: baseline;
@@ -836,14 +871,14 @@ button.platform-pill:hover {
 }
 
 /* Stretch the kept button across the card, below the separate dropped link. */
-.funnel__kept:enabled::after {
+.funnel__kept:not([aria-disabled="true"])::after {
   content: "";
   position: absolute;
   inset: 0;
   cursor: pointer;
 }
 
-.funnel__kept:enabled:hover::after,
+.funnel__kept:not([aria-disabled="true"]):hover::after,
 .funnel__kept[aria-pressed="true"]::after {
   background: var(--accent-soft);
 }
@@ -852,9 +887,34 @@ button.platform-pill:hover {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 
+.funnel__kept[aria-disabled="true"] {
+  cursor: default;
+}
+
+.funnel__label-tip {
+  position: relative;
+  z-index: 1;
+}
+
+.funnel__kept:focus-visible .funnel__label-tip:not([data-dismissed]) > .tip {
+  display: block;
+}
+
+.funnel__note .tip-anchor {
+  position: relative;
+  z-index: 1;
+}
+
 .funnel__note .text-button {
   position: relative;
   cursor: pointer;
+}
+
+.funnel__dropped-text,
+.tip-help {
+  text-decoration: underline dotted var(--control-line);
+  text-underline-offset: 3px;
+  cursor: help;
 }
 
 .funnel__capture-actions {
@@ -871,6 +931,12 @@ button.platform-pill:hover {
   align-items: center;
   gap: 4px;
   font-size: 0.8rem;
+}
+
+.funnel__capture-limit label {
+  text-decoration: underline dotted var(--control-line);
+  text-underline-offset: 3px;
+  cursor: help;
 }
 
 .funnel__capture-limit input {
@@ -1318,11 +1384,15 @@ details[open] > .controls__toggle svg {
 }
 
 .stepper {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 3px 8px;
   padding-block: 3px;
+}
+
+.stepper .hint {
+  grid-column: 1 / -1;
 }
 
 .stepper__control {
