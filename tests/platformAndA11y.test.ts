@@ -401,10 +401,10 @@ describe("Save and import actions", () => {
     }));
   };
 
-  const studioHeader = (platformReport: PlatformGateReport) => {
+  const studioHeader = (platformReport: PlatformGateReport, hasSelectedFolder = false, photoCount = 10) => {
     const noop = vi.fn();
     return renderToStaticMarkup(createElement(PipelineHeader, {
-      platformReport, phase: "idle", isSaving: false, photoCount: 10,
+      platformReport, phase: "idle", isSaving: false, photoCount, hasSelectedFolder,
       organization: SNOKING_ORGANIZATION, teamJersey: null,
       onSelectTeamJersey: noop, onOpenFolder: noop, onOpenDiagnostics: noop,
     }));
@@ -412,8 +412,17 @@ describe("Save and import actions", () => {
 
   it("keeps the folder action without a subtitle under the Studio title", async () => {
     const markup = studioHeader(await runPlatformPreflight(chromeScope()));
-    expect(markup).toContain("Open SD Card / Folder");
+    expect(markup).toContain("<span>Open SD Card / Folder</span>");
     expect(markup).not.toContain("Insert a Canon card");
+  });
+
+  it("shows only the folder icon after selection even when no photos have loaded", async () => {
+    const markup = studioHeader(await runPlatformPreflight(chromeScope()), true, 0);
+    const folderButton = markup.match(/<button\b[^>]*aria-label="Open SD Card \/ Folder"[^>]*>.*?<\/button>/)?.[0];
+    expect(folderButton).toContain("<svg");
+    expect(folderButton).toContain("aria-keyshortcuts=");
+    expect(folderButton).not.toContain("<span>");
+    expect(folderButton).not.toContain("<kbd");
   });
 
   it("shows one organization and keeps the jersey color selector without a roster action", async () => {
@@ -437,7 +446,7 @@ describe("Save and import actions", () => {
       { id: "game_2", label: "Game 2 · Jan 18, 9:00 AM (520 photos)", photoCount: 520, teamJersey: "color" as const },
     ];
     const baseProps: PipelineHeaderProps = {
-      platformReport: report, phase: "idle", isSaving: false, photoCount: 970,
+      platformReport: report, phase: "idle", isSaving: false, photoCount: 970, hasSelectedFolder: true,
       organization: SNOKING_ORGANIZATION,
       detectedGames, selectedGameId: "__all_games__", onSelectGame: noop,
       gameJerseys, onSelectGameTeamJersey: noop,

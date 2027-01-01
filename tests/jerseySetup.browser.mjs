@@ -87,7 +87,9 @@ test("Studio previews unprocessed photos and requires a jersey for each game in 
       }
     };
   });
-  await page.getByRole("button", { name: /Open SD Card \/ Folder/ }).click();
+  const openFolder = page.getByRole("button", { name: "Open SD Card / Folder", exact: true });
+  assert.equal(await openFolder.getByText("Open SD Card / Folder", { exact: true }).isVisible(), true);
+  await openFolder.click();
   await page.getByText(/Found 14 photos across 2 games/).waitFor();
   const gamePicker = page.getByRole("combobox", { name: "Game", exact: true });
   const gameCountScreenshots = process.env.GAME_COUNTS_SCREENSHOTS_DIR;
@@ -103,6 +105,10 @@ test("Studio previews unprocessed photos and requires a jersey for each game in 
     await page.screenshot({ path: join(screenshots, "jersey-before.png") });
     return;
   }
+  assert.equal(await openFolder.isEnabled(), true);
+  assert.equal(await openFolder.locator("svg").isVisible(), true);
+  assert.equal(await openFolder.getByText("Open SD Card / Folder", { exact: true }).isVisible(), false);
+  assert.equal(await openFolder.locator("kbd").isVisible(), false);
 
   const run = page.getByRole("button", { name: "Run", exact: true });
   const setup = page.getByRole("region", { name: /choose our jersey/i });

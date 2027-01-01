@@ -58,6 +58,7 @@ export interface PipelineHeaderProps {
   modelLoads?: PipelineProgress["modelLoads"];
   isSaving: boolean;
   photoCount: number;
+  hasSelectedFolder: boolean;
   organization: { name: string; url: string };
   /** Games found on the opened card. The picker appears when there are two or more. */
   detectedGames?: DetectedGame[];
@@ -408,10 +409,12 @@ export function PipelineHeader(props: PipelineHeaderProps) {
       <div className="app-header__actions" role="group" aria-label="Source">
         <ActionButton
           icon={<HardDrive size={16} />}
+          iconOnly={props.hasSelectedFolder}
+          aria-label="Open SD Card / Folder"
           action="openFolder"
           disabledReason={folderBlocked}
           onClick={props.onOpenFolder}
-          variant={photoCount === 0 ? "primary" : "default"}
+          variant={props.hasSelectedFolder ? "default" : "primary"}
         >
           Open SD Card / Folder
         </ActionButton>

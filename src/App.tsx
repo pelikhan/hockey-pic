@@ -1554,6 +1554,7 @@ export function App() {
         modelLoads={progress.modelLoads}
         isSaving={isSaveBusy}
         photoCount={activeGamePhotos.length}
+        hasSelectedFolder={sourceName !== null}
         organization={SNOKING_ORGANIZATION}
         detectedGames={headerDetectedGames}
         selectedGameId={missingGame ? undefined : selectedGame?.id ?? ALL_GAMES_ID}
