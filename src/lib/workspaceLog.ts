@@ -179,6 +179,7 @@ export interface SavedAnnotations {
 // Other cleared fields are absent from a photo record.
 const NULL_WHEN_CLEARED = new Set(["manualJerseyNumber", "manualPlayerName"]);
 const FIELD_NAMES = new Set([
+  "humanReview", "reviewNote", "reviewReconsider", "burstChoice",
   "operatorDecision", "operatorBlurry", "operatorWrongTeam", "disableAutoCrop", "cropAdjustment",
   "cropModeOverride", "disableGroupAutoCrop", "panoramicOverride", "scoreboardOverride", "starRating",
   "manualJerseyNumber", "manualPlayerName", "manualGroupCategory", "manualExcludedSubjectIds",
@@ -214,9 +215,7 @@ export class WorkspaceLog {
   private pending: PendingRow[] = [];
   private data: FileSystemDirectoryHandle | null = null;
   private queue: Promise<void> = Promise.resolve();
-  private storing: Promise<void> = Promise.resolve();
   private unstored = false;
-  private version = 0;
   private error: string | null = null;
   /** Waiting rows from an earlier page may already be in the files. */
   private mayBeWritten = new Set<string>();
@@ -243,18 +242,43 @@ export class WorkspaceLog {
       ...annotations.map((row): PendingRow => ({ file: "annotations", row })),
       ...results.map((row): PendingRow => ({ file: "results", row })),
     );
-    this.store();
+    this.unstored = true;
+    this.report();
     void this.flush();
   }
 
   flush(): Promise<void> {
     this.queue = this.queue.then(async () => {
       await this.restored;
-      const batch = [...this.pending];
-      if (!this.data || batch.length === 0) return;
-      const data = this.data;
+      if (!this.pending.length && !this.data) return;
       try {
         await withWorkspaceLock(this.workspaceId, async () => {
+          // Another tab may have queued decisions or flushed our earlier batch.
+          const data = this.data;
+          const saved = await loadPreference<PendingRow[]>(this.preferenceKey).catch((error) => {
+            if (!data) throw error;
+            // Browser storage may be unavailable even when the drive is writable.
+            return null;
+          });
+          const byId = new Map(saved?.map((entry) => [entry.row.id, entry]));
+          for (const entry of this.pending) byId.set(entry.row.id, entry);
+          const batch = [...byId.values()];
+          if (!batch.length) return;
+          this.pending = [...batch];
+          for (const entry of saved ?? []) this.mayBeWritten.add(entry.row.id);
+          if (this.unstored && saved !== null) {
+            try {
+              await savePreference(this.preferenceKey, batch);
+              this.unstored = this.pending.length > batch.length;
+              this.report();
+            } catch (error) {
+              if (!data) throw error;
+            }
+          }
+          if (!data) {
+            for (const id of byId.keys()) this.mayBeWritten.add(id);
+            return;
+          }
           for (const file of Object.keys(LOG_FILES) as LogFile[]) {
             let rows = batch.filter((entry) => entry.file === file).map((entry) => entry.row);
             if (rows.some((row) => this.mayBeWritten.has(row.id))) {
@@ -265,12 +289,12 @@ export class WorkspaceLog {
             for (const row of rows) this.mayBeWritten.add(row.id);
             await appendJsonl(data, LOG_FILES[file], rows);
           }
+          if (saved !== null) await savePreference(this.preferenceKey, []);
+          this.pending = this.pending.filter((entry) => !byId.has(entry.row.id));
+          this.unstored = this.pending.length > 0;
+          for (const id of byId.keys()) this.mayBeWritten.delete(id);
+          this.error = null;
         });
-        const done = new Set(batch);
-        this.pending = this.pending.filter((entry) => !done.has(entry));
-        for (const { row } of batch) this.mayBeWritten.delete(row.id);
-        this.error = null;
-        this.store();
       } catch (error) {
         this.error = error instanceof Error ? error.message : String(error);
       }
@@ -290,18 +314,6 @@ export class WorkspaceLog {
 
   private get preferenceKey() {
     return `workspace_pending_${this.workspaceId}`;
-  }
-
-  private store() {
-    this.unstored = this.pending.length > 0;
-    const version = ++this.version;
-    this.report();
-    this.storing = this.storing.then(async () => {
-      await this.restored;
-      await savePreference(this.preferenceKey, [...this.pending]);
-      if (version === this.version) this.unstored = false;
-      this.report();
-    }).catch(() => {});
   }
 
   get status(): LogStatus {

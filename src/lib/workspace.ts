@@ -168,11 +168,21 @@ export async function appendJsonl(
   }
 }
 
-/** Only one tab writes to a workspace at a time. */
-export const withWorkspaceLock = <T>(workspaceId: string, work: () => Promise<T>): Promise<T> =>
-  typeof navigator !== "undefined" && navigator.locks
-    ? navigator.locks.request(`rinkrank-workspace-${workspaceId}`, work) as Promise<T>
-    : work();
+/** Only one tab writes to a workspace at a time. Without Web Locks, serialize within this page. */
+const localLocks = new Map<string, Promise<void>>();
+export async function withWorkspaceLock<T>(workspaceId: string, work: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    return navigator.locks.request(`rinkrank-workspace-${workspaceId}`, work);
+  }
+  const next = (localLocks.get(workspaceId) ?? Promise.resolve()).then(work);
+  const done = next.then(() => {}, () => {});
+  localLocks.set(workspaceId, done);
+  try {
+    return await next;
+  } finally {
+    if (localLocks.get(workspaceId) === done) localLocks.delete(workspaceId);
+  }
+}
 
 const readManifest = async (workspace: PhotoWorkspace) =>
   (await readJsonl<ImportedFile>(workspace.data, PHOTOS_FILE)).filter(
@@ -212,18 +222,22 @@ async function findFile(root: FileSystemDirectoryHandle, path: string): Promise<
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const sizeKey = (name: string, bytes: number) => `${name.toUpperCase()}|${bytes}`;
 
-/**
- * Copies photos into `games/`, one folder per game. Never changes the source, and never
- * replaces a file that has other content.
- */
-export async function importPhotos({ workspace, source, assets, signal, onProgress }: {
+interface ImportOptions {
   workspace: PhotoWorkspace;
   source: FileSystemDirectoryHandle;
   /** All photos found in `source`. */
   assets: readonly DiscoveredAsset[];
   signal: AbortSignal;
   onProgress?: (progress: ImportProgress) => void;
-}): Promise<ImportSummary> {
+}
+
+/** Copies photos by game, without changing the source or replacing other content. */
+export function importPhotos(options: ImportOptions): Promise<ImportSummary> {
+  // Reserve names and update the manifest together, even when two tabs import.
+  return withWorkspaceLock(`import-${options.workspace.id}`, () => copyPhotos(options));
+}
+
+async function copyPhotos({ workspace, source, assets, signal, onProgress }: ImportOptions): Promise<ImportSummary> {
   if ((await workspace.root.resolve(source)) !== null || (await source.resolve(workspace.root)) !== null) {
     throw new Error("Choose a card or folder outside the workspace.");
   }
@@ -261,14 +275,12 @@ export async function importPhotos({ workspace, source, assets, signal, onProgre
     for (const id of session.photoIds) gameOf.set(id, folder);
   }
 
-  const isImported = async (file: File, name: string): Promise<boolean> => {
+  const importedCopy = async (file: File, name: string, hash: string): Promise<ImportedFile | undefined> => {
     for (const row of bySize.get(sizeKey(name, file.size)) ?? []) {
-      // A photo that was removed from the workspace can be imported again.
-      if ((await findFile(workspace.games, row.file))?.size !== row.bytes) continue;
-      if (Math.abs(Date.parse(row.originalTime) - file.lastModified) <= SAME_TIME_MS) return true;
-      if ((await sha256(await file.arrayBuffer())) === row.sha256) return true;
+      if (row.sha256 !== hash) continue;
+      const copy = await findFile(workspace.games, row.file);
+      if (copy?.size === row.bytes && await sha256(await copy.arrayBuffer()) === hash) return row;
     }
-    return false;
   };
 
   let rows: ImportedFile[] = [];
@@ -286,29 +298,36 @@ export async function importPhotos({ workspace, source, assets, signal, onProgre
     rows = [];
   };
 
-  const importAsset = async (asset: DiscoveredAsset, game: string): Promise<number> => {
+  const importAsset = async (asset: DiscoveredAsset, game: string): Promise<void> => {
     const found = [{ name: asset.fileName, file: asset.primaryFile }];
     if (asset.rawFileName && asset.rawFileName !== asset.fileName) {
       found.push({ name: asset.rawFileName, file: asset.rawFile });
     }
     const files: Array<{ name: string; file: File; data: ArrayBuffer; hash: string }> = [];
+    let companion: ImportedFile | undefined;
     for (const { name, file } of found) {
       if (!file) throw new Error(`Cannot read "${name}".`);
-      if (await isImported(file, name)) continue;
       const data = await file.arrayBuffer();
-      files.push({ name, file, data, hash: await sha256(data) });
+      const hash = await sha256(data);
+      const existing = await importedCopy(file, name, hash);
+      if (existing) companion = existing;
+      else files.push({ name, file, data, hash });
     }
-    if (files.length === 0) return 0;
+    if (files.length === 0) return;
 
     const folders = asset.relativePath.split("/").slice(0, -1);
-    const parent = folders[folders.length - 1] ?? "";
+    // An earlier import may have put the matching JPEG in a collision folder.
+    const parent = companion?.game === game
+      ? companion.file.split("/").slice(1, -1).join("/")
+      : folders[folders.length - 1] ?? "";
     const stem = withoutExtension(asset.fileName);
     const gameDir = await workspace.games.getDirectoryHandle(game, { create: true });
     for (let n = 1; ; n++) {
       const folder = n === 1 ? parent : `${parent || "photos"}-${n}`;
       const photo = [game, folder, stem].filter(Boolean).join("/");
       const claimed = timesByPhoto.get(photo.toUpperCase());
-      if (claimed !== undefined && Math.abs(claimed - files[0].file.lastModified) > SAME_TIME_MS) continue;
+      if (claimed !== undefined && photo !== companion?.photo &&
+          Math.abs(claimed - files[0].file.lastModified) > SAME_TIME_MS) continue;
       const dir = folder ? await gameDir.getDirectoryHandle(folder, { create: true }) : gameDir;
 
       const present = new Set<string>();
@@ -322,7 +341,6 @@ export async function importPhotos({ workspace, source, assets, signal, onProgre
       }
       if (isTaken) continue;
 
-      const copied: ImportedFile[] = [];
       for (const { name, file, data, hash } of files) {
         if (!present.has(name)) {
           try {
@@ -332,8 +350,6 @@ export async function importPhotos({ workspace, source, assets, signal, onProgre
             }
           } catch (error) {
             await dir.removeEntry(name).catch(() => {});
-            // Keep the record of a file that was already copied.
-            rows.push(...copied);
             throw error;
           }
         }
@@ -344,11 +360,10 @@ export async function importPhotos({ workspace, source, assets, signal, onProgre
           originalTime: new Date(file.lastModified).toISOString(),
           importedAt: new Date().toISOString(), transaction,
         };
-        copied.push(row);
+        rows.push(row);
         remember(row);
       }
-      rows.push(...copied);
-      return copied.length;
+      return;
     }
   };
 
@@ -361,24 +376,23 @@ export async function importPhotos({ workspace, source, assets, signal, onProgre
     }
     onProgress?.({ completed: index, total: assets.length, currentFile: asset.fileName });
     const game = gameOf.get(`new:${index}`) ?? UNSORTED;
+    const before = rows.length;
     try {
-      const files = await importAsset(asset, game);
-      if (files > 0) {
-        summary.photos++;
-        summary.files += files;
-        games.add(game);
-      } else {
-        summary.alreadyImported++;
-      }
+      await importAsset(asset, game);
+      if (rows.length === before) summary.alreadyImported++;
       consecutiveFailures = 0;
     } catch (error) {
-      summary.failedFiles.push(asset.fileName);
+      summary.failedFiles.push(rows.length > before && asset.rawFileName ? asset.rawFileName : asset.fileName);
       summary.error = error instanceof Error ? error.message : String(error);
-      if (++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-        summary.stopped = true;
-        break;
-      }
+      summary.stopped = ++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES;
     }
+    // A JPEG can succeed even when its RAW companion fails.
+    if (rows.length > before) {
+      summary.photos++;
+      summary.files += rows.length - before;
+      games.add(game);
+    }
+    if (summary.stopped) break;
     if (rows.length >= MANIFEST_BATCH) await saveRows();
   }
   await saveRows();

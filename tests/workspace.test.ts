@@ -150,16 +150,37 @@ describe("photo workspace", () => {
 
     card.add("100CANON/IMG_0002.JPG", "earlier", GAME_1 - 60_000);
     const second = new MemoryDir("Second camera");
-    second.add("100CANON/IMG_0001.JPG", "other camera", GAME_1 + 120_000);
+    // Both cameras used the same name, size and timestamp for different photos.
+    second.add("100CANON/IMG_0001.JPG", "other camera", GAME_1);
     expect(await importAll(workspace, card)).toMatchObject({ photos: 1, alreadyImported: 1 });
-    await importAll(workspace, second);
+    expect(await importAll(workspace, second)).toMatchObject({ photos: 1, alreadyImported: 0 });
+    expect(await importAll(workspace, second)).toMatchObject({ photos: 0, alreadyImported: 1 });
+    second.add("100CANON/IMG_0001.CR3", "other raw", GAME_1 + 5000);
+    expect(await importAll(workspace, second)).toMatchObject({ files: 1 });
 
     const games = root.children.get("games") as MemoryDir;
     expect(games.paths()).toEqual([
+      "2026-01-10_18-00-00/100CANON-2/IMG_0001.CR3",
       "2026-01-10_18-00-00/100CANON-2/IMG_0001.JPG",
       "2026-01-10_18-00-00/100CANON/IMG_0001.JPG",
       "2026-01-10_18-00-00/100CANON/IMG_0002.JPG",
     ]);
+  });
+
+  it("counts the JPEG when its RAW companion cannot be copied", async () => {
+    const { root, workspace } = await open();
+    const card = new MemoryDir("EOS");
+    card.add("IMG_0001.JPG", "jpeg", GAME_1);
+    card.add("IMG_0001.CR3", "raw", GAME_1);
+    const game = await (await root.getDirectoryHandle("games"))
+      .getDirectoryHandle("2026-01-10_18-00-00", { create: true });
+    (await game.getFileHandle("IMG_0001.CR3", { create: true })).failWrites = true;
+    expect(await importAll(workspace, card)).toMatchObject({
+      photos: 1, files: 1, games: [game.name], failedFiles: ["IMG_0001.CR3"],
+    });
+    expect(await manifest(workspace)).toHaveLength(1);
+    expect(await importAll(workspace, card)).toMatchObject({ files: 1, failedFiles: [] });
+    expect(new Set((await manifest(workspace)).map((row) => row.photo)).size).toBe(1);
   });
 
   it("says to import again when copies cannot be recorded, and then records them", async () => {
@@ -209,6 +230,34 @@ describe("annotation log", () => {
     expect(replayAnnotations([...favorite, ...undo]).photos.get(key)).toMatchObject({
       operatorDecision: "auto", starRating: 0,
     });
+  });
+
+  it("restores review history, notes, flags and burst choices from the log alone", () => {
+    const reviewed = { ...edited[0], reviewNote: "Check focus", reviewReconsider: true, burstChoice: "distinct" } as const;
+    const changes = photoChangeRows({ type: "edit", before: [photo], after: [reviewed] });
+    const key = "GAME/100CANON/IMG_0001";
+    expect(replayAnnotations(changes).photos.get(key)).toMatchObject({
+      humanReview: reviewed.humanReview, reviewNote: "Check focus", reviewReconsider: true, burstChoice: "distinct",
+    });
+    const undo = photoChangeRows({ type: "edit", action: "undo", before: [reviewed], after: [photo] });
+    expect(replayAnnotations([...changes, ...undo]).photos.get(key)).toMatchObject({
+      humanReview: undefined, reviewNote: undefined, reviewReconsider: undefined, burstChoice: undefined,
+    });
+  });
+
+  it("keeps both tabs' disconnected decisions and does not replay them twice", async () => {
+    const { workspace } = await open();
+    const first = new WorkspaceLog(workspace.id);
+    const second = new WorkspaceLog(workspace.id);
+    const other = { ...favorite[0], id: crypto.randomUUID(), photo: "game/100CANON/IMG_0002" };
+    first.append(favorite);
+    second.append([other]);
+    await Promise.all([first.flush(), second.flush()]);
+    const reopened = new WorkspaceLog(workspace.id);
+    await reopened.connect(workspace);
+    expect((await rows(workspace)).map((row) => row.id).sort()).toEqual([favorite[0].id, other.id].sort());
+    await Promise.all([first.connect(workspace), second.connect(workspace)]);
+    expect(await rows(workspace)).toHaveLength(2);
   });
 
   it("keeps rows while the folder cannot be written, then writes each row once", async () => {
