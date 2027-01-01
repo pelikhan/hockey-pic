@@ -1204,6 +1204,7 @@ export interface PipelineProgress {
   selectedCount: number;
   modelDownloadPercent: number | null;
   activeModelLabel: string | null;
+  modelFailures?: Partial<Record<"jersey_ocr" | "siglip", string>>;
   startedAtMs: number | null;
   elapsedMs: number;
   errorDetail?: string;

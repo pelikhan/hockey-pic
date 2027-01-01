@@ -2225,6 +2225,26 @@ describe("Inference stack environment & worker protocol", () => {
     }
   });
 
+  it("preserves the WebGPU load error for Action instead of attempting a CPU model", async () => {
+    await unloadAllModels();
+    vi.stubGlobal("navigator", {});
+    await probeWebGpuCapabilities();
+    vi.spyOn(RawImage, "fromBlob").mockResolvedValue(
+      new RawImage(new Uint8ClampedArray(64 * 64 * 3), 64, 64, 3),
+    );
+    const progress = vi.fn();
+    try {
+      const scores = await runSiglipZeroShot(new Blob(), DEFAULT_PIPELINE_CONFIG.siglipModelId, progress);
+      expect(scores.siglipFallbackReason).toContain("Action requires WebGPU");
+      expect(progress).toHaveBeenCalledWith(DEFAULT_PIPELINE_CONFIG.siglipModelId, 100, scores.siglipFallbackReason);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      await probeWebGpuCapabilities();
+      await unloadAllModels();
+    }
+  });
+
   it.each([false, true])("fails Florence-2 OCR without CPU fallback (WebGPU available: %s)", async (gpuAvailable) => {
     await unloadAllModels();
     vi.stubGlobal("navigator", gpuAvailable ? {

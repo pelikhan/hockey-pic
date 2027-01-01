@@ -49,7 +49,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["tests/**/*.{ts,tsx}"],
+    files: ["tests/**/*.{ts,tsx,mjs}"],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: "module",

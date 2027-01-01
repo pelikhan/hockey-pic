@@ -65,7 +65,7 @@ The compute worker handles SD-card scanning, burst grouping, live ranking, metad
    - Groups burst candidates and protects favorites from duplicate limits.
 
 4. **Layer 3 — semantic reranking and player resolution**
-   - Waits for Capture, Pose & Eyes, Player Sharp, and Distinct to drain, then runs Florence-2 jersey OCR on selected candidates before SigLIP. OCR requires WebGPU and reports failures instead of falling back to CPU/WASM.
+   - Waits for Capture, Pose & Eyes, Player Sharp, and Distinct to drain, then runs Florence-2 jersey OCR on selected candidates before SigLIP. Both models require WebGPU. A load failure can trigger one WebGPU retry after freeing other models, never a CPU/WASM model retry. Action retains its pixel estimate when scoring fails. The first failure for each stage is available as a category in the issue draft; raw errors stay local.
    - Uses SigLIP to score action and aesthetic qualities.
    - Uses Qwen for targeted jersey, partial-cue, and captaincy reads on selected candidates, appending upright-rectified jersey/nameplate/sleeve detail strips when skater keypoints indicate torso tilt.
    - Propagates identities idempotently across same-frame teammate exclusion, pan-compensated burst tracklets, and active goalie backfill while counting confirmed and resolved matches toward roster coverage.

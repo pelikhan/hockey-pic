@@ -602,7 +602,12 @@ export async function runLayeredPipeline(
       const text = reason instanceof Error ? reason.message : String(reason);
       const entry = modelProblems.get(model);
       if (entry) entry.count += 1;
-      else modelProblems.set(model, { count: 1, reason: text || "unknown error" });
+      else {
+        modelProblems.set(model, { count: 1, reason: text || "unknown error" });
+        if (model === "jersey_ocr" || model === "siglip") {
+          emitProgress({ modelFailures: { ...progress.modelFailures, [model]: text } });
+        }
+      }
     };
     const modelProblemText: Record<SemanticModel, [string, string]> = {
       pose: ["Pose model failed on", "pixel estimate used"],

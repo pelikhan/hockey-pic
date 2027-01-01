@@ -1710,6 +1710,7 @@ export function App() {
         platformReport={platformReport}
         isCheckingPlatform={isCheckingPlatform}
         phase={progress.phase}
+        modelFailures={progress.modelFailures}
         isSaving={isSaveBusy}
         sourceName={sourceName}
         photoCount={activeGamePhotos.length}

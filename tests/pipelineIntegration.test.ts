@@ -1108,7 +1108,10 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
         },
       },
       onProgress: (p) => {
-        if (p.phase === "complete") finalMessage = p.message;
+        if (p.phase === "complete") {
+          finalMessage = p.message;
+          expect(p.modelFailures?.jersey_ocr).toBe("simulated florence2 OOM");
+        }
         if (p.phase === "layer3_jersey_ocr" || (p.jerseyOcrTotal ?? 0) > 0) {
           ocrProgress.push({
             done: p.jerseyOcrCompleted ?? 0,

@@ -36,4 +36,8 @@ Offline evaluation and pose benchmarks are documented in [`scripts/README.md`](.
 
 Pull requests run lint, typecheck, the fast test suite, and build. Pushes to `main` run the full test suite before deploying `dist/` to GitHub Pages.
 
+**Florence browser integration** runs separately on relevant pull requests or manually from Actions. To reproduce with Chrome and Node 22.18+ installed, run `npm run build && npm run test:florence`. A fresh browser profile downloads the real Florence-2 weights from Hugging Face. The test requires the bundled worker to create the WebGPU session and finish OCR on a synthetic image, not recognize a particular number. Download, adapter, session and inference errors fail the job.
+
+The hosted Linux runner uses Chrome's SwiftShader software WebGPU adapter, not a hardware GPU. The test calls the worker directly rather than the studio's hardware-only preflight. ONNX CPU fallback stays disabled. Run locally on a hardware adapter to investigate driver-specific errors.
+
 The Pages build sets `VITE_PUBLISHED_COMMIT_SHA` to the workflow commit. The GitHub icon next to the studio title shows the short SHA and links to that commit. Local builds without this value link to the repository instead.
