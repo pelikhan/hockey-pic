@@ -4,6 +4,8 @@ import type {
   GroupSubjectSharpnessInput,
   InferenceWorkerRequest,
   InferenceWorkerResponse,
+  JerseyReadTarget,
+  JerseyReadTargetResult,
   Keypoint2D,
   Layer2PoseAnalysis,
   MetricsWorkerAnalyzeSuccess,
@@ -626,6 +628,31 @@ export class InferenceWorkerClient {
         : {}),
       siglipFallbackReason: res.siglipFallbackReason ?? null,
     };
+  }
+
+  async runJerseyReads(
+    photoId: string,
+    imageBlob: Blob,
+    originalBlob: Blob | null,
+    modelId: string,
+    targets: JerseyReadTarget[],
+    signal?: AbortSignal,
+  ): Promise<JerseyReadTargetResult[]> {
+    const res = await this.send<
+      Extract<InferenceWorkerResponse, { type: "jersey_reads_result" }>
+    >(
+      (requestId) => ({
+        type: "run_jersey_reads",
+        requestId,
+        photoId,
+        imageBlob,
+        originalBlob,
+        modelId,
+        targets,
+      }),
+      signal,
+    );
+    return res.reads;
   }
 
   async unloadModels(signal?: AbortSignal): Promise<void> {

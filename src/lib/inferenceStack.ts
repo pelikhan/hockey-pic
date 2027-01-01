@@ -9,6 +9,7 @@ import {
   type PreTrainedModel,
   type Processor,
   type ProgressCallback,
+  type ImageToTextPipeline,
   type ProgressInfo,
   type ZeroShotImageClassificationOutput,
   type ZeroShotImageClassificationPipeline,
@@ -16,6 +17,8 @@ import {
 
 import type {
   BoundingBoxNormalized,
+  JerseyReadTarget,
+  JerseyReadTargetResult,
   Layer2PoseAnalysis,
   ModelLoadDiagnostic,
   PoseDetection,
@@ -43,6 +46,7 @@ import { defaultExifMetadata } from "./canonContainer";
 import { computeLayer1MetricsFromRgba } from "./imageMetrics";
 import { createModelCache } from "./modelCache";
 import { MODEL_DB_NAME } from "../pipeline/storageNamespace";
+import { createCropDecoder, readJerseyTargets } from "./jerseyReader";
 
 /**
  * Configure ONNX Runtime / Transformers.js for static hosting (e.g. GitHub Pages)
@@ -304,12 +308,18 @@ interface SiglipModelSession {
   fastTextBank?: CachedSiglipTextBank | null;
 }
 
+interface JerseyReaderSession {
+  modelId: string;
+  recognizer: ImageToTextPipeline;
+}
+
 type VisionStage = "pose" | "encoder";
-type ModelStage = VisionStage | "siglip";
+type ModelStage = VisionStage | "siglip" | "jersey_reader";
 
 let cachedCapabilities: WebGpuCapabilityReport | null = null;
 const visionSessions: Partial<Record<VisionStage, VisionModelSession>> = {};
 let siglipSession: SiglipModelSession | null = null;
+let jerseyReaderSession: JerseyReaderSession | null = null;
 const failedModelLoads = new Map<string, string>();
 
 function modelFailureKey(stage: ModelStage, modelId: string): string {
@@ -320,7 +330,8 @@ function hasOtherResidentSessions(stage: ModelStage): boolean {
   return Boolean(
     (stage !== "encoder" && visionSessions.encoder) ||
     (stage !== "pose" && (visionSessions.pose || hasActiveVitPoseRefinementSession())) ||
-    (stage !== "siglip" && siglipSession),
+    (stage !== "siglip" && siglipSession) ||
+    (stage !== "jersey_reader" && jerseyReaderSession),
   );
 }
 
@@ -338,6 +349,7 @@ async function unloadOtherSessions(stage: ModelStage): Promise<void> {
     await unloadVitPoseRefinementSession();
   }
   if (stage !== "siglip") await unloadSiglipSession();
+  if (stage !== "jersey_reader") await unloadJerseyReaderSession();
 }
 
 // Serializes model residency transitions and GPU session execution
@@ -467,6 +479,17 @@ async function unloadSiglipSession(): Promise<void> {
   }
 }
 
+async function unloadJerseyReaderSession(): Promise<void> {
+  if (!jerseyReaderSession) return;
+  const current = jerseyReaderSession;
+  jerseyReaderSession = null;
+  try {
+    await current.recognizer.dispose();
+  } catch {
+    // Ignore session disposal errors
+  }
+}
+
 /**
  * Releases all resident WebGPU / WASM ONNX inference sessions to free unified memory.
  */
@@ -478,6 +501,7 @@ export async function unloadAllModels(): Promise<void> {
       unloadVitPoseRefinementSession(),
       unloadVisionSession("encoder"),
       unloadSiglipSession(),
+      unloadJerseyReaderSession(),
     ]);
   });
 }
@@ -1163,7 +1187,7 @@ async function loadWebGpuModel<T>(
   const priorError = failedModelLoads.get(key);
   if (priorError !== undefined) throw new Error(priorError);
 
-  const label = "Action";
+  const label = stage === "jersey_reader" ? "Jersey reader" : "Action";
   const caps = await getCapabilities();
   const precision: ModelLoadDiagnostic["precision"] = caps.fp16Supported ? "fp16" : "fp32";
   const context = { modelId, precision, ...caps, transformers: env.version, runtime: env.backends.onnx.versions };
@@ -1238,6 +1262,57 @@ async function ensureSiglipSession(
     return { modelId, device: options.device, classifier, fastTextBank };
   });
   return siglipSession;
+}
+
+async function ensureJerseyReaderSession(
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<JerseyReaderSession> {
+  if (jerseyReaderSession && jerseyReaderSession.modelId === modelId) return jerseyReaderSession;
+  await unloadJerseyReaderSession();
+  jerseyReaderSession = await loadWebGpuModel<JerseyReaderSession>(
+    "jersey_reader", modelId, onProgress, async (options, dtype) => {
+      await unloadOtherSessions("jersey_reader");
+      const recognizer = await pipeline("image-to-text", modelId, { ...options, dtype }) as ImageToTextPipeline;
+      return { modelId, recognizer };
+    },
+  );
+  return jerseyReaderSession;
+}
+
+function rgbaPixels(image: RawImage): Uint8ClampedArray {
+  if (image.channels === 4) {
+    return image.data instanceof Uint8ClampedArray ? image.data : new Uint8ClampedArray(image.data);
+  }
+  return new Uint8ClampedArray(image.clone().rgba().data);
+}
+
+/**
+ * Reads jersey numbers on pose-rectified crops of the requested detections. Uses the
+ * full-size display JPEG when it has the preview's orientation, else the preview.
+ * Detections were located on the preview, so coordinates are shared.
+ */
+export async function runJerseyReads(
+  previewBlob: Blob,
+  originalBlob: Blob | null,
+  modelId: string,
+  targets: readonly JerseyReadTarget[],
+  onProgress?: ModelProgressCallback,
+): Promise<JerseyReadTargetResult[]> {
+  configureTransformersEnv();
+  return serializeInference(async () => {
+    const preview = await decodeImageSafely(previewBlob);
+    if (!preview) throw new Error("Could not decode the photo for jersey reads.");
+    let image = preview;
+    if (originalBlob) {
+      const original = await decodeImageSafely(originalBlob);
+      const sameShape = original &&
+        Math.abs(original.width / original.height - preview.width / preview.height) < 0.02;
+      if (original && sameShape) image = original;
+    }
+    const session = await ensureJerseyReaderSession(modelId, onProgress);
+    return readJerseyTargets(rgbaPixels(image), image.width, image.height, targets, createCropDecoder(session.recognizer));
+  });
 }
 
 /**

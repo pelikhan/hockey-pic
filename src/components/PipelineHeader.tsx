@@ -101,6 +101,9 @@ export interface PipelineActionsProps extends Pick<PipelineHeaderProps, "platfor
   onChooseEnhancedFolder: () => void;
   onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
   onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
+  /** Experimental Burst Player Identification; off by default. */
+  burstIdentityEnabled?: boolean;
+  onBurstIdentityChange?: (enabled: boolean) => void;
   onEnhanceNow: () => void;
 }
 
@@ -430,6 +433,7 @@ export function PipelineActions(props: PipelineActionsProps) {
   const enhanceId = useId();
   const enhanceCropId = useId();
   const enhanceCropAggId = useId();
+  const burstIdentityHintId = useId();
   const runReason = isActive ? null : saving ??
     (photoCount === 0 ? "Open a card or folder first." : props.runBlocked);
   const exportReason = folderBlocked ??
@@ -468,6 +472,27 @@ export function PipelineActions(props: PipelineActionsProps) {
           Reset
         </ActionButton>
       </div>
+
+      {props.onBurstIdentityChange && (
+        <label
+          className="game-inclusion"
+          title={busy ?? "Shadow suggestions only. Ranking, tags and exports do not change."}
+        >
+          <input
+            type="checkbox"
+            checked={Boolean(props.burstIdentityEnabled)}
+            disabled={busy !== null}
+            aria-describedby={burstIdentityHintId}
+            onChange={(event) => props.onBurstIdentityChange?.(event.target.checked)}
+          />
+          Read jerseys in bursts (experimental)
+          <span id={burstIdentityHintId} className="sr-only">
+            After Player Sharp, reads jersey numbers on a few clear frames of each burst with a local
+            WebGPU model and learns this game&apos;s numbers. Suggestions are kept for evaluation only and
+            do not change ranking, tags or exports.
+          </span>
+        </label>
+      )}
 
       <div className="button-row" role="group" aria-label="Save">
         <ActionButton

@@ -95,6 +95,7 @@ export function clearAnalysis(photo: PhotoRecord): PhotoRecord {
     scoreboardBacktrack: null,
     scoreboardOverride: undefined,
     matchedPlayers: [],
+    burstIdentity: undefined,
     poseInference: undefined,
     personalization: undefined,
     manualJerseyNumber: null,

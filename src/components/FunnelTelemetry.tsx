@@ -8,7 +8,7 @@ import {
   LoaderCircle,
   PauseCircle,
 } from "lucide-react";
-import type { PhotoRecord, PipelineProgress } from "../types";
+import type { BurstIdentitySummary, PhotoRecord, PipelineProgress } from "../types";
 import {
   bucketByCaptureTime,
   DROPPED_EXPLANATIONS,
@@ -66,6 +66,7 @@ const PHASE_LABELS: Record<PipelineProgress["phase"], string> = {
   scanning: "Reading the card",
   layer2_pose: "Finding poses and eyes",
   layer2_player_sharp: "Checking player sharpness",
+  burst_identity: "Reading jerseys in bursts",
   grouping_bursts: "Grouping bursts",
   layer3_siglip: "Scoring action",
   layer4_ranking: "Ranking",
@@ -83,6 +84,18 @@ const DROPPED_TEXT: Record<DroppableStepId, string> = {
 };
 
 const BUCKETS = 60;
+
+const JERSEY_GROUP_LABELS = { white: "white jerseys", color: "colored jerseys" } as const;
+
+function formatBurstIdentity(summary: BurstIdentitySummary): string {
+  const groups = summary.roster
+    .filter((group) => group.jerseyNumbers.length > 0)
+    .map((group) => `${group.jerseyNumbers.map((n) => `#${n}`).join(", ")} on ${JERSEY_GROUP_LABELS[group.team]}`);
+  const learned = groups.length > 0 ? `learned ${groups.join("; ")}` : "no numbers confirmed yet";
+  const stopped = summary.stoppedReason ? " Reading stopped early." : "";
+  return `Jersey reads (experimental, not used for ranking): ${learned}. ` +
+    `Suggested for ${fmt(summary.suggested)} of ${fmt(summary.tracklets)} tracked players.${stopped}`;
+}
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 
@@ -223,6 +236,11 @@ export function FunnelTelemetry({
               </div>
             ) : null}
           </dl>
+        )}
+        {p.burstIdentity && (
+          <p className="muted funnel__hint" data-testid="burst-identity-summary">
+            {formatBurstIdentity(p.burstIdentity)}
+          </p>
         )}
         {forecast?.isRough && (
           <p className="muted funnel__hint">

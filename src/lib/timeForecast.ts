@@ -63,7 +63,9 @@ export function forecastRun({
   const at = isBeforeRun ? 0
     : activePhase === "layer3_siglip" && p.semanticPass === "panoramic_verify"
       ? order.indexOf("grouping_bursts")
-      : order.indexOf(activePhase);
+      : activePhase === "burst_identity"
+        ? order.indexOf("layer2_player_sharp")
+        : order.indexOf(activePhase);
   if (at < 0 || photos.length === 0) return null;
 
   let measured = 0;

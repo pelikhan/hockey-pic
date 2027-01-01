@@ -1312,6 +1312,17 @@ export function App() {
     [enhanceCropMode, recomputePhotoAutoCrops],
   );
 
+  const handleBurstIdentityChange = useCallback((enabled: boolean) => {
+    setPipelineConfig((current) => ({ ...current, burstIdentityEnabled: enabled }));
+    void loadUserSettings()
+      .then((settings) => saveUserSettings({
+        pipelineConfig: { ...settings.pipelineConfig, burstIdentityEnabled: enabled },
+      }))
+      .catch(() => {
+        setAssertiveAnnouncement("Could not save the jersey reading preference in this browser.");
+      });
+  }, []);
+
   const handleBackgroundBlurChange = (mode: BackgroundBlurMode) => {
     setBackgroundBlur(mode);
     void saveUserSettings({ backgroundBlur: mode }).catch(() => {
@@ -1672,6 +1683,8 @@ export function App() {
             onChooseEnhancedFolder={() => void chooseEnhancedFolder()}
             onEnhanceCropMode={handleEnhanceCropModeChange}
             onCropAggressiveness={handleCropAggressivenessChange}
+            burstIdentityEnabled={Boolean(pipelineConfig.burstIdentityEnabled)}
+            onBurstIdentityChange={handleBurstIdentityChange}
             onEnhanceNow={() => {
               if (enhancedFolder) void handleExport(galleryPhotos, enhancedFolder);
             }}
