@@ -462,6 +462,25 @@ export async function saveAnalysisPreview(
   await db.put("analysisPreviews", blob, photoId);
 }
 
+export async function savePhotoPreviews(
+  photoId: string,
+  thumbnailBlob: Blob,
+  analysisBlob: Blob,
+): Promise<void> {
+  if (!hasIndexedDbSupport()) {
+    memoryStore.thumbnails.set(photoId, thumbnailBlob);
+    memoryStore.analysisPreviews.set(photoId, analysisBlob);
+    return;
+  }
+  const db = await getStudioDb();
+  const tx = db.transaction(["thumbnails", "analysisPreviews"], "readwrite");
+  await Promise.all([
+    tx.objectStore("thumbnails").put(thumbnailBlob, photoId),
+    tx.objectStore("analysisPreviews").put(analysisBlob, photoId),
+    tx.done,
+  ]);
+}
+
 export async function loadAnalysisPreview(
   photoId: string,
 ): Promise<Blob | null> {

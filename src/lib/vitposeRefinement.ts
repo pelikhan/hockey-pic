@@ -58,6 +58,7 @@ interface VitPoseSession {
   dtype: "fp16" | "fp32" | "q8" | "q4f16";
   model: PreTrainedModel;
   processor: Processor;
+  supportsBatch?: boolean;
 }
 
 function defaultCpuFallbackDevice(): "wasm" | "cpu" {
@@ -558,7 +559,7 @@ export async function refineDetectionsWithVitPose(
     }
 
     let batchedSucceeded = false;
-    if (validCrops.length > 1) {
+    if (validCrops.length > 1 && session.supportsBatch !== false) {
       let batchInputs: Record<string, unknown> | null = null;
       let batchOutputs: Record<string, unknown> | null = null;
       try {
@@ -597,10 +598,14 @@ export async function refineDetectionsWithVitPose(
             );
             refinedCount += 1;
           }
+          session.supportsBatch = true;
           batchedSucceeded = true;
+        } else {
+          session.supportsBatch = false;
         }
       } catch {
-        // Fall back to sequential single-crop execution for static-batch-1 models.
+        // Remember static-batch-1 models so subsequent photos skip the wasted batched attempt.
+        session.supportsBatch = false;
       } finally {
         disposeTensorBag(batchInputs);
         disposeTensorBag(batchOutputs);
