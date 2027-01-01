@@ -14,7 +14,7 @@ export function useGalleryLink(
   const deferred = useRef(false);
   const read = useLatestCallback(() => {
     const link = parseGalleryLink(history.state?.galleryDefault ?? location.hash);
-    deferred.current = !!link && busy && (link.team !== view.team || link.game !== view.game);
+    deferred.current = !!link && busy && link.game !== view.game;
     if (!link || deferred.current) return;
     const next = galleryHash(link);
     if (next === previous.current) return;

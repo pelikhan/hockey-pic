@@ -37,9 +37,9 @@ Photos are processed locally and are not uploaded by the studio. Studio does not
 
 See [Privacy and browser requirements](docs/privacy.md) for origin isolation and clearing local data.
 
-## Included teams
+## Built-in organization
 
-Studio includes team presets for Sno-King Jr. Thunderbirds **14UAA Girls** and **18C Szabo**.
+Studio includes **SnoKing Jr Thunderbirds** as one organization with shared home and away jersey colors and crest details across divisions. For each game, use **Our jerseys** to choose **White** or **Color**. No roster or division selection is required.
 
 ## Documentation
 

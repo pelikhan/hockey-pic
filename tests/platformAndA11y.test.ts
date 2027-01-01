@@ -15,7 +15,7 @@ import { PipelineHeader, type PipelineHeaderProps } from "../src/components/Pipe
 import { FunnelTelemetry, type FunnelTelemetryProps } from "../src/components/FunnelTelemetry";
 import { SaveStatus } from "../src/components/SaveStatus";
 import { filterAndSortPhotos, DEFAULT_GALLERY_VIEW } from "../src/components/photoPresentation";
-import { SNOKING_TEAM_PRESETS, type PhotoRecord, type PipelineProgress } from "../src/types";
+import { SNOKING_ORGANIZATION, type PhotoRecord, type PipelineProgress } from "../src/types";
 import { createInitialProgress } from "../src/pipeline/pipelineController";
 
 const MAC_UA =
@@ -283,8 +283,8 @@ describe("Save and import actions", () => {
     const noop = vi.fn();
     return renderToStaticMarkup(createElement(PipelineHeader, {
       platformReport, phase, exportCount, exportGameCount, isSaving, photoCount: 10,
-      teams: SNOKING_TEAM_PRESETS, selectedTeamId: SNOKING_TEAM_PRESETS[0].id, teamJersey: null, canReset: true,
-      onSelectTeam: noop, onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
+      organization: SNOKING_ORGANIZATION, teamJersey: null, canReset: true,
+      onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
       onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
       onOpenDiagnostics: noop,
       enhancedFolder, onChooseEnhancedFolder: noop,
@@ -292,12 +292,12 @@ describe("Save and import actions", () => {
     }));
   };
 
-  it("keeps team and jersey color selectors without a roster action", async () => {
+  it("shows one organization and keeps the jersey color selector without a roster action", async () => {
     const markup = header(await runPlatformPreflight(chromeScope()), "idle");
-    expect(markup).toContain(">14UAA Girls</option>");
-    expect(markup).toContain(">18C Szabo</option>");
+    expect(markup).toContain(">Organization</span>");
+    expect(markup).toContain(">SnoKing Jr Thunderbirds</a>");
     expect(markup).toContain(">Our jerseys</label>");
-    expect(markup).not.toMatch(/Roster|Meta\+R/);
+    expect(markup).not.toMatch(/14UAA|18C Szabo|Roster|Meta\+R/);
   });
 
   it("lets the operator specify jersey color for each game separately in All games view", async () => {
@@ -314,11 +314,11 @@ describe("Save and import actions", () => {
     ];
     const baseProps: PipelineHeaderProps = {
       platformReport: report, phase: "idle", exportCount: 2, exportGameCount: 2, isSaving: false, photoCount: 970,
-      teams: SNOKING_TEAM_PRESETS, selectedTeamId: SNOKING_TEAM_PRESETS[0].id,
+      organization: SNOKING_ORGANIZATION,
       detectedGames, selectedGameId: "__all_games__", onSelectGame: noop,
       gameJerseys, onSelectGameTeamJersey: noop,
       teamJersey: "mixed", canReset: true,
-      onSelectTeam: noop, onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
+      onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
       onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
       onOpenDiagnostics: noop,
       enhancedFolder: null, onChooseEnhancedFolder: noop,

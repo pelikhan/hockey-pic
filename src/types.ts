@@ -1092,44 +1092,21 @@ export interface PipelineConfig {
   siglipModelId: string;
 }
 
-export const SNOKING_14UAA_TEAM_INFO = {
-  clubName: "Sno-King Amateur Hockey Association",
-  teamName: "Sno-King Jr. Thunderbirds 14UAA Girls",
-  clubUrl: "https://snokinghockey.com",
-  sprocketTeamUrl:
-    "https://snokinghockey.sprocketsports.com/team/100318/program/20027/overview?navigationTeamID=29834",
+export const SNOKING_ORGANIZATION = {
+  id: "snoking-jr-thunderbirds",
+  name: "SnoKing Jr Thunderbirds",
+  url: "https://snokinghockey.com",
   colors: ["navy", "kelly-green", "white", "grey-silver"] as const,
+  uniformDescriptions: [
+    "Home/Dark: dark navy blue jerseys with kelly green, grey/silver, and white sleeve/waist stripes, Thunderbird shoulder patch, white sleeve and back numbers, dark navy/black helmets with full black wire cages and number decals, navy pant shells",
+    "Away/White: white jerseys with 'SEATTLE / JR THUNDERBIRDS' chest crest, dark navy shoulder yokes, kelly green, grey/silver, and navy sleeve/sock stripes, dark navy sleeve and back numbers, dark navy/black helmets with full black wire cages, navy pant shells",
+  ],
 } as const;
-
-export const SNOKING_18UC_TEAM_INFO = {
-  clubName: "Sno-King Amateur Hockey Association",
-  teamName: "Sno-King Jr. Thunderbirds 18C Szabo",
-  clubUrl: "https://snokinghockey.com",
-  sprocketTeamUrl:
-    "https://snokinghockey.sprocketsports.com/team/62931/program/15064/overview?navigationTeamID=29863",
-  colors: ["navy", "kelly-green", "white", "grey-silver"] as const,
-} as const;
-
-export const SNOKING_TEAM_PRESETS = [
-  {
-    id: "snoking-14uaa-girls",
-    label: "14UAA Girls",
-    teamName: SNOKING_14UAA_TEAM_INFO.teamName,
-    sprocketTeamUrl: SNOKING_14UAA_TEAM_INFO.sprocketTeamUrl,
-  },
-  {
-    id: "snoking-18uc-boys",
-    label: "18C Szabo",
-    teamName: SNOKING_18UC_TEAM_INFO.teamName,
-    sprocketTeamUrl: SNOKING_18UC_TEAM_INFO.sprocketTeamUrl,
-  },
-] as const;
 
 export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
-  targetTeamName: SNOKING_14UAA_TEAM_INFO.teamName,
+  targetTeamName: SNOKING_ORGANIZATION.name,
   teamDescriptions: [
-    "Sno-King Jr. Thunderbirds (Home/Dark, 14UAA Girls & 18C Szabo): dark navy blue jerseys with kelly green, grey/silver, and white sleeve/waist stripes, Thunderbird shoulder patch, white sleeve and back numbers, dark navy/black helmets with full black wire cages and number decals, navy pant shells",
-    "Sno-King Jr. Thunderbirds (Away/White, 14UAA Girls & 18C Szabo): white jerseys with 'SEATTLE / JR THUNDERBIRDS' chest crest, dark navy shoulder yokes, kelly green, grey/silver, and navy sleeve/sock stripes, dark navy sleeve and back numbers, dark navy/black helmets with full black wire cages, navy pant shells",
+    ...SNOKING_ORGANIZATION.uniformDescriptions.map((description) => `${SNOKING_ORGANIZATION.name} ${description}`),
     "Opponents (e.g., Seattle Jr. Kraken navy/ice-blue teal or contrasting club jerseys and helmet colors)",
   ],
   burstGapMs: 800,

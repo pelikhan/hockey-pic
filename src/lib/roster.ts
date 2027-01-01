@@ -1,5 +1,5 @@
 import {
-  SNOKING_14UAA_TEAM_INFO,
+  SNOKING_ORGANIZATION,
   type DetectedJerseyPlayer,
   type MatchedPlayer,
   type PhotoRecord,
@@ -80,7 +80,7 @@ function stripTeamDescription(rawTeam: string): string {
   const withoutParens = withoutColonDesc.replace(/\([^)]*\)/g, " ");
   return normalizeTeamName(withoutParens)
     .replace(/\bsno[\s-]+king\b/g, "snoking")
-    .replace(/\bjr\.\b/g, "jr")
+    .replace(/\bjr\./g, "jr")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -92,19 +92,19 @@ function extractDistinctiveTeamTokens(normalizedTeam: string): string[] {
     .filter((tok) => tok.length >= 2 && !DIVISION_ONLY_TOKENS.has(tok));
 }
 
+const SNO_KING_BRAND = /\b(?:snoking|thunderbirds?)\b/i;
+const SNO_KING_ORGANIZATION_NAME = stripTeamDescription(SNOKING_ORGANIZATION.name);
+
 function classifySnoKingClubTeam(
   stripped: string,
 ): { division: "14uaa" | "18c" | null } | null {
-  const hasSnoKingBrand = /\b(?:snoking|thunderbirds?)\b/i.test(stripped);
-  const is14uaaPreset = /^14u\s*aa\s+girls$/i.test(stripped);
-  const is18cSzaboPreset = /\bszabo\b/i.test(stripped);
-  if (!hasSnoKingBrand && !is14uaaPreset && !is18cSzaboPreset) {
+  if (!SNO_KING_BRAND.test(stripped)) {
     return null;
   }
-  if (is14uaaPreset || /\b14u\s*aa\b/i.test(stripped)) {
+  if (/\b14u\s*aa\b/i.test(stripped)) {
     return { division: "14uaa" };
   }
-  if (is18cSzaboPreset || /\b18u?\s*c\b/i.test(stripped)) {
+  if (/\b18u?\s*c\b/i.test(stripped)) {
     return { division: "18c" };
   }
   // Mentioned another explicit age division -> keep separate from 14UAA / 18C
@@ -116,7 +116,7 @@ function classifySnoKingClubTeam(
 
 /**
  * Fuzzy team matcher handling VLM team descriptions (e.g. "Sno-King Jr. Thunderbirds 14UAA: navy...")
- * and shortened club/mascot aliases (e.g. "Sno-King", "SnoKing", "Jr. Thunderbirds", "14UAA Girls", "18C Szabo").
+ * and shortened club/mascot aliases (e.g. "Sno-King", "SnoKing", "Jr. Thunderbirds").
  */
 export function teamsFuzzyMatch(
   detectedTeam: string | null | undefined,
@@ -140,6 +140,11 @@ export function teamsFuzzyMatch(
     return false;
   }
   if (a === b) {
+    return true;
+  }
+
+  if ((a === SNO_KING_ORGANIZATION_NAME && SNO_KING_BRAND.test(b)) ||
+      (b === SNO_KING_ORGANIZATION_NAME && SNO_KING_BRAND.test(a))) {
     return true;
   }
 
@@ -262,11 +267,11 @@ function escapeCsvCell(value: string): string {
  * Parses a roster CSV or tab-separated Sprocket Sports roster paste
  * (team, jersey_number, player_name, optional position).
  * When a Sprocket Sports paste omits the `team` column (e.g. `#\tName\tPosition`),
- * fills `defaultTeamName` (defaulting to Sno-King Jr. Thunderbirds 14UAA).
+ * fills `defaultTeamName` (defaulting to the built-in organization).
  */
 export function parseRosterCsv(
   csvText: string,
-  defaultTeamName: string = SNOKING_14UAA_TEAM_INFO.teamName,
+  defaultTeamName: string = SNOKING_ORGANIZATION.name,
 ): RosterPlayer[] {
   const rows = parseDelimitedRecords(csvText);
   if (rows.length === 0) {

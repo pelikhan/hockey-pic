@@ -64,9 +64,7 @@ export interface PipelineHeaderProps {
   exportCount: number;
   /** Games with at least one photo in `exportCount`. */
   exportGameCount?: number;
-  teams: ReadonlyArray<{ id: string; label?: string; teamName: string }>;
-  selectedTeamId: string;
-  onSelectTeam: (teamId: string) => void;
+  organization: { name: string; url: string };
   /** Games found on the opened card. The picker appears when there are two or more. */
   detectedGames?: DetectedGame[];
   selectedGameId?: string;
@@ -122,7 +120,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const [showGear, setShowGear] = useState(false);
   const gearPromptId = useId();
   const gameSelectId = useId();
-  const teamSelectId = useId();
   const jerseySelectId = useId();
   const jerseysPopoverId = useId();
   const enhanceId = useId();
@@ -253,21 +250,9 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         )}
       </div>
 
-      <div className="app-header__picker">
-        <label htmlFor={teamSelectId}>Team</label>
-        <select
-          id={teamSelectId}
-          value={props.selectedTeamId}
-          disabled={isActive}
-          title={isActive ? "Cancel the current run first." : undefined}
-          onChange={(event) => props.onSelectTeam(event.target.value)}
-        >
-          {props.teams.map((team) => (
-            <option key={team.id} value={team.id} title={team.teamName}>
-              {team.label ?? team.teamName}
-            </option>
-          ))}
-        </select>
+      <div className="app-header__organization">
+        <span>Organization</span>
+        <a href={props.organization.url} target="_blank" rel="noreferrer">{props.organization.name}</a>
       </div>
 
       {detectedGames.length > 1 && (
@@ -298,7 +283,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           <ActionButton
             popoverTarget={jerseysPopoverId}
             disabledReason={busy}
-            title={busy ?? "Set what your team wears in each game. The other team ranks lower."}
+            title={busy ?? "Set what your organization wears in each game. The other team ranks lower."}
           >
             Our jerseys: {perGameJerseySummary}
           </ActionButton>
@@ -310,7 +295,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           >
             <h2>Our jerseys by game</h2>
             <p className="muted">
-              Choose what your team wears in each game. The other team ranks lower.
+              Choose what your organization wears in each game. The other team ranks lower.
             </p>
             <ul className="jersey-popover__list">
               {gameJerseys.map((game) => {
@@ -387,8 +372,8 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             title={
               busy ??
               (selectedGameJersey
-                ? `What your team wears in ${selectedGameJersey.label}. The other team ranks lower.`
-                : "What your team wears in this game. The other team ranks lower.")
+                ? `What your organization wears in ${selectedGameJersey.label}. The other team ranks lower.`
+                : "What your organization wears in this game. The other team ranks lower.")
             }
             onChange={(event) =>
               props.onSelectTeamJersey((event.target.value || null) as JerseyColor | null)
