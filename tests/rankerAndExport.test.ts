@@ -1179,18 +1179,18 @@ describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
     const serialized = serializeRosterCsv(players);
     expect(parseRosterCsv(serialized)).toEqual(players);
 
-    // Sprocket Sports tab-separated roster paste without a team column defaults to Sno-King 14UAA Girls
+    // A Sprocket Sports tab-separated roster without a team column uses the built-in organization.
     const sprocketPaste = "#\tName\tPos\n#14\tClaire Tremblay\tF\n31\tBrooke Halvorsen\tG\n";
     const sprocketParsed = parseRosterCsv(sprocketPaste);
     expect(sprocketParsed).toEqual([
       {
-        team: "Sno-King Jr. Thunderbirds 14UAA Girls",
+        team: "SnoKing Jr Thunderbirds",
         jerseyNumber: "14",
         playerName: "Claire Tremblay",
         position: "F",
       },
       {
-        team: "Sno-King Jr. Thunderbirds 14UAA Girls",
+        team: "SnoKing Jr Thunderbirds",
         jerseyNumber: "31",
         playerName: "Brooke Halvorsen",
         position: "G",

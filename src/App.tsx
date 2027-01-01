@@ -14,7 +14,7 @@ import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
-  SNOKING_TEAM_PRESETS,
+  SNOKING_ORGANIZATION,
   type BackgroundBlurMode,
   type CropAggressiveness,
   type DiscoveredAsset,
@@ -85,7 +85,6 @@ import {
 } from "./lib/photoAnalysis";
 import { syncMatchedPlayers, withTeamJersey } from "./lib/portfolioRanker";
 import { sharedTeamJersey } from "./lib/teamJersey";
-import { findTeamPreset, teamPresetById } from "./lib/teamPresets";
 import {
   loadDirectoryHandle,
   loadLatestSessionMeta,
@@ -248,7 +247,6 @@ export function App() {
   const [pipelineConfig, setPipelineConfig] = useState<PipelineConfig>(
     DEFAULT_PIPELINE_CONFIG,
   );
-  const team = findTeamPreset(pipelineConfig.targetTeamName);
   const [weights, setWeights] = useState<ScoringWeights>(DEFAULT_SCORING_WEIGHTS);
   const [portfolioConfig, setPortfolioConfig] = useState<PortfolioConfig>(
     DEFAULT_PORTFOLIO_CONFIG,
@@ -346,10 +344,7 @@ export function App() {
         setBackgroundBlur(settings.backgroundBlur);
         setWeights(settings.scoringWeights);
         setPortfolioConfig(settings.portfolioConfig);
-        setPipelineConfig({
-          ...settings.pipelineConfig,
-          targetTeamName: findTeamPreset(settings.pipelineConfig.targetTeamName).teamName,
-        });
+        setPipelineConfig(settings.pipelineConfig);
       } catch {
         // Ignore IndexedDB unavailability in restricted environments
       }
@@ -420,7 +415,7 @@ export function App() {
     !!saveProgress || resetModalOpen;
   useGalleryLink(
     {
-      team: team.id,
+      organization: SNOKING_ORGANIZATION.id,
       game: gameStart,
       filter: galleryView.filter,
       sort: galleryView.sort,
@@ -431,14 +426,10 @@ export function App() {
     (link) => {
       // Restoring a view must not save preferences.
       keepLinkedView.current = allPhotos.length === 0;
-      if (link.team !== team.id) {
-        const next = teamPresetById(link.team);
-        if (next) setPipelineConfig((prev) => ({ ...prev, targetTeamName: next.teamName }));
-      }
       if (link.game && !detectedGames.length && allPhotos.length) {
         setDetectedGames(detectPhotoGames(allPhotos));
       }
-      if (link.game !== gameStart || link.team !== team.id) setRankedOutput(EMPTY_RANKED_OUTPUT);
+      if (link.game !== gameStart) setRankedOutput(EMPTY_RANKED_OUTPUT);
       changeGame(link.game);
       setGalleryView({ ...DEFAULT_GALLERY_VIEW, filter: link.filter, sort: link.sort });
       setLoupeState(null);
@@ -969,8 +960,7 @@ export function App() {
       }
 
       if (useDefaultScoring) handleResetControls();
-      // The operator sets only the team. Everything else is part of the filters.
-      const config = { ...DEFAULT_PIPELINE_CONFIG, targetTeamName: team.teamName };
+      const config = DEFAULT_PIPELINE_CONFIG;
       setPipelineConfig(config);
       void saveUserSettings({ pipelineConfig: config }).catch(() => {});
 
@@ -1018,32 +1008,9 @@ export function App() {
       progress,
       reportSourceProblem,
       sessionId,
-      team.teamName,
       updateHistory,
       updatePhotos,
     ],
-  );
-
-  const handleSelectTeam = useCallback(
-    (teamId: string) => {
-      const next = teamPresetById(teamId);
-      if (!next) return;
-      const nextConfig = { ...pipelineConfig, targetTeamName: next.teamName };
-      setPipelineConfig(nextConfig);
-      const activeIds = new Set(activeGamePhotos.map((p) => p.id));
-      if (activeIds.size > 0) {
-        updatePhotos(allPhotosRef.current.map((photo) =>
-          activeIds.has(photo.id)
-            ? { ...photo, matchedPlayers: syncMatchedPlayers(photo, [], next.teamName) }
-            : photo,
-        ));
-      }
-      void saveUserSettings({ pipelineConfig: nextConfig }).catch(() => {
-        setAssertiveAnnouncement("Could not save the team preference in this browser.");
-      });
-      setPoliteAnnouncement(`Switched to ${next.label}.`);
-    },
-    [activeGamePhotos, pipelineConfig, updatePhotos],
   );
 
   const handleSelectTeamJersey = useCallback(
@@ -1478,9 +1445,7 @@ export function App() {
         photoCount={activeGamePhotos.length}
         runBlocked={captureLimitError}
         selectedCount={rankedOutput.selectedPhotos.length}
-        teams={SNOKING_TEAM_PRESETS}
-        selectedTeamId={team.id}
-        onSelectTeam={handleSelectTeam}
+        organization={SNOKING_ORGANIZATION}
         detectedGames={headerDetectedGames}
         selectedGameId={missingGame ? undefined : selectedGame?.id ?? ALL_GAMES_ID}
         onSelectGame={(id) => {

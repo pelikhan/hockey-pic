@@ -80,16 +80,18 @@ const photo = (id: string, overrides: Partial<PhotoRecord> = {}) =>
 describe("shareable gallery links", () => {
   const fingerprint = "e3a469d192b0486eb6daebd3610f79b7";
   const link = {
-    team: "snoking-18uc-boys",
+    organization: "snoking-jr-thunderbirds",
     game: 1700000000000,
     filter: "dropped:player_sharp",
     sort: "capture_time",
     photo: fingerprint,
   } as const;
+  const organizationParam = `organization=${link.organization}`;
 
   it("round trips the public view, never local fields or a pre-analysis path", () => {
     const view = { ...link, player: "Private::42", query: "Private Name", time: null };
     const hash = galleryHash(view);
+    expect(hash).toContain("organization=snoking-jr-thunderbirds");
     expect(parseGalleryLink(hash)).toEqual(link);
     expect(hash).not.toContain("Private");
     const unprocessed = galleryHash({ ...view, photo: "DCIM/Private.JPG:12345:6789" });
@@ -98,23 +100,23 @@ describe("shareable gallery links", () => {
   });
 
   it("defaults omitted controls and ignores unrelated, ambiguous or invalid fragments", () => {
-    expect(parseGalleryLink("#team=14UAA")).toEqual({
-      team: "snoking-14uaa-girls", filter: "selected", sort: "rank", game: null, photo: null,
+    expect(parseGalleryLink(`#${organizationParam}`)).toEqual({
+      organization: link.organization, filter: "selected", sort: "rank", game: null, photo: null,
     });
-    expect(parseGalleryLink("#team=18UC")?.team).toBe(link.team);
     for (const filter of ["distinct", "pose", "player_sharp", "action", "off_balance", "assigned"]) {
-      expect(parseGalleryLink(`#team=14UAA&filter=${filter}`)?.filter).toBe(filter);
+      expect(parseGalleryLink(`#${organizationParam}&filter=${filter}`)?.filter).toBe(filter);
     }
     for (const filter of ["jersey", "jersey_ocr", "dropped:jersey", "dropped:jersey_ocr"]) {
-      expect(parseGalleryLink(`#team=14UAA&game=123&sort=capture_time&photo=${fingerprint}&filter=${filter}`))
-        .toEqual({ ...link, team: "snoking-14uaa-girls", game: 123, filter: "selected" });
+      expect(parseGalleryLink(`#${organizationParam}&game=123&sort=capture_time&photo=${fingerprint}&filter=${filter}`))
+        .toEqual({ ...link, game: 123, filter: "selected" });
     }
     for (const hash of [
-      "", "#photo-gallery-main", "#team=unknown", "#team=18UC&team=14UAA",
-      "#team=18UC&filter=sharp", "#team=18UC&filter=dropped:sharp",
-      "#team=18UC&filter=dropped:captured", "#team=18UC&filter=captured", "#team=18UC&sort=constructor",
-      "#team=18UC&game=-1", "#team=18UC&game=1e9", "#team=18UC&photo=DCIM%2FABC",
-      "#team=18UC&run=true", "#team=18UC&photo=%ZZ",
+      "", "#photo-gallery-main", "#team=14UAA", "#team=snoking-18uc-boys",
+      "#organization=unknown", `#${organizationParam}&${organizationParam}`, `#${organizationParam}&team=18UC`,
+      ...[
+        "filter=sharp", "filter=dropped:sharp", "filter=dropped:captured", "filter=captured",
+        "sort=constructor", "game=-1", "game=1e9", "photo=DCIM%2FABC", "run=true", "photo=%ZZ",
+      ].map((params) => `#${organizationParam}&${params}`),
     ]) {
       expect(parseGalleryLink(hash), hash).toBeNull();
     }

@@ -82,17 +82,17 @@ test("Doctor reuses Studio's folder, explains blockers, and reports bursts", {
   await page.getByText(/Found 6 photos in/).first().waitFor();
   const header = page.locator("header.app-header");
   assert.equal(await header.getByRole("button", { name: /Roster/ }).count(), 0);
-  const team = header.getByLabel("Team", { exact: true });
-  await team.selectOption({ label: "18C Szabo" });
-  await page.waitForURL(/team=snoking-18uc-boys/);
+  assert.equal(await header.getByRole("combobox", { name: "Team", exact: true }).count(), 0);
+  await header.getByRole("link", { name: "SnoKing Jr Thunderbirds" }).waitFor();
   const jerseys = header.getByLabel("Our jerseys", { exact: true });
   await jerseys.selectOption("white");
   assert.equal(await jerseys.inputValue(), "white");
-  if (screenshots) await page.screenshot({ path: join(screenshots, "after-roster-controls.png") });
+  if (screenshots) await header.screenshot({ path: join(screenshots, "organization-after-jersey.png") });
 
   const gallery = page.getByRole("main", { name: "Photo gallery" });
   const filters = gallery.getByRole("group", { name: "Show" });
   await filters.getByRole("button", { name: /^All Ranked/ }).click();
+  await page.waitForURL(/organization=snoking-jr-thunderbirds/);
   await gallery.locator("[data-card-open]").first().click();
   const loupe = page.getByRole("dialog");
   const assignment = loupe.getByRole("form", { name: "Assign player ID to main player" });

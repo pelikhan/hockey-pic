@@ -702,10 +702,20 @@ input[type="range"]::-webkit-slider-thumb {
   gap: 6px;
 }
 
-.app-header__picker {
+.app-header__picker,
+.app-header__organization {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.app-header__organization {
+  flex-wrap: wrap;
+}
+
+.app-header__organization a {
+  color: var(--text-1);
+  font-weight: 600;
 }
 
 .platform-pill {
