@@ -527,7 +527,7 @@ export async function runLayeredPipeline(
       emitProgress({
         ...(load && { modelLoads: { ...progress.modelLoads, [load.stage]: load } }),
         modelDownloadPercent: Math.round(percent),
-        activeModelLabel: `${modelId} (${statusText})`,
+        activeModelLabel: statusText.includes(modelId) ? statusText : `${modelId}: ${statusText}`,
       });
     },
   );

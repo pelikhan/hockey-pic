@@ -35,7 +35,7 @@ Browser caches may include:
 - learning records and settings
 - folder permissions
 
-Models are downloaded from public Hugging Face repositories on first use and cached in IndexedDB when possible. If browser storage is unavailable or evicted, models may download again.
+Models are downloaded from public Hugging Face repositories on first use. Each completed file is cached in IndexedDB when possible. The studio still shows loading progress when it reads cached files and creates a new inference session. Interrupted files, failed cache writes (for example, when storage is full), and evicted files must be downloaded again.
 
 ## Clearing browser data
 

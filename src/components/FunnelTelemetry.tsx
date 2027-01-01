@@ -287,7 +287,7 @@ export function FunnelTelemetry({
 
       {p.modelDownloadPercent !== null && (
         <div className="funnel__model">
-          <span id="funnel-model">Loading {p.activeModelLabel ?? "the WebGPU model"}</span>
+          <span id="funnel-model">{p.activeModelLabel ?? "Loading the WebGPU model"}</span>
           <div
             className="bar"
             role="progressbar"

@@ -102,7 +102,7 @@ function createVitPoseProgressBridge(
       onProgress(modelId, 0, `Loading ${info.file ?? modelId}...`);
     } else if (info.status === "progress") {
       const pct = typeof info.progress === "number" ? Math.round(info.progress) : 0;
-      onProgress(modelId, pct, `Loading ${info.file ?? modelId} (${pct}%)`);
+      onProgress(modelId, pct, `Loading ${info.file ?? modelId}`);
     } else if (info.status === "ready") {
       onProgress(modelId, 100, `${modelId} ready`);
     }
