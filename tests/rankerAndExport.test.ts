@@ -44,6 +44,7 @@ import { inspectPhotoContainer } from "../src/lib/canonContainer";
 import { reconstructBursts } from "../src/lib/burstReconstruction";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { computePeakMomentScore, computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
+import { detectGameSessions } from "../src/pipeline/gameSessions";
 import { selectLayer3VlmCandidates } from "../src/pipeline/recoveryPlanner";
 import {
   extractLargestEmbeddedJpeg,
@@ -814,6 +815,53 @@ describe("Enhanced picks", () => {
     expect(result).toMatchObject({ saved: 0, failedFiles: [photo.fileName] });
     expect(result.error).toMatch(/original not found/i);
     expect(destination.files.size).toBe(0);
+  });
+
+  it("exports picks into sortable game folders only when multiple games are represented", async () => {
+    const firstStart = Date.parse("2026-01-17T08:30:00Z");
+    const secondStart = Date.parse("2026-01-17T18:30:00Z");
+    const photos = [
+      makePhotoRecord({ id: "second", selectedForGame: true, selectionRank: 1, lastModified: secondStart }),
+      makePhotoRecord({ id: "first", selectedForGame: true, selectionRank: 2, lastModified: firstStart + 60_000 }),
+      makePhotoRecord({ id: "first-start", lastModified: firstStart }),
+      makePhotoRecord({ id: "no-picks", lastModified: Date.parse("2026-01-18T18:30:00Z") }),
+    ];
+    const games = detectGameSessions(photos.map((photo) => ({ ...photo, sizeBytes: 100_000 })));
+    const jpeg = new Uint8Array(buildSyntheticCanonJpeg({}).jpegBytes);
+    const assetMap = new Map(photos.slice(0, 2).map(({ id, fileName, stemKey, relativePath }) => {
+      const file = new File([jpeg], fileName);
+      return [id, { id, fileName, stemKey, relativePath, primaryFile: file, fileSize: file.size, lastModified: file.lastModified }];
+    }));
+    const pixels = new Uint8ClampedArray([160, 180, 200, 255]);
+    vi.stubGlobal("createImageBitmap", async () => ({ width: 1, height: 1, close() {} }));
+    vi.stubGlobal("OffscreenCanvas", class {
+      getContext() {
+        return { setTransform() {}, drawImage() {}, getImageData: () => ({ data: pixels }), putImageData() {} };
+      }
+      convertToBlob() { return new Blob([pixels]); }
+    });
+    const client = new ComputeWorkerClient();
+    const options = { games, assetMap, signal: new AbortController().signal, onProgress: vi.fn() };
+    try {
+      const destination = new MockDirectoryHandle("Prints");
+      const result = await client.enhancePicks({ ...options, photos, destination: destination.asHandle() });
+      expect(result).toMatchObject({ saved: 2, failedFiles: [] });
+      expect(destination.files.size).toBe(0);
+      expect([...destination.dirs.keys()].sort()).toEqual(["2026-01-17_08-30-00", "2026-01-17_18-30-00"]);
+      expect([...destination.dirs.get("2026-01-17_08-30-00")!.files.keys()]).toEqual(["R0002_IMG_0001.jpg"]);
+      expect([...destination.dirs.get("2026-01-17_18-30-00")!.files.keys()]).toEqual(["R0001_IMG_0001.jpg"]);
+
+      const single = new MockDirectoryHandle("Single");
+      const singleResult = await client.enhancePicks({
+        ...options, photos: photos.slice(1), destination: single.asHandle(),
+      });
+      expect(singleResult).toMatchObject({ saved: 1, failedFiles: [] });
+      expect(single.dirs.size).toBe(0);
+      expect([...single.files.keys()]).toEqual(["R0002_IMG_0001.jpg"]);
+    } finally {
+      client.terminate();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("measures full-frame rink white balance before auto-cropping and skips photos with disableAutoCrop", async () => {
