@@ -56,7 +56,7 @@ For local debugging, filter the browser console for `[hockey-pic]` to see the or
 ## Main features
 
 - **Local-only analysis**: previews, pose detection, semantic ranking, and exported photos stay in the browser and on folders you choose.
-- **Five-stage ranking pipeline**: from Canon previews and technical filtering through pose, semantic scoring, and the Best photos of each game (200 by default).
+- **Five-stage ranking pipeline**: from camera JPEG previews and technical filtering through pose, semantic scoring, and the Best photos of each game (200 by default).
 - **Team filtering**: the team preset and your selected jersey color help prioritize your team's photos.
 - **Manual control**: favorites, exclusions, ratings, assignments, blur flags, and Loupe comparisons remain operator-controlled.
 - **Optional learning**: improve rankings from your own culling decisions using a local, private learning library.

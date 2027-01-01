@@ -19,6 +19,7 @@ import { handleMetricsWorkerRequest } from "../src/workers/metricsWorker.ts";
 import { saveDirectoryHandle } from "../src/lib/storage";
 import {
   discoverAssetsFromFiles,
+  resolveLoupeFullResolution,
   resolveLoupeOriginal,
   resolvePhotoDisplayBlob,
 } from "../src/pipeline/pipelineController";
@@ -775,6 +776,20 @@ describe("canonContainer — Fast Fingerprint & Binary Container Inspection", ()
     expect(extractedBytes.length).toBe(previewJpeg.length);
   });
 
+  it("prefers a full-resolution CR3 JPEG over the smaller PRVW image", async () => {
+    const preview = buildMinimalJpeg({ width: 1620, height: 1080 });
+    const full = buildMinimalJpeg({ width: 6720, height: 4480 });
+    const ftyp = makeIsoBox("ftyp", new TextEncoder().encode("crx "));
+    const uuid = makeUuidBox(
+      "eaf42b5e1c984b88b9fbb7dc406e4d16",
+      makeIsoBox("PRVW", preview),
+    );
+    const raw = new Blob([concatBytes(ftyp, uuid, makeIsoBox("mdat", full)).slice()]);
+    const inspection = await inspectPhotoContainer(raw, "full-resolution.CR3");
+    expect(await inspection.previewBlob.arrayBuffer()).toEqual(full.slice().buffer);
+    expect(inspection.exif).toMatchObject({ width: 6720, height: 4480 });
+  });
+
   it("parses Canon .CR2 containers in both Little-Endian (II*\\0) and Big-Endian (MM\\0*)", async () => {
     const previewJpeg = buildMinimalJpeg({ width: 2048, height: 1365, bodyBytes: 180 });
 
@@ -1029,6 +1044,55 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
     expect(await original?.arrayBuffer()).toEqual(jpeg.slice().buffer);
   });
 
+  it.each(["DNG", "NEF", "NRW", "ARW", "RAF", "ORF", "RW2", "PEF", "SRW"])(
+    "discovers %s photos and uses the highest-resolution embedded JPEG for review",
+    async (extension) => {
+      const thumbnail = buildMinimalJpeg({ width: 160, height: 120, bodyBytes: 10000 });
+      const preview = buildMinimalJpeg({ width: 3000, height: 2000, bodyBytes: 100 });
+      const raw = new File([new Uint8Array(64), thumbnail.slice(), preview.slice()], `A.${extension}`);
+      const { initialPhotos, assetMap, games } = await discoverAssetsFromFiles([raw], "review");
+      expect(initialPhotos).toHaveLength(1);
+      expect(games).toHaveLength(1);
+      const original = await resolveLoupeOriginal(initialPhotos[0]!, assetMap);
+      expect(original?.type).toBe("image/jpeg");
+      expect(await original?.arrayBuffer()).toEqual(preview.slice().buffer);
+    },
+  );
+
+  it("pairs a non-Canon RAW with its JPEG and rejects RAW files without a preview for review", async () => {
+    const raw = new File([new Uint8Array(9000)], "A.NEF");
+    const jpeg = new File([buildMinimalJpeg().slice()], "A.JPG");
+    const pair = await scanFileList([raw, jpeg]);
+    expect(pair).toHaveLength(1);
+    expect(pair[0]).toMatchObject({ rawFileName: "A.NEF", jpegFile: jpeg });
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles([raw], "review");
+    expect(await resolveLoupeOriginal(initialPhotos[0]!, assetMap)).toBeNull();
+  });
+
+  it("does not truncate a RAW preview at the end of its embedded EXIF thumbnail", async () => {
+    const thumbnail = buildMinimalJpeg({ width: 160, height: 120 });
+    const preview = buildMinimalJpeg({ width: 3000, height: 2000, exifTiff: thumbnail });
+    const raw = new File([new Uint8Array(64), preview.slice()], "A.RAF");
+    const inspection = await inspectPhotoContainer(raw, raw.name);
+    expect(await inspection.previewBlob.arrayBuffer()).toEqual(preview.slice().buffer);
+  });
+
+  it("ignores marker-like bytes in JPEG metadata after the frame header", async () => {
+    const jpeg = buildMinimalJpeg({ width: 3000, height: 2000 });
+    const metadata = new Uint8Array([0xff, 0xe2, 0, 8, 0xff, 0xd9, 0xff, 0xd8, 0xff, 0xd9]);
+    const preview = concatBytes(jpeg.subarray(0, 21), metadata, jpeg.subarray(21));
+    const raw = new File([new Uint8Array(64), preview.slice()], "metadata.RAF");
+    const inspection = await inspectPhotoContainer(raw, raw.name);
+    expect(await inspection.previewBlob.arrayBuffer()).toEqual(preview.slice().buffer);
+  });
+
+  it.each([256 * 1024 - 1, 256 * 1024 - 3])("handles JPEG marker boundaries at byte %i", async (offset) => {
+    const preview = buildMinimalJpeg({ width: 3000, height: 2000, bodyBytes: 300_000 });
+    const raw = new File([new Uint8Array(offset), preview.slice()], "boundary.NEF");
+    const inspection = await inspectPhotoContainer(raw, raw.name);
+    expect(await inspection.previewBlob.arrayBuffer()).toEqual(preview.slice().buffer);
+  });
+
   it("only reads a restored Loupe file with existing permission and matching file metadata", async () => {
     const file = new File(["photo"], "A.JPG", { lastModified: 1000 });
     const { initialPhotos } = await discoverAssetsFromFiles([file], "review");
@@ -1046,6 +1110,49 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
     expect(root.getDirectoryHandle).toHaveBeenCalledWith("DCIM");
     expect(dcim.getFileHandle).toHaveBeenCalledWith("A.JPG");
     expect(await resolveLoupeOriginal({ ...photo, fileSize: 22 }, new Map())).toBeNull();
+  });
+
+  it("records and checks the paired RAW identity when a Loupe session is restored", async () => {
+    const raw = new File(["sensor original"], "A.CR3", { lastModified: 1_000 });
+    const jpeg = new File([buildMinimalJpeg().slice()], "A.JPG", { lastModified: 1_000 });
+    const { initialPhotos } = await discoverAssetsFromFiles([raw, jpeg], "review");
+    const photo = initialPhotos[0]!;
+    expect(photo).toMatchObject({ rawFileName: raw.name, rawFileSize: raw.size, rawLastModified: raw.lastModified });
+    const root = mockDirHandle("card", []);
+    root.queryPermission = async () => "granted";
+    root.getFileHandle = vi.fn(async (name) => {
+      const file = name === jpeg.name ? jpeg : new File(["replaced sensor data"], raw.name, { lastModified: 1_000 });
+      return { name, getFile: async () => file } as FileSystemFileHandle;
+    });
+    await saveDirectoryHandle("source_dir", root);
+    await expect(resolveLoupeFullResolution(photo, new Map())).rejects.toThrow("Original missing or changed");
+    await expect(resolveLoupeFullResolution({ ...photo, rawFileSize: undefined }, new Map()))
+      .rejects.toThrow("RAW source metadata missing");
+    root.getFileHandle = vi.fn(async (name) => {
+      const file = name === jpeg.name ? jpeg : raw;
+      return { name, getFile: async () => file } as FileSystemFileHandle;
+    });
+    const workerRequest = vi.fn();
+    const bitmap = { close: vi.fn() };
+    vi.stubGlobal("Worker", class {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror = null;
+      terminate() {}
+      postMessage(request: { requestId: string; file: File }) {
+        workerRequest(request);
+        queueMicrotask(() => this.onmessage?.({ data: {
+          type: "decode_original_result", requestId: request.requestId, ok: true,
+          bitmap, width: 10, height: 10, previewBlob: jpeg,
+        } }));
+      }
+    });
+    try {
+      const image = await resolveLoupeFullResolution(photo, new Map());
+      expect(workerRequest).toHaveBeenCalledWith(expect.objectContaining({ file: raw }));
+      expect(image?.bitmap).toBe(bitmap);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("groups bursts within 450ms, splits on dHash distance > 14, and keeps the two sharpest players", () => {
