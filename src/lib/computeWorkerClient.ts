@@ -1,4 +1,5 @@
 import type {
+  BackgroundBlurMode,
   BurstSelectionPolicy,
   ComputeWorkerRequest,
   ComputeWorkerResponse,
@@ -16,6 +17,7 @@ import type {
 } from "../types";
 import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
+import { resolveBlurSubject } from "./backgroundBlur";
 import { shadowGuardEyeBox, type EnhancedPreviewResult } from "./enhancePicks";
 import { selectPhotosForExportScope } from "./exporter";
 import { buildSmartCropInput } from "./smartCrop";
@@ -346,10 +348,8 @@ export class ComputeWorkerClient {
     >((requestId) => ({
       type: "enhance_preview",
       requestId,
-      blob: params.blob,
+      ...params,
       cropRect: params.cropRect ?? null,
-      eyeBox: params.eyeBox,
-      ...(params.maxDim !== undefined ? { maxDim: params.maxDim } : {}),
     }));
     return {
       bitmap: res.bitmap,
@@ -407,6 +407,7 @@ export class ComputeWorkerClient {
     assetMap,
     destination,
     cropMode = "original",
+    backgroundBlur = "auto",
     organizePanoramicSubfolders,
     signal,
     onProgress,
@@ -414,6 +415,7 @@ export class ComputeWorkerClient {
     assetMap: ReadonlyMap<string, DiscoveredAsset>;
     destination: FileSystemDirectoryHandle;
     cropMode?: import("../types").EnhanceCropMode;
+    backgroundBlur?: BackgroundBlurMode;
     organizePanoramicSubfolders?: boolean;
   }): Promise<SaveSummary> {
     signal.throwIfAborted();
@@ -434,6 +436,7 @@ export class ComputeWorkerClient {
           const original = asset?.primaryHandle ?? asset?.primaryFile;
           if (!asset || !original) throw new Error("Original not found. Reopen the source folder.");
           const { fileSize, lastModified } = asset;
+          const blurSubject = resolveBlurSubject(photo, backgroundBlur);
           const crop =
             cropMode !== "none" && !photo.disableAutoCrop
               ? buildSmartCropInput(photo, cropMode)
@@ -452,6 +455,7 @@ export class ComputeWorkerClient {
               rank: photo.selectionRank ?? photo.globalRank,
               eyeBox: shadowGuardEyeBox(photo.layer2),
               ...(crop ? { crop } : {}),
+              ...(blurSubject ? { blurSubject } : {}),
             },
           }));
           summary.saved++;

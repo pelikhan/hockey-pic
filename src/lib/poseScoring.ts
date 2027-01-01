@@ -1985,7 +1985,7 @@ function evaluateFraming(
   };
 }
 
-const POSE_SKELETON_EDGES: ReadonlyArray<readonly [number, number]> = [
+export const POSE_SKELETON_EDGES: ReadonlyArray<readonly [number, number]> = [
   [KP_NOSE, KP_LEFT_EYE],
   [KP_NOSE, KP_RIGHT_EYE],
   [KP_LEFT_EYE, KP_LEFT_EAR],
@@ -2004,7 +2004,7 @@ const POSE_SKELETON_EDGES: ReadonlyArray<readonly [number, number]> = [
   [KP_RIGHT_KNEE, KP_RIGHT_ANKLE],
 ];
 
-function pointToSegmentDistPx(
+export function pointToSegmentDistPx(
   px: number,
   py: number,
   ax: number,

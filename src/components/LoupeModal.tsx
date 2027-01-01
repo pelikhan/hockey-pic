@@ -30,6 +30,7 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
+import { resolveBlurSubject } from "../lib/backgroundBlur";
 import { getPreviewEnhancementWorkerClient } from "../lib/computeWorkerClient";
 import {
   formatWhiteBalanceSummary,
@@ -76,6 +77,8 @@ import { readScopedLocalStorage, writeScopedLocalStorage } from "../lib/storage"
 import {
   GROUP_INTERACTION_CATEGORIES,
   type AutoCropResult,
+  type BackgroundBlurMode,
+  type BlurSubject,
   type BoundingBoxNormalized,
   type GroupConfirmationState,
   type GroupInteractionAnalysis,
@@ -89,6 +92,7 @@ import {
   type SecondaryPlayerBox,
 } from "../types";
 import { ActionButton } from "./ActionButton";
+import { BackgroundBlurSelect } from "./BackgroundBlurSelect";
 import { blocksButtonKey, decisionGuard } from "./decisionGuard";
 import { HistoryControls, type OperatorHistoryControls } from "./HistoryControls";
 import { ModalDialog } from "./ModalDialog";
@@ -128,6 +132,8 @@ export interface LoupeModalProps {
   history: OperatorHistoryControls;
   loadImage: LoadPhotoImage;
   loadOriginal: (photo: PhotoRecord) => Promise<Blob | null>;
+  backgroundBlur?: BackgroundBlurMode;
+  onBackgroundBlur?: (mode: BackgroundBlurMode) => void;
   onNavigate: (photoId: string) => void;
   /** Starts a new review queue at its first photo. */
   onReview: (photoIds: string[]) => void;
@@ -265,13 +271,14 @@ function useEnhancedPreview(
   photo: PhotoRecord | undefined,
   enabled: boolean,
   cropRect: BoundingBoxNormalized | null,
+  blurSubject: BlurSubject | undefined,
   loadImage: LoadPhotoImage,
   originalBlob: Blob | null,
 ): EnhancedLayerState | null {
   const [state, setState] = useState<EnhancedLayerState | null>(null);
   const stateRef = useRef<EnhancedLayerState | null>(null);
   const eyeBox = shadowGuardEyeBox(photo?.layer2);
-  const enhancementKey = `${cropRectKey(cropRect)}:${cropRectKey(eyeBox)}`;
+  const enhancementKey = JSON.stringify([cropRectKey(cropRect), cropRectKey(eyeBox), blurSubject]);
   const photoId = photo?.id ?? null;
   const fingerprint = photo?.fingerprint ?? null;
 
@@ -294,14 +301,14 @@ function useEnhancedPreview(
     if (typeof createImageBitmap !== "function") return;
 
     const current = stateRef.current;
-    const samePhotoAndCrop =
+    const sameEnhancement =
       current !== null &&
       current.photoId === photoId &&
       current.fingerprint === fingerprint &&
       current.enhancementKey === enhancementKey;
 
-    if (samePhotoAndCrop && current.source === "original") return;
-    if (samePhotoAndCrop && current.source === "preview" && !originalBlob) return;
+    if (sameEnhancement && current.source === "original") return;
+    if (sameEnhancement && current.source === "preview" && !originalBlob) return;
 
     let cancelled = false;
     const commit = (next: EnhancedLayerState) => {
@@ -321,6 +328,7 @@ function useEnhancedPreview(
           const res = await getPreviewEnhancementWorkerClient().enhancePreviewLatest({
             blob: originalBlob,
             cropRect,
+            blurSubject,
             eyeBox,
             maxDim: 2400,
           });
@@ -338,7 +346,7 @@ function useEnhancedPreview(
         }
       }
 
-      if (samePhotoAndCrop && current?.source === "preview") return;
+      if (sameEnhancement && current?.source === "preview") return;
 
       try {
         const previewBlob = await loadImage(photo, "preview");
@@ -346,6 +354,7 @@ function useEnhancedPreview(
         const res = await getPreviewEnhancementWorkerClient().enhancePreviewLatest({
           blob: previewBlob,
           cropRect,
+          blurSubject,
           eyeBox,
           maxDim: 2048,
         });
@@ -366,7 +375,7 @@ function useEnhancedPreview(
     return () => {
       cancelled = true;
     };
-    // Reranking and unrelated operator edits replace `photo` without changing image pixels or crop.
+    // Reranking can replace `photo` without changing the pixels, crop, or focus geometry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, photoId, fingerprint, enhancementKey, originalBlob, loadImage]);
 
@@ -399,17 +408,15 @@ function EnhancedCanvas({
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || bitmap.width === 0 || bitmap.height === 0) return;
+    // React can reuse the same canvas after effect cleanup (crop changes or Strict Mode).
+    if (canvas.width !== width) canvas.width = width;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.drawImage(bitmap, 0, 0, width, height);
-  }, [bitmap, width, height, crop?.applied]);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
     return () => {
-      if (canvas) canvas.width = 0;
+      canvas.width = 0;
     };
-  }, [crop?.applied]);
+  }, [bitmap, width, height, crop?.applied]);
 
   const clipPath = clipPercent > 0 ? `inset(0 0 0 ${clipPercent.toFixed(4)}%)` : undefined;
 
@@ -592,6 +599,8 @@ export function LoupeModal({
   history,
   loadImage,
   loadOriginal,
+  backgroundBlur = "auto",
+  onBackgroundBlur,
   onNavigate,
   onReview,
   isSaving,
@@ -661,10 +670,12 @@ export function LoupeModal({
   const shownId = photo && !finished ? photo.id : null;
   const original = useLoupeOriginal(finished ? undefined : photo, loadOriginal);
   const activeCrop = photo ? effectivePhotoAutoCrop(photo) : null;
+  const blurSubject = photo ? resolveBlurSubject(photo, backgroundBlur) : undefined;
   const enhanced = useEnhancedPreview(
     finished ? undefined : photo,
     enhancePreview,
     activeCrop?.rect ?? null,
+    blurSubject,
     loadImage,
     original?.blob ?? null,
   );
@@ -1306,7 +1317,7 @@ export function LoupeModal({
             shortcut="E"
             aria-keyshortcuts="E"
             aria-pressed={enhancePreview}
-            title="Preview export color balance and contrast enhancements"
+            title="Preview export color balance, contrast and optional background blur"
             onClick={toggleEnhancePreview}
           >
             Enhance preview
@@ -1897,6 +1908,12 @@ export function LoupeModal({
             />
             Preview export enhancements <kbd aria-hidden="true">E</kbd>
           </label>
+          {onBackgroundBlur && (
+            <BackgroundBlurSelect value={backgroundBlur} disabled={isSaving} onChange={onBackgroundBlur} />
+          )}
+          {backgroundBlur !== "off" && !blurSubject && (
+            <p>No reliable player detection. Blur skipped for this photo.</p>
+          )}
           {enhancePreview && (
             <div className="loupe__compare-presets" role="group" aria-label="Before and after view">
               <button
@@ -1924,6 +1941,12 @@ export function LoupeModal({
           )}
           {enhancedMetrics && (
             <dl className="facts">
+              {backgroundBlur === "auto" && blurSubject && (
+                <>
+                  <dt>Background blur</dt>
+                  <dd>{enhancedMetrics.backgroundBlurApplied ? "Applied" : "Skipped"}</dd>
+                </>
+              )}
               <dt>White balance</dt>
               <dd className="num">{formatWhiteBalanceSummary(enhancedMetrics.whiteBalance)}</dd>
               <dt>Contrast</dt>

@@ -50,9 +50,12 @@ Up to three local workers:
 - apply a limited percentile contrast stretch
 - lift dark midtones
 - protect shaded eyes behind helmet cages
+- soften distracting rink backgrounds around the main player
 - write a high-quality JPEG outside the source folder
 
 If the global correction would darken an already shaded eye area, the shadow guard gently lifts shadows around the main player's visible eyes. It skips uncertain detections, tiny or partially cropped eye regions and well-lit faces. Use the Loupe's **Before/After** view to preview the correction.
+
+**Background blur** defaults to **Auto**. It looks for bright ice or boards and distracting detail outside the main player, leaving smooth backgrounds alone. In **Enhance picks** or the Loupe's **Enhancement preview**, choose **Off** to disable blur or **On** to use it whenever a player is detected. The choice is remembered for all picks, even with auto-crop off. The Loupe shows whether Auto applied blur. The effect estimates the player's outline from the pose, so fine details such as sticks can soften. Without a reliable player detection, blur is skipped.
 
 Output names include rank and source photo name, for example `R0001_IMG_1234.jpg`. RAW+JPEG pairs use the JPEG. RAW-only picks use the embedded camera JPEG.
 

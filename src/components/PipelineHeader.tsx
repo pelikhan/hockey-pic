@@ -12,9 +12,10 @@ import {
   Tag,
   Users,
 } from "lucide-react";
-import type { EnhanceCropMode, JerseyColor, PipelineProgress } from "../types";
+import type { BackgroundBlurMode, EnhanceCropMode, JerseyColor, PipelineProgress } from "../types";
 import type { PlatformGateReport } from "../lib/platformGate";
 import { ActionButton } from "./ActionButton";
+import { BackgroundBlurSelect } from "./BackgroundBlurSelect";
 import { CopyButton } from "./CopyButton";
 import { ModalDialog } from "./ModalDialog";
 import { PlatformStatusBar } from "./PlatformGateModal";
@@ -68,6 +69,8 @@ export interface PipelineHeaderProps {
   enhancedFolder: string | null;
   enhanceAfterRun: boolean;
   enhanceCropMode?: EnhanceCropMode;
+  backgroundBlur?: BackgroundBlurMode;
+  onBackgroundBlur?: (mode: BackgroundBlurMode) => void;
   onChooseEnhancedFolder: () => void;
   onEnhanceAfterRun: (enabled: boolean) => void;
   onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
@@ -342,6 +345,13 @@ export function PipelineHeader(props: PipelineHeaderProps) {
                 <option value="none">Off (full frame only)</option>
               </select>
             </p>
+          )}
+          {props.onBackgroundBlur && (
+            <BackgroundBlurSelect
+              value={props.backgroundBlur ?? "auto"}
+              disabled={isSaving}
+              onChange={props.onBackgroundBlur}
+            />
           )}
           <p>
             <label>

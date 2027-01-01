@@ -156,17 +156,28 @@ export interface AutoCropResult {
   mode: EnhanceCropMode;
 }
 
+export type BackgroundBlurMode = "auto" | "on" | "off";
+
+export interface BlurSubject {
+  mode: "auto" | "on";
+  box: BoundingBoxNormalized;
+  keypoints: Keypoint2D[] | null;
+  eyeFocusBox: BoundingBoxNormalized | null;
+}
+
 export interface EnhancementSource {
   original: FileSystemFileHandle | File;
   fileSize: number;
   lastModified: number;
   rank: number;
   crop?: SmartCropInput;
+  blurSubject?: BlurSubject;
   eyeBox?: BoundingBoxNormalized | null;
 }
 
 export interface EnhancementPreviewOptions {
   cropRect?: BoundingBoxNormalized | null;
+  blurSubject?: BlurSubject;
   eyeBox?: BoundingBoxNormalized | null;
   maxDim?: number;
 }
@@ -1473,6 +1484,7 @@ export interface WhiteBalanceGains {
 
 export interface EnhancementMetrics {
   whiteBalance: WhiteBalanceGains;
+  backgroundBlurApplied: boolean;
   low: number;
   median: number;
   high: number;

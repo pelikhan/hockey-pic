@@ -1,4 +1,5 @@
 import type {
+  BlurSubject,
   BoundingBoxNormalized,
   EnhancementMetrics,
   EnhancementPreviewOptions,
@@ -6,6 +7,7 @@ import type {
   Layer2PoseAnalysis,
   WhiteBalanceGains,
 } from "../types";
+import { blurBackground, hasDetailedRinkBackground } from "./backgroundBlur";
 import { inspectPhotoContainer } from "./canonContainer";
 import { stripFinderPrefix, writeChunksToNewFile } from "./exporter";
 import {
@@ -215,8 +217,8 @@ export function rebalancePixels(
 /**
  * Rebalance a full-frame RGBA buffer in place using the exact export enhancement
  * math: rink white balance measured on the full frame, and the tone curve
- * measured on `cropRect` when an active crop reduces the frame. Both paths
- * meter the same eye region in oriented image coordinates.
+ * measured on `cropRect` when an active crop reduces the frame. Eye metering
+ * and background blur use the same oriented coordinates before cropping.
  */
 export function enhanceFramePixels(
   data: Uint8ClampedArray,
@@ -224,6 +226,7 @@ export function enhanceFramePixels(
   height: number,
   cropRect?: BoundingBoxNormalized | null,
   eyeBox?: BoundingBoxNormalized | null,
+  blurSubject?: BlurSubject,
 ): EnhancementMetrics {
   const whiteBalance = measureRinkWhiteBalance(data);
   const histogram = new Uint32Array(256);
@@ -248,10 +251,14 @@ export function enhanceFramePixels(
     }
   }
 
+  const backgroundBlurApplied = !!blurSubject && (blurSubject.mode === "on" ||
+    hasDetailedRinkBackground(data, width, height, blurSubject.box));
   const curve = buildToneCurve(histogram, samples);
   applyRebalance(data, whiteBalance, curve.scale, eyeRegion(eyeBox, width, height, cropPixels));
+  if (backgroundBlurApplied) blurBackground(data, width, height, blurSubject);
   return {
     whiteBalance,
+    backgroundBlurApplied,
     low: curve.low,
     median: curve.median,
     high: curve.high,
@@ -298,7 +305,9 @@ export async function createEnhancedPreview(
     try {
       ctx.drawImage(bitmap, 0, 0, width, height);
       const frame = ctx.getImageData(0, 0, width, height);
-      const metrics = enhanceFramePixels(frame.data, width, height, options?.cropRect, options?.eyeBox);
+      const metrics = enhanceFramePixels(
+        frame.data, width, height, options?.cropRect, options?.eyeBox, options?.blurSubject,
+      );
       ctx.putImageData(frame, 0, 0);
       const outBitmap =
         typeof OffscreenCanvas !== "undefined" &&
@@ -476,8 +485,6 @@ async function enhancedJpeg(
   try {
     // Measure rink neutrals on the full frame before any tight crop removes the ice surface.
     const fullFrame = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const whiteBalance = measureRinkWhiteBalance(fullFrame.data);
-
     const decision = source.crop
       ? computeSmartCrop(source.crop, canvas.width, canvas.height)
       : null;
@@ -490,14 +497,21 @@ async function enhancedJpeg(
       );
       const { sx, sy, sw, sh } = crop;
       if (sw < canvas.width || sh < canvas.height) {
-        const cropped = ctx.getImageData(sx, sy, sw, sh);
-        const eyes = eyeRegion(source.eyeBox, canvas.width, canvas.height, crop);
-        rebalancePixels(cropped.data, whiteBalance, eyes && {
-          ...eyes, sx: eyes.sx - sx, sy: eyes.sy - sy, stride: sw,
-        });
         const target = createCanvasSurface(sw, sh);
         try {
-          target.ctx.putImageData(cropped, 0, 0);
+          if (source.blurSubject) {
+            enhanceFramePixels(
+              fullFrame.data, canvas.width, canvas.height, decision.rect, source.eyeBox, source.blurSubject,
+            );
+            target.ctx.putImageData(fullFrame, -sx, -sy);
+          } else {
+            const cropped = ctx.getImageData(sx, sy, sw, sh);
+            const eyes = eyeRegion(source.eyeBox, canvas.width, canvas.height, crop);
+            rebalancePixels(cropped.data, measureRinkWhiteBalance(fullFrame.data), eyes && {
+              ...eyes, sx: eyes.sx - sx, sy: eyes.sy - sy, stride: sw,
+            });
+            target.ctx.putImageData(cropped, 0, 0);
+          }
           return {
             blob: await encodeOrientedJpeg(target.canvas, sw, sh, 0.95),
             cropped: true,
@@ -509,7 +523,7 @@ async function enhancedJpeg(
       }
     }
 
-    rebalancePixels(fullFrame.data, whiteBalance, eyeRegion(source.eyeBox, canvas.width, canvas.height));
+    enhanceFramePixels(fullFrame.data, canvas.width, canvas.height, null, source.eyeBox, source.blurSubject);
     ctx.putImageData(fullFrame, 0, 0);
     return {
       blob: await encodeOrientedJpeg(canvas, canvas.width, canvas.height, 0.95),
