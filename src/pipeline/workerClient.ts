@@ -447,9 +447,10 @@ export class InferenceWorkerClient {
   }
 
   private nextJobIndex(): number {
-    // Keep upstream Pose & Eyes moving ahead of streamed Action (SigLIP) when both are
+    // Keep upstream Pose & Eyes moving ahead of streamed Jersey OCR / Action when both are
     // waiting on the single WebGPU worker, while preserving FIFO order for all other work.
-    if (this.queue[0]?.request.type === "run_layer3_siglip") {
+    const headType = this.queue[0]?.request.type;
+    if (headType === "run_layer3_siglip" || headType === "run_layer3_jersey_ocr") {
       const poseIdx = this.queue.findIndex((job) => job.request.type === "run_layer2_pose");
       if (poseIdx > 0) return poseIdx;
     }

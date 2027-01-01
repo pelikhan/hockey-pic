@@ -61,8 +61,9 @@ const PHASE_LABELS: Record<PipelineProgress["phase"], string> = {
   layer2_pose: "Finding poses and eyes",
   layer2_player_sharp: "Checking player sharpness",
   grouping_bursts: "Grouping bursts",
+  layer3_jersey_ocr: "Reading jersey numbers",
   layer3_siglip: "Scoring action",
-  layer3_vlm: "Reading jerseys",
+  layer3_vlm: "Verifying jerseys",
   roster_recovery: "Checking roster gaps",
   layer4_ranking: "Ranking",
   complete: "Complete",
@@ -74,7 +75,8 @@ const DROPPED_TEXT: Record<DroppableStepId, string> = {
   pose: "not analyzed",
   player_sharp: "player blurry",
   distinct: "burst repeats",
-  jersey: "not finalists",
+  jersey_ocr: "not checked",
+  action: "not finalists",
   selected: "not chosen",
 };
 
@@ -102,20 +104,24 @@ function stepSeconds(step: FunnelStep, forecast: TimeForecast | null): number {
         ? left.pose
         : step.id === "player_sharp"
           ? left.playerSharp
-          : step.id === "jersey"
-            ? Math.max(left.action, left.jersey)
-            : 0;
+          : step.id === "jersey_ocr"
+            ? left.jerseyOcr
+            : step.id === "action"
+              ? Math.max(left.action, left.jersey)
+              : 0;
   }
-  const { previews, pose, playerSharp, action, jersey } = forecast.seconds;
+  const { previews, pose, playerSharp, jerseyOcr, action, jersey } = forecast.seconds;
   return step.id === "captured"
     ? previews
     : step.id === "pose"
       ? pose
       : step.id === "player_sharp"
         ? playerSharp
-        : step.id === "jersey"
-          ? action + jersey
-          : 0;
+        : step.id === "jersey_ocr"
+          ? jerseyOcr
+          : step.id === "action"
+            ? action + jersey
+            : 0;
 }
 
 export function FunnelTelemetry({

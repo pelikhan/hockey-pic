@@ -101,7 +101,7 @@ describe("shareable gallery links", () => {
     expect(parseGalleryLink("#team=14UAA")).toEqual({
       team: "14UAA", filter: "selected", sort: "rank", game: null, photo: null,
     });
-    for (const filter of ["distinct", "pose", "player_sharp", "jersey", "off_balance"]) {
+    for (const filter of ["distinct", "pose", "player_sharp", "jersey_ocr", "action", "off_balance"]) {
       expect(parseGalleryLink(`#team=14UAA&filter=${filter}`)?.filter).toBe(filter);
     }
     for (const hash of [
@@ -374,6 +374,7 @@ describe("filter funnel", () => {
       ["duplicate", "playerBlurry", "posed", "checked", "chosen"],
       ["duplicate", "posed", "checked", "chosen"],
       ["posed", "checked", "chosen"],
+      ["posed", "checked", "chosen"],
       ["checked", "chosen"],
       ["chosen"],
     ];
@@ -392,8 +393,16 @@ describe("filter funnel", () => {
       ...createInitialProgress(photos.length),
       phase: "complete",
     });
-    expect(steps.map((s) => s.id)).toEqual(["captured", "pose", "player_sharp", "distinct", "jersey", "selected"]);
-    expect(steps.map((s) => s.kept)).toEqual([8, 5, 4, 3, 2, 1]);
+    expect(steps.map((s) => s.id)).toEqual([
+      "captured",
+      "pose",
+      "player_sharp",
+      "distinct",
+      "jersey_ocr",
+      "action",
+      "selected",
+    ]);
+    expect(steps.map((s) => s.kept)).toEqual([8, 5, 4, 3, 3, 2, 1]);
     for (const id of FUNNEL_STEPS.slice(1) as DroppableStepId[]) {
       const listed = filterAndSortPhotos(photos, {
         ...DEFAULT_GALLERY_VIEW,
@@ -486,8 +495,36 @@ describe("filter funnel", () => {
     });
     expect(paused[1]).toMatchObject({ id: "pose", status: "current", done: 20 });
 
-    // Streamed Action progress during scanning promotes Action & Jersey to current,
-    // and pausing mid-scan keeps Captured current rather than marking earlier stages done.
+    // Streamed Jersey OCR and Action progress during scanning promote their respective cards
+    // to current, and pausing mid-scan keeps Captured current rather than marking earlier stages done.
+    const streamedJerseyOcr = summarizeFunnel([], {
+      ...createInitialProgress(100),
+      phase: "scanning",
+      layer1Completed: 45,
+      layer2Total: 50,
+      layer2Completed: 30,
+      playerSharpTotal: 50,
+      playerSharpCompleted: 26,
+      playerSharpSurvivors: 20,
+      distinctTotal: 20,
+      distinctCompleted: 18,
+      distinctSurvivors: 12,
+      distinctDuplicates: 6,
+      jerseyOcrTotal: 12,
+      jerseyOcrPlannedTotal: 12,
+      jerseyOcrCompleted: 6,
+      jerseyOcrResolved: 4,
+    });
+    expect(streamedJerseyOcr[4]).toMatchObject({
+      id: "jersey_ocr",
+      status: "current",
+      done: 6,
+      total: 12,
+      kept: 12,
+      dropped: null,
+    });
+    expect(streamedJerseyOcr[5]).toMatchObject({ id: "action", status: "upcoming", kept: null });
+
     const streamedAction = summarizeFunnel([], {
       ...createInitialProgress(100),
       phase: "scanning",
@@ -516,8 +553,8 @@ describe("filter funnel", () => {
       kept: 12,
       dropped: 6,
     });
-    expect(streamedAction[4]).toMatchObject({
-      id: "jersey",
+    expect(streamedAction[5]).toMatchObject({
+      id: "action",
       status: "current",
       done: 6,
       total: 12,
@@ -542,7 +579,7 @@ describe("filter funnel", () => {
     });
     expect(pausedWithStreamedAction[0]).toMatchObject({ id: "captured", status: "current" });
     expect(pausedWithStreamedAction[3]).toMatchObject({ id: "distinct", status: "current", done: 18, total: 20 });
-    expect(pausedWithStreamedAction[4]).toMatchObject({ id: "jersey", status: "current", done: 6, total: 12, kept: 6 });
+    expect(pausedWithStreamedAction[5]).toMatchObject({ id: "action", status: "current", done: 6, total: 12, kept: 6 });
 
     // Interrupted/errored/paused mid-scan before Pose finishes any photo must keep Captured current
     // and Pose upcoming even though layer2Total is precomputed at scan start.

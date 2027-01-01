@@ -358,7 +358,8 @@ function matchesFilter(photo: PhotoRecord, filter: GalleryFilter): boolean {
     case "distinct":
     case "pose":
     case "player_sharp":
-    case "jersey":
+    case "jersey_ocr":
+    case "action":
       return keptAt(photo, filter);
     default:
       return droppedAt(photo, filter.slice("dropped:".length) as DroppableStepId);
