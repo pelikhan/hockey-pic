@@ -1239,6 +1239,34 @@ button.timeline__slot:focus-visible {
   background: var(--warn);
 }
 
+/* Bars grow from their baseline, sweeping left to right across the slots. */
+.timeline__up span,
+.timeline__selected,
+.timeline__burst-bar {
+  transform-origin: bottom;
+  animation: timeline-bar-in 420ms var(--ease) both;
+  animation-delay: calc(var(--slot, 0) * 8ms);
+}
+
+.timeline__selected {
+  transform-origin: top;
+  animation-delay: calc(var(--slot, 0) * 8ms + 120ms);
+}
+
+.timeline__burst-bar {
+  animation-delay: calc(var(--slot, 0) * 8ms + 200ms);
+}
+
+.timeline__up .timeline__sharp {
+  animation-delay: calc(var(--slot, 0) * 8ms + 60ms);
+}
+
+@keyframes timeline-bar-in {
+  from {
+    transform: scaleY(0);
+  }
+}
+
 .timeline__axis {
   display: flex;
   justify-content: space-between;

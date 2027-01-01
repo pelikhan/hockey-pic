@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import {
   ChevronDown,
   ChevronUp,
@@ -693,11 +693,12 @@ function Timeline({
               )}
             </>
           );
+          const slotStyle = { "--slot": i } as CSSProperties;
           const gap = i > 0 && buckets[i - 1]!.game !== b.game && (
             <span key={`gap-${b.game}`} className="timeline__gap" />
           );
           if (b.captured === 0) {
-            return [gap, <span key={i} className="timeline__slot">{bars}</span>];
+            return [gap, <span key={i} className="timeline__slot" style={slotStyle}>{bars}</span>];
           }
           const label = `${formatTimeRange(b)}: ${fmt(b.captured)} captured, ${fmt(b.sharp)} with sharp players, ${fmt(b.selected)} best${maxBursts > 0 ? `, ${fmt(b.bursts)} ${b.bursts === 1 ? "burst" : "bursts"}` : ""}`;
           const chosen = isChosen(b);
@@ -706,6 +707,7 @@ function Timeline({
               key={i}
               type="button"
               className="timeline__slot"
+              style={slotStyle}
               data-slot={i}
               tabIndex={i === current ? 0 : -1}
               aria-pressed={chosen}
