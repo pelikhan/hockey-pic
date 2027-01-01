@@ -56,9 +56,7 @@ export interface PipelineHeaderProps {
   exportCount: number;
   /** Games with at least one photo in `exportCount`. */
   exportGameCount?: number;
-  teams: ReadonlyArray<{ id: string; label?: string; teamName: string }>;
-  selectedTeamId: string;
-  onSelectTeam: (teamId: string) => void;
+  organization: { name: string; url: string };
   /** Games found on the opened card. The picker appears when there are two or more. */
   detectedGames?: DetectedGame[];
   selectedGameId?: string;
@@ -103,7 +101,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const [showGear, setShowGear] = useState(false);
   const gearPromptId = useId();
   const gameSelectId = useId();
-  const teamSelectId = useId();
   const jerseySelectId = useId();
   const enhanceId = useId();
   const enhanceCropId = useId();
@@ -226,21 +223,9 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         )}
       </div>
 
-      <div className="app-header__picker">
-        <label htmlFor={teamSelectId}>Team</label>
-        <select
-          id={teamSelectId}
-          value={props.selectedTeamId}
-          disabled={isActive}
-          title={isActive ? "Cancel the current run first." : undefined}
-          onChange={(event) => props.onSelectTeam(event.target.value)}
-        >
-          {props.teams.map((team) => (
-            <option key={team.id} value={team.id} title={team.teamName}>
-              {team.label ?? team.teamName}
-            </option>
-          ))}
-        </select>
+      <div className="app-header__organization">
+        <span>Organization</span>
+        <a href={props.organization.url} target="_blank" rel="noreferrer">{props.organization.name}</a>
       </div>
 
       {detectedGames.length > 1 && (
@@ -273,7 +258,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             id={jerseySelectId}
             value={props.teamJersey ?? ""}
             disabled={busy !== null}
-            title={busy ?? "What your team wears in this game. The other team ranks lower."}
+            title={busy ?? "What your organization wears in this game. The other team ranks lower."}
             onChange={(event) =>
               props.onSelectTeamJersey((event.target.value || null) as JerseyColor | null)
             }

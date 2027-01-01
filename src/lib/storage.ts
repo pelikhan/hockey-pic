@@ -565,8 +565,8 @@ export async function loadUserSettings(): Promise<UserSettingsRecord> {
       // 450 ms was the previous default; it split half-press taps into separate bursts.
       ...(pipelineConfig.burstGapMs === LEGACY_BURST_GAP_MS
         ? { burstGapMs: defaults.pipelineConfig.burstGapMs } : {}),
-      teamDescriptions: pipelineConfig.teamDescriptions
-        ? [...pipelineConfig.teamDescriptions] : defaults.pipelineConfig.teamDescriptions,
+      targetTeamName: defaults.pipelineConfig.targetTeamName,
+      teamDescriptions: defaults.pipelineConfig.teamDescriptions,
     },
     scoringWeights: restoreScoringWeights(stored.scoringWeights),
     portfolioConfig: {

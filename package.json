@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Browser-sandboxed WebGPU & File System Access culling pipeline for 14UAA Canon hockey photography",
+  "description": "Browser-sandboxed WebGPU & File System Access culling pipeline for hockey photography",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

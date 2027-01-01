@@ -76,7 +76,7 @@ The compute worker handles SD-card scanning, burst grouping, live ranking, metad
 
 5. **Layer 4 — portfolio construction**
    - Scores all ranked photos. A main player cut off by the side of the frame, with a hidden head, or buried behind another player lowers the framing score and the rank, and counts as a defect when choosing a burst's best frame.
-   - Uses the team preset and jersey color to prioritize the team's photos. Manual assignments and saved matches remain available without a roster. New runs do not identify players from images or propagate identities to other photos.
+   - Uses the built-in organization and the per-game jersey color to prioritize its photos. Manual assignments and saved matches remain available without a roster. New runs do not identify players from images or propagate identities to other photos.
    - Fills the game selection while respecting burst limits.
 
 ## Photographic calibration
