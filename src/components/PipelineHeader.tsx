@@ -7,7 +7,6 @@ import {
   Play,
   RotateCcw,
   Square,
-  Tag,
 } from "lucide-react";
 import {
   CROP_AGGRESSIVENESS_LABELS,
@@ -206,7 +205,16 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             "Insert a Canon card (EOS_DIGITAL) or choose a folder"
           )}
         </p>
-        <nav className="app-header__links" aria-label="About">
+        <nav className="app-header__links" aria-label="Studio links">
+          {props.onOpenLabelling && (
+            <ActionButton
+              disabledReason={folderBlocked}
+              title="Select an eval photo suite folder to label good/bad photos directly in EXIF"
+              onClick={props.onOpenLabelling}
+            >
+              Labelling Mode
+            </ActionButton>
+          )}
           {props.onOpenDoctor && (
             <ActionButton
               disabledReason={props.doctorBlocked}
@@ -393,16 +401,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         >
           Open SD Card / Folder
         </ActionButton>
-        {props.onOpenLabelling && (
-          <ActionButton
-            icon={<Tag size={16} />}
-            disabledReason={folderBlocked}
-            title="Select an eval photo suite folder to label good/bad photos directly in EXIF"
-            onClick={props.onOpenLabelling}
-          >
-            Labelling Mode
-          </ActionButton>
-        )}
       </div>
     </header>
   );
