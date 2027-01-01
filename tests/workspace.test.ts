@@ -247,6 +247,20 @@ describe("annotation log", () => {
   });
   const rows = (workspace: PhotoWorkspace) => readJsonl<AnnotationRow>(workspace.data, "annotations.jsonl");
 
+  it("saves one jersey default per folder and replays explicit clears and older logs", () => {
+    const before = [photo, photoAt("game/IMG_0002.JPG"), photoAt("next/IMG_0003.JPG")];
+    const after = before.map((item) => ({ ...item, teamJersey: "white" as const }));
+    const set = photoChangeRows({ type: "jersey", before, after });
+    expect(set.filter((row) => !row.photo).map((row) => row.game)).toEqual(["game", "next"]);
+    expect(new Set(set.map((row) => row.transaction)).size).toBe(1);
+    expect(replayAnnotations(set.filter((row) => row.photo)).jerseys.get("game")).toBe("white");
+    const clear = photoChangeRows({ type: "jersey", before: after, after: [photo, before[1]] });
+    const saved = replayAnnotations([...set, ...clear]);
+    expect(saved.jerseys.get("game")).toBeNull();
+    expect(saved.jerseys.get("next")).toBe("white");
+    expect(saved.excludedGames.size).toBe(0);
+  });
+
   it("records changed fields only, and replays an undo", () => {
     expect(favorite).toHaveLength(1);
     expect(favorite[0]).toMatchObject({

@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   FolderDown,
   FolderOpen,
+  ListChecks,
   Github,
   HardDrive,
   ImagePlus,
@@ -79,6 +80,7 @@ export interface PipelineHeaderProps {
   /** Name of the open photo workspace. */
   workspaceName?: string | null;
   workspaceStorage?: ReactNode;
+  onSelectWorkspaceGames?: (included: ReadonlySet<string>) => void;
   onOpenWorkspace?: () => void;
   onImportPhotos?: () => void;
   onOpenLabelling?: () => void;
@@ -125,6 +127,92 @@ function pipelineAvailability({ platformReport, phase, isSaving }: Pick<Pipeline
   return { isActive, saving, busy, folderBlocked: fsBlocked ?? busy };
 }
 
+function WorkspaceGames({ games, included, busy, onChange, onJersey, onBulkJersey }: {
+  games: readonly GameJerseyOption[];
+  included: ReadonlySet<string>;
+  busy: string | null;
+  onChange: (included: ReadonlySet<string>) => void;
+  onJersey: (id: string, jersey: JerseyColor | null) => void;
+  onBulkJersey: (jersey: JerseyColor | null) => void;
+}) {
+  const id = useId();
+  const checked = games.filter((game) => included.has(game.id));
+  const count = checked.reduce((sum, game) => sum + game.photoCount, 0);
+  const photoCount = `${count.toLocaleString("en-US")} ${count === 1 ? "photo" : "photos"}`;
+  const disabled = busy ?? (checked.length ? null : "Check a game first.");
+  return (
+    <>
+      <ActionButton icon={<ListChecks size={16} />} popoverTarget={id} disabledReason={busy}>
+        Games: {checked.length} of {games.length} · {photoCount}
+      </ActionButton>
+      <section id={id} popover="auto" className="finder-help workspace-games" aria-label="Workspace games">
+        <h2>Workspace games</h2>
+        <p className="muted">Check games to review, run and export. Jersey choices stay with each game.</p>
+        <div className="jersey-popover__bulk">
+          <div className="button-row">
+            <ActionButton disabledReason={busy} onClick={() => onChange(new Set(games.map((game) => game.id)))}>
+              Select all
+            </ActionButton>
+            <ActionButton disabledReason={disabled} onClick={() => onChange(new Set())}>Clear selection</ActionButton>
+          </div>
+          <strong>Our jerseys</strong>
+        </div>
+        <ul className="jersey-popover__list">
+          {games.map((game) => (
+            <li className="jersey-popover__row workspace-games__row" key={game.id}>
+              <label className="game-inclusion">
+                <input
+                  type="checkbox"
+                  checked={included.has(game.id)}
+                  disabled={busy !== null}
+                  onChange={(event) => {
+                    const next = new Set(included);
+                    if (event.target.checked) next.add(game.id);
+                    else next.delete(game.id);
+                    onChange(next);
+                  }}
+                />
+                {game.label}
+              </label>
+              <ActionButton
+                className="button--small"
+                aria-label={`Only ${game.label}`}
+                disabledReason={busy}
+                onClick={() => onChange(new Set([game.id]))}
+              >
+                Only
+              </ActionButton>
+              <select
+                aria-label={`Our jersey for ${game.label}`}
+                value={game.teamJersey ?? ""}
+                disabled={busy !== null}
+                onChange={(event) => onJersey(game.id, (event.target.value || null) as JerseyColor | null)}
+              >
+                {game.teamJersey === "mixed" && <option value="mixed" disabled>Varies</option>}
+                <option value="">Not set</option>
+                <option value="white">White</option>
+                <option value="color">Color</option>
+              </select>
+            </li>
+          ))}
+        </ul>
+        <div className="jersey-popover__bulk">
+          <span>Set checked games:</span>
+          <div className="button-row">
+            <ActionButton disabledReason={disabled} onClick={() => onBulkJersey("white")}>White</ActionButton>
+            <ActionButton disabledReason={disabled} onClick={() => onBulkJersey("color")}>Color</ActionButton>
+            <ActionButton disabledReason={disabled} onClick={() => onBulkJersey(null)}>Not set</ActionButton>
+          </div>
+        </div>
+        <div className="workspace-games__footer">
+          <span className="muted">{checked.length} of {games.length} checked · {photoCount}</span>
+          <ActionButton variant="primary" popoverTarget={id} popoverTargetAction="hide">Done</ActionButton>
+        </div>
+      </section>
+    </>
+  );
+}
+
 export function PipelineHeader(props: PipelineHeaderProps) {
   const {
     platformReport,
@@ -145,6 +233,13 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const jerseySelectId = useId();
   const jerseysPopoverId = useId();
   const gamesPopoverId = useId();
+  const inWorkspace = !!props.onSelectWorkspaceGames;
+  const organization = (
+    <div className="app-header__organization">
+      <span className="sr-only">Organization</span>
+      <a href={props.organization.url} target="_blank" rel="noreferrer">{props.organization.name}</a>
+    </div>
+  );
 
   const selectedGameJersey = gameJerseys.find((game) => game.id === props.selectedGameId);
   const showPerGameJerseys =
@@ -202,6 +297,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             isChecking={props.isCheckingPlatform}
             onOpenDiagnostics={props.onOpenDiagnostics}
           />
+          {inWorkspace && organization}
         </div>
         <nav className="app-header__links" aria-label="Studio links">
           {props.onOpenLabelling && (
@@ -247,12 +343,9 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         )}
       </div>
 
-      <div className="app-header__organization">
-        <span className="sr-only">Organization</span>
-        <a href={props.organization.url} target="_blank" rel="noreferrer">{props.organization.name}</a>
-      </div>
+      {!inWorkspace && organization}
 
-      {detectedGames.length > 1 && (
+      {!inWorkspace && detectedGames.length > 1 && (
         <div className="app-header__picker">
           <label className="sr-only" htmlFor={gameSelectId}>Game</label>
           <select
@@ -275,7 +368,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         </div>
       )}
 
-      {props.gamesForSelection && props.gamesForSelection.length > 1 && props.onToggleGameIncluded && (
+      {!inWorkspace && props.gamesForSelection && props.gamesForSelection.length > 1 && props.onToggleGameIncluded && (
         <div className="app-header__picker">
           <ActionButton popoverTarget={gamesPopoverId} disabledReason={busy}>
             Games: {props.gamesForSelection.length - (props.excludedGameIds?.size ?? 0)} of {props.gamesForSelection.length}
@@ -300,7 +393,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         </div>
       )}
 
-      {photoCount > 0 && showPerGameJerseys && (
+      {!inWorkspace && photoCount > 0 && showPerGameJerseys && (
         <div className="app-header__picker">
           <ActionButton
             popoverTarget={jerseysPopoverId}
@@ -384,7 +477,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         </div>
       )}
 
-      {photoCount > 0 && !showPerGameJerseys && (
+      {!inWorkspace && photoCount > 0 && !showPerGameJerseys && (
         <div className="app-header__picker">
           <label className="sr-only" htmlFor={jerseySelectId}>Our jerseys</label>
           <select
@@ -413,7 +506,8 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         </div>
       )}
 
-      <div className="app-header__actions" role="group" aria-label="Source">
+      <div className="app-header__actions" role="group" aria-label={inWorkspace ? "Workspace" : "Source"}>
+        {props.workspaceName && <strong className="app-header__workspace" title={props.workspaceName}>{props.workspaceName}</strong>}
         <ActionButton
           icon={<HardDrive size={16} />}
           iconOnly={props.hasSelectedFolder}
@@ -428,20 +522,32 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         {props.onOpenWorkspace && (
           <ActionButton
             icon={<FolderOpen size={16} />}
+            iconOnly
+            aria-label="Open Workspace"
             disabledReason={folderBlocked}
             onClick={props.onOpenWorkspace}
-          >
-            {props.workspaceName ? `Workspace: ${props.workspaceName}` : "Open Workspace"}
-          </ActionButton>
+          />
         )}
         {props.onImportPhotos && (
           <ActionButton
             icon={<FolderDown size={16} />}
-            disabledReason={folderBlocked ?? (props.workspaceName ? null : "Open a workspace first.")}
+            iconOnly
+            aria-label="Import Photos"
+            disabledReason={folderBlocked ?? (props.workspaceName ? null : "Import Photos: open a workspace first.")}
             onClick={props.onImportPhotos}
-          >
-            Import Photos
-          </ActionButton>
+          />
+        )}
+        {props.onSelectWorkspaceGames && props.onSelectGameTeamJersey && gameJerseys.length > 0 && (
+          <WorkspaceGames
+            games={gameJerseys}
+            included={new Set(gameJerseys.filter((game) =>
+              !props.excludedGameIds?.has(game.id) && (!selectedGameJersey || selectedGameJersey.id === game.id),
+            ).map((game) => game.id))}
+            busy={busy}
+            onChange={props.onSelectWorkspaceGames}
+            onJersey={props.onSelectGameTeamJersey}
+            onBulkJersey={props.onSelectTeamJersey}
+          />
         )}
         {props.workspaceStorage}
       </div>

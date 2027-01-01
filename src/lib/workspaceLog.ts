@@ -1,4 +1,4 @@
-import type { ExportEdits, PhotoRecord, RankedGameOutput } from "../types";
+import type { ExportEdits, JerseyColor, PhotoRecord, RankedGameOutput } from "../types";
 import { operatorFields, type OperatorFields, type OperatorHistoryEntry } from "./operatorEdits";
 import { loadPreference, savePreference } from "./storage";
 import {
@@ -86,6 +86,7 @@ export function photoChangeRows({ type, action, label, before, after, intents, d
   const common = { ...(action ? { action } : {}), ...(label ? { label } : {}) };
   const previous = new Map(before.map((photo) => [photo.id, photo]));
   const intentsById = new Map(intents?.map((change) => [change.photoId, change.intents]));
+  const jerseys = new Map<string, JerseyColor | null>();
   const rows = after.flatMap((photo): AnnotationRow[] => {
     const old = previous.get(photo.id);
     if (!old) return [];
@@ -96,6 +97,9 @@ export function photoChangeRows({ type, action, label, before, after, intents, d
     );
     const photoIntents = intentsById.get(photo.id);
     if (changed.length === 0 && !photoIntents?.length) return [];
+    if (type === "jersey" && changed.includes("teamJersey")) {
+      jerseys.set(gameFolderOf(photo), photo.teamJersey ?? null);
+    }
     const pick = (fields: AnnotatedFields) =>
       Object.fromEntries(changed.map((key) => [key, fields[key] ?? null]));
     return [{
@@ -111,12 +115,16 @@ export function photoChangeRows({ type, action, label, before, after, intents, d
       } : {}),
     }];
   });
+  // A game default also applies to photos imported after this transaction.
+  for (const [game, teamJersey] of jerseys) {
+    rows.push({ ...base(), ...common, game, photo: null, after: { teamJersey } });
+  }
   return details ? [{ ...base(), ...common, game: null, photo: null, details }, ...rows] : rows;
 }
 
-export function gameRows(photos: readonly PhotoRecord[], included: boolean): AnnotationRow[] {
+export function gameRows(changes: ReadonlyMap<string, boolean>): AnnotationRow[] {
   const base = transactionBase("game");
-  return [...new Set(photos.map(gameFolderOf))].map((game) => ({
+  return [...changes].map(([game, included]) => ({
     ...base(), label: included ? "Included game" : "Excluded game", game, photo: null,
     before: { included: !included }, after: { included },
   }));
@@ -174,6 +182,7 @@ export function runRows(ranked: RankedGameOutput, settings: Values): {
 export interface SavedAnnotations {
   photos: Map<string, Partial<AnnotatedFields>>;
   excludedGames: Set<string>;
+  jerseys: Map<string, JerseyColor | null>;
 }
 
 // Other cleared fields are absent from a photo record.
@@ -189,8 +198,14 @@ const FIELD_NAMES = new Set([
 export function replayAnnotations(rows: Iterable<AnnotationRow>): SavedAnnotations {
   const photos = new Map<string, Values>();
   const excludedGames = new Set<string>();
+  const jerseys = new Map<string, JerseyColor | null>();
   for (const { type, photo, game, after } of rows) {
     if (!after) continue;
+    // Older workspaces have only per-photo jersey rows.
+    if (type === "jersey" && game &&
+        (after.teamJersey === "white" || after.teamJersey === "color" || after.teamJersey === null)) {
+      jerseys.set(game, after.teamJersey);
+    }
     if (type === "game" && game) {
       if (after.included === false) excludedGames.add(game);
       else excludedGames.delete(game);
@@ -204,7 +219,7 @@ export function replayAnnotations(rows: Iterable<AnnotationRow>): SavedAnnotatio
       photos.set(key, fields);
     }
   }
-  return { photos: photos as SavedAnnotations["photos"], excludedGames };
+  return { photos: photos as SavedAnnotations["photos"], excludedGames, jerseys };
 }
 
 /**

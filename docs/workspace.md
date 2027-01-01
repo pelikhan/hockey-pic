@@ -4,9 +4,10 @@ A photo workspace is one folder for imported photos, exported photos, and a reco
 
 ## Use a workspace
 
-1. Choose **Open Workspace** and select an empty folder, or a workspace that you made before. RinkRank refuses other folders.
-2. Choose **Import Photos** and select a card or folder. RinkRank copies the JPEG and RAW files and sorts them by game. It never changes the source.
-3. Run, review and export as usual. Exports go to the `exports` folder.
+1. Choose **Open Workspace** (open folder icon) and select an empty folder or an existing workspace. RinkRank refuses other folders.
+2. Choose **Import Photos** (folder with a down arrow) and select a card or folder. RinkRank copies the JPEG and RAW files and sorts them by game. It never changes the source.
+3. Open **Games** in the workspace toolbar. Check the games to run, review and export, or choose **Only** for a single game. Set your team's jersey color per game or for all checked games. The workspace remembers both the selection and the colors, including for later imports into those games.
+4. Run, review and export as usual. Exports go to the `exports` folder.
 
 You can import again at any time. Photos that are already in the workspace are skipped, and later photos of a game join its folder. If two photos have the same name but different content, RinkRank keeps both.
 
@@ -23,7 +24,7 @@ The workspace can be on any drive that your computer can write to, including an 
 
 ## Check drive space
 
-Choose **Photos** next to **Import Photos** to see how much space the originals in `games/` and copies in `exports/` use across all games. A JPEG and RAW pair counts as one photo but both files contribute to the total. Studio updates the totals when you open the workspace, import or export. Reopen the workspace after changing files outside Studio.
+Choose **Photos** in the workspace toolbar to see how much space the originals in `games/` and copies in `exports/` use across all games. A JPEG and RAW pair counts as one photo but both files contribute to the total. Studio updates the totals when you open the workspace, import or export. Reopen the workspace after changing files outside Studio.
 
 Chrome and Edge cannot read the free space on a selected drive. The browser's own storage quota is not a measurement of that drive. To enable a warning when **less than 10 GB** (10,000,000,000 bytes) is available:
 
@@ -75,7 +76,7 @@ One line per photo for each change. Lines with the same `transaction` belong to 
 | `type` | Meaning |
 | --- | --- |
 | `edit` | A decision, rating, player, crop or other photo edit. `action` is `apply`, `undo` or `redo`. |
-| `jersey` | The jersey color of our team in a game. |
+| `jersey` | Our team's jersey color. In addition to changed photos, a row with `photo: null` records the game default in `after.teamJersey` (`white`, `color` or `null` to clear). |
 | `reset` | Decisions cleared with **Reset**. |
 | `game` | A game included or excluded with **Games**. |
 | `import` | An import, with its counts in `details`. |

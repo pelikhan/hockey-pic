@@ -103,6 +103,14 @@ test("A workspace imports photos by game and records decisions and exports", asy
     return walk(await (await root.getDirectoryHandle("Season")).getDirectoryHandle(name), "");
   }, folder);
 
+  const openWorkspace = page.getByRole("button", { name: "Open Workspace", exact: true });
+  const importPhotos = page.getByRole("button", { name: "Import Photos", exact: true });
+  for (const action of [openWorkspace, importPhotos]) {
+    assert.equal(await action.innerText(), "");
+    assert.equal(await action.locator("svg").count(), 1);
+  }
+  await openWorkspace.hover();
+  await page.getByRole("tooltip", { name: "Open Workspace" }).waitFor();
   await shoot("before-open");
   await choose("Season", "Open Workspace");
   await page.getByText(/has no photos yet/).first().waitFor();
@@ -120,6 +128,9 @@ test("A workspace imports photos by game and records decisions and exports", asy
   await page.clock.fastForward(15_000);
   await page.getByRole("button", { name: /Photos: 0 B .*10 GB free/ }).waitFor();
   assert.doesNotMatch(await storage.innerText(), /Low disk space/);
+  await importPhotos.hover();
+  await page.getByRole("tooltip", { name: "Import Photos" }).waitFor();
+  await shoot("import");
   await choose("Card", "Import Photos");
   await page.getByText('Imported 4 photos from "Card" into 2 game folders.').first().waitFor();
   await page.getByText(/Found 4 photos across 2 games/).first().waitFor();
@@ -140,6 +151,31 @@ test("A workspace imports photos by game and records decisions and exports", asy
   await setup.getByRole("button", { name: "Color", exact: true }).click();
   const [jersey] = await waitForRows((row) => row.type === "jersey");
   assert.equal(jersey.after.teamJersey, "white");
+  const workspaceBar = page.getByRole("group", { name: "Workspace", exact: true });
+  const picker = workspaceBar.getByRole("button", { name: /^Games:/ });
+  const games = page.getByRole("region", { name: "Workspace games" });
+  const first = games.getByRole("checkbox", { name: /Game 1/ });
+  const second = games.getByRole("checkbox", { name: /Game 2/ });
+  const firstJersey = games.getByRole("combobox", { name: /Our jersey for Game 1/ });
+  const secondJersey = games.getByRole("combobox", { name: /Our jersey for Game 2/ });
+  const done = games.getByRole("button", { name: "Done" });
+  await picker.click();
+  assert.equal(await firstJersey.inputValue(), "white");
+  assert.equal(await secondJersey.inputValue(), "color");
+  await second.uncheck();
+  await games.getByText("1 of 2 checked · 2 photos").waitFor();
+  await games.getByRole("button", { name: "Color", exact: true }).click();
+  assert.equal(await firstJersey.inputValue(), "color");
+  await firstJersey.selectOption("white");
+  await waitForRows((row) => row.type === "jersey" && row.photo === null && row.after.teamJersey === "white");
+  await shoot("games");
+  await games.getByRole("button", { name: "Clear selection" }).click();
+  assert.equal(await first.isChecked(), false);
+  assert.equal(await second.isChecked(), false);
+  await games.getByRole("button", { name: /^Only Game 2/ }).click();
+  assert.equal(await second.isChecked(), true);
+  await games.getByRole("button", { name: "Select all" }).click();
+  await done.click();
   await page.getByRole("button", { name: /^All Ranked/ }).click();
   await page.getByRole("button", { name: "Favorite sample-1.jpg" }).click();
   const [favorite] = await waitForRows((row) => row.type === "edit" && row.action === "apply");
@@ -180,16 +216,25 @@ test("A workspace imports photos by game and records decisions and exports", asy
 
   // The saved folder opens again after a reload, with its decisions.
   await page.reload();
-  await page.getByRole("button", { name: "Workspace: Season" }).waitFor();
+  await workspaceBar.getByText("Season", { exact: true }).waitFor();
   await page.getByText(/Found 4 photos/).first().waitFor();
   await page.getByRole("button", { name: /^Favorites\b.*\b1\b/ }).waitFor();
-  await page.getByRole("button", { name: "Our jerseys: 1 white, 1 color", exact: true }).waitFor();
+  await picker.click();
+  assert.equal(await firstJersey.inputValue(), "white");
+  assert.equal(await secondJersey.inputValue(), "color");
+  await done.click();
   await shoot("reloaded");
   await choose("Card", "Import Photos");
   await page.getByText("4 photos were already in the workspace.").first().waitFor();
+  await picker.click();
+  await second.uncheck();
+  await done.click();
+  await waitForRows((row) => row.type === "game" && row.game.startsWith("2026-01-11") && !row.after.included);
+  await page.getByRole("button", { name: /^All Ranked\b.*\b2\b/ }).waitFor();
+  await shoot("selected");
 
   await choose("Card", /Open SD Card/);
-  await page.getByRole("button", { name: "Open Workspace" }).waitFor();
+  await workspaceBar.waitFor({ state: "hidden" });
   assert.equal(await storage.count(), 0);
   await page.getByRole("button", { name: /^Favorites\b.*\b0\b/ }).waitFor();
   assert.equal((await listFiles("games")).length, 4);
@@ -213,5 +258,30 @@ test("A workspace imports photos by game and records decisions and exports", asy
   await page.reload();
   await choose("Season", "Open Workspace");
   await page.getByRole("button", { name: /^Favorites\b.*\b1\b/ }).waitFor();
-  await page.getByRole("button", { name: "Our jerseys: 1 white, 1 color", exact: true }).waitFor();
+  await picker.click();
+  assert.equal(await first.isChecked(), true);
+  assert.equal(await second.isChecked(), false);
+  assert.equal(await firstJersey.inputValue(), "white");
+  assert.equal(await secondJersey.inputValue(), "color");
+  await done.click();
+
+  // A later import belongs to game 2, even though that game isn't selected.
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const folder = await (await root.getDirectoryHandle("Card")).getDirectoryHandle("100CANON");
+    const file = await (await folder.getFileHandle("sample-4.jpg")).getFile();
+    const handle = await folder.getFileHandle("sample-5.jpg", { create: true });
+    const writer = await handle.createWritable();
+    await writer.write(file);
+    await writer.close();
+  });
+  await choose("Card", "Import Photos");
+  await page.getByText(/Imported 1 photo from/).first().waitFor();
+  await picker.click();
+  assert.equal(await second.isChecked(), false);
+  assert.equal(await secondJersey.inputValue(), "color");
+  await second.check();
+  await games.getByText("2 of 2 checked · 5 photos").waitFor();
+  await done.click();
+  assert.equal(await setup.count(), 0);
 });

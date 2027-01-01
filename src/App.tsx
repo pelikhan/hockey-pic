@@ -365,6 +365,7 @@ export function App() {
   });
   const [settingsReady, setSettingsReady] = useState(false);
   const photoWorkspace = useWorkspace();
+  const inWorkspace = workspaceIdOfSession(sessionId) !== null;
   const { stopImport } = photoWorkspace;
   const workspaceLog = photoWorkspace.logRef;
 
@@ -562,9 +563,9 @@ export function App() {
   }, [detectedGames, excludedGameIds]);
 
   const gameJerseys: GameJerseyOption[] = useMemo(() => {
-    if (detectedGames.length <= 1) return [];
+    if (!inWorkspace && detectedGames.length <= 1) return [];
     const photoById = new Map(allPhotos.map((p) => [p.id, p]));
-    return detectedGames.filter((game) => !excludedGameIds.has(game.id)).map((game) => {
+    return detectedGames.filter((game) => inWorkspace || !excludedGameIds.has(game.id)).map((game) => {
       const photos: PhotoRecord[] = [];
       for (const id of game.photoIds) {
         const photo = photoById.get(id);
@@ -577,7 +578,7 @@ export function App() {
         teamJersey: sharedTeamJersey(photos),
       };
     });
-  }, [allPhotos, detectedGames, excludedGameIds]);
+  }, [allPhotos, detectedGames, excludedGameIds, inWorkspace]);
   const needsJersey = activeGamePhotos.some(missingTeamJersey);
   const jerseyRunBlocked = needsJersey
     ? !selectedGame && detectedGames.length > 1
@@ -653,9 +654,10 @@ export function App() {
     });
     const withJerseys = photos.map((photo) => {
       const fields = saved.photos.get(photoKey(photo).toUpperCase());
-      return fields && "teamJersey" in fields
-        ? withTeamJersey(photo, fields.teamJersey ?? null, [], pipelineConfig.targetTeamName)
-        : photo;
+      const folder = gameFolderOf(photo);
+      if (!saved.jerseys.has(folder) && !(fields && "teamJersey" in fields)) return photo;
+      const jersey = saved.jerseys.has(folder) ? saved.jerseys.get(folder) : fields?.teamJersey;
+      return withTeamJersey(photo, jersey ?? null, [], pipelineConfig.targetTeamName);
     });
     return applyEdits(withJerseys, edits, (photo) =>
       syncMatchedPlayers(photo, [], pipelineConfig.targetTeamName),
@@ -755,7 +757,7 @@ export function App() {
     if (!keepView) setLoupeState(null);
     const nextGameStart = restoring
       ? gameStart
-      : discovered.games.length === 1 ? discovered.games[0].startTimeMs : null;
+      : !workspace && discovered.games.length === 1 ? discovered.games[0].startTimeMs : null;
     if (!restoring) {
       setGameStart(nextGameStart);
       setGalleryView(DEFAULT_GALLERY_VIEW);
@@ -1694,12 +1696,23 @@ export function App() {
     [progress, activePhase, rankedOutput.photos, pipelineConfig, stageSpeeds],
   );
 
-  const logGameChoice = (gameId: string, included: boolean) => {
-    const photoIds = detectedGames.find((game) => game.id === gameId)?.photoIds;
-    if (!photoIds) return;
-    workspaceLog.current?.append(
-      gameRows(allPhotosRef.current.filter((photo) => photoIds.has(photo.id)), included),
-    );
+  const selectWorkspaceGames = (included: ReadonlySet<string>) => {
+    const exclusions = new Set<string>();
+    const folders = new Map(allPhotosRef.current.map((photo) => [photo.id, gameFolderOf(photo)]));
+    const changes = new Map<string, boolean>();
+    for (const game of detectedGames) {
+      const checked = included.has(game.id);
+      if (!checked) exclusions.add(game.id);
+      if (checked === !excludedGameIds.has(game.id)) continue;
+      for (const id of game.photoIds) {
+        const folder = folders.get(id);
+        if (folder) changes.set(folder, checked);
+      }
+    }
+    workspaceLog.current?.append(gameRows(changes));
+    changeGameScope(null, exclusions);
+    setLinkedFingerprint(null);
+    setGalleryView((prev) => ({ ...prev, time: null }));
   };
 
   const handleOpenLabelling = useCallback(async () => {
@@ -1782,7 +1795,6 @@ export function App() {
           setLinkedFingerprint(null);
           let exclusions = excludedGameIds;
           if (excludedGameIds.has(id)) {
-            logGameChoice(id, true);
             exclusions = new Set(excludedGameIds);
             exclusions.delete(id);
           }
@@ -1795,7 +1807,6 @@ export function App() {
           const next = new Set(excludedGameIds);
           if (included) next.delete(id);
           else next.add(id);
-          logGameChoice(id, included);
           changeGameScope(!included && selectedGame?.id === id ? null : gameStart, next);
           setLinkedFingerprint(null);
           setGalleryView((prev) => ({ ...prev, time: null }));
@@ -1808,6 +1819,7 @@ export function App() {
           void handleOpenFolder();
         }}
         workspaceName={photoWorkspace.workspace?.name ?? null}
+        onSelectWorkspaceGames={inWorkspace ? selectWorkspaceGames : undefined}
         workspaceStorage={photoWorkspace.workspace && (
           <WorkspaceStorage
             key={photoWorkspace.workspace.id}

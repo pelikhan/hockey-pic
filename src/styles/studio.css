@@ -682,6 +682,29 @@ input[type="range"]::-webkit-slider-thumb {
   border-block-start: 1px solid var(--line);
 }
 
+.workspace-games {
+  inline-size: min(560px, 95vw);
+  max-inline-size: 95vw;
+  max-block-size: 90dvh;
+  overflow-y: auto;
+}
+
+.workspace-games__row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.workspace-games__row input {
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.workspace-games__footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
 .jersey-setup {
   display: flex;
   flex-wrap: wrap;
@@ -791,7 +814,15 @@ input[type="range"]::-webkit-slider-thumb {
 .app-header__title {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+}
+
+.app-header__title .app-header__organization {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 12px;
+  margin-inline-start: 6px;
+  font-size: 0.75rem;
 }
 
 .app-header__github {
@@ -840,7 +871,16 @@ input[type="range"]::-webkit-slider-thumb {
 .app-header__actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+}
+
+.app-header__workspace {
+  max-inline-size: min(22ch, 50vw);
+  margin-inline-end: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .app-header__actions .workspace-storage--low {
