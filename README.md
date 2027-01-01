@@ -10,6 +10,8 @@ Hockey Pic Studio is a browser-based culling and ranking tool for youth hockey p
 4. Set the team's jersey color, then click **Run**.
 5. Review the gallery or Loupe, mark favorites and exclusions, and save metadata to the originals.
 
+Open **Scoring controls** with the chevron to adjust scoring weights, the blur gate, auto-crop aggressiveness, or portfolio quotas. The pane starts collapsed, and closing it keeps your settings.
+
 In the **Loupe**, press **J** to enter a jersey number and optional name, such as `#14 Alex`. New runs do not identify players automatically; existing matches stay available. Use the gallery's **Assigned** filter to show photos with a manual assignment or saved match from your team.
 
 The **Captured** stage defaults to processing all photos in the game. Set **Process up to** before running to process a smaller total, including any previously captured photos. Use **Resume capture** to process the remaining photos.

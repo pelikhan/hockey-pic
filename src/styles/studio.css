@@ -225,6 +225,16 @@ kbd {
   min-block-size: 0;
 }
 
+@media (width > 900px) {
+  .studio__body:has(> .controls > details:not([open])) {
+    grid-template-columns: 56px minmax(0, 1fr);
+  }
+
+  .controls > details:not([open]) > .controls__toggle span {
+    display: none;
+  }
+}
+
 .link-notice {
   display: flex;
   align-items: center;
@@ -1239,14 +1249,42 @@ button.timeline__slot:focus-visible {
 /* ---------- Weights ---------- */
 
 .controls {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  padding: 16px;
+  padding: 12px;
   overflow-y: auto;
   border-inline-end: 1px solid var(--line);
   background: var(--surface-1);
   scrollbar-width: thin;
+}
+
+.controls__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-block-size: 32px;
+  padding-inline: 6px;
+  border-radius: var(--radius-s);
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+}
+
+.controls__toggle::-webkit-details-marker {
+  display: none;
+}
+
+.controls__toggle:hover {
+  background: var(--surface-3);
+}
+
+details[open] > .controls__toggle svg {
+  rotate: 180deg;
+}
+
+.controls__content {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 12px 4px 4px;
 }
 
 .controls legend {
