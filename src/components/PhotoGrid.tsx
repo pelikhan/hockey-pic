@@ -15,6 +15,7 @@ import {
 import { ArrowDown, ArrowUp, Ban, Crop, Droplet, Eye, Heart, Layers, List, ListChecks, Shirt, X } from "lucide-react";
 import {
   autoCropEdit,
+  confirmReviewEdit,
   cropAdjustmentEdit,
   decisionEdit,
   operatorVerdict,
@@ -44,7 +45,7 @@ import {
   type PhotoRecord,
 } from "../types";
 import { ActionButton } from "./ActionButton";
-import { blocksButtonKey, decisionGuard } from "./decisionGuard";
+import { blocksButtonKey, decisionGuard, isTextEntry } from "./decisionGuard";
 import {
   DROPPED_EXPLANATIONS,
   FUNNEL_EXPLANATIONS,
@@ -82,6 +83,9 @@ import {
 } from "./photoPresentation";
 import { PhotoImage } from "./PhotoImage";
 import { useLatestCallback } from "./useLatestCallback";
+import { shortcutAction, useShortcuts } from "../lib/shortcuts";
+import { reviewProgress, type ReviewFilter } from "../lib/review";
+import { ShortcutSettings } from "./ShortcutSettings";
 
 export interface PhotoGridProps {
   /** Every photo in the game. Filtering, sorting, and search happen here. */
@@ -110,6 +114,8 @@ export interface PhotoGridProps {
   cropAggressiveness?: CropAggressiveness;
   onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
   learningControls?: ReactNode;
+  resumeReview?: () => void;
+  resumeLabel?: string;
 }
 
 const GROUP_FILTERS: Array<{ value: GroupFilter; label: string }> = [
@@ -155,9 +161,9 @@ const GALLERY_TAB_EXPLANATIONS: Record<GalleryTab, string> = {
   all: "Every analyzed photo in this game, sorted by your selected metric.",
   assigned:
     "Photos matched to a player jersey number (by pose inference or manual assignment).",
-  favorites: "Photos you marked Favorite (F). Favorites always stay in Best.",
+  favorites: "Photos you marked Favorite. Favorites always stay in Best.",
   rejected:
-    "Photos flagged as blurry, back-focused, wrong team, or manually excluded (X).",
+    "Photos flagged as blurry, back-focused, wrong team, or manually excluded.",
 };
 
 const MIN_CARD_WIDTH = 216;
@@ -272,7 +278,7 @@ function computeGridLayout(
   return { items, totalHeight };
 }
 
-export function PhotoGrid({
+export const PhotoGrid = memo(function PhotoGrid({
   photos,
   view,
   onViewChange,
@@ -290,18 +296,21 @@ export function PhotoGrid({
   cropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
   onCropAggressiveness,
   learningControls,
+  resumeReview,
+  resumeLabel,
 }: PhotoGridProps) {
   const id = useId();
+  const { bindings, label: keyLabel } = useShortcuts();
   const scrollRef = useRef<HTMLDivElement>(null);
   const deferredQuery = useDeferredValue(view.query);
-  const { filter, sort, reverse = false, time, group = "all" } = view;
+  const { filter, sort, reverse = false, time, group = "all", review } = view;
   const ascending = ["rank", "capture_time", "file_name"].includes(sort) !== reverse;
   const [list, setList] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
 
   const visible = useMemo(
-    () => filterAndSortPhotos(photos, { filter, sort, reverse, time, group, query: deferredQuery }),
-    [photos, filter, sort, reverse, time, group, deferredQuery],
+    () => filterAndSortPhotos(photos, { filter, sort, reverse, time, group, review, query: deferredQuery }),
+    [photos, filter, sort, reverse, time, group, review, deferredQuery],
   );
   const groupCount = useMemo(
     () => photos.filter((p) => photoMatchesGroupFilter(p, "groups_only")).length,
@@ -376,7 +385,7 @@ export function PhotoGrid({
     return () => observer.disconnect();
   }, []);
 
-  const viewKey = `${list}|${filter}|${sort}|${reverse}|${time?.startMs}|${group}|${deferredQuery}`;
+  const viewKey = `${list}|${filter}|${sort}|${reverse}|${time?.startMs}|${group}|${review?.join(",")}|${deferredQuery}`;
   const previousViewKey = useRef(viewKey);
   useLayoutEffect(() => {
     if (previousViewKey.current === viewKey) return;
@@ -551,17 +560,18 @@ export function PhotoGrid({
 
   const handleKeyDown = (event: KeyboardEvent) => {
     if (blocksButtonKey(event)) return event.preventDefault();
-    if (event.metaKey || event.ctrlKey || event.altKey || !metrics || activeIndex < 0) return;
+    if (!metrics || activeIndex < 0 || isTextEntry(event.target)) return;
+    const action = shortcutAction(event, bindings);
     const pageRows = Math.max(1, Math.floor(metrics.viewportHeight / stride));
     let target: number | null | undefined;
-    if (event.key === "ArrowLeft") target = activeIndex - 1;
-    else if (event.key === "ArrowRight") target = activeIndex + 1;
-    else if (event.key === "ArrowUp") target = findVerticalTarget(-1);
-    else if (event.key === "ArrowDown") target = findVerticalTarget(1);
-    else if (event.key === "PageUp") target = findVerticalTarget(-pageRows) ?? 0;
-    else if (event.key === "PageDown") target = findVerticalTarget(pageRows) ?? visible.length - 1;
-    else if (event.key === "Home") target = 0;
-    else if (event.key === "End") target = visible.length - 1;
+    if (action === "previous") target = activeIndex - 1;
+    else if (action === "next") target = activeIndex + 1;
+    else if (action === "burstPrevious") target = findVerticalTarget(-1);
+    else if (action === "burstNext") target = findVerticalTarget(1);
+    else if (action === "pagePrevious") target = findVerticalTarget(-pageRows) ?? 0;
+    else if (action === "pageNext") target = findVerticalTarget(pageRows) ?? visible.length - 1;
+    else if (action === "first") target = 0;
+    else if (action === "last") target = visible.length - 1;
 
     if (target !== undefined) {
       event.preventDefault();
@@ -571,26 +581,37 @@ export function PhotoGrid({
       return;
     }
     const decisions: Record<string, OperatorVerdict> = {
-      f: "pick",
-      p: "pick",
-      x: "reject",
-      b: "blurry",
-      t: "wrong_team",
-      u: "auto",
+      favorite: "pick", exclude: "reject", blurry: "blurry", wrongTeam: "wrong_team", clear: "auto",
     };
-    const key = event.key.toLowerCase();
     const photo = visible[activeIndex];
-    if (key === "c" && photo && (photo.autoCrop?.applied || photo.disableAutoCrop)) {
+    if (action === "crop" && photo && (photo.autoCrop?.applied || photo.disableAutoCrop)) {
       event.preventDefault();
       if (!event.repeat) toggleAutoCrop(photo);
       return;
     }
-    if ((event.key === "[" || event.key === "]") && photo?.layer2 && enhanceCropMode !== "none") {
+    if ((action === "cropLooser" || action === "cropTighter") && photo?.layer2 && enhanceCropMode !== "none") {
       event.preventDefault();
-      stepCropAdjustment(photo, event.key === "]" ? 20 : -20);
+      if (!event.repeat) stepCropAdjustment(photo, action === "cropTighter" ? 20 : -20);
       return;
     }
-    const decision = decisions[key];
+    if ((action === "confirm" || action === "flag" || action?.startsWith("rating")) && photo) {
+      event.preventDefault();
+      const result = decisionGuard.check({
+        photoId: photo.id, current: operatorVerdict(photo), next: operatorVerdict(photo),
+        repeat: event.repeat, now: performance.now(),
+      });
+      if (!result.accepted) {
+        if (result.reason !== "repeat") setWarning(result.message);
+        return;
+      }
+      onEdit(`Reviewed ${photo.fileName}`, [
+        action === "confirm" ? confirmReviewEdit(photo) : action === "flag"
+          ? { photoId: photo.id, patch: { reviewReconsider: !photo.reviewReconsider } }
+          : ratingEdit(photo, Number(action.slice(-1)), "gallery"),
+      ]);
+      return;
+    }
+    const decision = action ? decisions[action] : undefined;
     if (!decision || !photo) return;
     event.preventDefault();
     const verdict = decisionGuard.check({
@@ -650,6 +671,21 @@ export function PhotoGrid({
         Photo gallery
       </h2>
       <div className="gallery__toolbar">
+        <div className="review-filters" role="group" aria-label="Human review filters">
+          <button type="button" aria-pressed={!review?.length} onClick={() => onViewChange({ ...view, review: [] })}>All review states</button>
+          {([
+            ["unreviewed", "AI-only / unreviewed"], ["reviewed", "Human-reviewed"],
+            ["corrected", "Human-corrected"], ["flagged", "Flagged"],
+          ] as const).map(([value, label]) => (
+            <label key={value}><input type="checkbox" checked={review?.includes(value) ?? false} onChange={(event) =>
+              onViewChange({ ...view, review: event.target.checked
+                ? [...(review ?? []), value]
+                : review?.filter((item: ReviewFilter) => item !== value) })
+            } />{label}</label>
+          ))}
+          <span>{reviewProgress(photos).reviewed}/{photos.length} human reviewed</span>
+          {resumeReview && <ActionButton onClick={resumeReview}>{resumeLabel ?? "Resume review"}</ActionButton>}
+        </div>
         <div className="gallery__filters">
           <div className="segmented" role="group" aria-label="Show">
             {filters.map(({ value, label }) => (
@@ -862,34 +898,35 @@ export function PhotoGrid({
         )}
         <p id={`${id}-keys`} className={list ? "sr-only" : "gallery__keys"}>
           <span>
-            <kbd>←</kbd> <kbd>→</kbd> move
+            <kbd>{keyLabel("previous")}</kbd> <kbd>{keyLabel("next")}</kbd> move
           </span>
           <span>
             <kbd>Space</kbd> open
           </span>
           <span>
-            <kbd>F</kbd> favorite
+            <kbd>{keyLabel("favorite")}</kbd> favorite
           </span>
           <span>
-            <kbd>X</kbd> exclude
+            <kbd>{keyLabel("exclude")}</kbd> exclude
           </span>
           <span>
-            <kbd>B</kbd> blurry
+            <kbd>{keyLabel("blurry")}</kbd> blurry
           </span>
           <span>
-            <kbd>T</kbd> wrong team
+            <kbd>{keyLabel("wrongTeam")}</kbd> wrong team
           </span>
           <span>
-            <kbd>U</kbd> clear
+            <kbd>{keyLabel("clear")}</kbd> clear
           </span>
           <span>
-            <kbd>C</kbd> crop on/off
+            <kbd>{keyLabel("crop")}</kbd> crop on/off
           </span>
           <span>
-            <kbd>[</kbd> <kbd>]</kbd> crop less/more
+            <kbd>{keyLabel("confirm")}</kbd> confirm · <kbd>{keyLabel("flag")}</kbd> flag
           </span>
         </p>
         <HistoryControls {...history} warning={warning} />
+        <ShortcutSettings />
       </div>
 
       <div
@@ -905,7 +942,7 @@ export function PhotoGrid({
         onKeyDown={handleKeyDown}
       >
         {visible.length === 0 ? (
-          <div className={photos.length === 0 ? "empty empty--welcome" : "empty"}>
+          <div className="empty">
             <p className="empty__title">
               {photos.length === 0
                 ? "No photos yet"
@@ -971,7 +1008,7 @@ export function PhotoGrid({
       </div>
     </main>
   );
-}
+});
 
 interface PhotoCardProps {
   onSelectPhoto?: (id: string) => void;
@@ -1016,6 +1053,7 @@ const PhotoCard = memo(function PhotoCard({
   onToggle,
   onToggleAutoCrop,
 }: PhotoCardProps) {
+  const { bindings, label } = useShortcuts();
   const player = resolvePhotoPlayer(photo);
   const verdict = operatorVerdict(photo);
   const activeCrop = effectivePhotoAutoCrop(photo);
@@ -1276,9 +1314,9 @@ const PhotoCard = memo(function PhotoCard({
           type="button"
           tabIndex={tabIndex}
           aria-pressed={verdict === "pick"}
-          aria-keyshortcuts="F"
+          aria-keyshortcuts={bindings.favorite}
           aria-label={`Favorite ${photo.fileName}`}
-          title="Favorite (F): always select this photo"
+          title={`Favorite (${label("favorite")}): always select this photo`}
           onClick={() => onToggle(photo, "pick")}
         >
           <Heart size={15} />
@@ -1287,9 +1325,9 @@ const PhotoCard = memo(function PhotoCard({
           type="button"
           tabIndex={tabIndex}
           aria-pressed={verdict === "reject"}
-          aria-keyshortcuts="X"
+          aria-keyshortcuts={bindings.exclude}
           aria-label={`Exclude ${photo.fileName}`}
-          title="Exclude (X)"
+          title={`Exclude (${label("exclude")})`}
           onClick={() => onToggle(photo, "reject")}
         >
           <Ban size={15} />
@@ -1298,9 +1336,9 @@ const PhotoCard = memo(function PhotoCard({
           type="button"
           tabIndex={tabIndex}
           aria-pressed={verdict === "blurry"}
-          aria-keyshortcuts="B"
+          aria-keyshortcuts={bindings.blurry}
           aria-label={`Flag ${photo.fileName} as blurry`}
-          title="Blurry (B)"
+          title={`Blurry (${label("blurry")})`}
           onClick={() => onToggle(photo, "blurry")}
         >
           <Droplet size={15} />
@@ -1309,9 +1347,9 @@ const PhotoCard = memo(function PhotoCard({
           type="button"
           tabIndex={tabIndex}
           aria-pressed={verdict === "wrong_team"}
-          aria-keyshortcuts="T"
+          aria-keyshortcuts={bindings.wrongTeam}
           aria-label={`Flag ${photo.fileName} as wrong team`}
-          title="Wrong team (T)"
+          title={`Wrong team (${label("wrongTeam")})`}
           onClick={() => onToggle(photo, "wrong_team")}
         >
           <Shirt size={15} />
@@ -1322,7 +1360,7 @@ const PhotoCard = memo(function PhotoCard({
             data-crop-toggle=""
             tabIndex={tabIndex}
             aria-pressed={Boolean(photo.disableAutoCrop)}
-            aria-keyshortcuts="C"
+            aria-keyshortcuts={bindings.crop}
             aria-label={
               photo.disableAutoCrop
                 ? `Enable auto-crop for ${photo.fileName}`
@@ -1330,8 +1368,8 @@ const PhotoCard = memo(function PhotoCard({
             }
             title={
               photo.disableAutoCrop
-                ? "Auto-crop disabled (C to re-enable)"
-                : "Disable auto-crop on this photo (C)"
+                ? `Auto-crop disabled (${label("crop")} to re-enable)`
+                : `Disable auto-crop on this photo (${label("crop")})`
             }
             onClick={() => onToggleAutoCrop(photo)}
           >

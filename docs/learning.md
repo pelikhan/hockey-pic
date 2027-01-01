@@ -12,6 +12,10 @@ Before the next game:
 
 Recording does not change the current ranking. The learning mode is off by default.
 
+In the Loupe, **Replace recommendation** records an explicit preference for the current frame over the previous recommendation/operator replacement. It uses the same local pairwise-learning path as other burst comparisons when recording is enabled; undo and redo reverse and restore that preference. **Keep distinct moment** retains another frame without inventing a preference or rejecting the other picks. **Prefer over checked** and **Tie checked** use only frames explicitly selected for comparison.
+
+Human-review provenance is saved even when learning is off, independently of live AI scores: confirmations, notes, changed values, timestamps, reconsider flags, and the relevant AI assessment/build/prompt version. This is not permission to enable learning automatically, and opening photos never creates a label.
+
 ## Importing kept albums
 
 Under **Library**, import a nested folder containing retained photos. By default, each containing folder is treated as a game.

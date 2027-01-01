@@ -1,4 +1,4 @@
-# Hockey Pic Studio: selecting the decisive frame
+# RinkRank: selecting the decisive frame
 
 Design proposal against `cab6b40` | [Research and sources](hockey-photo-ranking.md)
 

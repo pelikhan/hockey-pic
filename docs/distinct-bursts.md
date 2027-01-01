@@ -1,6 +1,6 @@
 # Distinct: keep the sharpest frame and a different moment
 
-Implementation proposal for Hockey Pic Studio at `24a7be9` · 31 December 2026 · [Ranking plan](hockey-ranking-plan.md) · [Hockey photography research](hockey-photo-ranking.md)
+Implementation proposal for RinkRank at `24a7be9` · 31 December 2026 · [Ranking plan](hockey-ranking-plan.md) · [Hockey photography research](hockey-photo-ranking.md)
 
 The jersey reads and roster recovery described in this proposal are historical; Studio no longer identifies players automatically.
 

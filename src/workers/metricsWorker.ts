@@ -13,6 +13,8 @@ import {
 import { evaluatePlayerSharpnessOnRgba } from "../lib/poseScoring.ts";
 import { detectRedGoalStructureNearAnchor } from "../lib/panoramicDetection.ts";
 import { photoIdentity } from "../learning/identity";
+import { GrpcError, GrpcStatusCode, type WorkerExecutionServiceHandlers } from "../grpc";
+import { tryHandleGrpcWorkerConnect } from "./grpcWorkerBridge";
 
 export async function handleMetricsWorkerRequest(
   request: MetricsWorkerRequest,
@@ -223,6 +225,88 @@ export async function handleMetricsWorkerRequest(
   }
 }
 
+export function createMetricsGrpcHandlers(): WorkerExecutionServiceHandlers {
+  return {
+    analyzePhoto: async (req, _ctx, attachments) => {
+      const file = attachments?.file as Blob | undefined;
+      if (!file) {
+        throw new GrpcError(GrpcStatusCode.INVALID_ARGUMENT, "Missing attached photo file blob");
+      }
+      const res = await handleMetricsWorkerRequest({
+        type: "analyze_file",
+        requestId: `grpc_${req.photoId}`,
+        file,
+        fileName: req.fileName,
+        relativePath: req.relativePath,
+        lastModified: req.lastModified,
+        collectIdentity: req.collectIdentity,
+        thumbnailMaxDim: req.thumbnailMaxDim,
+        analysisMaxDim: req.analysisMaxDim,
+      });
+      if (!res.ok || res.type !== "analyze_result") {
+        throw new GrpcError(
+          GrpcStatusCode.INTERNAL,
+          res.ok ? "Unexpected metrics response" : res.error,
+        );
+      }
+      const { type: _t, requestId: _r, ok: _o, thumbnailBlob, analysisBlob, ...rest } = res;
+      return {
+        payload: {
+          photoId: req.photoId,
+          ...rest,
+          thumbnailBlob,
+          analysisBlob,
+        },
+        attachments: { thumbnailBlob, analysisBlob },
+      };
+    },
+    measurePlayerSharpness: async (req, _ctx, attachments) => {
+      const imageBlob = attachments?.imageBlob as Blob | undefined;
+      if (!imageBlob) {
+        throw new GrpcError(GrpcStatusCode.INVALID_ARGUMENT, "Missing attached imageBlob");
+      }
+      const res = await handleMetricsWorkerRequest({
+        type: "measure_player_sharpness",
+        requestId: `grpc_ps_${req.photoId}`,
+        imageBlob,
+        ...req,
+      });
+      if (!res.ok || res.type !== "player_sharpness_result") {
+        throw new GrpcError(
+          GrpcStatusCode.INTERNAL,
+          res.ok ? "Unexpected player sharpness response" : res.error,
+        );
+      }
+      const { type: _t, requestId: _r, ok: _o, ...rest } = res;
+      return rest;
+    },
+    verifyPanoramicFocus: async (req, _ctx, attachments) => {
+      const file = attachments?.file as Blob | undefined;
+      const imageBlob = attachments?.imageBlob as Blob | undefined;
+      const res = await handleMetricsWorkerRequest({
+        type: "verify_panoramic_focus",
+        requestId: `grpc_pf_${req.photoId}`,
+        ...(file ? { file } : {}),
+        ...(imageBlob ? { imageBlob } : {}),
+        ...req,
+      });
+      if (!res.ok || res.type !== "panoramic_focus_result") {
+        throw new GrpcError(
+          GrpcStatusCode.INTERNAL,
+          res.ok ? "Unexpected panoramic focus response" : res.error,
+        );
+      }
+      const { type: _t, requestId: _r, ok: _o, ...rest } = res;
+      return rest;
+    },
+    heartbeat: (req) => ({
+      sentAtMs: req.sentAtMs,
+      receivedAtMs: Date.now(),
+      kind: "WORKER_KIND_METRICS",
+    }),
+  };
+}
+
 const workerScope =
   typeof self !== "undefined"
     ? (self as unknown as DedicatedWorkerGlobalScope)
@@ -236,6 +320,9 @@ if (
   workerScope.addEventListener(
     "message",
     (event: MessageEvent<MetricsWorkerRequest>) => {
+      if (tryHandleGrpcWorkerConnect(event.data, createMetricsGrpcHandlers())) {
+        return;
+      }
       const data = event.data;
       if (
         !data ||

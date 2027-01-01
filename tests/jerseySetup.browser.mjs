@@ -13,6 +13,16 @@ test("Studio previews unprocessed photos and requires a jersey for each game in 
   const browser = await chromium.launch({ channel: "chrome" });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "gpu", { configurable: true, value: {
+      requestAdapter: async () => ({
+        info: { vendor: "test", architecture: "test" },
+        features: new Set(),
+        limits: { maxBufferSize: 1024 ** 3 },
+      }),
+    } });
+    window.showDirectoryPicker = async () => { throw new Error("Sample card is not ready"); };
+  });
   await page.goto(server.resolvedUrls.local[0]);
   await page.evaluate(async () => {
     const root = await navigator.storage.getDirectory();
@@ -105,6 +115,30 @@ test("Studio previews unprocessed photos and requires a jersey for each game in 
   await setup.getByRole("button", { name: "White", exact: true }).click();
   await assertPreviews(2, ["sample-7.jpg", "sample-9.jpg", "sample-10.jpg", "sample-12.jpg"]);
   assert.equal(await run.isDisabled(), true);
+
+  await page.getByRole("button", { name: "Games: 2 of 2" }).click();
+  const games = page.getByRole("region", { name: "Select games" });
+  const firstGame = games.getByRole("checkbox", { name: /Game 1/ });
+  const secondGame = games.getByRole("checkbox", { name: /Game 2/ });
+  const waitForGalleryCount = (count) => page.waitForFunction((expected) => {
+    const button = [...document.querySelectorAll(".gallery__filters button")]
+      .find((element) => element.textContent?.startsWith("All Ranked"));
+    return button?.querySelector(".segmented__count")?.textContent?.replace(/\D/g, "") === String(expected);
+  }, count);
+  await secondGame.uncheck();
+  assert.equal(await run.isEnabled(), true);
+  assert.match(await page.getByRole("combobox", { name: "Game", exact: true }).locator("option").first().textContent(), /Selected games \(6 photos\)/);
+  await waitForGalleryCount(6);
+  assert.match(await page.locator(".funnel__stage").first().locator(".funnel__count").innerText(), /^6\b/);
+  if (screenshots) await page.screenshot({ path: join(screenshots, "games-excluded.png") });
+  await firstGame.uncheck();
+  assert.equal(await run.isDisabled(), true);
+  await firstGame.check();
+  assert.equal(await run.isEnabled(), true);
+  await secondGame.check();
+  assert.equal(await run.isDisabled(), true);
+  await waitForGalleryCount(12);
+  await page.getByRole("button", { name: "Games: 2 of 2" }).click();
 
   const gamePicker = page.getByRole("combobox", { name: "Game", exact: true });
   await gamePicker.selectOption({ index: 1 });

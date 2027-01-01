@@ -40,6 +40,7 @@ import {
 import { computePhotoAutoCrop, normalizedRectToPixelRect } from "../src/lib/smartCrop";
 import { inspectPhotoContainer } from "../src/lib/canonContainer";
 import * as rawDecoder from "../src/lib/rawDecoder";
+import { hasOtherAppEdits } from "../src/lib/xmpCaptureTime";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { computePeakMomentScore, computePhotoScores, scoreAndRankAllPhotos, scoreAndRankGames } from "../src/lib/portfolioRanker";
 import { detectGameSessions } from "../src/pipeline/gameSessions";
@@ -3186,6 +3187,10 @@ describe("Lossless JPEG XMP Injection, CR3 Preview Extraction & Finder Naming", 
     });
 
     const xmp1 = generateXmpPacket(photo, true);
+    expect(xmp1).toContain('x:xmptk="RinkRank 2.0"');
+    expect(hasOtherAppEdits(xmp1)).toBe(false);
+    expect(hasOtherAppEdits(xmp1.replace('x:xmptk="RinkRank', 'x:xmptk="Hockey Pic Studio'))).toBe(false);
+    expect(hasOtherAppEdits(xmp1.replace('x:xmptk="RinkRank', 'x:xmptk="Other Editor'))).toBe(true);
     expect(xmp1).toContain('xmp:Rating="5"');
     expect(xmp1).toContain('xmp:Label="Green"');
     expect(xmp1).toContain("<rdf:li>Claire Tremblay</rdf:li>");

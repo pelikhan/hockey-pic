@@ -27,6 +27,8 @@ import { ModalDialog } from "./ModalDialog";
 import { PlatformStatusButton } from "./PlatformGateModal";
 import { GITHUB_REPO_URL, ReportIssue } from "./ReportIssue";
 import { useLatestCallback } from "./useLatestCallback";
+import { shortcutAction, useShortcuts } from "../lib/shortcuts";
+import { isTextEntry } from "./decisionGuard";
 
 export const PRIVACY_URL = "./privacy.html";
 
@@ -62,6 +64,9 @@ export interface PipelineHeaderProps {
   detectedGames?: DetectedGame[];
   selectedGameId?: string;
   onSelectGame?: (gameId: string) => void;
+  gamesForSelection?: ReadonlyArray<DetectedGame>;
+  excludedGameIds?: ReadonlySet<string>;
+  onToggleGameIncluded?: (gameId: string, included: boolean) => void;
   /** Per-game jersey settings when two or more games are detected. */
   gameJerseys?: ReadonlyArray<GameJerseyOption>;
   onSelectGameTeamJersey?: (gameId: string, jersey: JerseyColor | null) => void;
@@ -127,10 +132,12 @@ export function PipelineHeader(props: PipelineHeaderProps) {
     ? `View published commit ${shortCommit} on GitHub`
     : "Source code on GitHub";
   const [showGear, setShowGear] = useState(false);
+  const { bindings } = useShortcuts();
   const gearPromptId = useId();
   const gameSelectId = useId();
   const jerseySelectId = useId();
   const jerseysPopoverId = useId();
+  const gamesPopoverId = useId();
 
   const selectedGameJersey = gameJerseys.find((game) => game.id === props.selectedGameId);
   const showPerGameJerseys =
@@ -142,16 +149,12 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const { isActive, busy, folderBlocked } = pipelineAvailability(props);
 
   const handleShortcut = useLatestCallback((event: globalThis.KeyboardEvent) => {
-    if (!event.metaKey || event.shiftKey || event.altKey || event.ctrlKey) return;
-    const actions: Record<string, [string | null, () => void]> = {
-      o: [folderBlocked, props.onOpenFolder],
-    };
-    const action = actions[event.key.toLowerCase()];
-    if (!action) return;
+    if (isTextEntry(event.target)) return;
+    if (shortcutAction(event, bindings) !== "openFolder") return;
     // Always claimed, so that a disabled shortcut never reloads the page.
     event.preventDefault();
     if (event.repeat || document.querySelector("dialog[open]")) return;
-    if (!action[0]) action[1]();
+    if (!folderBlocked) props.onOpenFolder();
   });
 
   useEffect(() => {
@@ -262,6 +265,31 @@ export function PipelineHeader(props: PipelineHeaderProps) {
               </option>
             ))}
           </select>
+        </div>
+      )}
+
+      {props.gamesForSelection && props.gamesForSelection.length > 1 && props.onToggleGameIncluded && (
+        <div className="app-header__picker">
+          <ActionButton popoverTarget={gamesPopoverId} disabledReason={busy}>
+            Games: {props.gamesForSelection.length - (props.excludedGameIds?.size ?? 0)} of {props.gamesForSelection.length}
+          </ActionButton>
+          <section id={gamesPopoverId} popover="auto" className="finder-help jersey-popover" aria-label="Select games">
+            <h2>Select games</h2>
+            <p className="muted">Unchecked games are ignored until selected again.</p>
+            <div className="jersey-popover__list">
+              {props.gamesForSelection.map((game) => (
+                <label key={game.id} className="game-inclusion">
+                  <input
+                    type="checkbox"
+                    checked={!props.excludedGameIds?.has(game.id)}
+                    disabled={busy !== null}
+                    onChange={(event) => props.onToggleGameIncluded?.(game.id, event.target.checked)}
+                  />
+                  {game.label}
+                </label>
+              ))}
+            </div>
+          </section>
         </div>
       )}
 
@@ -381,8 +409,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
       <div className="app-header__actions" role="group" aria-label="Source">
         <ActionButton
           icon={<HardDrive size={16} />}
-          shortcut="⌘O"
-          aria-keyshortcuts="Meta+O"
+          action="openFolder"
           disabledReason={folderBlocked}
           onClick={props.onOpenFolder}
           variant={photoCount === 0 ? "primary" : "default"}
