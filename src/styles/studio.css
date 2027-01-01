@@ -1902,6 +1902,10 @@ details[open] > .controls__toggle svg {
   max-inline-size: 46ch;
 }
 
+.empty--welcome {
+  background: url("/wing-shadow.svg") center / min(90%, 32rem) auto no-repeat;
+}
+
 .empty__title {
   font-size: 1.0625rem;
   font-weight: 600;

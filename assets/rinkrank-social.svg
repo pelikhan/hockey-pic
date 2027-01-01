@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
   <title id="title">RinkRank</title>
-  <desc id="desc">Find the best frames from every game. A gold hockey puck sits inside an ice-blue camera viewfinder against a dark rink diagram.</desc>
+  <desc id="desc">Find the best frames from every game. A gold hockey puck sits inside an ice-blue camera viewfinder over a faint flying-bird silhouette.</desc>
   <defs>
     <linearGradient id="ice" x2="1" y2="1" gradientUnits="objectBoundingBox">
       <stop stop-color="#09131e"/>
@@ -15,6 +15,8 @@
     <circle cx="1040" cy="193" r="68"/>
     <circle cx="1040" cy="447" r="68"/>
   </g>
+  <path transform="translate(655 136) scale(.99 1.15)" fill="#7dd3fc" opacity=".1"
+        d="M24 46l156 35 84 56 19-33 38-15 35 9 20 22-39 4-15 33 133-63 161-48-69 81-84 28 47 2-64 44-88 13 26 26-65 34-65-34 26-26-88-13-64-44 47-2-84-28z"/>
   <g font-family="system-ui, sans-serif">
     <text x="116" y="238" fill="#7dd3fc" font-size="22" font-weight="700" letter-spacing="5">HOCKEY PHOTO CULLING</text>
     <text x="108" y="362" fill="#f2f5f8" font-size="128" font-weight="750" letter-spacing="-7">RinkRank</text>
