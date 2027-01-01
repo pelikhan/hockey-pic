@@ -18,6 +18,25 @@ npm run test:full  # Full unit, integration, and card checks
 npm run build      # Build the static GitHub Pages bundle
 ```
 
+## AI-generated test card
+
+`tests/fixtures/ai-card` holds 36 AI-generated hockey photos for testing without
+access to real photos, such as in a cloud sandbox. Each is marked "Made by AI".
+They cover two games, a nine-frame burst and flawed shots: blur, missed focus,
+bad framing, bad exposure and blocked views. `manifest.json` lists each photo's
+capture time, game, scene and intended defects.
+
+Git does not keep file times, which Studio uses to separate games. Copy the card
+to a folder with its times restored, then open that folder in Studio:
+
+```sh
+node scripts/prepare-test-card.mjs /tmp/ai-card
+```
+
+Use the card to check pipeline behavior, not to tune thresholds or measure
+ranking quality. Its photos are 504 to 1536 pixels wide, far smaller than camera
+originals, and their motion scores run higher than those of real photos.
+
 ## Synthetic pipeline benchmark
 
 To measure scheduling without a card or model downloads:
@@ -27,6 +46,32 @@ HOCKEY_PIC_BENCH=1 npm test -- tests/pipelineIntegration.test.ts -t 'benchmarks 
 ```
 
 The benchmark runs 96 synthetic frames through fixed worker delays and reports median elapsed time. It does not predict SD-card or WebGPU speed.
+
+## Keyboard review playtest
+
+With Chrome installed:
+
+```bash
+node --test --test-concurrency=1 tests/loupe.browser.mjs tests/review.browser.mjs
+```
+
+The review playtest builds production fixtures for the baseline and current UI, with two synthetic 1,200-photo games and 80-frame bursts. No private images or player data are used. The baseline defaults to commit `e23510db398020e66482e96e0c7676d0cdb06b61`; override it with `REVIEW_BASELINE_REF`. That commit must be available locally.
+
+It measures cached key-to-decoded-frame paint latency (20 transitions; p95 must be under 100 ms), a matched six-decision scripted task, keystrokes, mouse interactions, errors, undos/redos, burst replacements, and resume after reload/game changes. Functional checks cover annotation/player entry using actual key events, configurable bindings without aliases, filtered alternatives, bounded filmstrip DOM, centered active frames, synchronized comparison, persistent collapse controls, and simulated background reranking. Set `REVIEW_ARTIFACTS_DIR` to an external directory to retain synthetic before/after screenshots and JSON results; do not commit them.
+
+The scripted decision task deliberately waits for the 200 ms accidental-key guard. Its throughput is not a human usability study. Real-game review speed, cold originals, SD-card reads, WebGPU contention, annotation error rates, and different devices still require operator trials; do not infer those results from cached synthetic previews.
+
+One local production-fixture run measured:
+
+| Measure | Baseline | Current |
+| --- | --- | --- |
+| Cached transition median | 116.6 ms | 43.5 ms |
+| Cached transition p95 | 125.5 ms | 58.4 ms |
+| Cached transition maximum | 125.5 ms | 75.5 ms |
+| Six-decision scripted task | 1,491 ms | 1,502 ms |
+| Task keys / mouse actions / decision errors | 6 / 0 / 0 | 6 / 0 / 0 |
+
+The separate keyboard workflow completed annotation and player entry, one burst replacement, two undos/redos, and three resume checks with 100 key events and no mouse use after opening the queue. Exact annotation and player values survived reload and reranking. These results meet the cached-transition target, but do **not** establish improved throughput or human annotation accuracy. Two existing full-app tooltip/disclosure checks were blocked by the browser's platform-preflight dialog in this environment; the review fixtures do not exercise that hardware gate.
 
 ## Evaluation scripts
 

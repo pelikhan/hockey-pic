@@ -565,12 +565,19 @@ export async function runLayeredPipeline(
         const { phase, message } = progress;
         metricsPool.setPaused(true);
         emitProgress({ phase: "paused", message: `Paused. ${message}` });
-        resuming = pauseController.waitIfPaused(signal).then(() => {
-          resuming = undefined;
-          coordinator.resetAllMeters();
-          emitProgress({ phase, message });
-          metricsPool.setPaused(false);
-        });
+        resuming = pauseController.waitIfPaused(signal).then(
+          () => {
+            resuming = undefined;
+            coordinator.resetAllMeters();
+            emitProgress({ phase, message });
+            metricsPool.setPaused(false);
+          },
+          (err) => {
+            resuming = undefined;
+            metricsPool.setPaused(false);
+            throw err;
+          },
+        );
       }
       await waitForResuming(activeSignal);
       throwIfAborted(activeSignal);

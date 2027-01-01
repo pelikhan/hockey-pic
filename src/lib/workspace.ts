@@ -6,6 +6,8 @@ import { writeChunksToNewFile } from "./exporter";
 const MARKER_FILE = "rinkrank-workspace.json";
 const FORMAT = "rinkrank-workspace";
 const VERSION = 1;
+/** Folders that Windows and Linux make on an empty drive. Names with a dot are ignored too. */
+const SYSTEM_FOLDERS = new Set(["SYSTEM VOLUME INFORMATION", "$RECYCLE.BIN", "LOST+FOUND"]);
 const PHOTOS_FILE = "photos.jsonl";
 /** Photos without a usable time, and files the user put directly in `games/`. */
 const UNSORTED = "unsorted";
@@ -112,8 +114,8 @@ export async function openWorkspace(root: FileSystemDirectoryHandle): Promise<Ph
     id = saved.id;
   } else {
     for await (const name of root.keys()) {
-      if (!name.startsWith(".") && !name.startsWith(MARKER_FILE)) {
-        throw new Error(`"${root.name}" is not empty. Choose an empty folder or an existing RinkRank workspace.`);
+      if (!name.startsWith(".") && !name.startsWith(MARKER_FILE) && !SYSTEM_FOLDERS.has(name.toUpperCase())) {
+        throw new Error(`"${root.name}" is not empty. Make a new folder in it, or choose an existing RinkRank workspace.`);
       }
     }
     id = crypto.randomUUID();

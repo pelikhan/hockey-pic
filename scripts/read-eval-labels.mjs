@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Reads human-annotated eval labels stored in JPEG EXIF UserComment (tag 0x9286)
- * by Hockey Pic Studio's Labelling Mode.
+ * by RinkRank's Labelling Mode.
  *
  * Usage:
  *   node scripts/read-eval-labels.mjs --dir /path/to/eval-suite

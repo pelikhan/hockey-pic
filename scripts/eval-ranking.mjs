@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Offline Layer 1 + Layer 2 + optional Layer 3 SigLIP v2 + Layer 4 ranking
- * evaluator for Hockey Pic Studio.
+ * evaluator for RinkRank.
  *
  * Runs the production scoring and funnel functions in `src/lib/` and
  * `src/pipeline/recoveryPlanner.ts` over a stratified local photo set and

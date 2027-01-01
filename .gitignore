@@ -3,6 +3,9 @@ node_modules/
 dist/
 coverage/
 .vite/
+.cache/
+specs/tla/states/
+specs/tla/*_TTrace_*
 roster.csv
 data/
 HockeyPic-Library/

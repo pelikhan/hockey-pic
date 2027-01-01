@@ -1,6 +1,6 @@
 # Partial-Information Player Identification, Multi-Player Exclusion & Fast Jersey Scanning
 
-Technical Specification for Hockey Pic Studio (`pelikhan/hockey-pic`)
+Technical Specification for RinkRank (`pelikhan/hockey-pic`)
 
 This is a historical proposal. Studio no longer identifies players automatically or ships player lists.
 

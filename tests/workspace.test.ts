@@ -111,6 +111,12 @@ describe("photo workspace", () => {
     const other = new MemoryDir("Holiday");
     other.add("beach.jpg", "x", GAME_1);
     await expect(openWorkspace(other.handle)).rejects.toThrow("is not empty");
+
+    const drive = new MemoryDir("USB");
+    for (const name of ["System Volume Information", "$RECYCLE.BIN", ".Trashes"]) {
+      await drive.getDirectoryHandle(name, { create: true });
+    }
+    await expect(openWorkspace(drive as never)).resolves.toMatchObject({ name: "USB" });
     expect(other.paths()).toEqual(["beach.jpg"]);
   });
 

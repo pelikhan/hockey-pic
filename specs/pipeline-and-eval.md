@@ -1,4 +1,4 @@
-# Hockey Pic Studio — Current Pipeline & Evaluation Specification
+# RinkRank — Current Pipeline & Evaluation Specification
 
 Authoritative technical specification of the live 5-layer browser pipeline and multi-tier evaluation strategy for `pelikhan/hockey-pic`.
 
@@ -13,7 +13,7 @@ Authoritative technical specification of the live 5-layer browser pipeline and m
 
 ## 1. System Architecture & Stage Order
 
-Hockey Pic Studio runs 100% locally in **Google Chrome / Microsoft Edge (124+)** using **WebGPU**, **Dedicated Web Workers**, **OffscreenCanvas**, **File System Access API**, and **IndexedDB** (namespaced per repository origin). Photos, roster edits, and local learning libraries never leave the user's machine.
+RinkRank runs 100% locally in **Google Chrome / Microsoft Edge (124+)** using **WebGPU**, **Dedicated Web Workers**, **OffscreenCanvas**, **File System Access API**, and **IndexedDB** (namespaced per repository origin). Photos, roster edits, and local learning libraries never leave the user's machine.
 
 ### 1.1 Worker Topology & GPU Residency
 

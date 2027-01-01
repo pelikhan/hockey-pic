@@ -10,6 +10,8 @@ import {
   runSiglipZeroShot,
   unloadAllModels,
 } from "../lib/inferenceStack";
+import { GrpcError, GrpcStatusCode, type WorkerExecutionServiceHandlers } from "../grpc";
+import { tryHandleGrpcWorkerConnect } from "./grpcWorkerBridge";
 
 /**
  * Handles a single `InferenceWorkerRequest` and emits typed `InferenceWorkerResponse`
@@ -129,6 +131,76 @@ export async function handleInferenceWorkerRequest(
   }
 }
 
+export function createInferenceGrpcHandlers(): WorkerExecutionServiceHandlers {
+  return {
+    runPoseInference: async (req, writer, _ctx, attachments) => {
+      const imageBlob = attachments?.imageBlob as Blob | undefined;
+      if (!imageBlob) {
+        throw new GrpcError(GrpcStatusCode.INVALID_ARGUMENT, "Missing attached imageBlob");
+      }
+      const analysis = await runPoseInference(
+        imageBlob,
+        req.poseModelId,
+        (modelId, percent, statusText, load) => {
+          writer.send({
+            kind: "progress",
+            photoId: req.photoId,
+            modelId,
+            percent,
+            statusText,
+            ...(load ? { load } : {}),
+          });
+        },
+        false,
+        req.poseRefinementModelId,
+      );
+      writer.send({
+        kind: "pose_result",
+        photoId: req.photoId,
+        analysis,
+      });
+    },
+    runSiglipInference: async (req, writer, _ctx, attachments) => {
+      const imageBlob = attachments?.imageBlob as Blob | undefined;
+      if (!imageBlob) {
+        throw new GrpcError(GrpcStatusCode.INVALID_ARGUMENT, "Missing attached imageBlob");
+      }
+      const scores = await runSiglipZeroShot(
+        imageBlob,
+        req.siglipModelId,
+        (modelId, percent, statusText, load) => {
+          writer.send({
+            kind: "progress",
+            photoId: req.photoId,
+            modelId,
+            percent,
+            statusText,
+            ...(load ? { load } : {}),
+          });
+        },
+      );
+      writer.send({
+        kind: "siglip_result",
+        photoId: req.photoId,
+        siglipActionScore: scores.siglipActionScore,
+        siglipPortraitScore: scores.siglipPortraitScore,
+        siglipFramingScore: scores.siglipFramingScore,
+        ...(scores.siglipMoments ? { siglipMoments: scores.siglipMoments } : {}),
+        ...(scores.siglipGroup ? { siglipGroup: scores.siglipGroup } : {}),
+        ...(scores.siglipPromptVersion !== undefined
+          ? { siglipPromptVersion: scores.siglipPromptVersion }
+          : {}),
+        siglipFallbackReason: scores.siglipFallbackReason,
+      });
+    },
+    heartbeat: (req) => ({
+      sentAtMs: req.sentAtMs,
+      receivedAtMs: Date.now(),
+      kind: "WORKER_KIND_INFERENCE",
+    }),
+  };
+}
+
 // Bind DedicatedWorkerGlobalScope listener when running inside a Web Worker
 const workerGlobal = globalThis as unknown as {
   postMessage?: (message: InferenceWorkerResponse) => void;
@@ -149,6 +221,9 @@ if (
   workerGlobal.addEventListener(
     "message",
     (event: MessageEvent<InferenceWorkerRequest>) => {
+      if (tryHandleGrpcWorkerConnect(event.data, createInferenceGrpcHandlers())) {
+        return;
+      }
       const request = event.data;
       if (!request || typeof request !== "object" || !("type" in request)) {
         return;

@@ -1,0 +1,209 @@
+/// <reference lib="webworker" />
+
+import {
+  GrpcServer,
+  isGrpcConnectHandshake,
+  MessagePortGrpcTransport,
+  registerBackgroundProcessorService,
+} from "../grpc";
+import { BackgroundProcessorEngine } from "../background/processorEngine";
+import {
+  BACKGROUND_SYNC_TAG,
+  PERIODIC_SYNC_TAG,
+} from "../background/backgroundClient";
+import {
+  purgeObsoleteCaches,
+  SW_BUILD_VERSION,
+  SW_CACHE_NAME,
+  SW_MSG_ACTIVATED,
+  SW_MSG_RESET,
+  SW_MSG_RESUME,
+  SW_MSG_SKIP_WAITING,
+} from "../background/swVersion";
+import { closeBackgroundJobsDatabase } from "../background/jobStore";
+import { createSwLogger } from "../background/swLogger";
+
+const log = createSwLogger("lifecycle");
+
+interface ExtendableEventLike extends Event {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+interface FetchEventLike extends ExtendableEventLike {
+  readonly request: Request;
+  respondWith(response: Promise<Response> | Response): void;
+}
+
+interface SyncEventLike extends ExtendableEventLike {
+  readonly tag: string;
+}
+
+interface WindowClientLike {
+  postMessage(message: unknown): void;
+}
+
+interface ServiceWorkerScopeLike {
+  skipWaiting(): Promise<void>;
+  clients: {
+    claim(): Promise<void>;
+    matchAll(options?: { type?: string; includeUncontrolled?: boolean }): Promise<WindowClientLike[]>;
+  };
+  addEventListener(type: string, listener: (event: Event) => void): void;
+}
+
+const sw = self as unknown as ServiceWorkerScopeLike;
+
+const keepAlivePromises = new Set<Promise<unknown>>();
+
+const engine = new BackgroundProcessorEngine({
+  onKeepAlive: (promise) => {
+    keepAlivePromises.add(promise);
+    void promise.finally(() => {
+      keepAlivePromises.delete(promise);
+    });
+  },
+});
+
+const grpcServer = new GrpcServer();
+registerBackgroundProcessorService(grpcServer, engine.createGrpcHandlers());
+
+sw.addEventListener("install", (event) => {
+  const extendable = event as ExtendableEventLike;
+  log.info("install:start", { version: SW_BUILD_VERSION, cacheName: SW_CACHE_NAME });
+  // Take over immediately so frontend and SW stay version-locked on every deploy.
+  extendable.waitUntil(
+    sw.skipWaiting().then(() => {
+      log.info("install:skipWaiting_complete", { version: SW_BUILD_VERSION });
+    }),
+  );
+});
+
+sw.addEventListener("activate", (event) => {
+  const extendable = event as ExtendableEventLike;
+  log.info("activate:start", { version: SW_BUILD_VERSION });
+  extendable.waitUntil(
+    (async () => {
+      // Bust any caches from previous builds before claiming clients.
+      const purged = await purgeObsoleteCaches(
+        typeof caches !== "undefined" ? caches : undefined,
+        SW_CACHE_NAME,
+      ).catch((err) => {
+        log.warn("activate:purge_caches_failed", { error: String(err) });
+        return [] as string[];
+      });
+      log.info("activate:caches_purged", { purged, activeCache: SW_CACHE_NAME });
+
+      await sw.clients.claim();
+      log.info("activate:clients_claimed");
+
+      // Notify open tabs of the newly active SW version so they can rebind gRPC channels seamlessly.
+      try {
+        const windowClients = await sw.clients.matchAll({
+          type: "window",
+          includeUncontrolled: true,
+        });
+        log.info("activate:broadcasting_version", {
+          clientCount: windowClients.length,
+          version: SW_BUILD_VERSION,
+        });
+        for (const client of windowClients) {
+          client.postMessage({
+            type: SW_MSG_ACTIVATED,
+            version: SW_BUILD_VERSION,
+          });
+        }
+      } catch (err) {
+        log.warn("activate:broadcast_failed", { error: String(err) });
+      }
+      // Seamlessly resume any durable jobs persisted in IndexedDB by the previous SW version.
+      await engine.recoverAndResume();
+      log.info("activate:complete", { version: SW_BUILD_VERSION });
+    })(),
+  );
+});
+
+// Network-first with cache-busting on HTML navigations so the frontend document
+// always stays in sync with the latest deployed Service Worker build.
+sw.addEventListener("fetch", (event) => {
+  const fetchEvent = event as FetchEventLike;
+  if (fetchEvent.request.mode === "navigate") {
+    log.debug("fetch:navigate_no_store", { url: fetchEvent.request.url });
+    fetchEvent.respondWith(
+      fetch(new Request(fetchEvent.request, { cache: "no-store" })).catch((err) => {
+        log.warn("fetch:navigate_fallback", {
+          url: fetchEvent.request.url,
+          error: String(err),
+        });
+        return fetch(fetchEvent.request);
+      }),
+    );
+  }
+});
+
+sw.addEventListener("sync", (event) => {
+  const syncEvent = event as SyncEventLike;
+  log.info("sync:event", { tag: syncEvent.tag });
+  if (syncEvent.tag === BACKGROUND_SYNC_TAG) {
+    syncEvent.waitUntil(engine.recoverAndResume());
+  }
+});
+
+sw.addEventListener("periodicsync", (event) => {
+  const syncEvent = event as SyncEventLike;
+  log.info("periodicsync:event", { tag: syncEvent.tag });
+  if (syncEvent.tag === PERIODIC_SYNC_TAG) {
+    syncEvent.waitUntil(engine.recoverAndResume());
+  }
+});
+
+sw.addEventListener("message", (event) => {
+  const msgEvent = event as MessageEvent & Partial<ExtendableEventLike>;
+  const data = msgEvent.data;
+
+  // Accept gRPC MessagePort handoffs from page tabs or dedicated workers.
+  if (isGrpcConnectHandshake(data)) {
+    const port = data.port ?? msgEvent.ports?.[0];
+    if (port) {
+      log.info("message:grpc_port_attached", {
+        role: data.role,
+        clientId: data.clientId,
+      });
+      const transport = new MessagePortGrpcTransport(port);
+      grpcServer.attachTransport(transport);
+    } else {
+      log.warn("message:grpc_handshake_missing_port", { role: data.role });
+    }
+    return;
+  }
+
+  if (data && typeof data === "object") {
+    const msgType = (data as { type?: string }).type;
+    if (msgType === SW_MSG_SKIP_WAITING) {
+      log.info("message:skip_waiting_requested");
+      const skipPromise = sw.skipWaiting();
+      if (typeof msgEvent.waitUntil === "function") {
+        msgEvent.waitUntil(skipPromise);
+      }
+      return;
+    }
+    if (msgType === SW_MSG_RESET) {
+      log.warn("message:reset_requested");
+      engine.dispose();
+      grpcServer.closeAll();
+      const closePromise = closeBackgroundJobsDatabase();
+      if (typeof msgEvent.waitUntil === "function") {
+        msgEvent.waitUntil(closePromise);
+      }
+      return;
+    }
+
+    // Allow explicit wake-up trigger via postMessage if Background Sync is unavailable.
+    if (msgType === SW_MSG_RESUME) {
+      log.info("message:resume_requested");
+      const resumePromise = engine.recoverAndResume();
+      if (typeof msgEvent.waitUntil === "function") {
+        msgEvent.waitUntil(resumePromise);
+      }
+    }
+  }
+});

@@ -61,7 +61,10 @@ import { LearningWorkspace, LearningDetails } from "./components/LearningWorkspa
 import { ModalDialog } from "./components/ModalDialog";
 import { JerseySetup } from "./components/JerseySetup";
 import { LearningSession } from "./learning/session";
+import { shortcutAction, useShortcuts } from "./lib/shortcuts";
+import type { ReviewPosition } from "./lib/review";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
+import { getSharedBackgroundClient } from "./background/backgroundClient";
 import { computePhotoAutoCrop } from "./lib/smartCrop";
 import { evaluatePanoramicAction } from "./lib/panoramicDetection";
 import {
@@ -297,10 +300,15 @@ export function App() {
     }
   }, [stageSpeeds]);
 
+  const { bindings } = useShortcuts();
   const [galleryView, setGalleryView] = useState<GalleryView>(DEFAULT_GALLERY_VIEW);
+  const [reviewPosition, setReviewPosition] = useState<{ key: string; position: ReviewPosition } | null>(null);
+  const reviewPositionRevision = useRef(0);
+  const pendingReviewWrites = useRef(0);
   const [linkedFingerprint, setLinkedFingerprint] = useState<string | null>(null);
   const [loupeState, setLoupeState] = useState<{
     photoId: string;
+    activeFrameId?: string;
     orderedIds: string[];
     /** The latest results as they were when the operator opened one of them. */
     recent?: readonly PhotoRecord[];
@@ -485,6 +493,17 @@ export function App() {
     () => getActiveGamePhotos(allPhotos),
     [allPhotos, getActiveGamePhotos],
   );
+  const reviewPositionKey = `review-position:${sessionId}:${selectedGame?.id ?? "all"}`;
+  useEffect(() => {
+    let active = true;
+    const revision = reviewPositionRevision.current;
+    void loadPreference<ReviewPosition>(reviewPositionKey).then((position) => {
+      if (active && revision === reviewPositionRevision.current) {
+        setReviewPosition(position ? { key: reviewPositionKey, position } : null);
+      }
+    }).catch(() => setAssertiveAnnouncement("Could not load review resume position."));
+    return () => { active = false; };
+  }, [reviewPositionKey]);
   const learningIds = useMemo(() => activeGamePhotos.flatMap((p) => p.learningId && p.layer1
     ? [p.learningId] : []).join(","), [activeGamePhotos]);
   useEffect(() => {
@@ -561,10 +580,15 @@ export function App() {
     [activeGamePhotos, jerseySetupGame, needsJersey],
   );
 
+  const reviewPhotos = useMemo(() => {
+    const source = new Map(allPhotos.map((p) => [p.id, p]));
+    return rankedOutput.photos.map((p) => ({ ...p, ...operatorFields(source.get(p.id) ?? p) }));
+  }, [allPhotos, rankedOutput.photos]);
+
   // Export Photos writes exactly the photos that the gallery shows.
   const galleryPhotos = useMemo(
-    () => filterAndSortPhotos(rankedOutput.photos, galleryView),
-    [rankedOutput.photos, galleryView],
+    () => filterAndSortPhotos(reviewPhotos, galleryView),
+    [reviewPhotos, galleryView],
   );
   const exportGameCount = useMemo(() => {
     if (detectedGames.length < 2) return 1;
@@ -572,19 +596,21 @@ export function App() {
     return detectedGames.filter((game) => [...game.photoIds].some((id) => ids.has(id))).length;
   }, [detectedGames, galleryPhotos]);
 
+  const loupeOrderedIds = loupeState?.orderedIds;
+  const loupeRecent = loupeState?.recent;
   const loupePhotos = useMemo(() => {
-    if (!loupeState) return [];
+    if (!loupeOrderedIds) return [];
     // The ranking can be one key press behind, so the decisions come from the source.
     const latest = new Map(allPhotos.map((p) => [p.id, p]));
-    const recent = new Map(loupeState.recent?.map((p) => [p.id, p]));
-    return loupeState.orderedIds.flatMap((id) => {
+    const recent = new Map(loupeRecent?.map((p) => [p.id, p]));
+    return loupeOrderedIds.flatMap((id) => {
       const ranked = photoByIdMap.get(id);
       const source = latest.get(id);
       return ranked && source
         ? [{ ...withLatestAnalysis(ranked, recent.get(id)), ...operatorFields(source) }]
         : [];
     });
-  }, [allPhotos, loupeState, photoByIdMap]);
+  }, [allPhotos, loupeOrderedIds, loupeRecent, photoByIdMap]);
 
   const withCurrentCrop = useCallback((photo: PhotoRecord): PhotoRecord => {
     if (!photo.layer2) return photo;
@@ -685,6 +711,9 @@ export function App() {
       for (const photo of photos) photo.sessionId = nextSessionId;
     }
     await saveDirectoryHandle("source_dir", dirHandle).catch(() => {});
+    void getSharedBackgroundClient()
+      .notifyMediaReinserted(workspaceSession ?? sessionId, dirHandle, "source_dir")
+      .catch(() => {});
     setSourceDirHandle(dirHandle);
     setSourceName(sourceLabel);
     if (workspace && log) {
@@ -878,6 +907,9 @@ export function App() {
         );
       }
       await saveDirectoryHandle("source_dir", dirHandle).catch(() => {});
+      void getSharedBackgroundClient()
+        .notifyMediaReinserted(sessionId, dirHandle, "source_dir")
+        .catch(() => {});
       setSourceDirHandle(dirHandle);
       if (workspace && !photoWorkspace.workspace) {
         const log = photoWorkspace.logFor(workspace.id);
@@ -1108,8 +1140,9 @@ export function App() {
 
   const handlePause = useCallback(() => {
     pauseRef.current?.pause();
+    void getSharedBackgroundClient().pauseSessionJobs(sessionId).catch(() => {});
     setPoliteAnnouncement("Pausing pipeline after active frame.");
-  }, []);
+  }, [sessionId]);
 
   const handlePauseCapture = useCallback(() => {
     pauseRef.current?.pauseCapture();
@@ -1118,8 +1151,9 @@ export function App() {
 
   const handleResume = useCallback(() => {
     pauseRef.current?.resume();
+    void getSharedBackgroundClient().resumeSessionJobs(sessionId).catch(() => {});
     setPoliteAnnouncement("Resumed pipeline.");
-  }, []);
+  }, [sessionId]);
 
   const handleCancel = useCallback(() => {
     const controller = abortRef.current;
@@ -1131,6 +1165,7 @@ export function App() {
 
     // Abort terminates workers synchronously and flushes completed frames via onCancelPhotos.
     controller.abort();
+    void getSharedBackgroundClient().cancelSessionJobs(sessionId).catch(() => {});
 
     setRunInFlight(false);
     setCaptureResumeQueued(false);
@@ -1138,7 +1173,7 @@ export function App() {
     setActivePhase("idle");
     setPhotosPerSecond(undefined);
     setPoliteAnnouncement("Pipeline cancelled.");
-  }, []);
+  }, [sessionId]);
 
   const handleWeightsChange = useCallback((next: ScoringWeights) => {
     setWeights(next);
@@ -1352,9 +1387,10 @@ export function App() {
         type: "edit", action: direction, label: step.entry.label, before, after: changed,
         intents: step.entry.changes,
       }));
+      pendingReviewWrites.current++;
       void savePhotosBatch(changed).catch(() => {
         setAssertiveAnnouncement("Could not save the last decision in this browser.");
-      });
+      }).finally(() => { pendingReviewWrites.current--; });
     },
     [
       learning,
@@ -1381,7 +1417,7 @@ export function App() {
     [applyHistoryStep],
   );
 
-  const stepHistory = useCallback(
+  const stepHistory = useLatestCallback(
     (direction: "undo" | "redo") => {
       const step = (direction === "undo" ? undoEdits : redoEdits)(historyRef.current);
       if (!step) return;
@@ -1395,7 +1431,6 @@ export function App() {
       if (queued) setLoupeState((prev) => (prev ? { ...prev, photoId: queued } : null));
       revealPhoto(queued ?? changedIds[0]!);
     },
-    [applyHistoryStep, loupeState, revealPhoto],
   );
 
   const historyControls = useMemo(
@@ -1410,15 +1445,15 @@ export function App() {
 
   useEffect(() => {
     const handleUndoKeys = (event: KeyboardEvent) => {
-      if (!event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.key.toLowerCase() !== "z" || isTextEntry(event.target)) return;
+      const action = shortcutAction(event, bindings);
+      if ((action !== "undo" && action !== "redo") || isTextEntry(event.target)) return;
       if (document.querySelector("dialog[open]:not(.sheet--loupe)")) return;
       event.preventDefault();
-      if (!event.repeat) stepHistory(event.shiftKey ? "redo" : "undo");
+      if (!event.repeat) stepHistory(action);
     };
     window.addEventListener("keydown", handleUndoKeys);
     return () => window.removeEventListener("keydown", handleUndoKeys);
-  }, [stepHistory]);
+  }, [stepHistory, bindings]);
 
   const handleLoadImage = useCallback(
     (photo: PhotoRecord, kind: "thumbnail" | "preview") =>
@@ -1614,8 +1649,11 @@ export function App() {
   }, [captureResumeQueued, progress.capturePaused, progress.phase, runInFlight, isSaveBusy, handleRunPipeline]);
 
   useEffect(() => {
-    if (!isSaving && !writing && !isImporting && !logStatus.atRisk) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    const warn = (event: BeforeUnloadEvent) => {
+      if (isSaving || writing || isImporting || logStatus.atRisk || pendingReviewWrites.current > 0) {
+        event.preventDefault();
+      }
+    };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [isSaving, writing, isImporting, logStatus.atRisk]);
@@ -1658,6 +1696,37 @@ export function App() {
       );
     }
   }, [platformReport]);
+
+  const openPhoto = useLatestCallback((photoId: string, orderedIds: string[]) => {
+    setLinkedFingerprint(null);
+    setLoupeState({ photoId, orderedIds });
+  });
+  const resumeReview = useLatestCallback(() => {
+    if (!reviewPosition) return;
+    const ids = new Set(rankedOutput.photos.map((p) => p.id));
+    setLoupeState({
+      photoId: reviewPosition.position.photoId,
+      activeFrameId: reviewPosition.position.activeFrameId,
+      orderedIds: reviewPosition.position.orderedIds.filter((id) => ids.has(id)),
+    });
+  });
+  const learningControls = useMemo(() => (
+    <LearningWorkspace
+      session={learning}
+      comparison={rankedOutput.learningComparison}
+      source={sourceDirHandle}
+      team={pipelineConfig.targetTeamName}
+      gate={portfolioConfig.minSharpnessGate}
+      photos={rankedOutput.photos}
+      busy={busy}
+      loadImage={handleLoadImage}
+      confirm={() => handleEdit("Confirm final selection", rankedOutput.selectedPhotos
+        .filter((p) => p.operatorDecision === "auto")
+        .map((p) => ({ photoId: p.id, patch: {}, intents: [{ surface: "gallery", action: "confirm" }] })))}
+      review={(orderedIds) => setLoupeState({ photoId: orderedIds[0], orderedIds })}
+    />
+  ), [learning, rankedOutput, sourceDirHandle, pipelineConfig.targetTeamName, portfolioConfig.minSharpnessGate,
+    busy, handleLoadImage, handleEdit]);
 
   if (labellingDirHandle) {
     return (
@@ -1887,16 +1956,15 @@ export function App() {
         />
 
         <PhotoGrid
-          photos={rankedOutput.photos}
+          photos={reviewPhotos}
+          resumeReview={reviewPosition?.key === reviewPositionKey &&
+            rankedOutput.photos.some((p) => p.id === reviewPosition.position.photoId) ? resumeReview : undefined}
           view={galleryView}
           onViewChange={setGalleryView}
           targetCount={portfolioConfig.targetCount * rankedGameCount}
           gameCount={rankedGameCount}
           loadImage={handleLoadImage}
-          onOpenPhoto={(photoId, orderedIds) => {
-            setLinkedFingerprint(null);
-            setLoupeState({ photoId, orderedIds });
-          }}
+          onOpenPhoto={openPhoto}
           onEdit={handleEdit}
           history={historyControls}
           reveal={reveal}
@@ -1906,22 +1974,7 @@ export function App() {
           onEnhanceCropMode={handleEnhanceCropModeChange}
           cropAggressiveness={cropAggressiveness}
           onCropAggressiveness={handleCropAggressivenessChange}
-          learningControls={
-            <LearningWorkspace
-              session={learning}
-              comparison={rankedOutput.learningComparison}
-              source={sourceDirHandle}
-              team={pipelineConfig.targetTeamName}
-              gate={portfolioConfig.minSharpnessGate}
-              photos={rankedOutput.photos}
-              busy={busy}
-              loadImage={handleLoadImage}
-              confirm={() => handleEdit("Confirm final selection", rankedOutput.selectedPhotos
-                .filter((p) => p.operatorDecision === "auto")
-                .map((p) => ({ photoId: p.id, patch: {}, intents: [{ surface: "gallery", action: "confirm" }] })))}
-              review={(orderedIds) => setLoupeState({ photoId: orderedIds[0], orderedIds })}
-            />
-          }
+          learningControls={learningControls}
         />
       </div>
 
@@ -1932,8 +1985,20 @@ export function App() {
           learningDetails={learningSettings.collect ? (p) =>
             <LearningDetails key={p.id} session={learning} photo={p} /> : undefined}
           photos={loupePhotos}
-          allPhotos={rankedOutput.photos}
+          allPhotos={reviewPhotos}
           photoId={loupeState.photoId}
+          initialFrameId={loupeState.activeFrameId}
+          onPosition={(photoId, activeFrameId) => {
+            reviewPositionRevision.current++;
+            const position: ReviewPosition = {
+              photoId, activeFrameId, orderedIds: loupeState.orderedIds, updatedAt: Date.now(),
+            };
+            setReviewPosition({ key: reviewPositionKey, position });
+            pendingReviewWrites.current++;
+            void savePreference(reviewPositionKey, position).catch(() =>
+              setAssertiveAnnouncement("Could not save review resume position."),
+            ).finally(() => { pendingReviewWrites.current--; });
+          }}
           revealCount={reveal?.count}
           history={historyControls}
           enhanceCropMode={enhanceCropMode}

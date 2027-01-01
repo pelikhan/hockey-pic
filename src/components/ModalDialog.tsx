@@ -14,6 +14,7 @@ const FOCUSABLE =
 export interface ModalDialogProps {
   title: ReactNode;
   description?: ReactNode;
+  headerActions?: ReactNode;
   /** Omit to make the dialog blocking: no close button, and Escape is ignored. */
   onClose?: () => void;
   /** Progress, errors, and results. Stays in view above the footer. */
@@ -36,6 +37,7 @@ export interface ModalDialogProps {
 export function ModalDialog({
   title,
   description,
+  headerActions,
   onClose,
   notice,
   footer,
@@ -123,11 +125,14 @@ export function ModalDialog({
             </p>
           )}
         </div>
+        <div className="sheet__header-actions">
+        {headerActions}
         {onClose && (
           <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
             <X size={18} />
           </button>
         )}
+        </div>
       </div>
       <div className="sheet__body">{children}</div>
       {notice && <div className="sheet__notice">{notice}</div>}

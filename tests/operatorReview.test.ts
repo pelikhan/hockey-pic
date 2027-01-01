@@ -18,6 +18,7 @@ import {
 } from "../src/types";
 import {
   countByFilter,
+  burstAlternatives,
   DEFAULT_GALLERY_VIEW,
   filterAndSortPhotos,
   formatPlayer,
@@ -28,6 +29,8 @@ import {
   autoCropEdit,
   cropAdjustmentEdit,
   cropModeOverrideEdit,
+  confirmReviewEdit,
+  burstEdits,
   decisionEdit,
   EMPTY_OPERATOR_HISTORY,
   livePhotoFields,
@@ -53,6 +56,9 @@ import {
 } from "../src/lib/photoAnalysis";
 import { croppedImageStyles } from "../src/components/PhotoImage";
 import { buildDiscoveryResult, createInitialProgress } from "../src/pipeline/pipelineController";
+import { isHumanReviewed, nextUnreviewed, reviewProgress } from "../src/lib/review";
+import { loadSessionPhotos, savePhotosBatch } from "../src/lib/storage";
+import { DEFAULT_SHORTCUTS, shortcutAction, validateShortcuts } from "../src/lib/shortcuts";
 
 const sharp = { exposureScore: 80 } as PhotoRecord["layer1"];
 const photo = (id: string, overrides: Partial<PhotoRecord> = {}) =>
@@ -76,6 +82,97 @@ const photo = (id: string, overrides: Partial<PhotoRecord> = {}) =>
     selectedForGame: false,
     ...overrides,
   }) as PhotoRecord;
+
+describe("human review workflow", () => {
+  it("does not review on opening, counts confirmation and annotation, and keeps flags separate", () => {
+    const original = photo("review", { selectedForGame: true, finalScore: 82 });
+    expect(isHumanReviewed(original)).toBe(false);
+    const flagged = recordEdits(EMPTY_OPERATOR_HISTORY, () => original, "Flag", [{
+      photoId: original.id, patch: { reviewReconsider: true },
+    }])!;
+    const marked = applyEdits([original], flagged.edits, () => [])[0];
+    expect(isHumanReviewed(marked)).toBe(false);
+    const confirmation = recordEdits(flagged.history, () => marked, "Confirm", [confirmReviewEdit(marked)])!;
+    const confirmed = applyEdits([marked], confirmation.edits, () => [])[0];
+    expect(confirmed.humanReview).toMatchObject({ corrected: false, confirmedAt: expect.any(Number) });
+    expect(confirmed.reviewReconsider).toBe(true);
+    const annotation = recordEdits(confirmation.history, () => confirmed, "Note", [{
+      photoId: confirmed.id, patch: { reviewNote: "Distinct shot release" },
+    }])!;
+    const annotated = applyEdits([confirmed], annotation.edits, () => [])[0];
+    expect(annotated.humanReview?.events.at(-1)).toMatchObject({
+      kind: "annotation", note: "Distinct shot release",
+      assessment: { score: 82, selected: true },
+    });
+    const undone = applyEdits([annotated], undoEdits(annotation.history)!.edits, () => [])[0];
+    expect(undone).toEqual(confirmed);
+    expect(applyEdits([undone], redoEdits(undoEdits(annotation.history)!.history)!.edits, () => [])[0]).toEqual(annotated);
+  });
+
+  it("persists corrections and their original assessment through reranking and reload", async () => {
+    const original = photo("durable-review", {
+      sessionId: "review-persistence-test", finalScore: 72, selectedForGame: false, isBurstLeader: false,
+    });
+    const step = recordEdits(EMPTY_OPERATOR_HISTORY, () => original, "Favorite", [decisionEdit(original, "pick")])!;
+    const edited = applyEdits([original], step.edits, () => [])[0];
+    const reranked = { ...original, finalScore: 95, ...livePhotoFields(original, edited) };
+    await savePhotosBatch([reranked]);
+    const restored = (await loadSessionPhotos(original.sessionId))[0];
+    expect(restored.humanReview).toEqual(edited.humanReview);
+    expect(restored.humanReview?.events[0]).toMatchObject({
+      kind: "correction",
+      assessment: { score: 72, selected: false, version: { prompt: null } },
+      changes: expect.arrayContaining([{ field: "operatorDecision", before: "auto", after: "pick" }]),
+    });
+    expect(restored.finalScore).toBe(95);
+    expect(restored.operatorDecision).toBe("pick");
+  });
+
+  it("combines review states with existing gallery constraints and navigates past confirmed auto photos", () => {
+    const original = photo("confirmed-auto", { selectedForGame: true });
+    const step = recordEdits(EMPTY_OPERATOR_HISTORY, () => original, "Confirm", [confirmReviewEdit(original)])!;
+    const confirmed = applyEdits([original], step.edits, () => [])[0];
+    const flagged = photo("flag", { reviewReconsider: true, selectedForGame: true });
+    const outside = photo("outside", { reviewReconsider: true });
+    const shots = [confirmed, flagged, outside];
+    expect(filterAndSortPhotos(shots, { ...DEFAULT_GALLERY_VIEW, review: ["reviewed"] }).map((p) => p.id))
+      .toEqual([confirmed.id]);
+    expect(filterAndSortPhotos(shots, { ...DEFAULT_GALLERY_VIEW, review: ["reviewed", "flagged"] })).toHaveLength(2);
+    expect(filterAndSortPhotos(shots, { ...DEFAULT_GALLERY_VIEW, review: ["unreviewed"] }).map((p) => p.id))
+      .toEqual([flagged.id]);
+    expect(nextUnreviewed(shots, outside.id)?.id).toBe(flagged.id);
+    expect(reviewProgress(shots)).toEqual({ total: 3, reviewed: 1, corrected: 0, flagged: 2 });
+  });
+
+  it("exposes every burst frame, including filtered blur failures, and logs explicit replacement pairs", () => {
+    const frames = Array.from({ length: 60 }, (_, i) => photo(`burst-${i}`, {
+      burstId: "long-burst", burstSize: 60, burstIndex: i, stageStatus: i % 2 ? "rejected_blur" : "burst_duplicate",
+    }));
+    expect(burstAlternatives(frames, frames[0])).toEqual(frames);
+    const step = recordEdits(EMPTY_OPERATOR_HISTORY, (id) => frames.find((p) => p.id === id),
+      "Replace", burstEdits("replace", [frames[59], frames[0]]))!;
+    const edited = applyEdits(frames, step.edits, () => []);
+    expect(edited[59].humanReview?.events[0].comparisons).toEqual([{
+      action: "replace", preferredOver: [frames[0].id], tie: false,
+    }]);
+    expect(edited[59].burstChoice).toBe("replacement");
+    expect(edited[0].operatorDecision).toBe("reject");
+    expect(edited[1].operatorDecision).toBe("auto");
+  });
+
+  it("uses only the configured map, rejects conflicts, and supports both platform undo modifiers", () => {
+    const event = { key: "f", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false };
+    const configured = { ...DEFAULT_SHORTCUTS, favorite: "w" };
+    expect(shortcutAction(event, configured)).toBeUndefined();
+    expect(shortcutAction({ ...event, key: "w" }, configured)).toBe("favorite");
+    expect(shortcutAction({ ...event, key: "p" })).toBeUndefined();
+    expect(shortcutAction({ ...event, key: "z", ctrlKey: true })).toBe("undo");
+    expect(shortcutAction({ ...event, key: "Z", metaKey: true, shiftKey: true })).toBe("redo");
+    expect(validateShortcuts({ ...DEFAULT_SHORTCUTS, favorite: "x" })).toContain("already assigned");
+    expect(validateShortcuts({ ...DEFAULT_SHORTCUTS, favorite: "Tab" })).toContain("Reserved");
+    expect(validateShortcuts(configured)).toBeNull();
+  });
+});
 
 describe("shareable gallery links", () => {
   const fingerprint = "e3a469d192b0486eb6daebd3610f79b7";
@@ -269,7 +366,7 @@ describe("operator history", () => {
     expect(toWrongTeam).toMatchObject({
       accepted: false,
       reason: "confirm",
-      message: "This photo is a favorite. Press T again to flag it as wrong team.",
+      message: "This photo is a favorite. Press the same decision shortcut again to confirm.",
     });
     expect(
       guard.check({
@@ -291,7 +388,7 @@ describe("operator history", () => {
     expect(toFavorite).toMatchObject({
       accepted: false,
       reason: "confirm",
-      message: "You flagged this photo as wrong team. Press F again to make it a favorite.",
+      message: "You flagged this photo as wrong team. Press the same decision shortcut again to confirm.",
     });
   });
 
@@ -1147,13 +1244,13 @@ describe("preview pane main player ID assignment", () => {
     );
 
     expect(html).toContain('aria-label="Assign player ID to main player"');
-    expect(html).toContain('aria-keyshortcuts="J #"');
+    expect(html).toContain('aria-keyshortcuts="j"');
     expect(html).toContain('value="#99"');
     expect(html).not.toContain("<datalist");
     expect(html).not.toContain("Assigned to");
     expect(html).toContain("Main player · #99");
     expect(html).toContain('aria-label="Clear the manual player assignment"');
-    expect(html).toMatch(/aria-keyshortcuts="E"[^>]*aria-pressed="true"[^>]*>.*Enhance preview/);
+    expect(html).toMatch(/<button(?=[^>]*aria-keyshortcuts="e")(?=[^>]*aria-pressed="true")[^>]*>.*Enhance preview/);
     expect(html).toMatch(/aria-pressed="true"[^>]*>.*Blur: On/);
     expect(html).toContain("Color balance preview");
     expect(html).toContain("Enhancement preview");

@@ -1,4 +1,4 @@
-name: Deploy Hockey Pic Studio to GitHub Pages
+name: Deploy RinkRank to GitHub Pages
 
 on:
   push:

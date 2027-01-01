@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { OperatorVerdict } from "../lib/operatorEdits";
+import { shortcutAction, useShortcuts } from "../lib/shortcuts";
 
 /** A photo must be on screen this long before a key can decide on it. */
 export const MIN_VIEW_MS = 200;
@@ -70,7 +71,7 @@ export function createDecisionGuard() {
         return {
           accepted: false,
           reason: "locked",
-          message: "Decision keys are locked. Press Shift+L to unlock.",
+          message: "Decision keys are locked. Use Lock Keys to unlock.",
         };
       }
       if (shown?.photoId !== photoId || now - shown.at < MIN_VIEW_MS) {
@@ -99,12 +100,8 @@ export function createDecisionGuard() {
                       : current === "wrong_team"
                         ? "flagged this photo as wrong team"
                         : "excluded this photo"
-                  }. Press F again to make it a favorite.`
-                : next === "blurry"
-                  ? "This photo is a favorite. Press B again to flag it as blurry."
-                  : next === "wrong_team"
-                    ? "This photo is a favorite. Press T again to flag it as wrong team."
-                    : "This photo is a favorite. Press X again to exclude it.",
+                  }. Press the same decision shortcut again to confirm.`
+                : "This photo is a favorite. Press the same decision shortcut again to confirm.",
           };
         }
       }
@@ -141,20 +138,23 @@ const MODIFIERS = /^(Shift|Meta|Control|Alt|CapsLock|Fn)/;
 export function isTextEntry(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLElement &&
-    target.closest("textarea, select, input:not([type=checkbox], [type=radio], [type=range])") !==
+    target.closest("textarea, select, [contenteditable=true], input:not([type=checkbox], [type=radio], [type=range])") !==
       null
   );
 }
 
 /** Tracks held keys for the whole page. Mount once. */
 export function useKeyboardGuard(): void {
+  const { bindings } = useShortcuts();
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
       // macOS sends no keyup for keys released while Command is down.
-      if (event.metaKey || MODIFIERS.test(event.code) || isTextEntry(event.target)) return;
-      if (event.code === "KeyL" && event.shiftKey && !event.repeat && !decisionGuard.isBusy()) {
+      if (MODIFIERS.test(event.code) || isTextEntry(event.target)) return;
+      if (shortcutAction(event, bindings) === "lock" && !event.repeat && !decisionGuard.isBusy()) {
+        event.preventDefault();
         decisionGuard.setLocked(!decisionGuard.isLocked());
       }
+      if (event.metaKey || event.ctrlKey) return;
       decisionGuard.keyPressed(event.code);
     };
     const up = (event: KeyboardEvent) => {
@@ -171,7 +171,7 @@ export function useKeyboardGuard(): void {
       window.removeEventListener("keyup", up, true);
       window.removeEventListener("blur", release);
     };
-  }, []);
+  }, [bindings]);
 }
 
 export function useDecisionLock(): boolean {

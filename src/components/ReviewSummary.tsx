@@ -3,6 +3,7 @@ import { ChevronLeft, ListChecks, SkipForward } from "lucide-react";
 import { operatorVerdict } from "../lib/operatorEdits";
 import type { PhotoRecord } from "../types";
 import { ActionButton } from "./ActionButton";
+import { isHumanReviewed } from "../lib/review";
 
 export interface ReviewSummaryProps {
   queue: readonly PhotoRecord[];
@@ -24,13 +25,13 @@ export function ReviewSummary({
 }: ReviewSummaryProps) {
   const verdicts = { auto: 0, pick: 0, reject: 0, blurry: 0, wrong_team: 0 };
   for (const photo of queue) verdicts[operatorVerdict(photo)] += 1;
-  const undecided = verdicts.auto;
+  const undecided = queue.filter((p) => !isHumanReviewed(p)).length;
   const selectedCount = allPhotos.filter((p) => p.selectedForGame).length;
   // Every exclusion frees a place, and the ranking fills it with a photo nobody has seen.
   const unseen = useMemo(() => {
     const seen = new Set(queue.map((p) => p.id));
     return allPhotos
-      .filter((p) => p.selectedForGame && p.operatorDecision === "auto" && !seen.has(p.id))
+      .filter((p) => p.selectedForGame && !isHumanReviewed(p) && !seen.has(p.id))
       .sort((a, b) => (a.selectionRank ?? 0) - (b.selectionRank ?? 0));
   }, [queue, allPhotos]);
 
@@ -54,7 +55,7 @@ export function ReviewSummary({
           <dd>{verdicts.wrong_team}</dd>
         </div>
         <div>
-          <dt>Undecided</dt>
+          <dt>Human unreviewed</dt>
           <dd>{undecided}</dd>
         </div>
         <div>
@@ -88,13 +89,12 @@ export function ReviewSummary({
         )}
         {undecided > 0 && (
           <ActionButton icon={<SkipForward size={16} />} onClick={onReviewUndecided}>
-            Go to First Undecided
+            Go to First Unreviewed
           </ActionButton>
         )}
         <ActionButton
           icon={<ChevronLeft size={16} />}
-          shortcut="←"
-          aria-keyshortcuts="ArrowLeft"
+          action="previous"
           onClick={onBack}
         >
           Back to Last Photo
