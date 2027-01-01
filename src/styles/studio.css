@@ -630,6 +630,12 @@ input[type="range"]::-webkit-slider-thumb {
   overflow-y: auto;
 }
 
+.game-inclusion {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .jersey-popover__row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

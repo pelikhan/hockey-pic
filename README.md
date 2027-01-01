@@ -12,6 +12,8 @@ The [social preview PNG](public/rinkrank-social.png) is sized for GitHub's repos
 4. Check the sample photos and choose **White** or **Color** for your team, then click **Run** beside the phase status. For **All games**, set a jersey for each game first.
 5. Review the gallery or Loupe, mark favorites and exclusions, and save metadata to the originals.
 
+On a card with multiple games, use **Games** to uncheck games you want to ignore. Select them again to include them; the selection lasts while the card is open.
+
 Open **Scoring controls** with the chevron to adjust scoring weights, the blur gate, auto-crop aggressiveness, or portfolio quotas. The pane starts collapsed, and closing it keeps your settings.
 
 In the **Loupe**, press **J** to enter a jersey number and optional name, such as `#14 Alex`. New runs do not identify players automatically; existing matches stay available. Use the gallery's **Assigned** filter to show photos with a manual assignment or saved match from your team.
