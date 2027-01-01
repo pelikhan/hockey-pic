@@ -5,7 +5,9 @@
   flex-wrap: wrap;
 }
 
-.learning-trigger {
+.text-button.learning-trigger {
+  margin-inline-start: auto;
+  font-size: 0.75rem;
   cursor: pointer;
 }
 

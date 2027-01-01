@@ -10,6 +10,7 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import { Ban, Crop, Droplet, Eye, Heart, Layers, ListChecks, Shirt, X } from "lucide-react";
 import {
@@ -105,6 +106,7 @@ export interface PhotoGridProps {
   /** Current global auto-crop aggressiveness preset. */
   cropAggressiveness?: CropAggressiveness;
   onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
+  learningControls?: ReactNode;
 }
 
 const SORTS: Array<{ value: GallerySort; label: string }> = [
@@ -276,6 +278,7 @@ export function PhotoGrid({
   onEnhanceCropMode,
   cropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
   onCropAggressiveness,
+  learningControls,
 }: PhotoGridProps) {
   const id = useId();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -599,69 +602,72 @@ export function PhotoGrid({
         Photo gallery
       </h2>
       <div className="gallery__toolbar">
-        <div className="segmented" role="group" aria-label="Show">
-          {filters.map(({ value, label }) => (
-            <Tooltip
-              key={value}
-              text={GALLERY_TAB_EXPLANATIONS[value]}
-              align={value === "rejected" ? "end" : "start"}
-            >
+        <div className="gallery__filters">
+          <div className="segmented" role="group" aria-label="Show">
+            {filters.map(({ value, label }) => (
+              <Tooltip
+                key={value}
+                text={GALLERY_TAB_EXPLANATIONS[value]}
+                align={value === "rejected" ? "end" : "start"}
+              >
+                {(tipId) => (
+                  <button
+                    type="button"
+                    aria-pressed={filter === value}
+                    aria-describedby={tipId}
+                    onClick={() => onViewChange({ ...view, filter: value })}
+                  >
+                    {label}
+                    <span className="num segmented__count">
+                      <span className="sr-only">, </span>
+                      {counts[value].toLocaleString("en-US")}
+                      <span className="sr-only"> photos</span>
+                    </span>
+                  </button>
+                )}
+              </Tooltip>
+            ))}
+          </div>
+          {filter === "off_balance" && (
+            <span className="muted">
+              Possible slips and falls. Check for injuries or fouls before sharing.
+            </span>
+          )}
+          {FUNNEL_FILTER_LABELS[filter] && (
+            <Tooltip text={FUNNEL_FILTER_EXPLANATIONS[filter]} align="end" wide>
               {(tipId) => (
                 <button
                   type="button"
-                  aria-pressed={filter === value}
+                  className="pill gallery__dropped"
                   aria-describedby={tipId}
-                  onClick={() => onViewChange({ ...view, filter: value })}
+                  onClick={() => {
+                    onViewChange({ ...view, filter: "all" });
+                    document.getElementById("photo-gallery-main")?.focus();
+                  }}
                 >
-                  {label}
-                  <span className="num segmented__count">
-                    <span className="sr-only">, </span>
-                    {counts[value].toLocaleString("en-US")}
-                    <span className="sr-only"> photos</span>
-                  </span>
+                  {FUNNEL_FILTER_LABELS[filter]}
+                  <X size={14} />
+                  <span className="sr-only">, remove this filter</span>
                 </button>
               )}
             </Tooltip>
-          ))}
+          )}
+          {time && (
+            <button
+              type="button"
+              className="pill gallery__dropped num"
+              onClick={() => {
+                onViewChange({ ...view, time: null });
+                document.getElementById("photo-gallery-main")?.focus();
+              }}
+            >
+              {formatTimeRange(time)}
+              <X size={14} />
+              <span className="sr-only">, remove this filter</span>
+            </button>
+          )}
+          {learningControls}
         </div>
-        {filter === "off_balance" && (
-          <span className="muted">
-            Possible slips and falls. Check for injuries or fouls before sharing.
-          </span>
-        )}
-        {FUNNEL_FILTER_LABELS[filter] && (
-          <Tooltip text={FUNNEL_FILTER_EXPLANATIONS[filter]} align="end" wide>
-            {(tipId) => (
-              <button
-                type="button"
-                className="pill gallery__dropped"
-                aria-describedby={tipId}
-                onClick={() => {
-                  onViewChange({ ...view, filter: "all" });
-                  document.getElementById("photo-gallery-main")?.focus();
-                }}
-              >
-                {FUNNEL_FILTER_LABELS[filter]}
-                <X size={14} />
-                <span className="sr-only">, remove this filter</span>
-              </button>
-            )}
-          </Tooltip>
-        )}
-        {time && (
-          <button
-            type="button"
-            className="pill gallery__dropped num"
-            onClick={() => {
-              onViewChange({ ...view, time: null });
-              document.getElementById("photo-gallery-main")?.focus();
-            }}
-          >
-            {formatTimeRange(time)}
-            <X size={14} />
-            <span className="sr-only">, remove this filter</span>
-          </button>
-        )}
         <div className="gallery__tools">
           <ActionButton
             variant="primary"

@@ -6,7 +6,7 @@ Learning is optional and local. It uses your culling decisions to rank future ph
 
 Before the next game:
 
-1. Select **Learning: Off** beside the phase status and enable **Record my culling decisions**. The same control shows the current learning status.
+1. Select **Learning: Off** to the right of the photo gallery filters and enable **Record my culling decisions**. The same control shows the current learning status.
 2. Run analysis and cull normally.
 3. Use favorites, exclusions, ratings, burst comparisons, and Loupe decisions consistently.
 

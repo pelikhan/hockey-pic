@@ -1508,22 +1508,6 @@ export function App() {
             onEnhanceNow={() => {
               if (enhancedFolder) void handleExport(galleryPhotos, enhancedFolder);
             }}
-            learningControls={
-              <LearningWorkspace
-                session={learning}
-                comparison={rankedOutput.learningComparison}
-                source={sourceDirHandle}
-                team={pipelineConfig.targetTeamName}
-                gate={portfolioConfig.minSharpnessGate}
-                photos={rankedOutput.photos}
-                busy={busy}
-                loadImage={handleLoadImage}
-                confirm={() => handleEdit("Confirm final selection", rankedOutput.selectedPhotos
-                  .filter((p) => p.operatorDecision === "auto")
-                  .map((p) => ({ photoId: p.id, patch: {}, intents: [{ surface: "gallery", action: "confirm" }] })))}
-                review={(orderedIds) => setLoupeState({ photoId: orderedIds[0], orderedIds })}
-              />
-            }
           />
         }
         onPauseCapture={handlePauseCapture}
@@ -1587,6 +1571,22 @@ export function App() {
           onEnhanceCropMode={handleEnhanceCropModeChange}
           cropAggressiveness={cropAggressiveness}
           onCropAggressiveness={handleCropAggressivenessChange}
+          learningControls={
+            <LearningWorkspace
+              session={learning}
+              comparison={rankedOutput.learningComparison}
+              source={sourceDirHandle}
+              team={pipelineConfig.targetTeamName}
+              gate={portfolioConfig.minSharpnessGate}
+              photos={rankedOutput.photos}
+              busy={busy}
+              loadImage={handleLoadImage}
+              confirm={() => handleEdit("Confirm final selection", rankedOutput.selectedPhotos
+                .filter((p) => p.operatorDecision === "auto")
+                .map((p) => ({ photoId: p.id, patch: {}, intents: [{ surface: "gallery", action: "confirm" }] })))}
+              review={(orderedIds) => setLoupeState({ photoId: orderedIds[0], orderedIds })}
+            />
+          }
         />
       </div>
 

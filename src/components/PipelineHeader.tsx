@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   Github,
   HardDrive,
@@ -99,7 +99,6 @@ export interface PipelineActionsProps extends Pick<PipelineHeaderProps, "platfor
   onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
   onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
   onEnhanceNow: () => void;
-  learningControls?: ReactNode;
 }
 
 function pipelineAvailability({ platformReport, phase, isSaving }: Pick<PipelineHeaderProps, "platformReport" | "phase" | "isSaving">) {
@@ -538,8 +537,6 @@ export function PipelineActions(props: PipelineActionsProps) {
           </p>
         </section>
       </div>
-
-      {props.learningControls}
     </div>
   );
 }
