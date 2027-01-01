@@ -334,7 +334,7 @@ test("Local Vite dev server serves /sw.js as ES module, activates SW, and render
 
   const devUrl = devServer.resolvedUrls.local[0];
   await page.goto(devUrl);
-  await page.getByRole("heading", { name: "Hockey Pic Studio" }).waitFor();
+  await page.getByRole("heading", { name: "RinkRank" }).waitFor();
 
   // Verify the dev Service Worker registered and activated via Vite middleware
   const swInfo = await page.evaluate(async () => {
