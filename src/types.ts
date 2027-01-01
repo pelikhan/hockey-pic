@@ -1077,7 +1077,7 @@ export const DEFAULT_PORTFOLIO_CONFIG: PortfolioConfig = {
 export interface PipelineConfig {
   targetTeamName: string;
   teamDescriptions: string[];
-  burstGapMs: number;            // Default 450
+  burstGapMs: number;            // Default 800: keeps half-press taps in one tracked play
   burstHashSplitDistance: number; // Default 14
   burstDetectionMode?: "timestamp" | "adaptive";
   cadenceMultiplier?: number;
@@ -1136,7 +1136,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
     "Sno-King Jr. Thunderbirds (Away/White, 14UAA Girls & 18C Szabo): white jerseys with 'SEATTLE / JR THUNDERBIRDS' chest crest, dark navy shoulder yokes, kelly green, grey/silver, and navy sleeve/sock stripes, dark navy sleeve and back numbers, dark navy/black helmets with full black wire cages, navy pant shells",
     "Opponents (e.g., Seattle Jr. Kraken navy/ice-blue teal or contrasting club jerseys and helmet colors)",
   ],
-  burstGapMs: 450,
+  burstGapMs: 800,
   burstHashSplitDistance: 28,
   burstDetectionMode: "timestamp",
   cadenceMultiplier: 2.5,
