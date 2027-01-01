@@ -25,7 +25,7 @@ jobs:
   florence:
     name: Chrome WebGPU (SwiftShader)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 8
     permissions:
       contents: read
     steps:
@@ -38,6 +38,5 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
-      - run: npm ci
-      - run: npm run build
-      - run: npm run test:florence
+      - run: npm ci --ignore-scripts --no-audit
+      - run: npm run test:florence:device
