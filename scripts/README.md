@@ -227,6 +227,22 @@ node scripts/eval-panoramic-crop.mjs --synthetic
 node scripts/eval-panoramic-action.mjs --synthetic
 ```
 
+### Studio Burst Player Identification phase
+
+Runs the experimental Studio phase, **Read jerseys in bursts** (always on in Studio), on a real photo folder on the GPU. It uses the same RTMO pose, burst grouping, tracklets, read selection, jersey reader and game-roster learning as Studio. Pose runs without ViTPose refinement because ViTPose needs a browser WebGPU adapter.
+
+```sh
+node scripts/eval-burst-identity-phase.mjs --dir tests/fixtures/ai-card --cache /tmp/bpi-cache
+node scripts/eval-burst-identity-phase.mjs --dir /private/photos --cache /tmp/bpi-cache --json /private/bpi.json
+```
+
+`--device` accepts only GPU providers: `webgpu` (the default), `coreml`, `cuda` and `dml`. CPU is refused. The report contains only aggregates:
+- tracklets, photos read, crops and confident crops
+- learned numbers, suggestions, conflicts and abstentions
+- cold and warm phase timings
+
+When Labelling Mode EXIF jersey labels are present, it also reports suggestion precision and coverage against those labels. Set `BPI_DEBUG_READS=1` to print raw reads, but only on synthetic photos. The AI test card checks that the phase runs and abstains safely. It does not measure real jersey accuracy.
+
 ### Partial-identity & burst propagation evaluation
 
 The identity evaluators are offline research tools, not part of Studio. For real photos, pass your own local roster CSV with `--roster`.

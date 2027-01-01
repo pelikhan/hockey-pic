@@ -1029,6 +1029,11 @@ export interface PhotoRecord {
   /** What the operator's team wears in this game. Missing when the operator has not set it. */
   teamJersey?: JerseyColor;
   matchedPlayers: MatchedPlayer[];
+  /**
+   * Experimental Burst Player Identification shadow evidence, keyed by observation.
+   * Never feeds `matchedPlayers`, ranking, quotas or export metadata.
+   */
+  burstIdentity?: BurstIdentityShadow;
   /** Non-face pose-based player estimate when jersey number is unreadable (null = evaluated/abstained, undefined = not yet evaluated). */
   poseInference?: PosePlayerInference | null;
   manualJerseyNumber: string | null;
@@ -1072,6 +1077,67 @@ export interface PhotoRecord {
   selectedForGame: boolean;   // True if in the extracted ~200 portfolio
   selectionRank: number | null; // 1..200 within selected portfolio
   selectionReason: SelectionReason;
+}
+
+/** One local recognizer output on a rectified pose-guided jersey crop. */
+export interface BurstIdentityRead {
+  /** Cache key: version, model, observation geometry and pose. */
+  cacheKey: string;
+  kind: JerseyScanRoiKind;
+  text: string;
+  /** Minimum per-token probability of the greedy decode (0..1). */
+  confidence: number;
+  roiConfidence: number;
+}
+
+/**
+ * - `confirmed`: the tracklet's number is in the learned game roster and no read contradicts it.
+ * - `read`: one confident read that the roster has not corroborated yet.
+ * - `partial`: only partial or weak digits.
+ * - `conflict`: contradictory reads, or a same-frame teammate claims the same number.
+ * - `unknown`: nothing legible.
+ */
+export type BurstIdentityState = "confirmed" | "read" | "partial" | "conflict" | "unknown";
+
+export interface BurstIdentityObservation {
+  /** Photo ID plus detection geometry; stable across reruns with the same pose. */
+  key: string;
+  box: BoundingBoxNormalized;
+  isPrimary: boolean;
+  /** Jersey group the observation belongs to, or null when the team is unclear. */
+  team: JerseyColor | null;
+  /** Observation key of the tracklet's first detection, so it does not depend on burst indices. */
+  trackletKey: string;
+  state: BurstIdentityState;
+  /** Set only for `confirmed`; a shadow suggestion, not a confirmed identity. */
+  suggestedNumber: string | null;
+  /** `direct` when this observation's own crop was read, `manual` for an operator label, else `inferred`. */
+  provenance: "direct" | "manual" | "inferred" | null;
+  /** Partial pattern or conflicting numbers, for review and evaluation. */
+  detail?: string;
+}
+
+export interface BurstIdentityShadow {
+  version: number;
+  modelId: string;
+  observations: BurstIdentityObservation[];
+  /** Cached recognizer outputs for this photo, reused when geometry and model match. */
+  reads: BurstIdentityRead[];
+}
+
+export interface BurstIdentitySummary {
+  /** Learned numbers per jersey group, sorted numerically. */
+  roster: Array<{ team: JerseyColor; jerseyNumbers: string[] }>;
+  tracklets: number;
+  suggested: number;
+  conflicts: number;
+  photosRead: number;
+  cachedPhotos: number;
+  cropsRead: number;
+  failedPhotos: number;
+  elapsedMs: number;
+  /** Why the phase stopped reading early, for example when WebGPU is unavailable. */
+  stoppedReason?: string;
 }
 
 export interface RosterPlayer {
@@ -1137,6 +1203,15 @@ export interface PipelineConfig {
   /** Optional Stage-2 WebGPU top-down pose refinement model (e.g. ViTPose); null disables refinement. */
   poseRefinementModelId?: string | null;
   siglipModelId: string;
+  /**
+   * Burst Player Identification, on unless explicitly false (internal opt-out; not
+   * user-facing or persisted). Reads jerseys on a few legible pose-guided crops per
+   * burst tracklet and learns the game's observed numbers. Results are shadow
+   * suggestions only; they never change ranking or export.
+   */
+  burstIdentityEnabled?: boolean;
+  /** Local image-to-text model used by Burst Player Identification. */
+  burstIdentityModelId?: string;
 }
 
 export const SNOKING_ORGANIZATION = {
@@ -1198,7 +1273,7 @@ export interface RankedGameOutput {
 }
 
 export interface ModelLoadDiagnostic {
-  stage: "siglip";
+  stage: "siglip" | "jersey_reader";
   state: "loading" | "ready" | "failed";
   precision: "fp16" | "fp32";
   attempt: number;
@@ -1213,6 +1288,7 @@ export interface PipelineProgress {
     | "scanning"
     | "layer2_pose"
     | "layer2_player_sharp"
+    | "burst_identity"
     | "grouping_bursts"
     | "layer3_siglip"
     | "layer4_ranking"
@@ -1257,6 +1333,8 @@ export interface PipelineProgress {
   activeModelLabel: string | null;
   modelFailures?: Partial<Record<"siglip", string>>;
   modelLoads?: Partial<Record<ModelLoadDiagnostic["stage"], ModelLoadDiagnostic>>;
+  /** Result of the experimental Burst Player Identification phase, when it ran. */
+  burstIdentity?: BurstIdentitySummary;
   startedAtMs: number | null;
   elapsedMs: number;
   errorDetail?: string;
@@ -1505,6 +1583,21 @@ export interface SiglipEmbeddingResult {
   layer2?: Layer2PoseAnalysis;
 }
 
+/** One pose-guided detection whose jersey crops the worker should read. */
+export interface JerseyReadTarget {
+  observationKey: string;
+  cacheKey: string;
+  box: BoundingBoxNormalized;
+  keypoints: Keypoint2D[];
+  /** Maximum number of rectified crops to read for this detection. */
+  maxCrops: number;
+}
+
+export interface JerseyReadTargetResult {
+  observationKey: string;
+  reads: BurstIdentityRead[];
+}
+
 export type InferenceWorkerRequest =
   | ({ type: "run_siglip_embeddings"; requestId: string } & SiglipEmbeddingRequest)
   | {
@@ -1525,6 +1618,17 @@ export type InferenceWorkerRequest =
       photoId: string;
       imageBlob: Blob;
       siglipModelId: string;
+    }
+  | {
+      type: "run_jersey_reads";
+      requestId: string;
+      photoId: string;
+      /** Oriented preview the detections were located on. */
+      imageBlob: Blob;
+      /** Optional full-size display JPEG, used when its orientation matches the preview. */
+      originalBlob?: Blob | null;
+      modelId: string;
+      targets: JerseyReadTarget[];
     }
   | {
       type: "unload_models";
@@ -1571,6 +1675,13 @@ export type InferenceWorkerResponse =
       siglipGroup?: SiglipGroupScores;
       siglipPromptVersion?: number;
       siglipFallbackReason: string | null;
+    }
+  | {
+      type: "jersey_reads_result";
+      requestId: string;
+      photoId: string;
+      ok: true;
+      reads: JerseyReadTargetResult[];
     }
   | {
       type: "unload_result";

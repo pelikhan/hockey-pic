@@ -70,6 +70,11 @@ import {
 } from "./stageChunks";
 import { runBurstAwareActionPass } from "./burstActionRunner";
 import {
+  DEFAULT_BURST_IDENTITY_MODEL_ID,
+  describeBurstIdentity,
+  runBurstIdentity,
+} from "../lib/burstIdentity";
+import {
   InferenceWorkerClient,
   MetricsWorkerPool,
   type WorkerLike,
@@ -1241,6 +1246,68 @@ export async function runLayeredPipeline(
         photo.burstSize = group.length;
         workingPhotos[preActionPos++] = photo;
       }
+    }
+
+    // Burst Player Identification: shadow-only, over intact bursts, before Action.
+    // It owns the GPU alone here: Pose & Player Sharp have drained and Action has not loaded.
+    if (pipelineConfig.burstIdentityEnabled !== false && !params.diagnostic) {
+      const identityModelId = pipelineConfig.burstIdentityModelId ?? DEFAULT_BURST_IDENTITY_MODEL_ID;
+      const identityMeter = coordinator.meterFor("burst_identity");
+      identityMeter.reset();
+      emitProgress({
+        phase: "burst_identity",
+        message: "Reading jerseys in bursts...",
+        modelDownloadPercent: null,
+        activeModelLabel: null,
+      });
+      let jerseyReaderUsed = false;
+      try {
+        const result = await runBurstIdentity({
+          bursts: preActionGroups,
+          gameKeyOf: (photo) => photo.learningGameId ?? photo.sessionId,
+          modelId: identityModelId,
+          signal,
+          recognize: async (photo, targets, activeSignal) => {
+            await waitToDispatch(activeSignal);
+            const preview = await previewStore.loadPreview(photo.id, photo.fileName);
+            if (!preview) throw new Error("No preview to read.");
+            const original = await resolveLoupeOriginal(photo, assetMap).catch(() => null);
+            jerseyReaderUsed = true;
+            return inferenceClient.runJerseyReads(
+              photo.id, preview, original, identityModelId, targets, activeSignal,
+            );
+          },
+          onProgress: (done, total) => {
+            emitProgress(
+              {
+                phase: "burst_identity",
+                message: `Reading jerseys in bursts: ${done.toLocaleString()} / ${total.toLocaleString()} photos`,
+              },
+              done > 0 ? identityMeter.add(done) : undefined,
+            );
+          },
+        });
+        for (const [photoId, shadow] of result.shadows) {
+          const photo = photoById.get(photoId);
+          if (!photo) continue;
+          photo.burstIdentity = shadow;
+          coordinator.markDirty(photo);
+        }
+        emitProgress({
+          burstIdentity: result.summary,
+          message: result.summary.stoppedReason
+            ? `Jersey reading stopped: ${result.summary.stoppedReason}`
+            : describeBurstIdentity(result.summary),
+        });
+      } catch (err) {
+        if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) throw err;
+        console.warn("[hockey-pic] Burst Player Identification failed; continuing without it", err);
+      } finally {
+        // Release the jersey reader (and the drained pose model) before SigLIP loads for Action.
+        if (jerseyReaderUsed && !signal.aborted) await inferenceClient.unloadModels(signal).catch(() => {});
+      }
+      await coordinator.flushCheckpoints();
+      throwIfAborted(signal);
     }
 
     layer3SurvivorsCount = workingPhotos.filter(

@@ -100,6 +100,8 @@ export function currentStepIndex(p: PipelineProgress): number {
       return 1;
     case "layer2_player_sharp":
       return 2;
+    case "burst_identity":
+      return 3;
     case "layer3_siglip":
       return p.semanticPass === "panoramic_verify" ? 4 : 3;
     case "grouping_bursts":

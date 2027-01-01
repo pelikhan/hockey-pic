@@ -5,6 +5,7 @@ import type {
 import {
   probeWebGpuCapabilities,
   type ModelProgressCallback,
+  runJerseyReads,
   runPoseInference,
   runSiglipEmbeddings,
   runSiglipZeroShot,
@@ -94,6 +95,24 @@ export async function handleInferenceWorkerRequest(
             ? { siglipPromptVersion: scores.siglipPromptVersion }
             : {}),
           siglipFallbackReason: scores.siglipFallbackReason,
+        });
+        return;
+      }
+
+      case "run_jersey_reads": {
+        const reads = await runJerseyReads(
+          request.imageBlob,
+          request.originalBlob ?? null,
+          request.modelId,
+          request.targets,
+          onProgress,
+        );
+        emit({
+          type: "jersey_reads_result",
+          requestId: request.requestId,
+          photoId: request.photoId,
+          ok: true,
+          reads,
         });
         return;
       }
