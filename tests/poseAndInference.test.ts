@@ -1966,6 +1966,31 @@ describe("Inference stack environment & worker protocol", () => {
     }
   });
 
+  it("reports an unavailable jersey model as a phase-wide worker failure", async () => {
+    await unloadAllModels();
+    vi.stubGlobal("navigator", {});
+    await probeWebGpuCapabilities();
+    vi.spyOn(RawImage, "fromBlob").mockResolvedValue(
+      new RawImage(new Uint8ClampedArray(64 * 64 * 3), 64, 64, 3),
+    );
+    const emit = vi.fn();
+    try {
+      await handleInferenceWorkerRequest({
+        type: "run_jersey_reads", requestId: "jerseys", photoId: "p1",
+        imageBlob: new Blob(), modelId: "test/jersey-model", targets: [],
+      }, emit);
+      expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({
+        type: "worker_error", requestId: "jerseys", jerseyReaderFailure: "model_load_failed",
+        error: expect.stringContaining("requires WebGPU"),
+      }));
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      await probeWebGpuCapabilities();
+      await unloadAllModels();
+    }
+  });
+
 
   it("decodes RTMO {dets, keypoints} and NMS-free YOLO26 [1, 300, 57] pose outputs accurately", () => {
     // 1) OpenMMLab RTMO outputs: dets [1, 2, 5] + keypoints [1, 2, 17, 3] in 640x640 pixels

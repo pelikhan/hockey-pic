@@ -1335,6 +1335,8 @@ export interface PipelineProgress {
   modelLoads?: Partial<Record<ModelLoadDiagnostic["stage"], ModelLoadDiagnostic>>;
   /** Result of the Burst Player Identification phase, when it ran. */
   burstIdentity?: BurstIdentitySummary;
+  /** User-facing reason when jersey reading could not produce a result. */
+  burstIdentityError?: string;
   startedAtMs: number | null;
   elapsedMs: number;
   errorDetail?: string;
@@ -1635,6 +1637,8 @@ export type InferenceWorkerRequest =
       requestId: string;
     };
 
+export type JerseyReaderFailure = "model_load_failed" | "timed_out" | "worker_failed";
+
 export type InferenceWorkerResponse =
   | {
       type: "siglip_embeddings_result";
@@ -1694,6 +1698,7 @@ export type InferenceWorkerResponse =
       photoId?: string;
       ok: false;
       error: string;
+      jerseyReaderFailure?: JerseyReaderFailure;
     };
 
 export interface WhiteBalanceGains {

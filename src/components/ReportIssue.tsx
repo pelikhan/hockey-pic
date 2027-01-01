@@ -36,7 +36,7 @@ export function issueDiagnostics({ report, phase, modelFailures, modelLoads }: R
     `Checks: ${report?.checks.map(({ id, status }) => `${id}=${status}`).join(", ") ?? "pending"}`,
     `WebGPU: ${gpu?.webgpuAvailable ?? "unknown"}, shader-f16: ${gpu?.fp16Supported ?? "unknown"}, max buffer: ${gpu?.maxBufferSizeMb ?? "unknown"} MB`,
     ...Object.values(modelLoads ?? {}).map(load =>
-      `Action load: ${load.state}, ${load.precision}, attempt ${load.attempt}, ${load.filesLoaded}/${load.filesStarted} files, ${load.elapsedMs} ms`),
+      `${load.stage === "jersey_reader" ? "Jersey reader" : "Action"} load: ${load.state}, ${load.precision}, attempt ${load.attempt}, ${load.filesLoaded}/${load.filesStarted} files, ${load.elapsedMs} ms`),
     modelFailures?.siglip && `Action: ${failureCategory(modelFailures.siglip)}`,
   ].filter(Boolean).join("\n");
 }

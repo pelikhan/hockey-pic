@@ -518,16 +518,18 @@ export async function runLayeredPipeline(
   const metricsPool = new MetricsWorkerPool(
     hooks?.createMetricsWorker ?? defaultCreateMetricsWorker,
   );
-  const inferenceClient = new InferenceWorkerClient(
+  const createInferenceClient = () => new InferenceWorkerClient(
     hooks?.createInferenceWorker,
     (modelId, percent, statusText, load) => {
+      const jerseyLoadFailed = load?.stage === "jersey_reader" && load.state === "failed";
       emitProgress({
         ...(load && { modelLoads: { ...progress.modelLoads, [load.stage]: load } }),
-        modelDownloadPercent: Math.round(percent),
-        activeModelLabel: statusText.includes(modelId) ? statusText : `${modelId}: ${statusText}`,
+        modelDownloadPercent: jerseyLoadFailed ? null : Math.round(percent),
+        activeModelLabel: jerseyLoadFailed ? null : statusText.includes(modelId) ? statusText : `${modelId}: ${statusText}`,
       });
     },
   );
+  let inferenceClient = createInferenceClient();
 
   let abortHandled = false;
   const onAbort = () => {
@@ -1261,6 +1263,7 @@ export async function runLayeredPipeline(
         activeModelLabel: null,
       });
       let jerseyReaderUsed = false;
+      let restartInference = false;
       try {
         const result = await runBurstIdentity({
           bursts: preActionGroups,
@@ -1293,18 +1296,41 @@ export async function runLayeredPipeline(
           photo.burstIdentity = shadow;
           coordinator.markDirty(photo);
         }
+        restartInference = Boolean(result.summary.stoppedReason);
         emitProgress({
           burstIdentity: result.summary,
+          modelDownloadPercent: null,
+          activeModelLabel: null,
           message: result.summary.stoppedReason
-            ? `Jersey reading stopped: ${result.summary.stoppedReason}`
+            ? "Continuing without further jersey reads."
             : describeBurstIdentity(result.summary),
         });
       } catch (err) {
         if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) throw err;
         console.warn("[hockey-pic] Burst Player Identification failed; continuing without it", err);
+        restartInference = true;
+        emitProgress({
+          burstIdentityError: "Jersey reading could not finish. Ranking is unaffected.",
+          modelDownloadPercent: null,
+          activeModelLabel: null,
+        });
       } finally {
         // Release the jersey reader (and the drained pose model) before SigLIP loads for Action.
-        if (jerseyReaderUsed && !signal.aborted) await inferenceClient.unloadModels(signal).catch(() => {});
+        if (jerseyReaderUsed && !signal.aborted) {
+          if (!restartInference) {
+            try {
+              await inferenceClient.unloadModels(signal);
+            } catch (err) {
+              throwIfAborted(signal);
+              console.warn("[hockey-pic] Could not release the jersey reader; restarting inference", err);
+              restartInference = true;
+            }
+          }
+          if (restartInference) {
+            inferenceClient.terminate();
+            inferenceClient = createInferenceClient();
+          }
+        }
       }
       await coordinator.flushCheckpoints();
       throwIfAborted(signal);

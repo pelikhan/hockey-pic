@@ -8,15 +8,17 @@ import type {
   JerseyColor,
   JerseyReadTarget,
   JerseyReadTargetResult,
+  JerseyReaderFailure,
   Keypoint2D,
   PhotoRecord,
 } from "../types";
 import { parseOcrJerseyDigits } from "./jerseyOcr";
+import { JerseyReaderUnavailableError } from "./jerseyReaderError";
 import { buildBurstTracklets, type BurstTracklet, type TrackletFrameDetection } from "./partialIdentity";
 import { normalizeJerseyNumber } from "./roster";
 
 /**
- * Experimental Burst Player Identification.
+ * Burst Player Identification.
  *
  * Learns a game-local, team-scoped list of observed jersey numbers from a few
  * confident local reads on legible pose-guided crops, then proposes shadow
@@ -52,6 +54,11 @@ export const DEFAULT_BURST_IDENTITY_LIMITS: BurstIdentityLimits = {
 };
 
 const MAX_CONSECUTIVE_FAILURES = 3;
+const STOPPED_MESSAGES: Record<JerseyReaderFailure, string> = {
+  model_load_failed: "The WebGPU jersey model could not load.",
+  timed_out: "The jersey reader timed out.",
+  worker_failed: "The jersey reader became unavailable.",
+};
 
 const KP = {
   nose: 0,
@@ -516,7 +523,6 @@ export async function runBurstIdentity(params: RunBurstIdentityParams): Promise<
   params.onProgress?.(0, queue.length);
   for (const [index, job] of queue.entries()) {
     throwIfAborted(signal);
-    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) break;
     try {
       const results = await params.recognize(job.photo, job.targets, signal);
       photosRead += 1;
@@ -534,12 +540,12 @@ export async function runBurstIdentity(params: RunBurstIdentityParams): Promise<
       if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) throw err;
       failedPhotos += 1;
       consecutiveFailures += 1;
-      // A missing GPU or model fails every photo the same way; stop instead of retrying.
-      if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-        stoppedReason = err instanceof Error ? err.message : String(err);
-      }
+      console.warn("[hockey-pic] Jersey read failed", err);
+      if (err instanceof JerseyReaderUnavailableError) stoppedReason = STOPPED_MESSAGES[err.kind];
+      else if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) stoppedReason = "Several photos could not be read.";
     }
     params.onProgress?.(index + 1, queue.length);
+    if (stoppedReason) break;
   }
   throwIfAborted(signal);
 

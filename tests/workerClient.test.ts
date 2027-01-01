@@ -50,6 +50,40 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
     }
   });
 
+  it("reports a stalled jersey reader as unavailable and lets Action start on a fresh worker", async () => {
+    const workers: WorkerLike[] = [];
+    const client = new InferenceWorkerClient(() => {
+      const worker: WorkerLike = {
+        onmessage: null,
+        onerror: null,
+        terminate: vi.fn(),
+        postMessage(raw) {
+          const req = raw as InferenceWorkerRequest;
+          if (req.type !== "run_layer3_siglip") return;
+          worker.onmessage?.({ data: {
+            type: "layer3_siglip_result", requestId: req.requestId, photoId: req.photoId, ok: true,
+            siglipActionScore: 71, siglipPortraitScore: 0, siglipFramingScore: 50,
+          } });
+        },
+      };
+      workers.push(worker);
+      return worker;
+    }, undefined, 100);
+    vi.useFakeTimers();
+    try {
+      const pending = client.runJerseyReads("p1", new Blob(), null, "jerseys", []);
+      vi.advanceTimersByTime(100);
+      await expect(pending).rejects.toMatchObject({ kind: "timed_out" });
+      expect(workers[0].terminate).toHaveBeenCalledOnce();
+      await expect(client.runLayer3Siglip("p1", new Blob(), "action"))
+        .resolves.toMatchObject({ siglipActionScore: 71 });
+      expect(workers).toHaveLength(2);
+    } finally {
+      client.terminate();
+      vi.useRealTimers();
+    }
+  });
+
   it("throttles concurrent file reads across the worker pool and resolves all jobs", async () => {
     let activeCount = 0;
     let maxObservedConcurrency = 0;

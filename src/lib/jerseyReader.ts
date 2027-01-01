@@ -95,18 +95,19 @@ export function createCropDecoder(recognizer: ImageToTextPipeline): CropDecoder 
       return logits;
     };
     const generate = recognizer.model.generate as (options: Record<string, unknown>) => Promise<Tensor>;
-    const ids = await generate.call(recognizer.model, {
-      ...inputs,
-      max_new_tokens: MAX_NEW_TOKENS,
-      do_sample: false,
-      num_beams: 1,
-      logits_processor: [recorder],
-    });
+    let ids: Tensor | undefined;
     try {
+      ids = await generate.call(recognizer.model, {
+        ...inputs,
+        max_new_tokens: MAX_NEW_TOKENS,
+        do_sample: false,
+        num_beams: 1,
+        logits_processor: [recorder],
+      });
       const text = recognizer.tokenizer.batch_decode(ids, { skip_special_tokens: true })[0] ?? "";
       return { text, confidence: probabilities.length > 0 ? Math.min(...probabilities) : 0 };
     } finally {
-      ids.dispose?.();
+      ids?.dispose?.();
       for (const value of Object.values(inputs as Record<string, { dispose?: () => void }>)) value?.dispose?.();
     }
   };

@@ -29,6 +29,7 @@ import type {
   WebGpuCapabilityReport,
 } from "../types";
 import { selectVitPoseMaxDetections } from "./groupInteraction";
+import { JerseyReaderUnavailableError } from "./jerseyReaderError";
 import {
   evaluatePoseAndFraming,
   postProcessRtmoPoseOutput,
@@ -483,11 +484,7 @@ async function unloadJerseyReaderSession(): Promise<void> {
   if (!jerseyReaderSession) return;
   const current = jerseyReaderSession;
   jerseyReaderSession = null;
-  try {
-    await current.recognizer.dispose();
-  } catch {
-    // Ignore session disposal errors
-  }
+  await current.recognizer.dispose();
 }
 
 /**
@@ -1314,7 +1311,9 @@ export async function runJerseyReads(
         Math.abs(original.width / original.height - preview.width / preview.height) < 0.02;
       if (original && sameShape) image = original;
     }
-    const session = await ensureJerseyReaderSession(modelId, onProgress);
+    const session = await ensureJerseyReaderSession(modelId, onProgress).catch((err) => {
+      throw new JerseyReaderUnavailableError("model_load_failed", err);
+    });
     return readJerseyTargets(rgbaPixels(image), image.width, image.height, targets, createCropDecoder(session.recognizer));
   });
 }

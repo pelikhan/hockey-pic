@@ -6,6 +6,7 @@ import {
   type BurstIdentityRecognizer,
 } from "../src/lib/burstIdentity";
 import { maxSoftmaxProbability, readJerseyTargets } from "../src/lib/jerseyReader";
+import { JerseyReaderUnavailableError } from "../src/lib/jerseyReaderError";
 import { buildInitialPhotoRecord } from "../src/pipeline/pipelineController";
 import type {
   BoundingBoxNormalized,
@@ -271,7 +272,7 @@ describe("Burst Player Identification", () => {
     expect(otherModel.summary.cachedPhotos).toBe(0);
   });
 
-  it("skips fallback poses and unmeasured teams, bounds decoded photos and stops when the model keeps failing", async () => {
+  it("skips fallback poses and unmeasured teams, bounds decoded photos and stops after repeated photo failures", async () => {
     const fallback = frame("i0", T0, [{ box: LEFT(), jersey: "white" }]);
     fallback.layer2 = { ...fallback.layer2!, fallbackReason: "pose model unavailable" };
     const mixed = [
@@ -288,12 +289,34 @@ describe("Burst Player Identification", () => {
     expect(bounded.summary.photosRead).toBe(2);
 
     const failing = vi.fn(async () => {
-      throw new Error("Jersey reader requires WebGPU; CPU fallback is disabled.");
+      throw new Error("Could not decode the preview.");
     });
     const stopped = await run(many, failing);
     expect(failing).toHaveBeenCalledTimes(3);
-    expect(stopped.summary.stoppedReason).toContain("WebGPU");
+    expect(stopped.summary.stoppedReason).toBe("Several photos could not be read.");
     expect(stopped.summary.failedPhotos).toBe(3);
+  });
+
+  it("stops on a reader timeout without losing completed reads or caching the failure", async () => {
+    const bursts = Array.from({ length: 4 }, (_, i) => [
+      frame(`timeout${i}`, T0 + i * 20_000, [{ box: LEFT(), jersey: "white" }]),
+    ]);
+    const recognize = recognizer({ timeout0: { left: ["22", 0.95] } });
+    const result = await run(bursts, (photo, targets, signal) => {
+      if (photo.id === "timeout1") {
+        throw new JerseyReaderUnavailableError("timed_out", new Error("Worker request timed out"));
+      }
+      return recognize(photo, targets, signal);
+    });
+    expect(result.summary).toMatchObject({ photosRead: 1, failedPhotos: 1, stoppedReason: "The jersey reader timed out." });
+    expect(result.shadows.get("timeout0")?.reads).toEqual([expect.objectContaining({ text: "22" })]);
+    expect(result.shadows.get("timeout1")?.reads).toEqual([]);
+
+    const rerun = bursts.map((burst) => burst.map((photo) => ({ ...photo, burstIdentity: result.shadows.get(photo.id) })));
+    const readAgain = recognizer({});
+    const recovered = await run(rerun, readAgain);
+    expect(readAgain.mock.calls.map(([photo]) => photo.id)).toEqual(["timeout1", "timeout2", "timeout3"]);
+    expect(recovered.summary).toMatchObject({ cachedPhotos: 1, photosRead: 3, failedPhotos: 0 });
   });
 
   it("rethrows cancellation", async () => {

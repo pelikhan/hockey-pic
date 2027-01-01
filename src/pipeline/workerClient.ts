@@ -6,6 +6,7 @@ import type {
   InferenceWorkerResponse,
   JerseyReadTarget,
   JerseyReadTargetResult,
+  JerseyReaderFailure,
   Keypoint2D,
   Layer2PoseAnalysis,
   MetricsWorkerAnalyzeSuccess,
@@ -20,6 +21,7 @@ import type {
   SiglipMomentScores,
   WebGpuCapabilityReport,
 } from "../types";
+import { JerseyReaderUnavailableError } from "../lib/jerseyReaderError";
 import { MODEL_DB_NAME } from "./storageNamespace";
 
 export interface WorkerLike {
@@ -367,6 +369,16 @@ interface QueuedInferenceJob {
   cleanup?: () => void;
 }
 
+function inferenceRequestError(
+  job: QueuedInferenceJob,
+  error: Error,
+  kind?: JerseyReaderFailure,
+): Error {
+  return kind && job.request.type === "run_jersey_reads"
+    ? new JerseyReaderUnavailableError(kind, error)
+    : error;
+}
+
 /**
  * Dedicated single-worker WebGPU inference client for Layer 2 (YOLOv8n-pose)
  * and Layer 3 (SigLIP-2 action scoring), ensuring serialized
@@ -415,7 +427,9 @@ export class InferenceWorkerClient {
       clearTimeout(active.timer);
       active.job.cleanup?.();
       if (!msg.ok) {
-        active.job.reject(new Error(msg.error || "Inference worker error"));
+        active.job.reject(inferenceRequestError(
+          active.job, new Error(msg.error || "Inference worker error"), msg.jerseyReaderFailure,
+        ));
       } else {
         active.job.resolve(msg);
       }
@@ -434,11 +448,11 @@ export class InferenceWorkerClient {
       if (active) {
         clearTimeout(active.timer);
         active.job.cleanup?.();
-        active.job.reject(err);
+        active.job.reject(inferenceRequestError(active.job, err, "worker_failed"));
       }
       for (const job of queuedJobs) {
         job.cleanup?.();
-        job.reject(err);
+        job.reject(inferenceRequestError(job, err, "worker_failed"));
       }
     };
     this.worker = worker;
@@ -469,7 +483,7 @@ export class InferenceWorkerClient {
         worker = this.ensureWorker();
       } catch (err) {
         job.cleanup?.();
-        job.reject(err instanceof Error ? err : new Error(String(err)));
+        job.reject(inferenceRequestError(job, err instanceof Error ? err : new Error(String(err)), "worker_failed"));
         continue;
       }
       const timer = setTimeout(() => {
@@ -480,7 +494,7 @@ export class InferenceWorkerClient {
           this.worker = null;
         }
         detachAndTerminate(worker);
-        job.reject(new Error(`Inference request ${job.request.type} timed out`));
+        job.reject(inferenceRequestError(job, new Error(`Inference request ${job.request.type} timed out`), "timed_out"));
         this.pump();
       }, this.timeoutMs);
       this.inFlight = { job, timer };

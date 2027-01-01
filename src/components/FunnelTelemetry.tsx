@@ -88,13 +88,19 @@ const BUCKETS = 60;
 const JERSEY_GROUP_LABELS = { white: "white jerseys", color: "colored jerseys" } as const;
 
 function formatBurstIdentity(summary: BurstIdentitySummary): string {
+  if (summary.stoppedReason && summary.photosRead === 0 && summary.cachedPhotos === 0 && summary.suggested === 0) {
+    return `Jersey reading skipped: ${summary.stoppedReason} Ranking is unaffected.`;
+  }
   const groups = summary.roster
     .filter((group) => group.jerseyNumbers.length > 0)
     .map((group) => `${group.jerseyNumbers.map((n) => `#${n}`).join(", ")} on ${JERSEY_GROUP_LABELS[group.team]}`);
   const learned = groups.length > 0 ? `learned ${groups.join("; ")}` : "no numbers confirmed yet";
-  const stopped = summary.stoppedReason ? " Reading stopped early." : "";
+  const incomplete = summary.stoppedReason ? ` Reading stopped early: ${summary.stoppedReason}`
+    : summary.failedPhotos > 0
+      ? ` ${fmt(summary.failedPhotos)} ${summary.failedPhotos === 1 ? "photo" : "photos"} could not be read.`
+      : "";
   return `Jersey reads (not used for ranking): ${learned}. ` +
-    `Suggested for ${fmt(summary.suggested)} of ${fmt(summary.tracklets)} tracked players.${stopped}`;
+    `Suggested for ${fmt(summary.suggested)} of ${fmt(summary.tracklets)} tracked players.${incomplete}`;
 }
 
 const fmt = (n: number) => n.toLocaleString("en-US");
@@ -237,9 +243,9 @@ export function FunnelTelemetry({
             ) : null}
           </dl>
         )}
-        {p.burstIdentity && (
+        {(p.burstIdentityError || p.burstIdentity) && (
           <p className="muted funnel__hint" data-testid="burst-identity-summary">
-            {formatBurstIdentity(p.burstIdentity)}
+            {p.burstIdentityError ?? (p.burstIdentity && formatBurstIdentity(p.burstIdentity))}
           </p>
         )}
         {forecast?.isRough && (

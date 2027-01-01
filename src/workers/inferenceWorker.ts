@@ -11,6 +11,7 @@ import {
   runSiglipZeroShot,
   unloadAllModels,
 } from "../lib/inferenceStack";
+import { JerseyReaderUnavailableError } from "../lib/jerseyReaderError";
 import { GrpcError, GrpcStatusCode, type WorkerExecutionServiceHandlers } from "../grpc";
 import { tryHandleGrpcWorkerConnect } from "./grpcWorkerBridge";
 
@@ -146,6 +147,7 @@ export async function handleInferenceWorkerRequest(
       ...(photoId !== undefined ? { photoId } : {}),
       ok: false,
       error: err instanceof Error ? err.message : String(err),
+      ...(err instanceof JerseyReaderUnavailableError ? { jerseyReaderFailure: err.kind } : {}),
     });
   }
 }
