@@ -221,11 +221,14 @@ describe("ViTPose Stage-2 session lifecycle and refinement runner", () => {
     const fakeModel = Object.assign(modelCallSpy, { dispose: disposeSpy });
 
     const loadAttempts: Array<{ device?: string; dtype?: unknown }> = [];
-    vi.spyOn(AutoModel, "from_pretrained").mockImplementation(async (_id, opts) => {
+    vi.spyOn(AutoModel, "from_pretrained").mockImplementation(async (id, opts) => {
       loadAttempts.push({ device: opts?.device as string | undefined, dtype: opts?.dtype });
       if (opts?.device === "webgpu" && opts?.dtype === "fp16") {
         throw new Error("fp16 shader failed");
       }
+      opts?.progress_callback?.({
+        status: "progress", name: id, file: "model.onnx", progress: 90, loaded: 90, total: 100,
+      });
       return fakeModel as never;
     });
 
@@ -238,7 +241,9 @@ describe("ViTPose Stage-2 session lifecycle and refinement runner", () => {
       },
     ];
 
-    const first = await refineDetectionsWithVitPose(img, stage1);
+    const onProgress = vi.fn();
+    const first = await refineDetectionsWithVitPose(img, stage1, { onProgress });
+    expect(onProgress).toHaveBeenCalledWith(DEFAULT_VITPOSE_REFINEMENT_MODEL_ID, 90, "Loading model.onnx");
     expect(first.error).toBeNull();
     expect(first.refinedCount).toBe(1);
     expect(first.detections[0].keypoints[0].score).toBeCloseTo(0.96, 2);

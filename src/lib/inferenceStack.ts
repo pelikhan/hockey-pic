@@ -105,6 +105,7 @@ configureTransformersEnv();
 export type ModelProgressCallback = (
   modelId: string,
   percent: number,
+  /** Human-readable status; callers display the percentage separately. */
   statusText: string,
   load?: ModelLoadDiagnostic,
 ) => void;
@@ -519,11 +520,8 @@ function createProgressBridge(
       if (pct !== lastPercent && (pct >= 100 || pct - lastPercent >= 1 || now - lastEmitMs >= 120)) {
         lastPercent = pct;
         lastEmitMs = now;
-        const label =
-          info.status === "progress" && info.file
-            ? `Loading ${info.file} (${pct}%)`
-            : `Loading ${modelId} (${pct}%)`;
-        onProgress(modelId, pct, label);
+        const target = info.status === "progress" && info.file ? info.file : modelId;
+        onProgress(modelId, pct, `Loading ${target}`);
       }
       return;
     }

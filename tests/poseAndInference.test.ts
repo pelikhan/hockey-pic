@@ -2261,7 +2261,13 @@ describe("Inference stack environment & worker protocol", () => {
     const processor = vi.spyOn(AutoProcessor, "from_pretrained").mockResolvedValue({} as never);
     vi.spyOn(AutoTokenizer, "from_pretrained").mockResolvedValue({} as never);
     const model = vi.spyOn(Florence2ForConditionalGeneration, "from_pretrained")
-      .mockRejectedValue(new Error("WebGPU buffer allocation failed"));
+      .mockImplementation(async (id, options) => {
+        options?.progress_callback?.({
+          status: "progress", name: id, file: "encoder.onnx", progress: 90, loaded: 90, total: 100,
+        });
+        throw new Error("WebGPU buffer allocation failed");
+      });
+    const progress = vi.fn();
 
     try {
       await expect(runJerseyOcrInference(
@@ -2270,9 +2276,14 @@ describe("Inference stack environment & worker protocol", () => {
         null,
         DEFAULT_PIPELINE_CONFIG,
         [],
+        progress,
       )).rejects.toThrow(gpuAvailable ? "WebGPU buffer allocation failed" : "Jersey OCR requires WebGPU");
       expect(model.mock.calls.map(([, options]) => options?.device)).toEqual(gpuAvailable ? ["webgpu"] : []);
       expect(processor).toHaveBeenCalledTimes(gpuAvailable ? 1 : 0);
+      if (gpuAvailable) {
+        expect(progress).toHaveBeenCalledWith(model.mock.calls[0][0], 90, "Loading encoder.onnx",
+          expect.objectContaining({ state: "loading" }));
+      }
     } finally {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();

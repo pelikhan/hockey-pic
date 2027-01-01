@@ -196,7 +196,7 @@ describe("platform gate", () => {
   });
 });
 
-describe("Capture controls", () => {
+describe("Funnel telemetry", () => {
   const render = (
     progress: Partial<PipelineProgress>,
     state: Partial<Pick<FunnelTelemetryProps, "captureResumeQueued" | "captureResumeBlocked">> = {},
@@ -210,6 +210,14 @@ describe("Capture controls", () => {
     loadImage: vi.fn(), onOpenRecent: vi.fn(),
     filter: "all", onFilterChange: vi.fn(), timeRange: null, onTimeRangeChange: vi.fn(),
   }));
+
+  it("shows one visible model download percentage and exposes it on the progress bar", () => {
+    const markup = render({ activeModelLabel: "Loading sample-model", modelDownloadPercent: 90 });
+    expect(markup).toContain('id="funnel-model">Loading sample-model</span>');
+    expect(markup).toContain('aria-labelledby="funnel-model"');
+    expect(markup).toContain('aria-valuetext="90%"');
+    expect(markup.match(/>90%<\/span>/g)).toHaveLength(1);
+  });
 
   it("offers a separate Resume capture button only when capture was paused with unread photos", () => {
     for (const phase of ["layer2_pose", "complete", "idle"] as const) {
