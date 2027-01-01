@@ -93,6 +93,8 @@ describe("shareable gallery links", () => {
     const hash = galleryHash(view);
     expect(hash).toContain("organization=snoking-jr-thunderbirds");
     expect(parseGalleryLink(hash)).toEqual(link);
+    const reversed = { ...link, sort: "group_interaction" as const, reverse: true };
+    expect(parseGalleryLink(galleryHash(reversed))).toEqual(reversed);
     expect(hash).not.toContain("Private");
     const unprocessed = galleryHash({ ...view, photo: "DCIM/Private.JPG:12345:6789" });
     expect(parseGalleryLink(unprocessed)).toEqual({ ...link, photo: null });

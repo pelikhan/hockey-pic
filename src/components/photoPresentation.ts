@@ -24,16 +24,20 @@ export type GalleryTab = "selected" | "panoramic" | "off_balance" | "all" | "ass
 /** A step shows survivors; `dropped:` shows only photos that left at that step. */
 export type GalleryFilter = GalleryTab | DroppableStepId | `dropped:${DroppableStepId}`;
 
-export type GallerySort =
-  | "rank"
-  | "panoramic"
-  | "capture_time"
-  | "sharpness"
-  | "face_eyes"
-  | "movement"
-  | "framing"
-  | "group_interaction"
-  | "file_name";
+export const GALLERY_SORTS = [
+  { value: "rank", label: "Rank" },
+  { value: "score", label: "Score" },
+  { value: "rating", label: "Star rating" },
+  { value: "panoramic", label: "Panoramic score" },
+  { value: "capture_time", label: "Capture time" },
+  { value: "sharpness", label: "Player sharpness" },
+  { value: "face_eyes", label: "Face and eyes" },
+  { value: "movement", label: "Motion" },
+  { value: "framing", label: "Framing" },
+  { value: "group_interaction", label: "Group interaction" },
+  { value: "file_name", label: "File name" },
+] as const;
+export type GallerySort = (typeof GALLERY_SORTS)[number]["value"];
 
 export type GroupFilter =
   | "all"
@@ -91,6 +95,7 @@ export function formatScoreboardSecondsBefore(deltaMs: number): string {
 export interface GalleryView {
   filter: GalleryFilter;
   sort: GallerySort;
+  reverse?: boolean;
   query: string;
   /** Set by choosing a slot on the game timeline. */
   time: TimeRange | null;
@@ -424,6 +429,8 @@ export function filterAndSortPhotos(
     displayRank(a, view.filter) - displayRank(b, view.filter);
   const compare: Record<GallerySort, (a: PhotoRecord, b: PhotoRecord) => number> = {
     rank: byRank,
+    score: (a, b) => b.finalScore - a.finalScore,
+    rating: (a, b) => b.starRating - a.starRating,
     panoramic: (a, b) =>
       (b.panoramicAction?.scoreBreakdown?.panoramicScore ?? 0) -
       (a.panoramicAction?.scoreBreakdown?.panoramicScore ?? 0),
@@ -438,7 +445,8 @@ export function filterAndSortPhotos(
     file_name: (a, b) =>
       a.relativePath.localeCompare(b.relativePath, "en", { numeric: true }),
   };
-  return visible.sort((a, b) => compare[view.sort](a, b) || byRank(a, b));
+  const direction = view.reverse ? -1 : 1;
+  return visible.sort((a, b) => direction * compare[view.sort](a, b) || byRank(a, b));
 }
 
 export function formatExif(exif: ExifMetadata): string {
