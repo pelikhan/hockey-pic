@@ -454,9 +454,11 @@ describe("filter funnel", () => {
       ...createInitialProgress(100),
       phase: "scanning",
       layer1Completed: 40,
-      layer2Total: 50,
+      layer2Total: 20,
+      layer2PlannedTotal: 50,
       layer2Completed: 12,
-      playerSharpTotal: 50,
+      playerSharpTotal: 20,
+      playerSharpPlannedTotal: 50,
       playerSharpCompleted: 8,
       playerSharpSurvivors: 6,
     });

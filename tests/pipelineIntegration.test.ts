@@ -2354,4 +2354,60 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       playerName: "Riley MacDonald",
     });
   });
+
+  it("drains all queued items across Pose, Player Sharp, Distinct, and Action after Capture finishes", async () => {
+    const params = await syntheticRun(20);
+    let captureFinishedAtPoseDone = -1;
+    let captureFinishedAtFocusDone = -1;
+    let captureFinishedAtActionDone = -1;
+
+    const ranked = await runLayeredPipeline({
+      ...params,
+      pipelineConfig: { ...params.pipelineConfig, maxVlmCandidates: 20 },
+      portfolioConfig: { ...params.portfolioConfig, targetCount: 20 },
+      onProgress: (p) => {
+        if (captureFinishedAtPoseDone < 0 && p.phase === "layer2_pose") {
+          captureFinishedAtPoseDone = p.layer2Completed;
+          captureFinishedAtFocusDone = p.playerSharpCompleted;
+          captureFinishedAtActionDone = p.layer3Completed;
+        }
+      },
+      hooks: {
+        ...params.hooks,
+        createMetricsWorker: () =>
+          intercept(createFakeMetricsWorker(), (req, send) => {
+            if (req.type === "measure_player_sharpness") {
+              setTimeout(send, 8);
+              return;
+            }
+            send();
+          }),
+        createInferenceWorker: () =>
+          intercept(createFakeInferenceWorker(["14"]), (req, send) => {
+            if (req.type === "run_layer2_pose" || req.type === "run_layer3_siglip") {
+              setTimeout(send, 10);
+              return;
+            }
+            send();
+          }),
+      },
+    });
+
+    // Capture finished while downstream stages still had queued work to drain.
+    expect(captureFinishedAtPoseDone).toBeGreaterThanOrEqual(0);
+    expect(captureFinishedAtPoseDone).toBeLessThan(20);
+    expect(captureFinishedAtFocusDone).toBeLessThan(20);
+    expect(captureFinishedAtActionDone).toBeLessThan(20);
+
+    // Every single photo's queued work was completely consumed by each downstream stage.
+    expect(ranked.photos).toHaveLength(20);
+    expect(ranked.photos.every((p) => p.layer1 !== null)).toBe(true);
+    expect(ranked.photos.every((p) => p.layer2 !== null)).toBe(true);
+    expect(ranked.photos.every((p) => p.layer2?.playerSharpnessChecked === true)).toBe(true);
+    expect(ranked.photos.every((p) => p.burstId !== null)).toBe(true);
+    const distinctSurvivors = ranked.photos.filter((p) => p.stageStatus !== "burst_duplicate");
+    expect(distinctSurvivors.length).toBeGreaterThan(0);
+    expect(distinctSurvivors.every((p) => p.layer3?.siglipActionScore != null)).toBe(true);
+    expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
+  });
 });

@@ -33,7 +33,10 @@ export const timedStageOf = (phase: PipelineProgress["phase"]): TimedStage | nul
 
 export interface TimeForecast {
   totalSeconds: number;
+  /** Remaining compute seconds for each stage's own work. */
   seconds: Record<TimedStage, number>;
+  /** Wall-clock seconds until each stage finishes, including upstream queued work. */
+  stageLeftSeconds: Record<TimedStage, number>;
   /** True while a remaining stage has never been timed in this browser. */
   isRough: boolean;
 }
@@ -128,8 +131,15 @@ export function forecastRun({
   // Capture, Pose, and Player Sharp run concurrently via chunks before the Distinct barrier;
   // only the slowest pre-Distinct stage adds to the total before sequential Layer 3 passes.
   const preDistinctSeconds = Math.max(seconds.previews, seconds.pose, seconds.playerSharp);
+  const stageLeftSeconds: Record<TimedStage, number> = {
+    previews: seconds.previews,
+    pose: Math.max(seconds.previews, seconds.pose),
+    playerSharp: preDistinctSeconds,
+    action: seconds.action > 0 ? preDistinctSeconds + seconds.action : 0,
+    jersey: seconds.jersey > 0 ? preDistinctSeconds + seconds.action + seconds.jersey : 0,
+  };
   const totalSeconds = preDistinctSeconds + seconds.action + seconds.jersey;
-  return { totalSeconds, seconds, isRough };
+  return { totalSeconds, seconds, stageLeftSeconds, isRough };
 }
 
 /** Reads speeds saved by an earlier run and drops anything that is not a usable number. */
