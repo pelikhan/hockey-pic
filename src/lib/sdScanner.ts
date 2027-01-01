@@ -13,6 +13,7 @@ import { resolveCaptureTime } from "./captureTime";
 import { reconstructBursts, type BurstConfig } from "./burstReconstruction";
 import { hasPreview, isPhotoBlurry, measuredPlayerSharpness } from "./photoAnalysis.ts";
 import { hasTargetTeamPanoramicAnchor, isActivePanoramicPhoto } from "./panoramicDetection.ts";
+import { rawExtensionPriority } from "./rawFormats";
 
 const SKIPPED_NAMES_UPPER = new Set([
   "MISC",
@@ -21,11 +22,6 @@ const SKIPPED_NAMES_UPPER = new Set([
   "SYSTEM VOLUME INFORMATION",
   "THUMBS.DB",
   "DESKTOP.INI",
-]);
-
-const RAW_EXTENSIONS = new Map<string, number>([
-  ["cr3", 2],
-  ["cr2", 1],
 ]);
 
 const RASTER_EXTENSIONS = new Map<string, number>([
@@ -214,7 +210,7 @@ function registerCandidateInPairMap(
   const parsed = splitDirStemExt(normalized);
   if (!parsed) return false;
 
-  const rawPriority = RAW_EXTENSIONS.get(parsed.extLower);
+  const rawPriority = rawExtensionPriority(parsed.extLower);
   const rasterPriority = RASTER_EXTENSIONS.get(parsed.extLower);
   if (rawPriority === undefined && rasterPriority === undefined) {
     return false;

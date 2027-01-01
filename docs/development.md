@@ -15,8 +15,30 @@ npm run lint       # Run ESLint
 npm run typecheck  # Check TypeScript
 npm run test:fast  # Fast deterministic suite
 npm run test:full  # Full unit, integration, and card checks
+npm run test:raw   # Real Canon CR2/CR3 browser import, cache and JPEG export checks
 npm run build      # Build the static GitHub Pages bundle
 ```
+
+`npm run test:raw` requires Chrome and the GitHub CLI (`gh`). On its first run it
+downloads two unmodified, CC0 camera originals into the ignored
+`data/fixtures/canon-raw/` directory, then verifies their pinned SHA-256 checksums:
+Canon EOS 5D Mark IV CR2 (raw.pixls.us entry 983) and Canon EOS R CR3 (entry 4611).
+The files are mirrored in the
+[sample archive's v1 release](https://github.com/tellodaniel/revelraw-sample-raw-files/releases/tag/v1);
+its README documents their CC0 provenance. Subsequent runs reuse the local files
+and recheck their checksums. These browser tests verify native 6720×4480 JPEG
+extraction, resized worker rendering, and IndexedDB persistence. Export checks remove the
+full-size embedded JPEG and pair the RAW with a tiny synthetic JPEG, proving that exports
+develop the original sensor data. They also verify that preview-selected crops map onto
+full-resolution output dimensions. The same sensor-only files are decoded for the Loupe,
+with native bitmap dimensions, a bounded enhancement JPEG, and bitmap release checked.
+They run separately from the fast suite to avoid downloading camera files in
+ordinary unit-test runs. RAW files are never committed.
+
+`node --test tests/loupe.browser.mjs` verifies progressive worker-decoded image swaps,
+navigation/close cancellation, disposal of stale bitmaps and canvas backing stores, and
+the Loupe's zoom/comparison controls. Set `LOUPE_SCREENSHOTS_DIR` to an existing directory
+to capture synthetic loading and full-resolution views without photographing real players.
 
 ## AI-generated test card
 

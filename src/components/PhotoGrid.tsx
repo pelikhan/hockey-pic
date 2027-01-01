@@ -103,9 +103,10 @@ export interface PhotoGridProps {
   history: OperatorHistoryControls;
   /** Moves to a photo, for example after undo. Increase `count` for each request. */
   reveal?: { photoId: string; count: number } | null;
-  /** Shown when no photos are loaded. */
   /** False until the first photos are scored, when there is nothing to filter yet. */
   hasRanking: boolean;
+  /** Read-only samples shown in the empty gallery before capture. */
+  sourcePreviews?: ReactNode;
   needsJersey?: boolean;
   /** Current global auto-crop framing mode. */
   enhanceCropMode?: EnhanceCropMode;
@@ -290,6 +291,7 @@ export const PhotoGrid = memo(function PhotoGrid({
   history,
   reveal,
   hasRanking,
+  sourcePreviews,
   needsJersey,
   enhanceCropMode,
   onEnhanceCropMode,
@@ -304,6 +306,7 @@ export const PhotoGrid = memo(function PhotoGrid({
   const scrollRef = useRef<HTMLDivElement>(null);
   const deferredQuery = useDeferredValue(view.query);
   const { filter, sort, reverse = false, time, group = "all", review } = view;
+  const hasPhotos = photos.length > 0 || Boolean(sourcePreviews);
   const ascending = ["rank", "capture_time", "file_name"].includes(sort) !== reverse;
   const [list, setList] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -664,6 +667,8 @@ export const PhotoGrid = memo(function PhotoGrid({
     { value: "favorites", label: "Favorites" },
     { value: "rejected", label: "Blurry / Rejected" },
   ];
+  const reviewStatus = reviewProgress(photos);
+  const activeReviewFilterCount = review?.length ?? 0;
 
   return (
     <main id="photo-gallery-main" className="gallery" tabIndex={-1} aria-labelledby={`${id}-h`}>
@@ -671,21 +676,6 @@ export const PhotoGrid = memo(function PhotoGrid({
         Photo gallery
       </h2>
       <div className="gallery__toolbar">
-        <div className="review-filters" role="group" aria-label="Human review filters">
-          <button type="button" aria-pressed={!review?.length} onClick={() => onViewChange({ ...view, review: [] })}>All review states</button>
-          {([
-            ["unreviewed", "AI-only / unreviewed"], ["reviewed", "Human-reviewed"],
-            ["corrected", "Human-corrected"], ["flagged", "Flagged"],
-          ] as const).map(([value, label]) => (
-            <label key={value}><input type="checkbox" checked={review?.includes(value) ?? false} onChange={(event) =>
-              onViewChange({ ...view, review: event.target.checked
-                ? [...(review ?? []), value]
-                : review?.filter((item: ReviewFilter) => item !== value) })
-            } />{label}</label>
-          ))}
-          <span>{reviewProgress(photos).reviewed}/{photos.length} human reviewed</span>
-          {resumeReview && <ActionButton onClick={resumeReview}>{resumeLabel ?? "Resume review"}</ActionButton>}
-        </div>
         <div className="gallery__filters">
           <div className="segmented" role="group" aria-label="Show">
             {filters.map(({ value, label }) => (
@@ -712,6 +702,30 @@ export const PhotoGrid = memo(function PhotoGrid({
               </Tooltip>
             ))}
           </div>
+          <details className="gallery__review">
+            <summary>
+              Review
+              {activeReviewFilterCount > 0 && (
+                <span className="num gallery__review-count">{activeReviewFilterCount}</span>
+              )}
+              <span className="num gallery__review-progress">
+                {reviewStatus.reviewed}/{photos.length} reviewed
+              </span>
+            </summary>
+            <div className="review-filters" role="group" aria-label="Human review filters">
+              {([
+                ["unreviewed", "AI-only / unreviewed"], ["reviewed", "Human-reviewed"],
+                ["corrected", "Human-corrected"], ["flagged", "Flagged"],
+              ] as const).map(([value, label]) => (
+                <label key={value}><input type="checkbox" checked={review?.includes(value) ?? false} onChange={(event) =>
+                  onViewChange({ ...view, review: event.target.checked
+                    ? [...(review ?? []), value]
+                    : review?.filter((item: ReviewFilter) => item !== value) })
+                } />{label}</label>
+              ))}
+              {resumeReview && <ActionButton onClick={resumeReview}>{resumeLabel ?? "Resume review"}</ActionButton>}
+            </div>
+          </details>
           {filter === "off_balance" && (
             <span className="muted">
               Possible slips and falls. Check for injuries or fouls before sharing.
@@ -942,16 +956,16 @@ export const PhotoGrid = memo(function PhotoGrid({
         onKeyDown={handleKeyDown}
       >
         {visible.length === 0 ? (
-          <div className="empty">
+          <div className={sourcePreviews ? "empty empty--with-previews" : "empty"}>
             <p className="empty__title">
-              {photos.length === 0
+              {!hasPhotos
                 ? "No photos yet"
                 : hasRanking
                   ? "No photos match"
                   : "Ready to filter"}
             </p>
             <p className="muted">
-              {photos.length === 0
+              {!hasPhotos
                 ? "Insert your Canon card. It appears in Finder as EOS_DIGITAL. Then choose Open SD Card / Folder."
                 : !hasRanking
                   ? needsJersey
@@ -963,6 +977,7 @@ export const PhotoGrid = memo(function PhotoGrid({
                   ? "No clear slips or falls found. For older results, use Reset, then Run to check these photos."
                   : "Change the filter, time, or search."}
             </p>
+            {sourcePreviews}
           </div>
         ) : (
           <ul

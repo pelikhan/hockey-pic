@@ -5,6 +5,7 @@ import type {
   SupportedContainerKind,
 } from "../types.ts";
 import { readXmpCaptureTime } from "./xmpCaptureTime";
+import { isRawFileName } from "./rawFormats";
 
 const CANON_CR3_EXIF_UUID_HEX = "85c0b687820f11e08111f4ce462b6a48";
 const CANON_CR3_PREVIEW_UUID_HEX = "eaf42b5e1c984b88b9fb-b7dc406e4d16".replace(/-/g, "");
@@ -920,7 +921,7 @@ async function locatePrvwInCanonUuidBox(
 }
 
 /**
- * Chunked Blob.slice() scan for largest embedded JPEG `FF D8 FF` .. `FF D9`
+ * Chunked Blob.slice() scan for embedded JPEGs `FF D8 FF` .. `FF D9`
  * without allocating the entire multi-megabyte RAW file in RAM.
  */
 async function scanLargestEmbeddedJpeg(
@@ -929,7 +930,11 @@ async function scanLargestEmbeddedJpeg(
 ): Promise<{ offset: number; length: number } | null> {
   const size = file.size;
   let best: { offset: number; length: number } | null = null;
+  let fallback: { offset: number; length: number } | null = null;
+  let bestArea = 0;
   let activeSoi: number | null = null;
+  let inScan = false;
+  let nextByte = Math.max(0, startOffset);
   let pos = Math.max(0, startOffset);
 
   while (pos < size) {
@@ -937,35 +942,75 @@ async function scanLargestEmbeddedJpeg(
     const bytes = new Uint8Array(await file.slice(pos, chunkEnd).arrayBuffer());
 
     for (let i = 0; i < bytes.length; i++) {
-      if (bytes[i] !== 0xff) continue;
+      const absolute = pos + i;
+      if (absolute < nextByte) continue;
+      if (bytes[i] !== 0xff) {
+        if (!inScan) activeSoi = null;
+        continue;
+      }
+      if (i + 1 >= bytes.length) break;
+      const marker = bytes[i + 1]!;
 
-      if (
-        activeSoi === null &&
-        i + 2 < bytes.length &&
-        bytes[i + 1] === 0xd8 &&
-        bytes[i + 2] === 0xff
-      ) {
-        activeSoi = pos + i;
-        i += 2;
+      if (marker === 0xd8) {
+        if (i + 2 >= bytes.length) break;
+        if (bytes[i + 2] !== 0xff) {
+          activeSoi = null;
+          continue;
+        }
+        activeSoi = absolute;
+        inScan = false;
+        nextByte = absolute + 2;
+        continue;
+      }
+      if (activeSoi === null) continue;
+      if (marker === 0xff) {
+        nextByte = absolute + 1;
+        continue;
+      }
+      if ((inScan && marker === 0x00) || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        nextByte = absolute + 2;
         continue;
       }
 
-      if (activeSoi !== null && i + 1 < bytes.length && bytes[i + 1] === 0xd9) {
-        const eoiEnd = pos + i + 2;
+      if (marker === 0xd9) {
+        const eoiEnd = absolute + 2;
         const candidateLen = eoiEnd - activeSoi;
-        if (candidateLen >= 32 && (!best || candidateLen > best.length)) {
-          best = { offset: activeSoi, length: candidateLen };
+        if (candidateLen >= 32) {
+          const candidate = { offset: activeSoi, length: candidateLen };
+          const header = await inspectJpegHeader(file.slice(candidate.offset, eoiEnd));
+          const area = (header.sofWidth ?? 0) * (header.sofHeight ?? 0);
+          if (!area) {
+            if (!fallback || candidate.length > fallback.length) fallback = candidate;
+          } else if (!best || area > bestArea || (area === bestArea && candidateLen > best.length)) {
+            best = candidate;
+            bestArea = area;
+          }
         }
         activeSoi = null;
-        i += 1;
+        nextByte = eoiEnd;
+        continue;
       }
+
+      // Segment payloads can contain thumbnails or arbitrary marker-like bytes.
+      if (marker < 0xc0) {
+        activeSoi = null;
+        continue;
+      }
+      if (i + 3 >= bytes.length) break;
+      const segmentLength = (bytes[i + 2]! << 8) | bytes[i + 3]!;
+      if (segmentLength < 2 || absolute + 2 + segmentLength > size) {
+        activeSoi = null;
+        continue;
+      }
+      nextByte = absolute + 2 + segmentLength;
+      inScan = marker === 0xda;
     }
 
     if (chunkEnd >= size) break;
     pos = chunkEnd - 4;
   }
 
-  return best;
+  return best ?? fallback;
 }
 
 export function detectContainerKind(
@@ -973,6 +1018,10 @@ export function detectContainerKind(
   fileName: string,
 ): SupportedContainerKind {
   const ext = fileName.toLowerCase().split(".").pop() ?? "";
+
+  if (isRawFileName(fileName) && ext !== "cr2" && ext !== "cr3") {
+    return "raw";
+  }
 
   if (
     headerBytes.length >= 3 &&
@@ -1108,10 +1157,22 @@ async function inspectCr3Container(file: Blob): Promise<ContainerInspection> {
     offset += box.size;
   }
 
-  if (!previewSlice) {
-    previewSlice =
-      (await scanLargestEmbeddedJpeg(file, 0)) ?? fallbackThumbSlice;
+  const scanned = await scanLargestEmbeddedJpeg(file, 0);
+  if (scanned) {
+    const [currentHeader, scannedHeader] = await Promise.all([
+      previewSlice
+        ? inspectJpegHeader(file.slice(previewSlice.offset, previewSlice.offset + previewSlice.length))
+        : Promise.resolve(null),
+      inspectJpegHeader(file.slice(scanned.offset, scanned.offset + scanned.length)),
+    ]);
+    const currentArea = (currentHeader?.sofWidth ?? 0) * (currentHeader?.sofHeight ?? 0);
+    const scannedArea = (scannedHeader.sofWidth ?? 0) * (scannedHeader.sofHeight ?? 0);
+    if (!previewSlice || scannedArea > currentArea ||
+        (scannedArea === currentArea && scanned.length > previewSlice.length)) {
+      previewSlice = scanned;
+    }
   }
+  previewSlice ??= fallbackThumbSlice;
 
   if (!previewSlice) {
     return {
@@ -1148,7 +1209,7 @@ async function inspectCr3Container(file: Blob): Promise<ContainerInspection> {
   };
 }
 
-async function inspectCr2Container(file: Blob): Promise<ContainerInspection> {
+async function inspectTiffRawContainer(file: Blob, kind: "cr2" | "raw"): Promise<ContainerInspection> {
   const exif = defaultExifMetadata();
   const headLen = Math.min(HEADER_INSPECT_BYTES, file.size);
   const headBuf = await file.slice(0, headLen).arrayBuffer();
@@ -1160,6 +1221,7 @@ async function inspectCr2Container(file: Blob): Promise<ContainerInspection> {
     .sort((a, b) => b.length - a.length);
 
   let chosenSlice: { offset: number; length: number } | null = null;
+  let chosenArea = 0;
   for (const cand of validCandidates) {
     const soi = new Uint8Array(
       await file
@@ -1172,21 +1234,33 @@ async function inspectCr2Container(file: Blob): Promise<ContainerInspection> {
         cand.offset,
         cand.offset + cand.length,
       );
-      chosenSlice = {
+      const candidate = {
         offset: cand.offset,
         length: Math.max(4, trimmedEnd - cand.offset),
       };
-      break;
+      const header = await inspectJpegHeader(file.slice(candidate.offset, candidate.offset + candidate.length));
+      const area = (header.sofWidth ?? 0) * (header.sofHeight ?? 0);
+      if (!chosenSlice || area > chosenArea || (area === chosenArea && candidate.length > chosenSlice.length)) {
+        chosenSlice = candidate;
+        chosenArea = area;
+      }
+    }
+  }
+
+  if (!chosenSlice || kind === "raw") {
+    const scanned = await scanLargestEmbeddedJpeg(file, 0);
+    if (scanned) {
+      const header = await inspectJpegHeader(file.slice(scanned.offset, scanned.offset + scanned.length));
+      const area = (header.sofWidth ?? 0) * (header.sofHeight ?? 0);
+      if (!chosenSlice || area > chosenArea || (area === chosenArea && scanned.length > chosenSlice.length)) {
+        chosenSlice = scanned;
+      }
     }
   }
 
   if (!chosenSlice) {
-    chosenSlice = await scanLargestEmbeddedJpeg(file, 0);
-  }
-
-  if (!chosenSlice) {
     return {
-      kind: "cr2",
+      kind,
       exif,
       previewBlob: file.slice(0, file.size, "application/octet-stream"),
       previewHasOwnOrientation: false,
@@ -1210,7 +1284,7 @@ async function inspectCr2Container(file: Blob): Promise<ContainerInspection> {
   }
 
   return {
-    kind: "cr2",
+    kind,
     exif,
     previewBlob,
     previewHasOwnOrientation: innerJpeg.hasOwnOrientation,
@@ -1220,7 +1294,7 @@ async function inspectCr2Container(file: Blob): Promise<ContainerInspection> {
 }
 
 /**
- * Zero-copy Blob.slice() container inspection for Canon .CR3, .CR2, .JPG, and raster fallbacks.
+ * Inspect camera containers using embedded JPEG previews without loading the entire RAW file.
  */
 export async function inspectPhotoContainer(
   file: Blob,
@@ -1235,8 +1309,8 @@ export async function inspectPhotoContainer(
     return inspectCr3Container(file);
   }
 
-  if (kind === "cr2") {
-    return inspectCr2Container(file);
+  if (kind === "cr2" || kind === "raw") {
+    return inspectTiffRawContainer(file, kind);
   }
 
   if (kind === "jpeg") {

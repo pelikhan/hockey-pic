@@ -76,7 +76,7 @@ export default defineConfig({
     format: "es",
   },
   optimizeDeps: {
-    exclude: ["@huggingface/transformers"],
+    exclude: ["@huggingface/transformers", "flashraw"],
   },
   build: {
     target: "es2022",

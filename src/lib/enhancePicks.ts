@@ -12,6 +12,8 @@ import type {
 import { DEFAULT_CROP_AGGRESSIVENESS } from "../types";
 import { blurBackground, hasDetailedRinkBackground } from "./backgroundBlur";
 import { inspectPhotoContainer } from "./canonContainer";
+import { isRawFileName } from "./rawFormats";
+import { decodeRawToSurface } from "./rawDecoder";
 import { stripFinderPrefix, writeChunksToNewFile } from "./exporter";
 import {
   createCanvasSurface,
@@ -535,14 +537,17 @@ async function enhancedJpeg(
   if (!isSameFile(source, { fileSize: file.size, lastModified: file.lastModified })) {
     throw new Error("Original missing or changed. Reopen the source folder.");
   }
-  const { previewBlob, previewHasOwnOrientation, exif } = await inspectPhotoContainer(file, file.name);
-  const { canvas, ctx } = await drawOrientedImage(previewBlob, previewHasOwnOrientation ? 1 : exif.orientation);
+  const surface = isRawFileName(file.name)
+    ? await decodeRawToSurface(file)
+    : await inspectPhotoContainer(file, file.name).then(({ previewBlob, previewHasOwnOrientation, exif }) =>
+      drawOrientedImage(previewBlob, previewHasOwnOrientation ? 1 : exif.orientation));
+  const { canvas, ctx } = surface;
   try {
     // Measure rink neutrals on the full frame before any tight crop removes the ice surface.
     const fullFrame = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const decision = source.crop
+    const decision = source.cropDecision ?? (source.crop
       ? computeSmartCrop(source.crop, canvas.width, canvas.height)
-      : null;
+      : null);
 
     if (decision?.applied) {
       const crop = normalizedRectToPixelRect(
@@ -577,9 +582,9 @@ async function enhancedJpeg(
             width: round(sw / canvas.width),
             height: round(sh / canvas.height),
             profile: decision.profile,
-            mode: source.crop!.mode,
-            aggressiveness: source.crop!.aggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS,
-            adjustment: source.crop!.cropAdjustment ?? 0,
+            mode: source.crop?.mode ?? null,
+            aggressiveness: source.crop ? source.crop.aggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS : null,
+            adjustment: source.crop ? source.crop.cropAdjustment ?? 0 : null,
           });
           return {
             blob: await encodeOrientedJpeg(target.canvas, sw, sh, edits),

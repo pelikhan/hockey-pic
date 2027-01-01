@@ -11,6 +11,7 @@ export interface ActionButtonProps
   disabledReason?: string | null;
   variant?: "default" | "primary" | "danger";
   icon?: ReactNode;
+  iconOnly?: boolean;
   /** Visible macOS shortcut, for example "⌘O". */
   shortcut?: string;
   action?: ShortcutAction;
@@ -20,6 +21,7 @@ export function ActionButton({
   disabledReason,
   variant = "default",
   icon,
+  iconOnly = false,
   shortcut,
   action,
   className = "",
@@ -30,7 +32,7 @@ export function ActionButton({
   const { label } = useShortcuts();
   if (action) shortcut = label(action);
   return (
-    <Tooltip text={disabledReason}>
+    <Tooltip text={disabledReason ?? (iconOnly ? rest["aria-label"] : undefined)}>
       {(tipId) => (
         <button
           type="button"
@@ -38,7 +40,7 @@ export function ActionButton({
           aria-keyshortcuts={action ? shortcutAria(action) : rest["aria-keyshortcuts"]}
           className={`button button--${variant} ${className}`}
           aria-disabled={disabledReason ? true : undefined}
-          aria-describedby={[rest["aria-describedby"], tipId].filter(Boolean).join(" ") || undefined}
+          aria-describedby={[rest["aria-describedby"], disabledReason ? tipId : undefined].filter(Boolean).join(" ") || undefined}
           onClick={(event) => {
             if (disabledReason) {
               event.preventDefault();
@@ -48,8 +50,8 @@ export function ActionButton({
           }}
         >
           {icon}
-          <span>{children}</span>
-          {shortcut && <kbd aria-hidden="true">{shortcut}</kbd>}
+          {!iconOnly && <span>{children}</span>}
+          {!iconOnly && shortcut && <kbd aria-hidden="true">{shortcut}</kbd>}
         </button>
       )}
     </Tooltip>

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { getSharedComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import {
   ACTION_CHUNK_SIZE,
   allocateProportionalQuotas,
@@ -652,7 +653,9 @@ describe("phasePipeline shared construct", () => {
     });
   });
 
-  it("evicts PreviewPipelineStore hot blobs past capacity and resolves chunks via createPreviewStageNode + runPhaseGraph", async () => {
+  it("evicts PreviewPipelineStore hot blobs past capacity and resolves chunks via createPreviewStageNode + runPhaseGraph", async ({ onTestFinished }) => {
+    const render = vi.spyOn(getSharedComputeWorkerClient(), "renderPreview").mockImplementation(async (file) => file);
+    onTestFinished(() => render.mockRestore());
     const photos = ["p1", "p2", "p3"].map((id) => makePhoto(id));
     const assetMap = new Map(
       photos.map((p) => [
@@ -722,6 +725,10 @@ describe("phasePipeline shared construct", () => {
       { id: "p2", text: "hot_p2" },
       { id: "p3", text: "hot_p3" },
     ]);
+    expect(render).toHaveBeenCalledOnce();
+    expect(render).toHaveBeenCalledWith(
+      assetMap.get("p1")!.primaryFile, photos[0]!.fileName, expect.any(String), 768, false,
+    );
   });
 });
 

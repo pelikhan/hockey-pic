@@ -4,6 +4,8 @@ import { scoreAndRankAllPhotos, scoreAndRankGames } from "../lib/portfolioRanker
 import { createEnhancedPreview, enhancePick } from "../lib/enhancePicks";
 import { isSameFile } from "../lib/photoAnalysis";
 import { photoIdentity } from "../learning/identity";
+import { renderJpegPreview } from "../lib/renderPreview";
+import { renderFullResolutionImage } from "../lib/fullResolutionImage";
 import type { WorkerExecutionServiceHandlers } from "../grpc";
 import { tryHandleGrpcWorkerConnect } from "./grpcWorkerBridge";
 
@@ -20,6 +22,23 @@ export async function handleComputeWorkerRequest(
 ): Promise<void> {
   try {
     switch (request.type) {
+      case "decode_original": {
+        const image = await renderFullResolutionImage(request.file, request.fileName);
+        try {
+          emit({ type: "decode_original_result", requestId: request.requestId, ok: true, ...image }, [image.bitmap]);
+        } catch (error) {
+          image.bitmap.close();
+          throw error;
+        }
+        return;
+      }
+      case "render_preview": {
+        const blob = await renderJpegPreview(
+          request.file, request.fileName, request.cacheKey, request.pathname, request.maxDim, request.persistToIdb,
+        );
+        emit({ type: "render_preview_result", requestId: request.requestId, ok: true, blob });
+        return;
+      }
       case "scan_directory": {
         let lastEmittedCount = 0;
         let lastEmitAt = 0;

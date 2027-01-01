@@ -102,7 +102,7 @@ export function useWorkspace() {
       const assets = await scanDirectoryHandle(source, undefined, {
         maxPhotos: Infinity, signal: controller.signal,
       });
-      if (assets.length === 0) throw new Error(`Found no JPG, CR2 or CR3 photos in "${source.name}".`);
+      if (assets.length === 0) throw new Error(`Found no photos in "${source.name}".`);
       const summary = await importPhotos({
         workspace: target, source, assets, signal: controller.signal, onProgress: setImportProgress,
       });

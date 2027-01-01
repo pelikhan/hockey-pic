@@ -9,6 +9,7 @@ import {
   type EnhanceCropMode,
   type EnhancementPreviewOptions,
   type ExportEdits,
+  type FullResolutionImage,
   type PhotoRecord,
   type PortfolioConfig,
   type RankedGameOutput,
@@ -22,7 +23,8 @@ import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
 import { resolveBlurSubject } from "./backgroundBlur";
 import { shadowGuardEyeBox, type EnhancedPreviewResult } from "./enhancePicks";
-import { buildSmartCropInput } from "./smartCrop";
+import { buildSmartCropInput, computePhotoAutoCrop } from "./smartCrop";
+import { isRawFileName } from "./rawFormats";
 
 type PreviewParams = EnhancementPreviewOptions & { blob: Blob };
 
@@ -137,7 +139,10 @@ export class ComputeWorkerClient {
       const msg = event.data as ComputeWorkerResponse | undefined;
       if (!msg || !("requestId" in msg)) return;
       const entry = this.pending.get(msg.requestId);
-      if (!entry) return;
+      if (!entry) {
+        if ("bitmap" in msg) msg.bitmap.close();
+        return;
+      }
 
       if (msg.type === "scan_progress") {
         entry.onScanProgress?.(msg.count);
@@ -198,6 +203,9 @@ export class ComputeWorkerClient {
     const request = buildRequest(requestId);
     const worker = this.ensureWorker();
     if (!worker) {
+      if ((request.type === "render_preview" || request.type === "decode_original") && typeof document !== "undefined") {
+        throw new Error("Image preview decoding requires a Web Worker.");
+      }
       return this.runDirect<T>(request, callbacks);
     }
 
@@ -214,6 +222,8 @@ export class ComputeWorkerClient {
         // Handle non-cloneable test mocks gracefully without failing callers
         if (
           err instanceof Error &&
+          request.type !== "render_preview" &&
+          request.type !== "decode_original" &&
           (err.name === "DataCloneError" || /could not be cloned/i.test(err.message))
         ) {
           void this.runDirect<T>(request, callbacks).then(resolve, reject);
@@ -222,6 +232,22 @@ export class ComputeWorkerClient {
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
+  }
+
+  async renderPreview(file: Blob, fileName: string, sourceKey: string, maxDim?: number, persistToIdb = true): Promise<Blob | null> {
+    const pathname = globalThis.location?.pathname ?? "/";
+    const cacheKey = JSON.stringify(["rendered-jpeg-v1", pathname, sourceKey, maxDim ?? "original"]);
+    const result = await this.send<Extract<ComputeWorkerResponse, { type: "render_preview_result" }>>(
+      (requestId) => ({ type: "render_preview", requestId, file, fileName, cacheKey, pathname, maxDim, persistToIdb }),
+    );
+    return result.blob;
+  }
+
+  async decodeOriginal(file: Blob, fileName: string): Promise<FullResolutionImage> {
+    const { bitmap, width, height, previewBlob } = await this.send<
+      Extract<ComputeWorkerResponse, { type: "decode_original_result" }>
+    >((requestId) => ({ type: "decode_original", requestId, file, fileName }));
+    return { bitmap, width, height, previewBlob };
   }
 
   async scanDirectory(
@@ -458,16 +484,24 @@ export class ComputeWorkerClient {
         const photo = picks[next++];
         try {
           const asset = assetMap.get(photo.id);
-          const original = asset?.primaryHandle ?? asset?.primaryFile;
+          const rawOriginal = asset?.rawHandle ?? asset?.rawFile;
+          const original = rawOriginal ?? asset?.primaryHandle ?? asset?.primaryFile;
           if (!asset || !original) throw new Error("Original not found. Reopen the source folder.");
           const folder = gameFolderOf?.(photo) ?? (folders && (folders.get(photo.id) ?? "Unknown game"));
           const target = folder ? await getGameDirectory(folder) : destination;
-          const { fileSize, lastModified } = asset;
+          if (rawOriginal && !asset.rawFile && !isRawFileName(asset.fileName)) {
+            throw new Error("RAW source metadata missing. Reopen the source folder.");
+          }
+          const fileSize = rawOriginal && asset.rawFile ? asset.rawFile.size : asset.fileSize;
+          const lastModified = rawOriginal && asset.rawFile ? asset.rawFile.lastModified : asset.lastModified;
           const blurSubject = resolveBlurSubject(photo, backgroundBlur);
           const crop =
             cropMode !== "none" && !photo.disableAutoCrop
               ? buildSmartCropInput(photo, cropMode, cropAggressiveness)
               : undefined;
+          const cropDecision = crop && isRawFileName(original.name)
+            ? computePhotoAutoCrop(photo, cropMode, cropAggressiveness)
+            : undefined;
           const res = await client.send<
             Extract<ComputeWorkerResponse, { type: "enhance_pick_result" }>
           >((requestId) => ({
@@ -482,6 +516,7 @@ export class ComputeWorkerClient {
               rank: photo.selectionRank ?? photo.globalRank,
               eyeBox: shadowGuardEyeBox(photo.layer2),
               ...(crop ? { crop } : {}),
+              ...(cropDecision ? { cropDecision } : {}),
               ...(blurSubject ? { blurSubject } : {}),
             },
           }));
@@ -503,14 +538,22 @@ export class ComputeWorkerClient {
     };
 
     if (!picks.length) return summary;
-    const count = this.ensureWorker() ? Math.min(picks.length, enhancementConcurrency()) : 1;
+    const hasRaw = picks.some((photo) => {
+      const asset = assetMap.get(photo.id);
+      return asset?.rawHandle || asset?.rawFile || isRawFileName(asset?.fileName ?? photo.fileName);
+    });
+    const workerAvailable = !!this.ensureWorker();
+    const count = workerAvailable ? Math.min(picks.length, hasRaw ? 1 : enhancementConcurrency()) : 1;
+    // Terminating the RAW export worker releases the decoder's full-resolution WASM memory.
+    const first = hasRaw && workerAvailable ? new ComputeWorkerClient(this.createWorker) : this;
     const extra = Array.from({ length: count - 1 }, () => new ComputeWorkerClient(this.createWorker));
     try {
-      await Promise.all([this, ...extra].map(runLane));
+      await Promise.all([first, ...extra].map(runLane));
       summary.stopped ||= next < picks.length;
       return summary;
     } finally {
       for (const client of extra) client.terminate();
+      if (first !== this) first.terminate();
     }
   }
 
