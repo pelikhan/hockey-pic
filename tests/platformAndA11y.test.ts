@@ -13,9 +13,18 @@ import { PlatformGateModal } from "../src/components/PlatformGateModal";
 import { issueDiagnostics } from "../src/components/ReportIssue";
 import { PipelineHeader, type PipelineHeaderProps } from "../src/components/PipelineHeader";
 import { FunnelTelemetry, type FunnelTelemetryProps } from "../src/components/FunnelTelemetry";
+import { DROPPED_EXPLANATIONS, FUNNEL_EXPLANATIONS, FUNNEL_STEPS } from "../src/components/filterFunnel";
+import { PhotoGrid } from "../src/components/PhotoGrid";
 import { SaveStatus } from "../src/components/SaveStatus";
+import { WeightControls } from "../src/components/WeightControls";
 import { filterAndSortPhotos, DEFAULT_GALLERY_VIEW } from "../src/components/photoPresentation";
-import { SNOKING_ORGANIZATION, type PhotoRecord, type PipelineProgress } from "../src/types";
+import {
+  DEFAULT_PORTFOLIO_CONFIG,
+  DEFAULT_SCORING_WEIGHTS,
+  SNOKING_ORGANIZATION,
+  type PhotoRecord,
+  type PipelineProgress,
+} from "../src/types";
 import { createInitialProgress } from "../src/pipeline/pipelineController";
 
 const MAC_UA =
@@ -268,6 +277,88 @@ describe("Funnel telemetry", () => {
     expect(running).toContain('class="icon-button" aria-label="Hide details"');
     expect(running).toContain('class="funnel__stages" role="list">');
     expect(running).toContain('class="funnel__details">');
+  });
+
+  it("renders a detailed tooltip for every pipeline phase and explains why photos are not finalists", () => {
+    const markup = render({
+      phase: "complete",
+      totalDiscovered: 100,
+      layer1Completed: 100,
+      layer2Total: 100,
+      layer2Completed: 100,
+      poseSurvivors: 90,
+      playerSharpTotal: 90,
+      playerSharpCompleted: 90,
+      playerSharpSurvivors: 80,
+      layer3Total: 30,
+      layer3Completed: 30,
+      layer3Survivors: 30,
+      layer3Dropped: 50,
+      distinctTotal: 30,
+      distinctCompleted: 30,
+      distinctSurvivors: 20,
+      distinctDuplicates: 10,
+      selectedCount: 8,
+    });
+    for (const stepId of FUNNEL_STEPS) {
+      expect(markup).toContain(`aria-describedby="funnel-${stepId}-tip"`);
+      expect(markup).toContain(`id="funnel-${stepId}-tip" role="tooltip"`);
+      expect(markup).toContain(FUNNEL_EXPLANATIONS[stepId].replaceAll("&", "&amp;"));
+    }
+    expect(markup).toContain("50 not finalists");
+    expect(markup).toContain(DROPPED_EXPLANATIONS.action);
+    expect(markup).toContain(DROPPED_EXPLANATIONS.distinct);
+    expect(markup).toContain(DROPPED_EXPLANATIONS.player_sharp);
+
+    // Also verifies dropped explanation tooltip renders while the stage is still running.
+    const inFlight = render({
+      phase: "layer3_siglip",
+      totalDiscovered: 100,
+      layer1Completed: 100,
+      layer2Total: 100,
+      layer2Completed: 100,
+      poseSurvivors: 90,
+      playerSharpTotal: 90,
+      playerSharpCompleted: 90,
+      playerSharpSurvivors: 80,
+      layer3Total: 30,
+      layer3Completed: 10,
+      layer3Survivors: 10,
+      layer3Dropped: 50,
+    });
+    expect(inFlight).toContain("50 not finalists");
+    expect(inFlight).toContain(DROPPED_EXPLANATIONS.action);
+  });
+
+  it("explains gallery filter tabs, dropped-filter pills, and portfolio quotas", () => {
+    const gridMarkup = renderToStaticMarkup(
+      createElement(PhotoGrid, {
+        photos: [],
+        view: { ...DEFAULT_GALLERY_VIEW, filter: "dropped:action" },
+        onViewChange: vi.fn(),
+        targetCount: 100,
+        loadImage: vi.fn(),
+        onOpenPhoto: vi.fn(),
+        onEdit: vi.fn(),
+        history: { undoLabel: null, redoLabel: null, onUndo: vi.fn(), onRedo: vi.fn() },
+        hasRanking: true,
+      }),
+    );
+    expect(gridMarkup).toContain("Dropped: not finalists");
+    expect(gridMarkup).toContain(DROPPED_EXPLANATIONS.action);
+    expect(gridMarkup).toContain("Wide-angle action sequences");
+    expect(gridMarkup).toContain("Photos matched to a player jersey number");
+
+    const controlsMarkup = renderToStaticMarkup(
+      createElement(WeightControls, {
+        weights: DEFAULT_SCORING_WEIGHTS,
+        portfolio: DEFAULT_PORTFOLIO_CONFIG,
+        onWeightsChange: vi.fn(),
+        onPortfolioChange: vi.fn(),
+      }),
+    );
+    expect(controlsMarkup).toContain("Target number of Best photos selected per game");
+    expect(controlsMarkup).toContain("Limit how many frames from one rapid-fire burst can enter Best");
   });
 });
 

@@ -11,6 +11,8 @@ import {
 import type { PhotoRecord, PipelineProgress } from "../types";
 import {
   bucketByCaptureTime,
+  DROPPED_EXPLANATIONS,
+  FUNNEL_EXPLANATIONS,
   FUNNEL_LABELS,
   summarizeFunnel,
   type DroppableStepId,
@@ -18,6 +20,7 @@ import {
   type TimeRange,
 } from "./filterFunnel";
 import { PhotoImage } from "./PhotoImage";
+import { Tooltip } from "./Tooltip";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
 import { formatClock, formatForecast, type TimeForecast } from "../lib/timeForecast";
 import {
@@ -358,6 +361,8 @@ function Step({
     : null;
   const share = step.kept !== null && captured > 0 ? (step.kept / captured) * 100 : 0;
   const work = showsWork && step.total! > 0 ? (step.done! / step.total!) * 100 : 0;
+  const tipAlign = id === "distinct" || id === "selected" ? "end" : "start";
+  const phaseTipId = `funnel-${id}-tip`;
 
   return (
     <li
@@ -368,15 +373,28 @@ function Step({
       <button
         type="button"
         className="funnel__kept"
-        disabled={!canFilter}
+        aria-disabled={!canFilter || undefined}
         aria-pressed={active && canFilter}
         aria-controls="photo-gallery-main"
-        onClick={() => onFilterChange(active ? "all" : keptFilter)}
+        aria-describedby={phaseTipId}
+        onClick={() => {
+          if (!canFilter) return;
+          onFilterChange(active ? "all" : keptFilter);
+        }}
       >
-        <span className="funnel__label" id={`funnel-${id}`}>
-          <Icon size={14} className={Icon === LoaderCircle ? "spin" : ""} />
-          <span className="sr-only">{state}: </span>
-          {FUNNEL_LABELS[id]}
+        <span className="tip-anchor funnel__label-tip">
+          <span className="funnel__label" id={`funnel-${id}`}>
+            <Icon size={14} className={Icon === LoaderCircle ? "spin" : ""} />
+            <span className="sr-only">{state}: </span>
+            {FUNNEL_LABELS[id]}
+          </span>
+          <span
+            id={phaseTipId}
+            role="tooltip"
+            className={`tip tip--wide${tipAlign === "end" ? " tip--end" : ""}`}
+          >
+            {FUNNEL_EXPLANATIONS[id]}
+          </span>
         </span>
         <span className="funnel__count num">
           {step.kept === null ? <span className="muted">–</span> : fmt(step.kept)}
@@ -387,18 +405,29 @@ function Step({
         {id === "captured" ? (
           remaining > 0 ? `Paused · ${fmt(remaining)} left` : captureNote
         ) : step.dropped !== null && step.dropped > 0 && step.status === "done" ? (
-          <button
-            type="button"
-            className="text-button"
-            aria-pressed={filter === `dropped:${id}`}
-            aria-controls="photo-gallery-main"
-            onClick={() => onFilterChange(`dropped:${id}`)}
-          >
-            {fmt(step.dropped)} {DROPPED_TEXT[id]}
-            <span className="sr-only">, show them in the gallery</span>
-          </button>
+          <Tooltip text={DROPPED_EXPLANATIONS[id]} align={tipAlign} wide>
+            {(tipId) => (
+              <button
+                type="button"
+                className="text-button"
+                aria-pressed={filter === `dropped:${id}`}
+                aria-controls="photo-gallery-main"
+                aria-describedby={tipId}
+                onClick={() => onFilterChange(`dropped:${id}`)}
+              >
+                {fmt(step.dropped!)} {DROPPED_TEXT[id]}
+                <span className="sr-only">, show them in the gallery</span>
+              </button>
+            )}
+          </Tooltip>
         ) : step.dropped !== null && step.dropped > 0 ? (
-          `${fmt(step.dropped)} ${DROPPED_TEXT[id]}`
+          <Tooltip text={DROPPED_EXPLANATIONS[id]} align={tipAlign} wide>
+            {(tipId) => (
+              <span className="funnel__dropped-text" tabIndex={0} aria-describedby={tipId}>
+                {fmt(step.dropped!)} {DROPPED_TEXT[id]}
+              </span>
+            )}
+          </Tooltip>
         ) : showsWork ? null : step.id === "selected" ? (
           gameCount > 1
             ? `target ${fmt(targetCount)} (${gameCount} games)`
@@ -601,14 +630,21 @@ function Timeline({
         <h3>Game timeline</h3>
         <span className="timeline__key timeline__key--captured">Captured</span>
         <span className="timeline__key timeline__key--sharp">Player sharp</span>
-        <span className="timeline__key timeline__key--selected">Best (own scale)</span>
+        <Tooltip text="Scaled to the busiest slot of Best picks so small counts stay visible below the baseline.">
+          {(tipId) => (
+            <span className="timeline__key timeline__key--selected tip-help" tabIndex={0} aria-describedby={tipId}>
+              Best (own scale)
+            </span>
+          )}
+        </Tooltip>
         {maxBursts > 0 && (
-          <span
-            className="timeline__key timeline__key--bursts"
-            title="Distinct multi-frame bursts per slot. A burst spanning slots counts in each."
-          >
-            Bursts (own scale)
-          </span>
+          <Tooltip text="Distinct multi-frame bursts per slot, scaled to the busiest burst slot. A burst spanning slots counts in each.">
+            {(tipId) => (
+              <span className="timeline__key timeline__key--bursts tip-help" tabIndex={0} aria-describedby={tipId}>
+                Bursts (own scale)
+              </span>
+            )}
+          </Tooltip>
         )}
         {games.length > 1 && (
           <span className="muted">{games.length} games, breaks between games left out.</span>
