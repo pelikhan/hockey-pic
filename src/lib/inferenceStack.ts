@@ -18,6 +18,7 @@ import {
 import type {
   BoundingBoxNormalized,
   GameJersey,
+  Keypoint2D,
   Layer2PoseAnalysis,
   Layer3SemanticAnalysis,
   PipelineConfig,
@@ -52,6 +53,7 @@ import {
   unloadVitPoseRefinementSession,
 } from "./vitposeRefinement";
 import { selectPanoramicVitPosePriorityIndices } from "./panoramicDetection";
+import { buildRectifiedJerseyDetailStripRgba } from "./jerseyRoi";
 import { applyTeamJersey } from "./teamJersey";
 import { defaultExifMetadata } from "./canonContainer";
 import { computeLayer1MetricsFromRgba } from "./imageMetrics";
@@ -1976,6 +1978,8 @@ export async function runVlmInference(
   config: PipelineConfig,
   rosterHint: RosterPlayer[],
   onProgress?: ModelProgressCallback,
+  primaryKeypoints?: Keypoint2D[] | null,
+  primarySubjectBox?: BoundingBoxNormalized | null,
 ): Promise<
   Omit<
     Layer3SemanticAnalysis,
@@ -2007,9 +2011,38 @@ export async function runVlmInference(
 
     // Bound full image for fast prefill, while keeping jersey/helmet/sleeve crop sharp
     const fullForVlm = boundRawImageDimensions(rgbFull, 280, 616);
-    const cropForVlm = rawCrop
+    let cropForVlm = rawCrop
       ? boundRawImageDimensions(rawCrop, 336, 560)
       : null;
+
+    // When COCO-17 keypoints show a leaning/tilted skater, append upright-rectified
+    // jersey/nameplate/sleeve tiles below the player crop so rotated digits & nameplates read cleanly.
+    if (cropForVlm && primaryKeypoints && primaryKeypoints.length > 0) {
+      const rgbaFull =
+        rawImage.channels === 4
+          ? rawImage.data instanceof Uint8ClampedArray
+            ? rawImage.data
+            : new Uint8ClampedArray(rawImage.data)
+          : new Uint8ClampedArray(rawImage.clone().rgba().data);
+      const strip = buildRectifiedJerseyDetailStripRgba(
+        rgbaFull,
+        rawImage.width,
+        rawImage.height,
+        primaryKeypoints,
+        primarySubjectBox ?? jerseyCropBox,
+        cropForVlm.width,
+      );
+      if (strip) {
+        const stripRgbData = new Uint8ClampedArray(strip.width * strip.height * 3);
+        for (let i = 0, j = 0; i < strip.rgba.length; i += 4, j += 3) {
+          stripRgbData[j] = strip.rgba[i]!;
+          stripRgbData[j + 1] = strip.rgba[i + 1]!;
+          stripRgbData[j + 2] = strip.rgba[i + 2]!;
+        }
+        const stripImage = new RawImage(stripRgbData, strip.width, strip.height, 3);
+        cropForVlm = stackRgbImages(cropForVlm, stripImage, 8);
+      }
+    }
 
     const modelId = config.vlmModelId || "onnx-community/Qwen3-VL-2B-Instruct-ONNX";
 

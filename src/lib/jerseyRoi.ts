@@ -307,6 +307,136 @@ export function warpRectifiedCropRgba(
   return out;
 }
 
+export interface RectifiedRoiStripResult {
+  rgba: Uint8ClampedArray;
+  width: number;
+  height: number;
+  includedKinds: JerseyScanRoiKind[];
+  maxAbsAngleRad: number;
+}
+
+const STRIP_MIN_TILT_RAD = 0.14; // ~8 degrees lean/tilt threshold
+const STRIP_MIN_CONFIDENCE = 0.45;
+
+/**
+ * Builds a compact horizontal RGBA strip of upright-rectified jersey/nameplate/sleeve
+ * closeups when COCO-17 keypoints indicate a leaning or turned skater.
+ * Returns `null` when keypoints are absent or all ROIs are already upright (`< ~8°`),
+ * avoiding redundant VLM visual tokens on upright portraits.
+ */
+export function buildRectifiedJerseyDetailStripRgba(
+  srcRgba: Uint8ClampedArray,
+  srcWidth: number,
+  srcHeight: number,
+  keypoints: readonly Keypoint2D[] | null | undefined,
+  subjectBox?: BoundingBoxNormalized | null,
+  targetWidth = 384,
+): RectifiedRoiStripResult | null {
+  if (
+    !keypoints ||
+    keypoints.length === 0 ||
+    srcWidth < 16 ||
+    srcHeight < 16 ||
+    srcRgba.length < srcWidth * srcHeight * 4
+  ) {
+    return null;
+  }
+
+  const rois = extractJerseyScanRois(keypoints, subjectBox, srcWidth / srcHeight).filter(
+    (r) => r.confidence >= STRIP_MIN_CONFIDENCE,
+  );
+  if (rois.length === 0) {
+    return null;
+  }
+
+  const backRoi = rois.find((r) => r.kind === "back_number");
+  const nameRoi = rois.find((r) => r.kind === "nameplate");
+  const torsoRoi = backRoi ?? nameRoi;
+  // Only append rectified tiles when the skater's torso itself is tilted/leaning (>= ~8°);
+  // normal upright stances with bent elbows holding a stick do not need extra VLM tiles.
+  if (!torsoRoi || Math.abs(torsoRoi.angleRad) < STRIP_MIN_TILT_RAD) {
+    return null;
+  }
+
+  let maxAbsAngleRad = Math.abs(torsoRoi.angleRad);
+  for (const r of rois) {
+    const absA = Math.abs(r.angleRad);
+    if (absA > maxAbsAngleRad) maxAbsAngleRad = absA;
+  }
+
+  // Select up to 3 complementary tiles: back/chest number, shoulder nameplate, and clearest sleeve
+  const selected: JerseyScanRoi[] = [];
+  const sleeveRoi = rois
+    .filter((r) => r.kind === "left_sleeve" || r.kind === "right_sleeve")
+    .sort((a, b) => b.confidence - a.confidence)[0];
+
+  if (backRoi) selected.push(backRoi);
+  if (nameRoi) selected.push(nameRoi);
+  if (sleeveRoi) selected.push(sleeveRoi);
+  if (selected.length === 0) {
+    selected.push(rois[0]!);
+  }
+
+  const stripWidth = Math.max(160, Math.round(targetWidth));
+  const stripHeight = 112;
+  const gap = 6;
+  const totalGaps = Math.max(0, selected.length - 1) * gap;
+  const usableWidth = Math.max(selected.length * 32, stripWidth - totalGaps);
+
+  const aspectWeight = (kind: JerseyScanRoiKind): number => {
+    if (kind === "nameplate") return 1.65;
+    if (kind === "back_number") return 1.15;
+    return 0.9;
+  };
+  const weightSum = selected.reduce((acc, r) => acc + aspectWeight(r.kind), 0);
+
+  const out = new Uint8ClampedArray(stripWidth * stripHeight * 4);
+  for (let i = 0; i < out.length; i += 4) {
+    out[i] = 18;
+    out[i + 1] = 22;
+    out[i + 2] = 28;
+    out[i + 3] = 255;
+  }
+
+  let cursorX = 0;
+  for (let idx = 0; idx < selected.length; idx += 1) {
+    const roi = selected[idx]!;
+    const remainingTiles = selected.length - idx;
+    const tileW =
+      idx === selected.length - 1
+        ? Math.max(24, stripWidth - cursorX)
+        : Math.max(
+            24,
+            Math.min(
+              stripWidth - cursorX - (remainingTiles - 1) * (24 + gap),
+              Math.round((usableWidth * aspectWeight(roi.kind)) / weightSum),
+            ),
+          );
+    const tileRgba = warpRectifiedCropRgba(
+      srcRgba,
+      srcWidth,
+      srcHeight,
+      roi,
+      tileW,
+      stripHeight,
+    );
+    for (let y = 0; y < stripHeight; y += 1) {
+      const srcOffset = y * tileW * 4;
+      const dstOffset = (y * stripWidth + cursorX) * 4;
+      out.set(tileRgba.subarray(srcOffset, srcOffset + tileW * 4), dstOffset);
+    }
+    cursorX += tileW + gap;
+  }
+
+  return {
+    rgba: out,
+    width: stripWidth,
+    height: stripHeight,
+    includedKinds: selected.map((r) => r.kind),
+    maxAbsAngleRad,
+  };
+}
+
 function logSumExp(a: number, b: number): number {
   if (!Number.isFinite(a)) return b;
   if (!Number.isFinite(b)) return a;

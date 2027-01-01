@@ -2191,4 +2191,167 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(vlmCalls).toBe(4);
     expect(lastMessage).toContain("Jersey numbers were not read on 7 photos: WebGPU OOM");
   });
+
+  it("resolves partial jersey digits + nameplate across burst frames and forwards pose keypoints to VLM", async () => {
+    // 2 frames in the same temporal burst (120 ms apart) with distinct dHashes (1 vs 65535 -> 15 bits):
+    // - Frame 0 (IMG_0001.JPG): turned-away skater with partial digits "8_" + nameplate "MA___NALD".
+    // - Frame 1 (IMG_65535.JPG): higher-scoring frontal shot in the same burst with NO visible number.
+    // Pass 1 (jersey_finalists) analyzes Frame 1 (unnumbered), then Pass 2 (jersey_recovery) selects
+    // Frame 0 as a burst identity anchor, resolves #87 from partial cues, and propagates #87 to Frame 1!
+    const files = [
+      new File([buildMinimalJpeg(1)], "IMG_0001.JPG", {
+        type: "image/jpeg",
+        lastModified: Date.UTC(2026, 2, 14, 18, 0, 0, 0),
+      }),
+      new File([buildMinimalJpeg(2)], "IMG_65535.JPG", {
+        type: "image/jpeg",
+        lastModified: Date.UTC(2026, 2, 14, 18, 0, 0, 120),
+      }),
+    ];
+    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "partial-pipeline");
+    const targetTeam = DEFAULT_PIPELINE_CONFIG.targetTeamName;
+    const roster = [
+      { team: targetTeam, jerseyNumber: "87", playerName: "Riley MacDonald", position: "F", nameplate: "MACDONALD" },
+      { team: targetTeam, jerseyNumber: "88", playerName: "Tessa O'Connor", position: "F", captaincy: "A" as const },
+    ];
+    const stubKeypoints: Keypoint2D[] = Array.from({ length: 17 }, (_, idx) => ({
+      x: 0.38 + (idx % 3) * 0.06,
+      y: 0.2 + Math.floor(idx / 3) * 0.1,
+      score: 0.9,
+    }));
+    const vlmKeypointChecks: boolean[] = [];
+
+    const ranked = await runLayeredPipeline({
+      sessionId: "partial-pipeline",
+      sourceName: "EOS_DIGITAL",
+      photos: initialPhotos,
+      assetMap,
+      roster,
+      pipelineConfig: {
+        ...DEFAULT_PIPELINE_CONFIG,
+        maxVlmCandidates: 6,
+      },
+      scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 2 },
+      signal: new AbortController().signal,
+      pauseController: createPauseController().controller,
+      onProgress: () => {},
+      onRankedSnapshot: () => {},
+      hooks: {
+        createMetricsWorker: createFakeMetricsWorker,
+        createInferenceWorker: () => {
+          const worker = createFakeInferenceWorker(["87"]);
+          const custom: WorkerLike = {
+            onmessage: null,
+            onerror: null,
+            terminate: () => worker.terminate(),
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              if (req.type === "run_layer2_pose") {
+                const isAwayAnchor = req.photoId === initialPhotos[0]!.id;
+                queueMicrotask(() => {
+                  custom.onmessage?.({
+                    data: {
+                      type: "layer2_pose_result",
+                      requestId: req.requestId,
+                      ok: true,
+                      photoId: req.photoId,
+                      analysis: {
+                        playerCount: 1,
+                        primarySubjectBox: { x1: 0.28, y1: 0.16, x2: 0.68, y2: 0.88 },
+                        jerseyCropBox: { x1: 0.32, y1: 0.24, x2: 0.64, y2: 0.62 },
+                        eyeFocusBox: { x1: 0.42, y1: 0.18, x2: 0.54, y2: 0.28 },
+                        primaryKeypoints: stubKeypoints,
+                        faceEyeScore: isAwayAnchor ? 35 : 92,
+                        eyesVisible: !isAwayAnchor,
+                        faceOrientation: isAwayAnchor ? "away" : "frontal",
+                        poseMovementScore: 84,
+                        framingType: "whole_body",
+                        framingScore: 88,
+                      },
+                    },
+                  });
+                });
+                return;
+              }
+              if (req.type === "run_layer3_vlm") {
+                vlmKeypointChecks.push(
+                  Array.isArray(req.primaryKeypoints) &&
+                    req.primaryKeypoints.length === 17 &&
+                    Boolean(req.primarySubjectBox),
+                );
+                const isAwayAnchor = req.photoId === initialPhotos[0]!.id;
+                queueMicrotask(() => {
+                  custom.onmessage?.({
+                    data: {
+                      type: "layer3_vlm_result",
+                      requestId: req.requestId,
+                      ok: true,
+                      photoId: req.photoId,
+                      semantic: {
+                        siglipActionScore: 82,
+                        siglipPortraitScore: 76,
+                        siglipFramingScore: 80,
+                        vlmAnalyzed: true,
+                        detectedPlayers: [
+                          {
+                            team: targetTeam,
+                            jerseyNumber: null,
+                            confidence: 0.72,
+                            isPrimary: true,
+                          },
+                        ],
+                        partialObservations: isAwayAnchor
+                          ? [
+                              {
+                                playerIndex: 0,
+                                isPrimary: true,
+                                team: targetTeam,
+                                partialDigits: "8_",
+                                digitCountHint: 2,
+                                nameplateText: "MA___NALD",
+                                isGoalie: false,
+                                confidence: 0.88,
+                              },
+                            ]
+                          : [],
+                        actions: ["skating"],
+                        caption: "Skater in stride",
+                        vlmCoolnessScore: 84,
+                        vlmFaceEyesVisible: !isAwayAnchor,
+                        needsJerseyReview: true,
+                        modelUsed: "fake-vlm",
+                      },
+                    },
+                  });
+                });
+                return;
+              }
+              worker.onmessage = custom.onmessage;
+              worker.postMessage(raw);
+            },
+          };
+          return custom;
+        },
+        persistToIndexedDb: false,
+        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
+      },
+    });
+
+    expect(vlmKeypointChecks).toHaveLength(2);
+    expect(vlmKeypointChecks.every(Boolean)).toBe(true);
+
+    // Both the partial back-read anchor frame AND the unnumbered frontal finalist resolve to #87!
+    for (const photo of ranked.photos) {
+      expect(photo.matchedPlayers[0]).toMatchObject({
+        jerseyNumber: "87",
+        playerName: "Riley MacDonald",
+        source: "partial_deduction",
+      });
+    }
+    expect(ranked.selectedPhotos[0]?.matchedPlayers[0]).toMatchObject({
+      jerseyNumber: "87",
+      playerName: "Riley MacDonald",
+    });
+  });
 });

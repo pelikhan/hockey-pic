@@ -388,7 +388,12 @@ function Step({
         ) : (
           " "
         )}
-        {showsWork && ` ${fmt(step.done!)} of ${fmt(step.total!)} checked`}
+        {showsWork && (
+          <span className="funnel__checked">
+            {" "}
+            {fmt(step.done!)} of {fmt(step.total!)} checked
+          </span>
+        )}
         {captureAction ? (
           <span className="funnel__capture-actions">
             {remaining <= 0 && secondsLeft > 0 && `${formatForecast(secondsLeft)} left`}

@@ -62,7 +62,10 @@ export function PhotoImage({ photo, variant, loadImage, alt, crop, onReady }: Ph
     load(photo, variant).then(
       (blob) => {
         if (cancelled) return;
-        if (!blob) return fail();
+        if (!blob) {
+          if (photo.stageStatus !== "discovered" || hasMetrics) fail();
+          return;
+        }
         url = URL.createObjectURL(blob);
         setState({ url, failed: false });
       },
