@@ -1478,7 +1478,7 @@ export function LoupeModal({
               !layer2
                 ? "Analyze this photo before adjusting crop tightness."
                 : enhanceCropMode === "none"
-                  ? "Auto-crop is turned off in Enhance picks."
+                  ? "Auto-crop is turned off in Export Photos."
                   : photo.disableAutoCrop || committedCropAdjustment <= -100
                     ? "Already at loosest crop."
                     : null
@@ -1496,7 +1496,7 @@ export function LoupeModal({
               !layer2
                 ? "Analyze this photo before adjusting crop tightness."
                 : enhanceCropMode === "none"
-                  ? "Auto-crop is turned off in Enhance picks."
+                  ? "Auto-crop is turned off in Export Photos."
                   : !photo.disableAutoCrop && committedCropAdjustment >= 100
                     ? "Already at tightest crop."
                     : null
@@ -2314,7 +2314,7 @@ export function LoupeModal({
                 </select>
                 <p className="hint">
                   {enhanceCropMode === "none"
-                    ? "Auto-crop is turned off in Enhance picks."
+                    ? "Auto-crop is turned off in Export Photos."
                     : CROP_AGGRESSIVENESS_DESCRIPTIONS[cropAggressiveness]}
                 </p>
               </div>

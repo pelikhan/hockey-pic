@@ -630,7 +630,7 @@ export function PhotoGrid({
             <ActionButton
               aria-pressed={enhanceCropMode === "adaptive"}
               disabledReason={
-                enhanceCropMode === "none" ? "Auto-crop is turned off in Enhance picks." : null
+                enhanceCropMode === "none" ? "Auto-crop is turned off in Export Photos." : null
               }
               title="Allow cropping to the best Instagram-optimized ratio — landscape (3:2 / 4:3) or 4:5 portrait — with updated EXIF orientation and dimensions"
               onClick={() =>
@@ -650,7 +650,7 @@ export function PhotoGrid({
                 disabled={enhanceCropMode === "none"}
                 title={
                   enhanceCropMode === "none"
-                    ? "Auto-crop is turned off in Enhance picks."
+                    ? "Auto-crop is turned off in Export Photos."
                     : `Crop aggressiveness: ${CROP_AGGRESSIVENESS_DESCRIPTIONS[cropAggressiveness]}`
                 }
                 onChange={(e) =>

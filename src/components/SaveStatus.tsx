@@ -40,9 +40,6 @@ export function describeSave(summary: SaveSummary): { title: string; notes: stri
         summary.cropped !== undefined &&
         summary.cropped > 0 &&
         `Auto-cropped ${count(summary.cropped, "photo", "photos")} around the player.`,
-      summary.finderTagged !== undefined &&
-        `Finder: ${count(summary.finderTagged, "selected photo has", "selected photos have")} the Red tag.`,
-      summary.finderError,
       unchanged > 0 && `${count(unchanged, "photo was", "photos were")} already up to date.`,
       skippedNoJpeg > 0 &&
         `${count(skippedNoJpeg, "photo has", "photos have")} no JPEG, so nothing was saved for ${skippedNoJpeg === 1 ? "it" : "them"}.`,
@@ -63,7 +60,7 @@ export function SaveStatus({ progress, summary, error, onStop, onDismiss }: Save
     const { completed, total, currentFile, estimate } = progress;
     const percent = total > 0 ? Math.floor((completed / total) * 100) : 0;
     return (
-      <section className="save-status" aria-label={progress.enhancedFolder ? "Enhance picks" : "Save to Folder"}>
+      <section className="save-status" aria-label={progress.enhancedFolder ? "Export Photos" : "Save to Folder"}>
         <p id={id} className="save-status__title num">
           {progress.enhancedFolder ? "Enhancing" : "Saving"} {completed.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
           {completed < total && (
@@ -90,22 +87,18 @@ export function SaveStatus({ progress, summary, error, onStop, onDismiss }: Save
 
   const report = error ? { title: error, notes: [] } : summary && describeSave(summary);
   if (!report) return null;
-  const hasFailed = Boolean(error || summary?.failedFiles.length || summary?.finderError);
+  const hasFailed = Boolean(error || summary?.failedFiles.length);
   const savedMetadata = summary && !summary.enhancedFolder && summary.saved + summary.unchanged > 0;
-  const showHelper = savedMetadata &&
-    summary.finderTagged === undefined && !summary.finderError &&
-    typeof navigator !== "undefined" && navigator.platform?.startsWith("Mac");
   return (
     <section
       className={`save-status ${hasFailed ? "save-status--fail" : "save-status--pass"}`}
-      aria-label={summary?.enhancedFolder ? "Enhance picks" : "Save to Folder"}
+      aria-label={summary?.enhancedFolder ? "Export Photos" : "Save to Folder"}
     >
       <div className="save-status__report">
         <p className="save-status__title">{report.title}</p>
         {report.notes.map((note) => (
           <p key={note}>{note}</p>
         ))}
-        {showHelper && <p>No Finder tags added. Open Finder Tags to set up the Mac helper, then save again.</p>}
         {savedMetadata ? (
           <p>In Finder, search the source folder for the Selected-Top-200 keyword. Sort by Date Modified to see recently saved files, not rank.</p>
         ) : null}
