@@ -49,6 +49,7 @@ export interface PipelineHeaderProps {
   isCheckingPlatform?: boolean;
   phase: PipelineProgress["phase"];
   modelFailures?: PipelineProgress["modelFailures"];
+  modelLoads?: PipelineProgress["modelLoads"];
   isSaving: boolean;
   /** Name of the opened folder or card, for example "EOS_DIGITAL". */
   sourceName?: string | null;
@@ -205,7 +206,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">
             Privacy
           </a>
-          <ReportIssue report={platformReport} phase={phase} modelFailures={props.modelFailures} />
+          <ReportIssue report={platformReport} phase={phase} modelFailures={props.modelFailures} modelLoads={props.modelLoads} />
         </nav>
         {showGear && (
           <ModalDialog title="Photographic gear" onClose={() => setShowGear(false)}>

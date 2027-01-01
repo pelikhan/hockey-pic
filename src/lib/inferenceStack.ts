@@ -26,6 +26,7 @@ import type {
   Keypoint2D,
   Layer2PoseAnalysis,
   Layer3SemanticAnalysis,
+  ModelLoadDiagnostic,
   PipelineConfig,
   PoseDetection,
   RosterPlayer,
@@ -105,6 +106,7 @@ export type ModelProgressCallback = (
   modelId: string,
   percent: number,
   statusText: string,
+  load?: ModelLoadDiagnostic,
 ) => void;
 
 export const SIGLIP_PROMPT_VERSION = 5;
@@ -1311,13 +1313,13 @@ export async function buildCachedSiglipTextBank(
 }
 
 async function loadWebGpuModel<T>(
-  stage: "siglip" | "jersey_ocr",
+  stage: ModelLoadDiagnostic["stage"],
   modelId: string,
   onProgress: ModelProgressCallback | undefined,
   load: (options: {
     device: "webgpu";
     progress_callback?: ProgressCallback;
-    session_options: { extra: { session: { disable_cpu_ep_fallback: string } } };
+    session_options: { executionProviders: ["webgpu"] };
   }, precision: "fp16" | "fp32") => Promise<T>,
 ): Promise<T> {
   const key = modelFailureKey(stage, modelId);
@@ -1326,22 +1328,44 @@ async function loadWebGpuModel<T>(
 
   const label = stage === "siglip" ? "Action" : "Jersey OCR";
   const caps = await getCapabilities();
-  const precision = caps.fp16Supported ? "fp16" : "fp32";
-  const context = { modelId, precision, ...caps };
+  const precision: ModelLoadDiagnostic["precision"] = caps.fp16Supported ? "fp16" : "fp32";
+  const context = { modelId, precision, ...caps, transformers: env.version, runtime: env.backends.onnx.versions };
+  const started = performance.now();
+  let attemptNumber = 0;
+  const files = new Set<string>();
+  const loaded = new Set<string>();
+  const diagnostic = (state: ModelLoadDiagnostic["state"]): ModelLoadDiagnostic => ({
+    stage, state, precision, attempt: attemptNumber,
+    elapsedMs: Math.round(performance.now() - started),
+    filesLoaded: loaded.size, filesStarted: files.size,
+  });
   const attempt = async () => {
+    attemptNumber++;
+    files.clear();
+    loaded.clear();
+    onProgress?.(modelId, 0, `Starting ${label} WebGPU load`, diagnostic("loading"));
     if (!caps.webgpuAvailable) throw new Error(`${label} requires WebGPU; CPU fallback is disabled.`);
-    const forward = createProgressBridge(modelId, onProgress);
-    console.debug(`[hockey-pic] ${label} WebGPU load started`, context);
-    return load({
+    const forward = createProgressBridge(modelId, (id, percent, text) =>
+      onProgress?.(id, percent, text, diagnostic("loading")));
+    console.info(`[hockey-pic] ${label} WebGPU load started`, context, diagnostic("loading"));
+    const session = await load({
       device: "webgpu",
       progress_callback(info) {
         if (info.status === "initiate" || info.status === "done") {
-          console.debug(`[hockey-pic] ${label} ${info.status}: ${info.file}`);
+          files.add(info.file);
+          if (info.status === "done") loaded.add(info.file);
+          console.debug(`[hockey-pic] ${label} ${info.status}: ${info.file}`, diagnostic("loading"));
         }
         forward?.(info);
       },
-      session_options: { extra: { session: { disable_cpu_ep_fallback: "1" } } },
+      // ORT assigns some shape operations to the host even in a WebGPU session.
+      // Banning those nodes prevents Florence from initializing at all.
+      session_options: { executionProviders: ["webgpu"] },
     }, precision);
+    const ready = diagnostic("ready");
+    console.info(`[hockey-pic] ${label} WebGPU session ready`, ready);
+    onProgress?.(modelId, 100, `${label} WebGPU session ready`, ready);
+    return session;
   };
 
   try {
@@ -1354,10 +1378,11 @@ async function loadWebGpuModel<T>(
       return await attempt();
     }
   } catch (err) {
-    console.error(`[hockey-pic] ${label} WebGPU load failed`, context, err);
+    const failed = diagnostic("failed");
+    console.error(`[hockey-pic] ${label} WebGPU load failed`, context, failed, err);
     const message = `${label} WebGPU load (${precision}): ${err instanceof Error ? err.message : String(err)}`;
     failedModelLoads.set(key, message);
-    onProgress?.(modelId, 100, message);
+    onProgress?.(modelId, 100, message, failed);
     throw new Error(message, { cause: err });
   }
 }
@@ -1408,7 +1433,6 @@ async function ensureJerseyOcrSession(
           decoder_model_merged: "q4",
         },
       });
-      onProgress?.(modelId, 100, "Florence-2 WebGPU session ready");
       return { kind: "florence2", modelId, model, processor, tokenizer };
     },
   );

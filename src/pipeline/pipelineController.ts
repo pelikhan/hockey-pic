@@ -515,8 +515,9 @@ export async function runLayeredPipeline(
   );
   const inferenceClient = new InferenceWorkerClient(
     hooks?.createInferenceWorker,
-    (modelId, percent, statusText) => {
+    (modelId, percent, statusText, load) => {
       emitProgress({
+        ...(load && { modelLoads: { ...progress.modelLoads, [load.stage]: load } }),
         modelDownloadPercent: Math.round(percent),
         activeModelLabel: `${modelId} (${statusText})`,
       });

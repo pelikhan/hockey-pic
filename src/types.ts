@@ -1147,6 +1147,16 @@ export interface RankedGameOutput {
   };
 }
 
+export interface ModelLoadDiagnostic {
+  stage: "jersey_ocr" | "siglip";
+  state: "loading" | "ready" | "failed";
+  precision: "fp16" | "fp32";
+  attempt: number;
+  elapsedMs: number;
+  filesLoaded: number;
+  filesStarted: number;
+}
+
 export interface PipelineProgress {
   phase:
     | "idle"
@@ -1205,6 +1215,7 @@ export interface PipelineProgress {
   modelDownloadPercent: number | null;
   activeModelLabel: string | null;
   modelFailures?: Partial<Record<"jersey_ocr" | "siglip", string>>;
+  modelLoads?: Partial<Record<ModelLoadDiagnostic["stage"], ModelLoadDiagnostic>>;
   startedAtMs: number | null;
   elapsedMs: number;
   errorDetail?: string;
@@ -1518,6 +1529,7 @@ export type InferenceWorkerResponse =
     }
   | {
       type: "model_progress";
+      load?: ModelLoadDiagnostic;
       modelId: string;
       percent: number;
       statusText: string;

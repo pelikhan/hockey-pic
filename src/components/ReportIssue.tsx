@@ -5,7 +5,7 @@ import { ModalDialog } from "./ModalDialog";
 
 export const GITHUB_REPO_URL = "https://github.com/pelikhan/hockey-pic";
 
-type ReportContext = Pick<PipelineProgress, "phase" | "modelFailures"> & {
+type ReportContext = Pick<PipelineProgress, "phase" | "modelFailures" | "modelLoads"> & {
   report: PlatformGateReport | null;
 };
 
@@ -26,14 +26,17 @@ function failureCategory(reason: string): string {
   return "Inference failed";
 }
 
-export function issueDiagnostics({ report, phase, modelFailures }: ReportContext) {
+export function issueDiagnostics({ report, phase, modelFailures, modelLoads }: ReportContext) {
   const gpu = report?.webgpu;
+  const browserVersion = /(?:Chrome|Edg)\/(\d+)/.exec(globalThis.navigator?.userAgent ?? "")?.[1];
   return [
     `Commit SHA: ${import.meta.env.VITE_PUBLISHED_COMMIT_SHA || "unpublished build"}`,
     `Phase: ${phase}`,
-    `Browser: ${report?.isEdge ? "Edge" : report?.isChrome ? "Chrome" : "other/unknown"}`,
+    `Browser: ${report?.isEdge ? "Edge" : report?.isChrome ? "Chrome" : "other/unknown"} ${browserVersion ?? ""}`.trim(),
     `Checks: ${report?.checks.map(({ id, status }) => `${id}=${status}`).join(", ") ?? "pending"}`,
     `WebGPU: ${gpu?.webgpuAvailable ?? "unknown"}, shader-f16: ${gpu?.fp16Supported ?? "unknown"}, max buffer: ${gpu?.maxBufferSizeMb ?? "unknown"} MB`,
+    ...Object.values(modelLoads ?? {}).map(load =>
+      `${load.stage === "jersey_ocr" ? "Jersey OCR" : "Action"} load: ${load.state}, ${load.precision}, attempt ${load.attempt}, ${load.filesLoaded}/${load.filesStarted} files, ${load.elapsedMs} ms`),
     modelFailures?.jersey_ocr && `Jersey OCR: ${failureCategory(modelFailures.jersey_ocr)}`,
     modelFailures?.siglip && `Action: ${failureCategory(modelFailures.siglip)}`,
   ].filter(Boolean).join("\n");

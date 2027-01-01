@@ -13,9 +13,11 @@ test("production inference worker loads Florence-2 on WebGPU and runs jersey OCR
   assert.equal(workers.length, 1, "Run npm run build before testing the production worker");
   const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
   t.after(() => server.close());
+  const hosted = process.env.GITHUB_ACTIONS === "true";
   const browser = await chromium.launch({
     channel: "chrome",
-    args: process.env.GITHUB_ACTIONS === "true"
+    headless: hosted,
+    args: hosted
       ? ["--enable-unsafe-webgpu", "--use-angle=swiftshader", "--disable-dev-shm-usage"]
       : [],
   });
@@ -28,15 +30,31 @@ test("production inference worker loads Florence-2 on WebGPU and runs jersey OCR
     if (response.status() >= 400) console.error(response.status(), new URL(response.url()).pathname);
   });
   await page.goto(server.resolvedUrls.local[0]);
-  const result = await page.evaluate(async ({ workerUrl, name, config }) => {
-    const worker = new Worker(workerUrl, { type: "module", name });
+  const workerStarted = page.waitForEvent("worker", {
+    predicate: worker => worker.url().endsWith(workers[0]),
+  });
+  const handle = await page.evaluateHandle(({ workerUrl, name }) =>
+    new Worker(workerUrl, { type: "module", name }),
+  { workerUrl: `/assets/${workers[0]}`, name: MODEL_DB_NAME });
+  const inference = await workerStarted;
+  // Observe real command submissions, not just adapter detection or a download progress event.
+  const submissions = await inference.evaluateHandle(() => {
+    const stats = { count: 0 };
+    const submit = GPUQueue.prototype.submit;
+    GPUQueue.prototype.submit = function (commands) {
+      submit.call(this, commands);
+      stats.count++;
+    };
+    return stats;
+  });
+  const result = await page.evaluate(async ({ worker, config, hosted }) => {
     let ready = false;
     function send(request) {
       return new Promise((resolve, reject) => {
         worker.onerror = event => reject(new Error(event.message || "Worker failed to start"));
         worker.onmessage = ({ data }) => {
           if (data.type === "model_progress") {
-            if (data.modelId === config.jerseyOcrModelId && data.statusText === "Florence-2 WebGPU session ready") {
+            if (data.modelId === "onnx-community/Florence-2-base-ft" && data.load?.state === "ready") {
               ready = true;
               console.log(data.modelId, data.statusText);
             }
@@ -55,6 +73,9 @@ test("production inference worker loads Florence-2 on WebGPU and runs jersey OCR
       const { capabilities } = await send({ type: "check_capabilities", requestId: "probe" });
       console.log("Worker capabilities:", JSON.stringify(capabilities));
       if (!capabilities.webgpuAvailable) throw new Error(capabilities.adapterDescription);
+      if (!hosted && /swiftshader|llvmpipe|basic render/i.test(capabilities.adapterDescription)) {
+        throw new Error("Target-device test requires hardware WebGPU, not a software adapter");
+      }
 
       const canvas = new OffscreenCanvas(320, 320);
       const ctx = canvas.getContext("2d");
@@ -76,15 +97,19 @@ test("production inference worker loads Florence-2 on WebGPU and runs jersey OCR
         rosterHint: [{ team: config.targetTeamName, jerseyNumber: "14", playerName: "Sample" }],
       });
       return { ready, response };
-    } finally {
+    } catch (error) {
       worker.terminate();
+      throw error;
     }
   }, {
-    workerUrl: `/assets/${workers[0]}`,
-    name: MODEL_DB_NAME,
+    worker: handle,
+    hosted,
     config: { ...DEFAULT_PIPELINE_CONFIG, targetTeamName: "Synthetic" },
   });
   assert.ok(result.ready, "OCR returned without initializing Florence-2 on WebGPU");
   assert.equal(result.response.type, "layer3_jersey_ocr_result");
   assert.equal(typeof result.response.result.resolved, "boolean");
+  const count = await submissions.evaluate(stats => stats.count);
+  console.log("WebGPU queue submissions:", count);
+  assert.ok(count > 0, "Florence did not submit any WebGPU work");
 });

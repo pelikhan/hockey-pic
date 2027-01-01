@@ -1711,6 +1711,7 @@ export function App() {
         isCheckingPlatform={isCheckingPlatform}
         phase={progress.phase}
         modelFailures={progress.modelFailures}
+        modelLoads={progress.modelLoads}
         isSaving={isSaveBusy}
         sourceName={sourceName}
         photoCount={activeGamePhotos.length}
