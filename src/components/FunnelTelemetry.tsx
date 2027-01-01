@@ -400,6 +400,8 @@ function Step({
           </button>
         ) : step.dropped !== null && step.dropped > 0 ? (
           `${fmt(step.dropped)} ${DROPPED_TEXT[id]}`
+        ) : step.resolved !== null && step.resolved !== undefined ? (
+          `${fmt(step.resolved)} ${step.resolved === 1 ? "jersey" : "jerseys"} read`
         ) : showsWork ? null : step.id === "selected" ? (
           `target ${fmt(targetCount)}`
         ) : (

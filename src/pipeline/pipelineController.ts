@@ -906,6 +906,7 @@ export async function runLayeredPipeline(
 
       let layer3 = photo.layer3 ?? emptyLayer3;
       let ocrResolved = false;
+      let ocrFailed = false;
       try {
         if (model === "siglip") {
           const scores = await inferenceClient.runLayer3Siglip(
@@ -1045,7 +1046,9 @@ export async function runLayeredPipeline(
         if (activeSignal.aborted) throw error;
         // Keep the scores from the other layers if one model fails on a photo.
         if (model === "jersey_ocr") {
+          noteModelProblem("jersey_ocr", error);
           ocrFailuresInARow += 1;
+          ocrFailed = true;
         } else {
           noteModelProblem(model, error);
           if (model === "vlm") {
@@ -1054,6 +1057,10 @@ export async function runLayeredPipeline(
             vlmError = error instanceof Error ? error.message : String(error);
           }
         }
+      }
+
+      if (model === "jersey_ocr" && ocrFailed) {
+        return false;
       }
 
       if (model === "jersey_ocr" && !ocrResolved) {

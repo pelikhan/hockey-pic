@@ -1060,6 +1060,61 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
   });
 
+  it("retracts failed Jersey OCR calls instead of counting them as completed", async () => {
+    const params = await syntheticRun(12);
+    const ocrProgress: Array<{ done: number; total: number; resolved: number; message: string }> = [];
+
+    const ranked = await runLayeredPipeline({
+      ...params,
+      roster: coverageRoster,
+      hooks: {
+        ...params.hooks,
+        createInferenceWorker: () => {
+          const base = createFakeInferenceWorker(["14", "88"]);
+          const wrapped: WorkerLike = {
+            onmessage: null,
+            onerror: null,
+            terminate: () => base.terminate(),
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              base.onmessage = (event) => wrapped.onmessage?.(event);
+              if (req.type === "run_layer3_jersey_ocr") {
+                setTimeout(() => {
+                  wrapped.onmessage?.({
+                    data: {
+                      type: "layer3_jersey_ocr_result",
+                      requestId: req.requestId,
+                      photoId: req.photoId,
+                      ok: false,
+                      error: "simulated florence2 OOM",
+                    },
+                  } as MessageEvent);
+                }, 0);
+                return;
+              }
+              base.postMessage(raw);
+            },
+          };
+          return wrapped;
+        },
+      },
+      onProgress: (p) => {
+        if (p.phase === "layer3_jersey_ocr" || (p.jerseyOcrTotal ?? 0) > 0) {
+          ocrProgress.push({
+            done: p.jerseyOcrCompleted ?? 0,
+            total: p.jerseyOcrTotal ?? 0,
+            resolved: p.jerseyOcrResolved ?? 0,
+            message: p.message,
+          });
+        }
+      },
+    });
+
+    expect(ocrProgress.every((entry) => entry.done === 0)).toBe(true);
+    expect(ocrProgress.some((entry) => entry.message.includes("Fast jersey OCR failed"))).toBe(true);
+    expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
+  });
+
   it("keeps Capture, Pose & Eyes, Player Sharp, and Distinct moving past the first batch even when streamed SigLIP is slow", async () => {
     const params = await syntheticRun(48);
     // 4 distinct scenes (12 photos each) so Distinct emits 3+ Action chunks mid-run,

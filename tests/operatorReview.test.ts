@@ -520,10 +520,54 @@ describe("filter funnel", () => {
       status: "current",
       done: 6,
       total: 12,
-      kept: 12,
+      kept: 6,
       dropped: null,
+      resolved: 4,
     });
     expect(streamedJerseyOcr[5]).toMatchObject({ id: "action", status: "upcoming", kept: null });
+
+    // A photo resolved by Jersey OCR before SigLIP Action has scored it stays at jersey_ocr depth,
+    // and queued-but-not-yet-checked Jersey OCR does not echo Distinct survivors as kept.
+    const ocrOnlyPhoto = photo("ocrOnly", {
+      stageStatus: "layer3_scored",
+      layer1: sharp,
+      layer2: pose,
+      layer3: {
+        siglipActionScore: null,
+        siglipPortraitScore: null,
+        siglipFramingScore: null,
+        vlmAnalyzed: true,
+        detectedPlayers: [],
+        actions: [],
+        caption: "",
+        vlmCoolnessScore: null,
+        vlmFaceEyesVisible: null,
+        needsJerseyReview: false,
+        modelUsed: "onnx-community/Florence-2-base-ft",
+      },
+    });
+    const ocrQueuedOnly = summarizeFunnel([ocrOnlyPhoto], {
+      ...createInitialProgress(100),
+      phase: "scanning",
+      layer1Completed: 45,
+      distinctTotal: 20,
+      distinctCompleted: 18,
+      distinctSurvivors: 12,
+      distinctDuplicates: 6,
+      jerseyOcrTotal: 4,
+      jerseyOcrPlannedTotal: 450,
+      jerseyOcrCompleted: 0,
+      jerseyOcrResolved: 0,
+    });
+    expect(ocrQueuedOnly[4]).toMatchObject({
+      id: "jersey_ocr",
+      status: "current",
+      done: 0,
+      total: 450,
+      kept: null,
+      resolved: null,
+    });
+    expect(ocrQueuedOnly[5]).toMatchObject({ id: "action", status: "upcoming", kept: null });
 
     const streamedAction = summarizeFunnel([], {
       ...createInitialProgress(100),
