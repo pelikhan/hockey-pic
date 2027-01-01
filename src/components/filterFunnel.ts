@@ -31,6 +31,8 @@ export interface FunnelStep {
   /** Photos processed so far, for steps that report progress. */
   done: number | null;
   total: number | null;
+  /** Photos where Jersey OCR resolved a confirmed roster player number. */
+  resolved?: number | null;
   status: "done" | "current" | "upcoming";
 }
 
@@ -43,7 +45,7 @@ export function funnelDepth(photo: PhotoRecord): number {
   if (!hasPreview(photo) || !photo.layer2) return 0;
   if (isPhotoBlurry(photo)) return 1;
   if (photo.stageStatus === "burst_duplicate") return 2;
-  if (photo.layer3 && (photo.layer3.siglipActionScore !== null || photo.layer3.vlmAnalyzed)) {
+  if (photo.layer3 && photo.layer3.siglipActionScore !== null) {
     return 5;
   }
   return 4;
@@ -129,7 +131,7 @@ export function summarizeFunnel(
     reached[1] = Math.max(reached[1]!, poseLiveKept);
     reached[2] = Math.max(reached[2]!, p.playerSharpSurvivors);
     reached[3] = Math.max(reached[3]!, p.distinctSurvivors);
-    reached[4] = Math.max(reached[4]!, p.distinctSurvivors);
+    reached[4] = Math.max(reached[4]!, p.jerseyOcrCompleted ?? 0);
     reached[5] = Math.max(reached[5]!, p.layer3Survivors ?? 0);
     reached[6] = Math.max(reached[6]!, p.selectedCount);
     for (let i = FUNNEL_STEPS.length - 2; i >= 0; i -= 1) {
@@ -275,19 +277,28 @@ export function summarizeFunnel(
         ocrTotal > 0
           ? { done: ocrDone, total: status === "current" ? plannedTotal : ocrTotal }
           : null;
+      const resolved =
+        p.jerseyOcrResolved !== undefined && (ocrDone > 0 || p.jerseyOcrResolved > 0)
+          ? p.jerseyOcrResolved
+          : null;
       if (status === "current" && progress) {
-        const kept =
-          p.distinctSurvivors > 0 ? p.distinctSurvivors : ocrDone > 0 ? ocrDone : null;
         return {
           ...base,
           ...progress,
-          kept,
+          kept: ocrDone > 0 ? ocrDone : null,
           dropped: null,
+          resolved,
         };
       }
       return status === "done"
-        ? { ...base, ...progress, kept: reached[i]!, dropped: reached[i - 1]! - reached[i]! }
-        : { ...base, ...progress, kept: null, dropped: null };
+        ? {
+            ...base,
+            ...progress,
+            kept: reached[i]!,
+            dropped: reached[i - 1]! - reached[i]!,
+            resolved,
+          }
+        : { ...base, ...progress, kept: null, dropped: null, resolved: null };
     }
     if (id === "action") {
       const plannedTotal = Math.max(p.layer3Total, p.layer3PlannedTotal ?? 0);

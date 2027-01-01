@@ -759,10 +759,9 @@ export async function runLayeredPipeline(
         jerseyOcrStreamQueued - jerseyOcrStreamRetracted,
       );
       const maxOcrBudget = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
-      const plannedTotal = Math.max(
-        liveTotal,
-        Math.min(getPlayerSharpPlannedTotal(), maxOcrBudget),
-      );
+      const plannedTotal = distinctDone
+        ? liveTotal
+        : Math.max(liveTotal, Math.min(getPlayerSharpPlannedTotal(), maxOcrBudget));
       return {
         jerseyOcrCompleted: jerseyOcrStreamCompleted,
         jerseyOcrTotal: liveTotal,
@@ -778,10 +777,9 @@ export async function runLayeredPipeline(
         actionStreamQueued - actionStreamRetracted,
       );
       const maxActionBudget = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
-      const plannedTotal = Math.max(
-        liveTotal,
-        Math.min(getPlayerSharpPlannedTotal(), maxActionBudget),
-      );
+      const plannedTotal = distinctDone
+        ? liveTotal
+        : Math.max(liveTotal, Math.min(getPlayerSharpPlannedTotal(), maxActionBudget));
       return {
         layer3Completed: actionStreamCompleted,
         layer3Total: liveTotal,
@@ -826,7 +824,10 @@ export async function runLayeredPipeline(
       } else if (phase === "grouping_bursts") {
         message = "Choosing distinct photos from each burst...";
       } else if (phase === "layer3_jersey_ocr") {
-        message = `Fast jersey OCR: ${jerseyOcrStreamCompleted.toLocaleString()} / ${Math.max(jerseyOcrStreamCompleted, jerseyOcrStreamQueued - jerseyOcrStreamRetracted).toLocaleString()}`;
+        message = withModelProblem(
+          `Fast jersey OCR: ${jerseyOcrStreamCompleted.toLocaleString()} / ${Math.max(jerseyOcrStreamCompleted, jerseyOcrStreamQueued - jerseyOcrStreamRetracted).toLocaleString()}`,
+          "jersey_ocr",
+        );
       } else {
         message = withModelProblem(
           `Scoring action and portraits: ${actionStreamCompleted.toLocaleString()} / ${Math.max(actionStreamCompleted, actionStreamQueued - actionStreamRetracted).toLocaleString()}`,
@@ -980,6 +981,7 @@ export async function runLayeredPipeline(
 
       let layer3 = photo.layer3 ?? emptyLayer3;
       let ocrResolved = false;
+      let ocrFailed = false;
       try {
         if (model === "siglip") {
           const scores = await inferenceClient.runLayer3Siglip(
@@ -1119,7 +1121,9 @@ export async function runLayeredPipeline(
         if (activeSignal.aborted) throw error;
         // Keep the scores from the other layers if one model fails on a photo.
         if (model === "jersey_ocr") {
+          noteModelProblem("jersey_ocr", error);
           ocrFailuresInARow += 1;
+          ocrFailed = true;
         } else {
           noteModelProblem(model, error);
           if (model === "vlm") {
@@ -1128,6 +1132,10 @@ export async function runLayeredPipeline(
             vlmError = error instanceof Error ? error.message : String(error);
           }
         }
+      }
+
+      if (model === "jersey_ocr" && ocrFailed) {
+        return false;
       }
 
       if (model === "jersey_ocr" && !ocrResolved) {
@@ -1636,7 +1644,10 @@ export async function runLayeredPipeline(
             ...jerseyOcrStreamCounts(),
             ...actionStreamCounts(),
             message: ocrEnabled
-              ? `Fast jersey OCR: ${jerseyOcrStreamCompleted.toLocaleString()} / ${Math.max(jerseyOcrStreamCompleted, jerseyOcrStreamQueued - jerseyOcrStreamRetracted).toLocaleString()}`
+              ? withModelProblem(
+                  `Fast jersey OCR: ${jerseyOcrStreamCompleted.toLocaleString()} / ${Math.max(jerseyOcrStreamCompleted, jerseyOcrStreamQueued - jerseyOcrStreamRetracted).toLocaleString()}`,
+                  "jersey_ocr",
+                )
               : withModelProblem(
                   `Scoring action and portraits: ${actionStreamCompleted.toLocaleString()} / ${Math.max(actionStreamCompleted, actionStreamQueued - actionStreamRetracted).toLocaleString()}`,
                   "siglip",
@@ -1720,7 +1731,10 @@ export async function runLayeredPipeline(
                 ...(distinctDone
                   ? {
                       phase: "layer3_jersey_ocr" as const,
-                      message: `Fast jersey OCR: ${jerseyOcrStreamCompleted.toLocaleString()} / ${liveOcrTotal.toLocaleString()}`,
+                      message: withModelProblem(
+                        `Fast jersey OCR: ${jerseyOcrStreamCompleted.toLocaleString()} / ${liveOcrTotal.toLocaleString()}`,
+                        "jersey_ocr",
+                      ),
                     }
                   : {}),
                 ...jerseyOcrStreamCounts(),
