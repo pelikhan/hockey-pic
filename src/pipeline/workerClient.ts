@@ -5,6 +5,7 @@ import type {
   GroupSubjectSharpnessInput,
   InferenceWorkerRequest,
   InferenceWorkerResponse,
+  JerseyOcrInferenceResult,
   Keypoint2D,
   Layer2PoseAnalysis,
   Layer3SemanticAnalysis,
@@ -627,6 +628,32 @@ export class InferenceWorkerClient {
         : {}),
       siglipFallbackReason: res.siglipFallbackReason ?? null,
     };
+  }
+
+  async runLayer3JerseyOcr(
+    params: {
+      photoId: string;
+      imageBlob: Blob;
+      jerseyCropBox: BoundingBoxNormalized | null;
+      primaryKeypoints?: Keypoint2D[] | null;
+      primarySubjectBox?: BoundingBoxNormalized | null;
+      gameJersey: GameJersey | null;
+      config: PipelineConfig;
+      rosterHint: RosterPlayer[];
+    },
+    signal?: AbortSignal,
+  ): Promise<JerseyOcrInferenceResult> {
+    const res = await this.send<
+      Extract<InferenceWorkerResponse, { type: "layer3_jersey_ocr_result" }>
+    >(
+      (requestId) => ({
+        type: "run_layer3_jersey_ocr",
+        requestId,
+        ...params,
+      }),
+      signal,
+    );
+    return res.result;
   }
 
   async runLayer3Vlm(

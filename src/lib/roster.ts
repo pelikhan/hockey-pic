@@ -691,7 +691,7 @@ export function isConfirmedMatch(photo: PhotoRecord, player: MatchedPlayer): boo
   }
 
   return (
-    (!player.source || player.source === "vlm") &&
+    (!player.source || player.source === "vlm" || player.source === "jersey_ocr") &&
     !photo.layer3?.needsJerseyReview &&
     player.confidence >= 0.65
   );

@@ -43,7 +43,7 @@ function photoTimestampMs(photo: PhotoRecord): number {
  * hard-lock `AllDifferent` exclusions or masquerade as confirmed VLM anchors.
  */
 function isDirectVlmPlayerRead(player: Pick<DetectedJerseyPlayer, "source">): boolean {
-  return !player.source;
+  return !player.source || player.source === "jersey_ocr";
 }
 
 function computePhotoIdentitySignature(photo: PhotoRecord): string {

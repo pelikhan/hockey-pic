@@ -391,10 +391,11 @@ function parseDetectedPlayers(
       ? data.players
       : [];
 
-  let uncertain = false;
+  let primaryUncertain = false;
   const players: DetectedJerseyPlayer[] = [];
   const partialObservations: PartialIdentityObservation[] = [];
   const playerIsGoalieFlags: boolean[] = [];
+  const playerUncertainFlags: boolean[] = [];
   const checkSnoKingColors = isSnoKingTargetTeam(targetTeamName);
 
   for (const entry of rawList) {
@@ -402,11 +403,12 @@ function parseDetectedPlayers(
       continue;
     }
     const rec = entry as Record<string, unknown>;
+    let entryUncertain = false;
     let team = cleanTeamName(rec.team, targetTeamName);
     const rawJersey = rec.jerseyNumber ?? rec.jersey_number ?? rec.number;
     const jersey = cleanJerseyNumber(rawJersey);
     if (jersey.uncertain) {
-      uncertain = true;
+      entryUncertain = true;
     }
 
     const rawConf = Number(rec.confidence);
@@ -426,7 +428,7 @@ function parseDetectedPlayers(
     if (numberComplete === false && finalJersey !== null) {
       finalJersey = null;
       confidence = 0;
-      uncertain = true;
+      entryUncertain = true;
     }
 
     // Small 2B VLMs often hallucinate cut-off vertical strokes (e.g. half of 47/14/21)
@@ -437,7 +439,7 @@ function parseDetectedPlayers(
     ) {
       finalJersey = null;
       confidence = 0;
-      uncertain = true;
+      entryUncertain = true;
     }
 
     // Guard against the VLM echoing Sno-King when its own observed jersey colors contradict it
@@ -456,7 +458,7 @@ function parseDetectedPlayers(
       !SNOKING_GREEN_CUE_REGEX.test(jerseyColors)
     ) {
       team = "Opponent";
-      uncertain = true;
+      entryUncertain = true;
     }
 
     const isPrimary = Boolean(rec.isPrimary ?? rec.primary ?? false);
@@ -532,6 +534,7 @@ function parseDetectedPlayers(
       jerseyColor: parsedColor,
     });
     playerIsGoalieFlags.push(entryGoalie);
+    playerUncertainFlags.push(entryUncertain);
 
     if (hasPartialCue) {
       const obsConf =
@@ -565,7 +568,7 @@ function parseDetectedPlayers(
 
   let primaryIdx = primaryIndices.length > 0 ? primaryIndices[0] : -1;
   if (primaryIndices.length > 1) {
-    uncertain = true;
+    primaryUncertain = true;
     let bestIdx = primaryIndices[0];
     for (const idx of primaryIndices) {
       if (players[idx].confidence > players[bestIdx].confidence) {
@@ -601,7 +604,13 @@ function parseDetectedPlayers(
     topLevelGoalie ||
     (primaryIdx >= 0 && Boolean(playerIsGoalieFlags[primaryIdx]));
 
-  return { players, partialObservations, uncertain, primaryIsGoalie };
+  if (primaryIdx >= 0 && playerUncertainFlags[primaryIdx]) {
+    primaryUncertain = true;
+  } else if (primaryIdx < 0 && playerUncertainFlags.some(Boolean)) {
+    primaryUncertain = true;
+  }
+
+  return { players, partialObservations, uncertain: primaryUncertain, primaryIsGoalie };
 }
 
 function parseHockeyActions(rawActions: unknown): HockeyAction[] {
@@ -768,14 +777,16 @@ export function parseVlmJsonWithMeta(
     data.needsJerseyReview ?? data.needs_review,
   );
 
-  const hasIncompletePlayer =
-    detectedPlayers.length === 0 ||
-    detectedPlayers.some(
-      (p) => !p.jerseyNumber || !p.team || p.confidence < 0.65,
-    );
+  const primaryPlayer =
+    detectedPlayers.find((p) => p.isPrimary) ?? detectedPlayers[0] ?? null;
+  const hasIncompletePrimary =
+    !primaryPlayer ||
+    !primaryPlayer.jerseyNumber ||
+    !primaryPlayer.team ||
+    primaryPlayer.confidence < 0.65;
 
   const needsJerseyReview =
-    Boolean(explicitNeedsReview) || uncertain || hasIncompletePlayer;
+    Boolean(explicitNeedsReview) || uncertain || hasIncompletePrimary;
 
   const resolvedModel =
     typeof data.modelUsed === "string" && data.modelUsed.trim()

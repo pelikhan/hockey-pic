@@ -1,12 +1,16 @@
 import {
   AutoModel,
   AutoProcessor,
+  AutoTokenizer,
   AutoModelForImageTextToText,
+  Florence2ForConditionalGeneration,
   RawImage,
   SiglipVisionModel,
   env,
   pipeline,
+  type ImageToTextPipeline,
   type PreTrainedModel,
+  type PreTrainedTokenizer,
   type Processor,
   type ProgressCallback,
   type ProgressInfo,
@@ -18,6 +22,7 @@ import {
 import type {
   BoundingBoxNormalized,
   GameJersey,
+  JerseyOcrInferenceResult,
   Keypoint2D,
   Layer2PoseAnalysis,
   Layer3SemanticAnalysis,
@@ -53,7 +58,15 @@ import {
   unloadVitPoseRefinementSession,
 } from "./vitposeRefinement";
 import { selectPanoramicVitPosePriorityIndices } from "./panoramicDetection";
-import { buildRectifiedJerseyDetailStripRgba } from "./jerseyRoi";
+import { buildRectifiedJerseyDetailStripRgba, warpRectifiedCropRgba } from "./jerseyRoi";
+import {
+  DEFAULT_JERSEY_OCR_MODEL_ID,
+  computePrimaryPlayerOcrCropBox,
+  interpretJerseyOcrReads,
+  mapFlorenceOcrRegionsToReads,
+  planJerseyOcrRois,
+  type JerseyOcrRawRead,
+} from "./jerseyOcr";
 import { applyTeamJersey } from "./teamJersey";
 import { defaultExifMetadata } from "./canonContainer";
 import { computeLayer1MetricsFromRgba } from "./imageMetrics";
@@ -308,6 +321,22 @@ interface SiglipModelSession {
   fastTextBank?: CachedSiglipTextBank | null;
 }
 
+type JerseyOcrModelSession =
+  | {
+      kind: "florence2";
+      modelId: string;
+      device: RuntimeDevice;
+      model: PreTrainedModel;
+      processor: Processor;
+      tokenizer: PreTrainedTokenizer;
+    }
+  | {
+      kind: "image_to_text";
+      modelId: string;
+      device: RuntimeDevice;
+      recognizer: ImageToTextPipeline;
+    };
+
 interface VlmModelSession {
   modelId: string;
   device: RuntimeDevice;
@@ -316,11 +345,12 @@ interface VlmModelSession {
 }
 
 type VisionStage = "pose" | "encoder";
-type ModelStage = VisionStage | "siglip" | "vlm";
+type ModelStage = VisionStage | "siglip" | "jersey_ocr" | "vlm";
 
 let cachedCapabilities: WebGpuCapabilityReport | null = null;
 const visionSessions: Partial<Record<VisionStage, VisionModelSession>> = {};
 let siglipSession: SiglipModelSession | null = null;
+let jerseyOcrSession: JerseyOcrModelSession | null = null;
 let vlmSession: VlmModelSession | null = null;
 const failedModelLoads = new Map<string, string>();
 // Tracks a confirmed active target-team goalie number seen during the current game session
@@ -404,6 +434,7 @@ function hasOtherResidentSessions(stage: ModelStage): boolean {
     (stage !== "encoder" && visionSessions.encoder) ||
     (stage !== "pose" && (visionSessions.pose || hasActiveVitPoseRefinementSession())) ||
     (stage !== "siglip" && siglipSession) ||
+    (stage !== "jersey_ocr" && jerseyOcrSession) ||
     (stage !== "vlm" && vlmSession),
   );
 }
@@ -422,6 +453,7 @@ async function unloadOtherSessions(stage: ModelStage): Promise<void> {
     await unloadVitPoseRefinementSession();
   }
   if (stage !== "siglip") await unloadSiglipSession();
+  if (stage !== "jersey_ocr") await unloadJerseyOcrSession();
   if (stage !== "vlm") await unloadVlmSession();
 }
 
@@ -555,6 +587,23 @@ async function unloadSiglipSession(): Promise<void> {
   }
 }
 
+async function unloadJerseyOcrSession(): Promise<void> {
+  if (!jerseyOcrSession) {
+    return;
+  }
+  const current = jerseyOcrSession;
+  jerseyOcrSession = null;
+  try {
+    if (current.kind === "florence2") {
+      await current.model.dispose();
+    } else {
+      await current.recognizer.dispose();
+    }
+  } catch {
+    // Ignore session disposal errors
+  }
+}
+
 async function unloadVlmSession(): Promise<void> {
   if (!vlmSession) {
     return;
@@ -580,6 +629,7 @@ export async function unloadAllModels(): Promise<void> {
       unloadVitPoseRefinementSession(),
       unloadVisionSession("encoder"),
       unloadSiglipSession(),
+      unloadJerseyOcrSession(),
       unloadVlmSession(),
     ]);
   });
@@ -1337,6 +1387,134 @@ async function ensureSiglipSession(
   }
 }
 
+async function loadJerseyOcrSessionOnce(
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<JerseyOcrModelSession> {
+  const caps = await getCapabilities();
+  const progress_callback = createProgressBridge(modelId, onProgress);
+
+  if (modelId.toLowerCase().includes("florence-2")) {
+    const [processor, tokenizer] = await Promise.all([
+      AutoProcessor.from_pretrained(modelId, { progress_callback }),
+      AutoTokenizer.from_pretrained(modelId, { progress_callback }),
+    ]);
+
+    const florenceDtype = {
+      embed_tokens: caps.fp16Supported ? "fp16" : "fp32",
+      vision_encoder: caps.fp16Supported ? "fp16" : "fp32",
+      encoder_model: "q4",
+      decoder_model_merged: "q4",
+    } as const;
+
+    if (caps.webgpuAvailable) {
+      try {
+        const model = await Florence2ForConditionalGeneration.from_pretrained(modelId, {
+          device: "webgpu",
+          dtype: florenceDtype,
+          progress_callback,
+        });
+        return { kind: "florence2", modelId, device: "webgpu", model, processor, tokenizer };
+      } catch {
+        // Fall through to CPU/WASM
+      }
+    }
+
+    const cpuDevice = defaultCpuFallbackDevice();
+    const model = await Florence2ForConditionalGeneration.from_pretrained(modelId, {
+      device: cpuDevice,
+      dtype: {
+        embed_tokens: "fp16",
+        vision_encoder: "fp16",
+        encoder_model: "q4",
+        decoder_model_merged: "q4",
+      },
+      progress_callback,
+    }).catch(() =>
+      Florence2ForConditionalGeneration.from_pretrained(modelId, {
+        device: cpuDevice,
+        dtype: {
+          embed_tokens: "fp32",
+          vision_encoder: "fp32",
+          encoder_model: "q4",
+          decoder_model_merged: "q4",
+        },
+        progress_callback,
+      }),
+    );
+    return { kind: "florence2", modelId, device: cpuDevice, model, processor, tokenizer };
+  }
+
+  if (caps.webgpuAvailable) {
+    try {
+      const recognizer = await pipeline("image-to-text", modelId, {
+        device: "webgpu",
+        dtype: caps.fp16Supported ? "fp16" : "fp32",
+        progress_callback,
+      });
+      return { kind: "image_to_text", modelId, device: "webgpu", recognizer };
+    } catch {
+      // Fall through to CPU/WASM
+    }
+  }
+
+  const cpuDevice = defaultCpuFallbackDevice();
+  const recognizer = await pipeline("image-to-text", modelId, {
+    device: cpuDevice,
+    dtype: "q8",
+    progress_callback,
+  }).catch(() =>
+    pipeline("image-to-text", modelId, {
+      device: cpuDevice,
+      dtype: "fp32",
+      progress_callback,
+    }),
+  );
+  return { kind: "image_to_text", modelId, device: cpuDevice, recognizer };
+}
+
+async function ensureJerseyOcrSession(
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<JerseyOcrModelSession> {
+  if (jerseyOcrSession && jerseyOcrSession.modelId === modelId) {
+    return jerseyOcrSession;
+  }
+
+  const failKey = modelFailureKey("jersey_ocr", modelId);
+  const priorError = failedModelLoads.get(failKey);
+  if (priorError !== undefined) {
+    throw new Error(priorError);
+  }
+
+  await unloadJerseyOcrSession();
+
+  try {
+    jerseyOcrSession = await loadJerseyOcrSessionOnce(modelId, onProgress);
+    return jerseyOcrSession;
+  } catch (err) {
+    if (
+      hasOtherResidentSessions("jersey_ocr") &&
+      !isLikelyNetworkOrNotFoundError(err)
+    ) {
+      await unloadOtherSessions("jersey_ocr");
+      try {
+        jerseyOcrSession = await loadJerseyOcrSessionOnce(modelId, onProgress);
+        return jerseyOcrSession;
+      } catch (retryErr) {
+        const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        failedModelLoads.set(failKey, msg);
+        onProgress?.(modelId, 100, "Unavailable — falling back to VLM");
+        throw retryErr;
+      }
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    failedModelLoads.set(failKey, msg);
+    onProgress?.(modelId, 100, "Unavailable — falling back to VLM");
+    throw err;
+  }
+}
+
 async function loadVlmSessionOnce(
   modelId: string,
   onProgress?: ModelProgressCallback,
@@ -1965,6 +2143,261 @@ export function stackRgbImages(top: RawImage, bottom: RawImage, gap = 12): RawIm
     row += image.height + gap;
   }
   return new RawImage(data, width, height, 3);
+}
+
+function rgbaToRawImageRgb(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+): RawImage {
+  const rgb = new Uint8ClampedArray(width * height * 3);
+  for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
+    rgb[j] = rgba[i]!;
+    rgb[j + 1] = rgba[i + 1]!;
+    rgb[j + 2] = rgba[i + 2]!;
+  }
+  return new RawImage(rgb, width, height, 3);
+}
+
+function extractImageToTextString(output: unknown): string {
+  if (Array.isArray(output)) {
+    const first = output[0] as { generated_text?: unknown } | undefined;
+    return typeof first?.generated_text === "string" ? first.generated_text : "";
+  }
+  if (output && typeof output === "object" && "generated_text" in output) {
+    const text = (output as { generated_text?: unknown }).generated_text;
+    return typeof text === "string" ? text : "";
+  }
+  return "";
+}
+
+/**
+ * Runs the lightweight Stage 3B-1 jersey OCR front-end (e.g. `onnx-community/Florence-2-base-ft`)
+ * on primary-player crops so `Qwen3-VL-2B` only handles ambiguous frames.
+ */
+export async function runJerseyOcrInference(
+  imageBlob: Blob,
+  jerseyCropBox: BoundingBoxNormalized | null,
+  gameJersey: GameJersey | null,
+  config: PipelineConfig,
+  rosterHint: RosterPlayer[],
+  onProgress?: ModelProgressCallback,
+  primaryKeypoints?: Keypoint2D[] | null,
+  primarySubjectBox?: BoundingBoxNormalized | null,
+): Promise<JerseyOcrInferenceResult> {
+  configureTransformersEnv();
+
+  const modelId = config.jerseyOcrModelId?.trim() || DEFAULT_JERSEY_OCR_MODEL_ID;
+
+  return serializeInference(async () => {
+    const rawImage = await decodeImageSafely(imageBlob);
+    if (!rawImage) {
+      return interpretJerseyOcrReads({
+        reads: [],
+        roster: rosterHint,
+        targetTeamName: config.targetTeamName,
+        gameJersey,
+        modelId,
+        primarySubjectBox,
+      });
+    }
+
+    const rgbFull = rawImage.rgb();
+    const rawCrop = jerseyCropBox
+      ? cropRawImageNormalized(rgbFull, jerseyCropBox)
+      : null;
+
+    const isOpponentTorso = Boolean(
+      rawCrop &&
+        isSnoKingTargetTeam(config.targetTeamName) &&
+        detectOpponentTorsoFromRgb(
+          new Uint8ClampedArray(rawCrop.data),
+          rawCrop.width,
+          rawCrop.height,
+        ),
+    );
+    if (isOpponentTorso || (gameJersey?.mainPlayer && gameJersey.mainPlayer !== gameJersey.team)) {
+      return interpretJerseyOcrReads({
+        reads: [],
+        roster: rosterHint,
+        targetTeamName: config.targetTeamName,
+        gameJersey,
+        isOpponentTorso,
+        modelId,
+        primarySubjectBox,
+      });
+    }
+
+    const session = await ensureJerseyOcrSession(modelId, onProgress);
+
+    if (session.kind === "florence2") {
+      const playerCropBox = computePrimaryPlayerOcrCropBox(
+        primarySubjectBox,
+        jerseyCropBox,
+      );
+      if (!playerCropBox) {
+        return interpretJerseyOcrReads({
+          reads: [],
+          roster: rosterHint,
+          targetTeamName: config.targetTeamName,
+          gameJersey,
+          isOpponentTorso,
+          modelId,
+          primarySubjectBox,
+        });
+      }
+
+      const cropImg = cropRawImageNormalized(rgbFull, playerCropBox);
+      if (!cropImg) {
+        return interpretJerseyOcrReads({
+          reads: [],
+          roster: rosterHint,
+          targetTeamName: config.targetTeamName,
+          gameJersey,
+          isOpponentTorso,
+          modelId,
+          primarySubjectBox,
+        });
+      }
+      const task = "<OCR_WITH_REGION>";
+      const flProc = session.processor as Processor & {
+        construct_prompts: (t: string) => string[];
+        post_process_generation: (
+          text: string,
+          t: string,
+          size: [number, number],
+        ) => Record<string, { labels?: string[]; quad_boxes?: number[][] }>;
+      };
+      const prompts = flProc.construct_prompts(task);
+      let textInputs: Record<string, unknown> | null = null;
+      let visionInputs: Record<string, unknown> | null = null;
+      let generatedIds: unknown = null;
+      let generatedText: string;
+      try {
+        textInputs = session.tokenizer(prompts) as unknown as Record<string, unknown>;
+        visionInputs = (await session.processor(cropImg)) as Record<string, unknown>;
+        generatedIds = await session.model.generate({
+          ...textInputs,
+          ...visionInputs,
+          max_new_tokens: 64,
+        });
+        generatedText =
+          session.tokenizer.batch_decode(generatedIds as Tensor, {
+            skip_special_tokens: false,
+          })[0] ?? "";
+      } finally {
+        disposeTensors(textInputs);
+        disposeTensors(visionInputs);
+        disposeTensors(generatedIds);
+      }
+      const parsed = flProc.post_process_generation(
+        generatedText,
+        task,
+        cropImg.size as [number, number],
+      );
+      const ocrRegion = parsed[task] ?? {};
+      const reads = mapFlorenceOcrRegionsToReads(
+        ocrRegion.labels ?? [],
+        ocrRegion.quad_boxes ?? [],
+        cropImg.width,
+        cropImg.height,
+      );
+
+      const decision = interpretJerseyOcrReads({
+        reads,
+        roster: rosterHint,
+        targetTeamName: config.targetTeamName,
+        gameJersey,
+        isOpponentTorso,
+        modelId,
+        primarySubjectBox,
+      });
+      if (decision.resolved) {
+        recordConfirmedActiveGoalie(decision.semantic, config, rosterHint);
+      }
+      return decision;
+    }
+
+    const plans = planJerseyOcrRois(
+      primaryKeypoints,
+      primarySubjectBox,
+      jerseyCropBox,
+      rawImage.width,
+      rawImage.height,
+    );
+    if (plans.length === 0) {
+      return interpretJerseyOcrReads({
+        reads: [],
+        roster: rosterHint,
+        targetTeamName: config.targetTeamName,
+        gameJersey,
+        modelId,
+        primarySubjectBox,
+      });
+    }
+
+    const rgbaFull =
+      rawImage.channels === 4
+        ? rawImage.data instanceof Uint8ClampedArray
+          ? rawImage.data
+          : new Uint8ClampedArray(rawImage.data)
+        : new Uint8ClampedArray(rawImage.clone().rgba().data);
+
+    const reads: JerseyOcrRawRead[] = [];
+
+    for (const plan of plans) {
+      const warpedRgba = warpRectifiedCropRgba(
+        rgbaFull,
+        rawImage.width,
+        rawImage.height,
+        plan.roi,
+        plan.outWidth,
+        plan.outHeight,
+      );
+      const cropImage = rgbaToRawImageRgb(warpedRgba, plan.outWidth, plan.outHeight);
+      const rawOut = await session.recognizer(cropImage, {
+        max_new_tokens: plan.kind === "nameplate" ? 16 : 8,
+      });
+      const text = extractImageToTextString(rawOut).trim();
+      reads.push({
+        kind: plan.kind,
+        text,
+        roiConfidence: plan.roi.confidence,
+        box: plan.roi.box,
+      });
+
+      // Early exit after `back_number` when it alone yields an unambiguous roster match.
+      if (plan.kind === "back_number" && text.length > 0) {
+        const earlyDecision = interpretJerseyOcrReads({
+          reads,
+          roster: rosterHint,
+          targetTeamName: config.targetTeamName,
+          gameJersey,
+          isOpponentTorso,
+          modelId,
+          primarySubjectBox,
+        });
+        if (earlyDecision.resolved) {
+          recordConfirmedActiveGoalie(earlyDecision.semantic, config, rosterHint);
+          return earlyDecision;
+        }
+      }
+    }
+
+    const decision = interpretJerseyOcrReads({
+      reads,
+      roster: rosterHint,
+      targetTeamName: config.targetTeamName,
+      gameJersey,
+      isOpponentTorso,
+      modelId,
+      primarySubjectBox,
+    });
+    if (decision.resolved) {
+      recordConfirmedActiveGoalie(decision.semantic, config, rosterHint);
+    }
+    return decision;
+  });
 }
 
 /**

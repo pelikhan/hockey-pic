@@ -4,6 +4,7 @@ import type {
 } from "../types";
 import {
   probeWebGpuCapabilities,
+  runJerseyOcrInference,
   runPoseInference,
   runSiglipEmbeddings,
   runSiglipZeroShot,
@@ -91,6 +92,27 @@ export async function handleInferenceWorkerRequest(
             ? { siglipPromptVersion: scores.siglipPromptVersion }
             : {}),
           siglipFallbackReason: scores.siglipFallbackReason,
+        });
+        return;
+      }
+
+      case "run_layer3_jersey_ocr": {
+        const result = await runJerseyOcrInference(
+          request.imageBlob,
+          request.jerseyCropBox,
+          request.gameJersey,
+          request.config,
+          request.rosterHint,
+          onProgress,
+          request.primaryKeypoints,
+          request.primarySubjectBox,
+        );
+        emit({
+          type: "layer3_jersey_ocr_result",
+          requestId: request.requestId,
+          photoId: request.photoId,
+          ok: true,
+          result,
         });
         return;
       }
