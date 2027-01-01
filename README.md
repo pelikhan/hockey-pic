@@ -9,7 +9,7 @@ The [social preview PNG](public/rinkrank-social.png) is sized for GitHub's repos
 1. Open the [deployed studio](https://pelikhan.github.io/hockey-pic/) in Chrome or Edge 124+.
 2. Choose a team from the **Team** picker.
 3. Open a game folder or Canon SD card.
-4. Set the team's jersey color, then click **Run** beside the phase status.
+4. Check the sample photos and choose **White** or **Color** for your team, then click **Run** beside the phase status. For **All games**, set a jersey for each game first.
 5. Review the gallery or Loupe, mark favorites and exclusions, and save metadata to the originals.
 
 Open **Scoring controls** with the chevron to adjust scoring weights, the blur gate, auto-crop aggressiveness, or portfolio quotas. The pane starts collapsed, and closing it keeps your settings.

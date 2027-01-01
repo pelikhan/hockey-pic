@@ -76,6 +76,7 @@ export interface PipelineHeaderProps {
 }
 
 export interface PipelineActionsProps extends Pick<PipelineHeaderProps, "platformReport" | "phase" | "isSaving" | "photoCount"> {
+  runBlocked?: string | null;
   /** Photos that the gallery shows with its current filter; Export Photos writes these. */
   exportCount: number;
   /** Games with at least one photo in `exportCount`. */
@@ -400,7 +401,8 @@ export function PipelineActions(props: PipelineActionsProps) {
   const enhanceId = useId();
   const enhanceCropId = useId();
   const enhanceCropAggId = useId();
-  const runReason = isActive ? null : saving ?? (photoCount === 0 ? "Open a card or folder first." : null);
+  const runReason = isActive ? null : saving ??
+    (photoCount === 0 ? "Open a card or folder first." : props.runBlocked);
   const exportReason = folderBlocked ??
     (!props.enhancedFolder ? "Choose an output folder first." :
       exportCount === 0 ? "The gallery shows no photos. Change the filter first." : null);

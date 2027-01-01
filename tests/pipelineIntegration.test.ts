@@ -23,11 +23,26 @@ import { parseRosterCsv } from "../src/lib/roster";
 import { DEFAULT_14UAA_ROSTER_CSV } from "./fixtures/syntheticRoster";
 import {
   createPauseController,
-  discoverAssetsFromFiles,
+  discoverAssetsFromFiles as discoverUnconfiguredAssets,
   runLayeredPipeline,
   type RunPipelineParams,
 } from "../src/pipeline/pipelineController";
 import type { WorkerLike } from "../src/pipeline/workerClient";
+
+async function discoverAssetsFromFiles(...args: Parameters<typeof discoverUnconfiguredAssets>) {
+  const result = await discoverUnconfiguredAssets(...args);
+  for (const photo of result.initialPhotos) photo.teamJersey = "white";
+  return result;
+}
+
+it("rejects a run with an unset jersey before starting any stages", async () => {
+  const params = await syntheticRun(3);
+  params.photos[1].teamJersey = "color";
+  params.photos[2].teamJersey = undefined;
+  const onProgress = vi.fn();
+  await expect(runLayeredPipeline({ ...params, onProgress })).rejects.toThrow("Choose our jersey color");
+  expect(onProgress).not.toHaveBeenCalled();
+});
 
 function buildMinimalJpeg(seed: number): Uint8Array<ArrayBuffer> {
   // Minimal valid JPEG SOI + APP0 + DQT/SOF/SOS stub + EOI (> 8 KB so real-card filter keeps it)
