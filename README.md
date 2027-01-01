@@ -12,6 +12,8 @@ Hockey Pic Studio is a browser-based culling and ranking tool for youth hockey p
 
 Use the gallery's **Assigned** filter to show only photos with a manually assigned or automatically matched player from your team.
 
+The roster strip shows each jersey number and its confirmed selection count. Click a jersey number to filter the gallery to that player.
+
 The **Captured** stage defaults to processing all photos in the game. Set **Process up to** before running to process a smaller total, including any previously captured photos. Use **Resume capture** to process the remaining photos.
 
 For a desktop, Apple Silicon macOS is recommended. WebGPU and the required browser APIs must be available.

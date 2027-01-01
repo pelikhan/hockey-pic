@@ -87,7 +87,6 @@ export function RosterCoverageBar({
               >
                 <Icon size={14} className={`status-icon status-icon--${tone}`} />
                 <span className="num">#{entry.player.jerseyNumber}</span>
-                {entry.player.playerName}
                 <span className="pill__count num" aria-hidden="true">
                   {entry.selectedCount}
                 </span>
