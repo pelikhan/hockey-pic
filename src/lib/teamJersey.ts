@@ -300,3 +300,23 @@ export function sharedTeamJersey(
   const first = photos[0].teamJersey;
   return photos.every((photo) => photo.teamJersey === first) ? (first ?? null) : "mixed";
 }
+
+/** Short header label summarizing jersey settings across multiple games. */
+export function summarizeGameJerseys(
+  jerseys: ReadonlyArray<JerseyColor | "mixed" | null>,
+): string {
+  if (jerseys.length === 0) return "Not set";
+  if (jerseys.includes("mixed")) return "Varies";
+  let white = 0;
+  let color = 0;
+  for (const jersey of jerseys) {
+    if (jersey === "white") white += 1;
+    else if (jersey === "color") color += 1;
+  }
+  const setCount = white + color;
+  if (setCount === 0) return "Not set";
+  if (white === jerseys.length) return "All white";
+  if (color === jerseys.length) return "All color";
+  if (setCount === jerseys.length) return `${white} white, ${color} color`;
+  return `${setCount} of ${jerseys.length} set`;
+}

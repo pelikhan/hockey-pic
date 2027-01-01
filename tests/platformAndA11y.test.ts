@@ -300,6 +300,48 @@ describe("Save and import actions", () => {
     expect(markup).not.toMatch(/Roster|Meta\+R/);
   });
 
+  it("lets the operator specify jersey color for each game separately in All games view", async () => {
+    const report = await runPlatformPreflight(chromeScope());
+    const noop = vi.fn();
+    const detectedGames = [
+      { id: "__all_games__", label: "All games (970 photos)", photoCount: 970 },
+      { id: "game_1", label: "Game 1 · Jan 17, 6:30 PM (450 photos)", photoCount: 450 },
+      { id: "game_2", label: "Game 2 · Jan 18, 9:00 AM (520 photos)", photoCount: 520 },
+    ];
+    const gameJerseys = [
+      { id: "game_1", label: "Game 1 · Jan 17, 6:30 PM (450 photos)", photoCount: 450, teamJersey: "white" as const },
+      { id: "game_2", label: "Game 2 · Jan 18, 9:00 AM (520 photos)", photoCount: 520, teamJersey: "color" as const },
+    ];
+    const baseProps: PipelineHeaderProps = {
+      platformReport: report, phase: "idle", exportCount: 2, exportGameCount: 2, isSaving: false, photoCount: 970,
+      teams: SNOKING_TEAM_PRESETS, selectedTeamId: SNOKING_TEAM_PRESETS[0].id,
+      detectedGames, selectedGameId: "__all_games__", onSelectGame: noop,
+      gameJerseys, onSelectGameTeamJersey: noop,
+      teamJersey: "mixed", canReset: true,
+      onSelectTeam: noop, onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
+      onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
+      onOpenDiagnostics: noop,
+      enhancedFolder: null, onChooseEnhancedFolder: noop,
+      onEnhanceNow: noop, onBackgroundBlur: noop,
+    };
+
+    const allGamesMarkup = renderToStaticMarkup(createElement(PipelineHeader, baseProps));
+    expect(allGamesMarkup).toContain("Our jerseys: 1 white, 1 color");
+    expect(allGamesMarkup).toContain('aria-label="Our jerseys by game"');
+    expect(allGamesMarkup).toContain("Game 1 · Jan 17, 6:30 PM (450 photos)</label>");
+    expect(allGamesMarkup).toContain("Game 2 · Jan 18, 9:00 AM (520 photos)</label>");
+    expect(allGamesMarkup).toContain("Set all games:");
+
+    const singleGameMarkup = renderToStaticMarkup(createElement(PipelineHeader, {
+      ...baseProps,
+      selectedGameId: "game_1",
+      photoCount: 450,
+      teamJersey: "white",
+    }));
+    expect(singleGameMarkup).toContain(">Our jerseys</label>");
+    expect(singleGameMarkup).not.toContain('aria-label="Our jerseys by game"');
+  });
+
   it("links to the GitHub repository and the privacy page", async () => {
     vi.stubEnv("VITE_PUBLISHED_COMMIT_SHA", undefined);
     try {

@@ -4,6 +4,7 @@ import {
   parseJerseyColor,
   playersByJersey,
   sharedTeamJersey,
+  summarizeGameJerseys,
 } from "../src/lib/teamJersey";
 import { buildHockeyVlmPrompt } from "../src/lib/vlmPrompt";
 import { selectLayer3VlmCandidates } from "../src/pipeline/recoveryPlanner";
@@ -176,5 +177,17 @@ describe("Our jerseys setting", () => {
     expect(sharedTeamJersey([photo("white", null), photo("white", null)])).toBe("white");
     expect(sharedTeamJersey([photo("white", null), photo("color", null)])).toBe("mixed");
     expect(sharedTeamJersey([photo(undefined, null)])).toBeNull();
+  });
+
+  it("summarizes per-game jersey settings for the multi-game header", () => {
+    expect(summarizeGameJerseys([])).toBe("Not set");
+    expect(summarizeGameJerseys([null, null])).toBe("Not set");
+    expect(summarizeGameJerseys(["white", "white"])).toBe("All white");
+    expect(summarizeGameJerseys(["color", "color"])).toBe("All color");
+    expect(summarizeGameJerseys(["white", "color"])).toBe("1 white, 1 color");
+    expect(summarizeGameJerseys(["white", "color", "color"])).toBe("1 white, 2 color");
+    expect(summarizeGameJerseys(["white", null])).toBe("1 of 2 set");
+    expect(summarizeGameJerseys(["white", "color", null])).toBe("2 of 3 set");
+    expect(summarizeGameJerseys(["mixed", "white"])).toBe("Varies");
   });
 });

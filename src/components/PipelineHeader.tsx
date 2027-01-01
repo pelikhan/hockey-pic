@@ -20,6 +20,7 @@ import {
   type PipelineProgress,
 } from "../types";
 import type { PlatformGateReport } from "../lib/platformGate";
+import { summarizeGameJerseys } from "../lib/teamJersey";
 import { ActionButton } from "./ActionButton";
 import { BackgroundBlurSelect } from "./BackgroundBlurSelect";
 import { CopyButton } from "./CopyButton";
@@ -40,6 +41,13 @@ export interface DetectedGame {
   id: string;
   label: string;
   photoCount: number;
+}
+
+export interface GameJerseyOption {
+  id: string;
+  label: string;
+  photoCount: number;
+  teamJersey: JerseyColor | "mixed" | null;
 }
 
 export interface PipelineHeaderProps {
@@ -63,6 +71,9 @@ export interface PipelineHeaderProps {
   detectedGames?: DetectedGame[];
   selectedGameId?: string;
   onSelectGame?: (gameId: string) => void;
+  /** Per-game jersey settings when two or more games are detected. */
+  gameJerseys?: ReadonlyArray<GameJerseyOption>;
+  onSelectGameTeamJersey?: (gameId: string, jersey: JerseyColor | null) => void;
   /** What the team wears in the shown game. "mixed" when the shown photos differ. */
   teamJersey: JerseyColor | "mixed" | null;
   onSelectTeamJersey: (jersey: JerseyColor | null) => void;
@@ -92,7 +103,15 @@ export interface PipelineHeaderProps {
 }
 
 export function PipelineHeader(props: PipelineHeaderProps) {
-  const { platformReport, phase, isSaving, photoCount, exportCount, detectedGames = [] } = props;
+  const {
+    platformReport,
+    phase,
+    isSaving,
+    photoCount,
+    exportCount,
+    detectedGames = [],
+    gameJerseys = [],
+  } = props;
   const exportGameCount = props.exportGameCount ?? 1;
   const exportPhotos = `${exportCount.toLocaleString("en-US")} ${exportCount === 1 ? "photo" : "photos"}`;
   const publishedCommit = import.meta.env.VITE_PUBLISHED_COMMIT_SHA;
@@ -105,9 +124,17 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const gameSelectId = useId();
   const teamSelectId = useId();
   const jerseySelectId = useId();
+  const jerseysPopoverId = useId();
   const enhanceId = useId();
   const enhanceCropId = useId();
   const enhanceCropAggId = useId();
+
+  const selectedGameJersey = gameJerseys.find((game) => game.id === props.selectedGameId);
+  const showPerGameJerseys =
+    gameJerseys.length > 1 && !selectedGameJersey && Boolean(props.onSelectGameTeamJersey);
+  const perGameJerseySummary = showPerGameJerseys
+    ? summarizeGameJerseys(gameJerseys.map((game) => game.teamJersey))
+    : null;
 
   const isPaused = phase === "paused";
   const isStopped = phase === "idle" || phase === "complete" || phase === "error";
@@ -266,14 +293,103 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         </div>
       )}
 
-      {photoCount > 0 && (
+      {photoCount > 0 && showPerGameJerseys && (
+        <div className="app-header__picker">
+          <ActionButton
+            popoverTarget={jerseysPopoverId}
+            disabledReason={busy}
+            title={busy ?? "Set what your team wears in each game. The other team ranks lower."}
+          >
+            Our jerseys: {perGameJerseySummary}
+          </ActionButton>
+          <section
+            id={jerseysPopoverId}
+            popover="auto"
+            className="finder-help jersey-popover"
+            aria-label="Our jerseys by game"
+          >
+            <h2>Our jerseys by game</h2>
+            <p className="muted">
+              Choose what your team wears in each game. The other team ranks lower.
+            </p>
+            <ul className="jersey-popover__list">
+              {gameJerseys.map((game) => {
+                const rowSelectId = `${jerseysPopoverId}-${game.id}`;
+                return (
+                  <li key={game.id} className="jersey-popover__row">
+                    <label htmlFor={rowSelectId}>{game.label}</label>
+                    <select
+                      id={rowSelectId}
+                      value={game.teamJersey ?? ""}
+                      disabled={busy !== null}
+                      onChange={(event) =>
+                        props.onSelectGameTeamJersey?.(
+                          game.id,
+                          (event.target.value || null) as JerseyColor | null,
+                        )
+                      }
+                    >
+                      {game.teamJersey === "mixed" && (
+                        <option value="mixed" disabled>
+                          Varies
+                        </option>
+                      )}
+                      <option value="">Not set</option>
+                      <option value="white">White</option>
+                      <option value="color">Color</option>
+                    </select>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="jersey-popover__bulk">
+              <span className="muted">Set all games:</span>
+              <div className="button-row">
+                <ActionButton
+                  className="button--small"
+                  disabledReason={busy}
+                  onClick={() => props.onSelectTeamJersey("white")}
+                >
+                  White
+                </ActionButton>
+                <ActionButton
+                  className="button--small"
+                  disabledReason={busy}
+                  onClick={() => props.onSelectTeamJersey("color")}
+                >
+                  Color
+                </ActionButton>
+                <ActionButton
+                  className="button--small"
+                  disabledReason={busy}
+                  onClick={() => props.onSelectTeamJersey(null)}
+                >
+                  Not set
+                </ActionButton>
+              </div>
+            </div>
+            <p>
+              <ActionButton popoverTarget={jerseysPopoverId} popoverTargetAction="hide">
+                Close
+              </ActionButton>
+            </p>
+          </section>
+        </div>
+      )}
+
+      {photoCount > 0 && !showPerGameJerseys && (
         <div className="app-header__picker">
           <label htmlFor={jerseySelectId}>Our jerseys</label>
           <select
             id={jerseySelectId}
             value={props.teamJersey ?? ""}
             disabled={busy !== null}
-            title={busy ?? "What your team wears in this game. The other team ranks lower."}
+            title={
+              busy ??
+              (selectedGameJersey
+                ? `What your team wears in ${selectedGameJersey.label}. The other team ranks lower.`
+                : "What your team wears in this game. The other team ranks lower.")
+            }
             onChange={(event) =>
               props.onSelectTeamJersey((event.target.value || null) as JerseyColor | null)
             }
