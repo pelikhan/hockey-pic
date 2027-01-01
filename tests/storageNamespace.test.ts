@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   buildRepoIndexedDbName,
-  buildRepoLocalStorageKey,
   resolveRepoStorageNamespace,
 } from "../src/pipeline/storageNamespace";
 
 describe("GitHub Pages shared-origin storage namespacing", () => {
-  it("isolates IndexedDB and localStorage keys per repo on <owner>.github.io", () => {
+  it("isolates IndexedDB databases per repo on <owner>.github.io", () => {
     const hockeyLoc = {
       hostname: "pelikhan.github.io",
       pathname: "/hockey-pic/",
@@ -25,10 +24,6 @@ describe("GitHub Pages shared-origin storage namespacing", () => {
     expect(hockeyDb).toBe("pelikhan__hockey-pic:idb:studio-v1");
     expect(otherDb).toBe("pelikhan__cracktro:idb:studio-v1");
     expect(hockeyDb).not.toBe(otherDb);
-
-    expect(buildRepoLocalStorageKey("weights", hockeyLoc)).toBe(
-      "pelikhan__hockey-pic:ls:weights",
-    );
   });
 
   it("falls back cleanly to hockey-pic on root localhost dev/preview servers", () => {

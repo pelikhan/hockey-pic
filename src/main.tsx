@@ -1,14 +1,16 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import { removeScopedLocalStorage } from "./lib/storage";
+import { migrateLegacyLocalStorage } from "./lib/storage";
 
-removeScopedLocalStorage("onedrive-upload-vault");
 const rootEl = document.getElementById("root");
-if (rootEl) {
-  createRoot(rootEl).render(
-    <StrictMode>
-      <App />
-    </StrictMode>,
-  );
-}
+// Move old preferences first so the app reads them from IndexedDB.
+void migrateLegacyLocalStorage().finally(() => {
+  if (rootEl) {
+    createRoot(rootEl).render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+  }
+});

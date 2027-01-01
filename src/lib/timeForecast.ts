@@ -133,10 +133,10 @@ export function forecastRun({
 }
 
 /** Reads speeds saved by an earlier run and drops anything that is not a usable number. */
-export function parseStageSpeeds(raw: string | null): StageSpeeds {
+export function parseStageSpeeds(raw: unknown): StageSpeeds {
   if (!raw) return {};
   try {
-    const data = JSON.parse(raw) as Record<string, unknown> | null;
+    const data = (typeof raw === "string" ? JSON.parse(raw) : raw) as Record<string, unknown> | null;
     const speeds: StageSpeeds = {};
     for (const stage of Object.keys(TYPICAL_SPEEDS) as TimedStage[]) {
       const value = data?.[stage];

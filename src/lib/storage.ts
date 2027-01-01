@@ -22,6 +22,8 @@ import { migrateSingleRoster, type RosterEdits } from "./teamRosters";
 
 export const DEFAULT_REPO_SLUG = "hockey-pic";
 export const STUDIO_DB_VERSION = 1;
+/** IndexedDB schema version; the database name stays `studio-v1`. */
+const STUDIO_DB_SCHEMA_VERSION = 2;
 
 /**
  * Extracts the repository slug from a GitHub Pages pathname (e.g. "/hockey-pic/index.html" -> "hockey-pic")
@@ -70,72 +72,11 @@ export function resolveStudioDbName(pathname?: string): string {
 }
 
 /**
- * Prefixes any localStorage / cache key with the active repo prefix (idempotent).
+ * Prefixes an IndexedDB record key with the active repo prefix (idempotent).
  */
 export function scopedStorageKey(key: string, pathname?: string): string {
   const prefix = resolveRepoStoragePrefix(pathname);
   return key.startsWith(prefix) ? key : `${prefix}${key}`;
-}
-
-function getBrowserLocalStorage(): Storage | null {
-  try {
-    const desc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-    if (desc && typeof desc.get === "function" && typeof window === "undefined") {
-      return null;
-    }
-    return typeof globalThis.localStorage !== "undefined" &&
-      globalThis.localStorage !== null
-      ? globalThis.localStorage
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-export function readScopedLocalStorage(
-  key: string,
-  pathname?: string,
-): string | null {
-  const ls = getBrowserLocalStorage();
-  if (!ls) {
-    return null;
-  }
-  try {
-    return ls.getItem(scopedStorageKey(key, pathname));
-  } catch {
-    return null;
-  }
-}
-
-export function writeScopedLocalStorage(
-  key: string,
-  value: string,
-  pathname?: string,
-): void {
-  const ls = getBrowserLocalStorage();
-  if (!ls) {
-    return;
-  }
-  try {
-    ls.setItem(scopedStorageKey(key, pathname), value);
-  } catch {
-    // Ignore quota / sandboxed storage errors
-  }
-}
-
-export function removeScopedLocalStorage(
-  key: string,
-  pathname?: string,
-): void {
-  const ls = getBrowserLocalStorage();
-  if (!ls) {
-    return;
-  }
-  try {
-    ls.removeItem(scopedStorageKey(key, pathname));
-  } catch {
-    // Ignore sandboxed storage errors
-  }
 }
 
 export const STUDIO_DB_NAME = resolveStudioDbName();
@@ -204,6 +145,10 @@ interface HockeyPicStudioDbSchema extends DBSchema {
     key: string;
     value: UserSettingsRecord;
   };
+  preferences: {
+    key: string;
+    value: unknown;
+  };
 }
 
 const dbPromises = new Map<
@@ -219,7 +164,11 @@ const memoryStore = {
   analysisPreviews: new Map<string, Blob>(),
   handles: new Map<string, FileSystemDirectoryHandle>(),
   settings: new Map<string, UserSettingsRecord>(),
+  preferences: new Map<string, unknown>(),
 };
+
+// Set once the databases are being deleted, so late saves can't recreate them before the reload.
+let studioDbDeleted = false;
 
 function hasIndexedDbSupport(): boolean {
   return typeof indexedDB !== "undefined" && indexedDB !== null;
@@ -230,9 +179,12 @@ export function getStudioDb(
 ): Promise<IDBPDatabase<HockeyPicStudioDbSchema>> {
   const dbName =
     pathname !== undefined ? resolveStudioDbName(pathname) : resolveStudioDbName();
+  if (studioDbDeleted) {
+    return Promise.reject(new Error("Browser data was cleared. Reload the page."));
+  }
   let existing = dbPromises.get(dbName);
   if (!existing) {
-    existing = openDB<HockeyPicStudioDbSchema>(dbName, STUDIO_DB_VERSION, {
+    existing = openDB<HockeyPicStudioDbSchema>(dbName, STUDIO_DB_SCHEMA_VERSION, {
       upgrade(db) {
         if (!db.objectStoreNames.contains("sessions")) {
           const sessionsStore = db.createObjectStore("sessions", {
@@ -258,6 +210,17 @@ export function getStudioDb(
         if (!db.objectStoreNames.contains("settings")) {
           db.createObjectStore("settings");
         }
+        if (!db.objectStoreNames.contains("preferences")) {
+          db.createObjectStore("preferences");
+        }
+      },
+      // Another tab upgrading or deleting the database must not wait for this one.
+      blocking(_current, _next, event) {
+        (event.target as IDBDatabase).close();
+        dbPromises.delete(dbName);
+      },
+      terminated() {
+        dbPromises.delete(dbName);
       },
     }).catch((error) => {
       dbPromises.delete(dbName);
@@ -269,10 +232,74 @@ export function getStudioDb(
 }
 
 export async function deleteStudioDatabase(blocked: () => void) {
-  const db = await dbPromises.get(STUDIO_DB_NAME);
+  studioDbDeleted = true;
+  const db = await dbPromises.get(STUDIO_DB_NAME)?.catch(() => undefined);
   db?.close();
   dbPromises.delete(STUDIO_DB_NAME);
   await deleteDB(STUDIO_DB_NAME, { blocked });
+}
+
+const LEGACY_LOCAL_STORAGE_PREFERENCES: Record<string, (raw: string) => unknown> = {
+  "review-auto-advance": (raw) => raw !== "off",
+  "stage-speeds": (raw) => JSON.parse(raw),
+  "learning-v1": (raw) => JSON.parse(raw),
+};
+
+/**
+ * Earlier versions kept some preferences in localStorage. Moves them into IndexedDB once,
+ * then removes every localStorage key that belongs to this deployment.
+ */
+export async function migrateLegacyLocalStorage(): Promise<void> {
+  let ls: Storage;
+  try {
+    ls = globalThis.localStorage;
+    if (!ls) return;
+  } catch {
+    return;
+  }
+  const prefix = resolveRepoStoragePrefix();
+  for (const [key, parse] of Object.entries(LEGACY_LOCAL_STORAGE_PREFERENCES)) {
+    const raw = ls.getItem(prefix + key);
+    if (raw === null) continue;
+    try {
+      if ((await loadPreference(key)) === undefined) await savePreference(key, parse(raw));
+    } catch {
+      // A damaged legacy value is dropped below.
+    }
+  }
+  removeLegacyLocalStorage();
+}
+
+export function removeLegacyLocalStorage(): void {
+  try {
+    const ls = globalThis.localStorage;
+    if (!ls) return;
+    const prefix = resolveRepoStoragePrefix();
+    const keys = Array.from({ length: ls.length }, (_, i) => ls.key(i));
+    for (const key of keys) {
+      if (key?.startsWith(prefix)) ls.removeItem(key);
+    }
+  } catch {
+    // Storage can be unavailable in sandboxed frames.
+  }
+}
+
+/** Small UI preferences (auto-advance, stage speeds, learning settings) kept in IndexedDB. */
+export async function loadPreference<T>(key: string): Promise<T | undefined> {
+  if (!hasIndexedDbSupport()) {
+    return memoryStore.preferences.get(key) as T | undefined;
+  }
+  const db = await getStudioDb();
+  return (await db.get("preferences", key)) as T | undefined;
+}
+
+export async function savePreference(key: string, value: unknown): Promise<void> {
+  if (!hasIndexedDbSupport()) {
+    memoryStore.preferences.set(key, value);
+    return;
+  }
+  const db = await getStudioDb();
+  await db.put("preferences", value, key);
 }
 
 export function createDefaultUserSettings(): UserSettingsRecord {
