@@ -11,6 +11,8 @@ A photo workspace is one folder for imported photos, exported photos, and a reco
 
 You can import again at any time. Photos that are already in the workspace are skipped, and later photos of a game join its folder. If two photos have the same name but different content, RinkRank keeps both.
 
+Import and export results pop up in the bottom corner. Choose **Close** to dismiss them.
+
 After a page reload, the browser may ask for access to the folder again. Until you choose **Reconnect**, new decisions wait in this browser.
 
 **Open SD Card / Folder** still works without a workspace. Decisions made there are not recorded in a workspace.

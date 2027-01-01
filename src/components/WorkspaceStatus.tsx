@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { FolderSync, RotateCcw, Square, X } from "lucide-react";
+import { FolderSync, RotateCcw, Square } from "lucide-react";
 import type { ImportProgress, ImportSummary } from "../lib/workspace";
 import type { LogStatus } from "../lib/workspaceLog";
 import { ActionButton } from "./ActionButton";
@@ -10,12 +10,9 @@ export interface WorkspaceStatusProps {
   reconnectBlocked: string | null;
   logStatus: LogStatus;
   importProgress: ImportProgress | null;
-  importSummary: ImportSummary | null;
-  error: string | null;
   onReconnect: () => void;
   onRetry: () => void;
   onStop: () => void;
-  onDismiss: () => void;
 }
 
 const MAX_LISTED_FILES = 5;
@@ -40,7 +37,7 @@ export function describeImport(summary: ImportSummary): { title: string; notes: 
 
 /** Shows the photo import, and problems with saving annotations to the workspace. */
 export function WorkspaceStatus(props: WorkspaceStatusProps) {
-  const { isDisconnected, logStatus, importProgress, importSummary } = props;
+  const { isDisconnected, logStatus, importProgress } = props;
   const id = useId();
 
   if (importProgress) {
@@ -69,9 +66,6 @@ export function WorkspaceStatus(props: WorkspaceStatusProps) {
     );
   }
 
-  const report = props.error
-    ? { title: props.error, notes: [] }
-    : importSummary && describeImport(importSummary);
   const waiting = logStatus.pending > 0
     ? ` ${count(logStatus.pending, "record is", "records are")} waiting in this browser.`
     : "";
@@ -96,18 +90,6 @@ export function WorkspaceStatus(props: WorkspaceStatusProps) {
             <p>{logStatus.error}</p>
           </div>
           <ActionButton icon={<RotateCcw size={16} />} onClick={props.onRetry}>Retry</ActionButton>
-        </section>
-      )}
-      {report && (
-        <section
-          className={`save-status ${props.error || importSummary?.failedFiles.length ? "save-status--fail" : "save-status--pass"}`}
-          aria-label="Import Photos"
-        >
-          <div className="save-status__report">
-            <p className="save-status__title">{report.title}</p>
-            {report.notes.map((note) => <p key={note}>{note}</p>)}
-          </div>
-          <ActionButton icon={<X size={16} />} onClick={props.onDismiss}>Close</ActionButton>
         </section>
       )}
     </>

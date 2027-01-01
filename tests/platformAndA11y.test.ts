@@ -377,7 +377,7 @@ describe("Save and import actions", () => {
     const render = (completed: number, estimate?: { secondsLeft: number; finishAtMs: number }) =>
       renderToStaticMarkup(createElement(SaveStatus, {
         progress: { completed, total: 200, enhancedFolder: "Prints", estimate },
-        summary: null, error: null, onStop: vi.fn(), onDismiss: vi.fn(),
+        onStop: vi.fn(),
       }));
     expect(render(0)).toContain("Estimating finish time...");
     const finishAtMs = new Date(2026, 0, 2, 15, 45, 33).getTime();

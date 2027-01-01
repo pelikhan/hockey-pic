@@ -12,7 +12,7 @@ test("A workspace imports photos by game and records decisions and exports", asy
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(15_000);
   const screenshots = process.env.WORKSPACE_SCREENSHOTS_DIR;
-  const shoot = (name) => screenshots && page.screenshot({ path: join(screenshots, `${name}.png`) });
+  const shoot = (name) => screenshots && page.screenshot({ path: join(screenshots, `${name}.png`), animations: "disabled" });
   page.on("pageerror", (error) => assert.fail(error));
   await page.clock.install();
   await page.addInitScript(() => {
@@ -193,6 +193,17 @@ test("A workspace imports photos by game and records decisions and exports", asy
   await shoot("export");
   await panel.getByRole("button", { name: /^Export/ }).last().click();
   const exported = await waitForRows((row) => row.type === "export");
+  const importToast = page.locator(".notification-stack").getByRole("region", { name: "Import Photos" });
+  const exportToast = page.locator(".notification-stack").getByRole("region", { name: "Export Photos" });
+  await exportToast.getByText(/^Saved .*enhanced JPEG/).waitFor();
+  await exportToast.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
+  const importBottom = await importToast.evaluate((element) => element.getBoundingClientRect().bottom);
+  const exportTop = await exportToast.evaluate((element) => element.getBoundingClientRect().top);
+  assert.ok(importBottom < exportTop, "Import and export notifications stack without overlapping");
+  await shoot("stacked-notifications");
+  await exportToast.getByRole("button", { name: "Close" }).click();
+  await exportToast.waitFor({ state: "hidden" });
+  await importToast.waitFor();
   const files = await listFiles("exports");
   assert.ok(files.length > 0);
   assert.ok(files.every((file) => /^2026-01-1[01]_18-0[13]-00\//.test(file)), files.join());
@@ -225,13 +236,26 @@ test("A workspace imports photos by game and records decisions and exports", asy
   await done.click();
   await shoot("reloaded");
   await choose("Card", "Import Photos");
-  await page.getByText("4 photos were already in the workspace.").first().waitFor();
+  await importToast.getByText("4 photos were already in the workspace.").waitFor();
+  const animation = () => importToast.evaluate((element) => getComputedStyle(element).animationName);
+  assert.equal(await animation(), "notification-slide-up");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.equal(await animation(), "none");
   await picker.click();
   await second.uncheck();
   await done.click();
   await waitForRows((row) => row.type === "game" && row.game.startsWith("2026-01-11") && !row.after.included);
   await page.getByRole("button", { name: /^All Ranked\b.*\b2\b/ }).waitFor();
   await shoot("selected");
+  await page.setViewportSize({ width: 360, height: 640 });
+  const bounds = await importToast.boundingBox();
+  assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 360 && bounds.y + bounds.height > 560 &&
+    bounds.y + bounds.height <= 640, "Notification fits in the bottom corner on a narrow screen");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await importToast.getByRole("button", { name: "Close" }).click();
+  await importToast.waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#photo-gallery-main").evaluate((element) => element === document.activeElement), true);
+  await shoot("notification-dismissed");
 
   await choose("Card", /Open SD Card/);
   await workspaceBar.waitFor({ state: "hidden" });
