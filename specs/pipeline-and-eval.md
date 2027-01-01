@@ -109,7 +109,8 @@ Measures framed player sharpness on the `768 px` preview across head/helmet, vis
 
 ### 2.5 Burst Grouping & Temporal Spacing (`assignBursts` in `src/lib/sdScanner.ts`)
 
-- Groups photos into bursts using `burstGapMs = 450` and perceptual `dHash` split distance `burstHashSplitDistance = 28`.
+- Groups photos into bursts using `burstGapMs = 800` and perceptual `dHash` split distance `burstHashSplitDistance = 28`.
+- **Capture burst = one tracked play.** Operators hold the shutter half way to keep AI Servo tracking and fire single frames or short taps. Continuous drive gives about 100 ms gaps; taps during a held half-press give 200–1000 ms gaps that belong to the same play. The 800 ms default keeps those taps together (raised from 450 ms after the Tier 3b labels below). Stored settings still carrying the old 450 ms default migrate to 800 ms on load.
 - Ranks eligible posed, non-blurry frames within each sub-burst by `measuredPlayerSharpness` descending, then posed flag, then `technicalQuality`.
 - **Temporal slot-2 spacing:** When `maxSurvivorsPerSubBurst >= 2` (default `2`) and a sub-burst has `>= 3` sharp frames, slot 1 stays the sharpest leader; if slot 2 is immediately adjacent (`|idx2 - idx1| <= 1`), the best non-adjacent sharp frame (`|candIdx - idx1| >= 2`) within **5 player-focus points** of slot 2 is promoted into slot 2 so downstream SigLIP sees temporally distinct moments from the burst.
 - Frames beyond `maxSurvivorsPerSubBurst` are marked `burst_duplicate` unless pinned (`operatorDecision === "pick"`).
@@ -224,6 +225,21 @@ node scripts/eval-ranking.mjs \
 - **Moment separation (with `--siglip`):** Median `finalScore` and `computePeakMomentScore` for active shots, goalie saves, net-front plays, and celebrations must exceed routine upright glides.
 - **Shot-type balance:** Inspect per-`framingType` counts, median sharpness, and median final score to ensure neither tight portraits nor full-body skating frames dominate unfairly.
 
+### Tier 3b — Capture Burst Boundary Benchmark (`scripts/eval-burst-timestamps.mjs`)
+
+Run whenever changing `burstGapMs`, the adaptive cadence policy, capture-time resolution, or ambiguous-boundary evidence. Labels are adjacent-frame annotations (`sameBurst`, optional `source: visual|physical`) built with `scripts/burst-labels.mjs` and `scripts/burst-contact-sheets.py`; see the scripts README for the workflow and labelling convention.
+
+```sh
+node scripts/eval-burst-timestamps.mjs --dir /path/to/game \
+  --compare timestamp,adaptive --gaps 600,800,1000,1200 \
+  --labels /private/boundaries.json --out /private/results
+```
+
+- **Labelling convention:** `sameBurst: false` only when the photographer moved to another subject or the action cut. Timing alone labels pairs at or below one continuous-drive interval (same) and beyond 3 s (split); everything in between is judged from the pictures.
+- **Primary metric:** boundary F1 on the `labelSource:visual` stratum — the physical labels are easy and dominate overall F1. Also track frame-pair F1, exact-burst rate (complete annotations only) and `interval:` strata.
+- **Promotion gate:** a new gap or policy must improve visual-stratum F1 on a held-out game (not the game used to pick it) without raising the visual false-merge rate above 0.2, and gallery yield (Tier 4) must not regress because longer bursts leave fewer survivors.
+- **Current evidence (7D Mark II, 10 fps):** on the fully labelled tuning game, visual F1 is 0.54 at 450 ms, 0.70 at 800 ms and 0.34 for `adaptive`; on a 96-boundary random sample of a separate card it is 0.51, 0.79 and 0.29. The adaptive cadence cap (≈250 ms) splits nearly every half-press tap and stays experimental.
+
 ### Tier 4 — Complete-Game Blind & Burst-Replay Evaluation
 
 Curated keeper folders catch false negatives (wrongly rejected sharp frames and weak moment scores) but **cannot** measure false positives or burst winner accuracy. Before major ranking-policy shifts, evaluate on complete, held-out unseen games following [`docs/hockey-ranking-plan.md`](../docs/hockey-ranking-plan.md):
@@ -237,3 +253,4 @@ Curated keeper folders catch false negatives (wrongly rejected sharp frames and 
 
 - Never commit real game photos, player names/numbers outside public team rosters, local paths, or raw per-file benchmark dumps to the repository.
 - Both `scripts/eval-pose-models.mjs` and `scripts/eval-ranking.mjs` output **aggregate tables only** by default (`--json` omits filenames and directories unless the user explicitly passes `--include-paths` for local debugging outside git).
+- Burst-boundary pair lists, visual label files, contact sheets and per-boundary labels contain filenames and thumbnails: keep them outside the repository. `eval-burst-timestamps.mjs` reports aggregates only.

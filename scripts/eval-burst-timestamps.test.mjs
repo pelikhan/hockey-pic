@@ -37,6 +37,19 @@ test("reports descriptive results without labels and metrics only for annotated 
     assert.equal(evaluated.policies.timestamp.boundaryMetrics.recall, 1);
     assert.equal(evaluated.policies.timestamp.pairMetrics.exactBurstReconstructionRate, 1);
     assert.equal(run("--out", output).status, 1);
+
+    writeFileSync(labels, JSON.stringify([
+      { previous: "IMG_0001.JPG", current: "IMG_0002.JPG", sameBurst: true, source: "visual" },
+      { previous: "IMG_0002.JPG", current: "IMG_0003.JPG", sameBurst: true, source: "visual" },
+    ]));
+    const swept = run("--compare", "timestamp", "--gaps", "2500", "--labels", labels);
+    assert.equal(swept.status, 0, swept.stderr);
+    const sweep = JSON.parse(swept.stdout);
+    assert.equal(sweep.policies.timestamp.pairMetrics.framePairRecall, 0);
+    assert.equal(sweep.policies["timestamp@2500"].pairMetrics.exactBurstReconstructionRate, 1);
+    assert.equal(sweep.policies["timestamp@2500"].strata["labelSource:visual"].count, 2);
+    assert.equal(sweep.policies["timestamp@2500"].strata["interval:1001-2000"].falseSplitRate, 0);
+    assert.equal(run("--gaps", "0").status, 1);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
