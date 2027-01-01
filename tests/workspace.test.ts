@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildInitialPhotoRecord } from "../src/pipeline/pipelineController";
 import { applyEdits, decisionEdit, EMPTY_OPERATOR_HISTORY, recordEdits, undoEdits } from "../src/lib/operatorEdits";
 import { injectOrientedExifApp1 } from "../src/lib/enhancePicks";
@@ -189,6 +189,64 @@ describe("photo workspace", () => {
     expect(new Set((await manifest(workspace)).map((row) => row.photo)).size).toBe(1);
   });
 
+  it("skips returning JPEG and RAW files using only bounded samples after reopening", async () => {
+    const { root, workspace } = await open();
+    const card = new MemoryDir("EOS");
+    card.add("IMG_0001.JPG", "jpeg".repeat(30_000), GAME_1);
+    card.add("IMG_0001.CR3", "raw".repeat(60_000), GAME_1);
+    await importAll(workspace, card);
+    const rows = await manifest(workspace);
+    const reopened = await openWorkspace(root.handle);
+
+    const digest = vi.spyOn(crypto.subtle, "digest");
+    const readWholePhoto = vi.spyOn(File.prototype, "arrayBuffer");
+    const write = vi.spyOn(MemoryFile.prototype, "createWritable");
+    try {
+      expect(await importAll(reopened, card)).toMatchObject({ files: 0, alreadyImported: 1, failedFiles: [] });
+      expect(readWholePhoto).not.toHaveBeenCalled();
+      expect(digest.mock.calls.map(([, data]) => data.byteLength)).toEqual(Array(4).fill(12_288));
+      expect(write).not.toHaveBeenCalled();
+      expect(await manifest(reopened)).toEqual(rows);
+    } finally {
+      digest.mockRestore();
+      readWholePhoto.mockRestore();
+      write.mockRestore();
+    }
+  });
+
+  it("keeps different files even when the source path, size and time match", async () => {
+    const { workspace } = await open();
+    const card = new MemoryDir("EOS");
+    const padding = ".".repeat(100_000);
+    card.add("IMG_0001.JPG", `${padding}first!${padding}`, GAME_1);
+    await importAll(workspace, card);
+
+    card.add("IMG_0001.JPG", `${padding}second${padding}`, GAME_1);
+    expect(await importAll(workspace, card)).toMatchObject({ files: 1, alreadyImported: 0 });
+    expect(await importAll(workspace, card)).toMatchObject({ files: 0, alreadyImported: 1 });
+    expect((await manifest(workspace)).map((row) => row.file)).toEqual([
+      "2026-01-10_18-00-00/IMG_0001.JPG",
+      "2026-01-10_18-00-00/photos-2/IMG_0001.JPG",
+    ]);
+  });
+
+  it("does not skip an import when the saved copy's sample has changed", async () => {
+    const { root, workspace } = await open();
+    const card = new MemoryDir("EOS");
+    const contents = "jpeg".repeat(30_000);
+    card.add("IMG_0001.JPG", contents, GAME_1);
+    await importAll(workspace, card);
+    const [row] = await manifest(workspace);
+    const game = await (await root.getDirectoryHandle("games")).getDirectoryHandle(row.game);
+    const changed = `X${contents.slice(1)}`;
+    game.add("IMG_0001.JPG", changed, GAME_1);
+
+    expect(await importAll(workspace, card)).toMatchObject({ files: 1, alreadyImported: 0 });
+    expect(await (await (await game.getFileHandle("IMG_0001.JPG")).getFile()).text()).toBe(changed);
+    const collision = await game.getDirectoryHandle("photos-2");
+    expect(await (await (await collision.getFileHandle("IMG_0001.JPG")).getFile()).text()).toBe(contents);
+  });
+
   it("resumes a large card over several rounds, including across manifest batches and reopening", async () => {
     const { root, workspace } = await open();
     const card = new MemoryDir("EOS");
@@ -221,8 +279,8 @@ describe("photo workspace", () => {
   it("recreates a missing original without duplicating its manifest record", async () => {
     const { root, workspace } = await open();
     const card = new MemoryDir("EOS");
-    card.add("IMG_0001.JPG", "jpeg", GAME_1);
-    card.add("IMG_0001.CR3", "raw", GAME_1);
+    card.add("IMG_0001.JPG", "jpeg".repeat(30_000), GAME_1);
+    card.add("IMG_0001.CR3", "raw".repeat(60_000), GAME_1);
     await importAll(workspace, card);
     const rows = await manifest(workspace);
     const game = await (await root.getDirectoryHandle("games")).getDirectoryHandle(rows[0].game);
