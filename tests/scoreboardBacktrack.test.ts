@@ -567,9 +567,9 @@ describe("Scoreboard detection & chronological event backtracking", () => {
       jerseyNumber: "14",
     });
     const scoreboard = makePhoto("SCOREBOARD", t0, {
-      playerCount: 0,
       scoreboardLikelihood: 78,
       sharpness: 82,
+      scoreboardOverride: "confirmed",
     });
 
     const config = {
@@ -606,6 +606,16 @@ describe("Scoreboard detection & chronological event backtracking", () => {
     // The scoreboard photo itself is a bookmark and must not displace action photos in Top N
     expect(sbRanked.scoreboardAnchor).not.toBeNull();
     expect(sbRanked.selectedForGame).toBe(false);
+
+    const withSpareSlot = scoreAndRankAllPhotos(
+      [routineSkating1, routineSkating2, goalShot, scoreboard],
+      DEFAULT_SCORING_WEIGHTS,
+      [],
+      { ...config, targetCount: 4 },
+      "Thunderbirds",
+    );
+    expect(withSpareSlot.selectedPhotos).toHaveLength(3);
+    expect(withSpareSlot.selectedPhotos.map((p) => p.id)).not.toContain("SCOREBOARD");
   });
 
   it("prioritizes pre-scoreboard frames in pre-SigLIP and Layer 3 VLM candidate selection", () => {

@@ -7,12 +7,15 @@ import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
+  type BoundingBoxNormalized,
   type DiscoveredAsset,
   type ExifMetadata,
   type FramingType,
   type HockeyAction,
+  type Keypoint2D,
   type PhotoRecord,
 } from "../src/types";
+import { assessPrimaryOcclusion } from "../src/lib/primaryOcclusion";
 import {
   propagateCrossFrameHockeyIdentities,
   selectBurstIdentityAnchorCandidates,
@@ -2082,6 +2085,56 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     expect(computePhotoScores(photo, weights, DEFAULT_PORTFOLIO_CONFIG).finalScore).toBe(90);
   });
 
+  it("ranks a main player sliced by the frame edge with a hidden head below a fully visible one", () => {
+    const kp = (x: number, y: number, score = 0.9) => ({ x, y, score });
+    const hidden = kp(0, 0, 0.05);
+    const visibleKeypoints = [
+      kp(0.5, 0.2), kp(0.49, 0.18), kp(0.51, 0.18), kp(0.47, 0.19), kp(0.53, 0.19),
+      kp(0.43, 0.3), kp(0.57, 0.3), kp(0.4, 0.42), kp(0.6, 0.42), kp(0.38, 0.52), kp(0.62, 0.52),
+      kp(0.45, 0.55), kp(0.55, 0.55), kp(0.44, 0.7), kp(0.56, 0.7), kp(0.44, 0.85), kp(0.56, 0.85),
+    ];
+    // Bent-over player cut by the left edge: head down, one arm, one hip, one knee.
+    const cutKeypoints = [
+      hidden, hidden, hidden, hidden, hidden,
+      kp(0.02, 0.33), kp(0.24, 0.38), hidden, kp(0.19, 0.52), hidden, hidden,
+      kp(0.08, 0.6), hidden, kp(0.11, 0.84), hidden, hidden, hidden,
+    ];
+    const mk = (id: string, box: BoundingBoxNormalized, primaryKeypoints: Keypoint2D[]) =>
+      makePhotoRecord({
+        id,
+        layer2: {
+          playerCount: 1,
+          primarySubjectBox: box,
+          jerseyCropBox: null,
+          eyeFocusBox: null,
+          primaryKeypoints,
+          faceEyeScore: 60,
+          eyesVisible: false,
+          faceOrientation: "three_quarter",
+          poseMovementScore: 70,
+          framingType: "three_quarter",
+          framingScore: 70,
+          playerSharpnessScore: 85,
+          headSharpnessScore: 80,
+          subjectFocusRatio: 2,
+          playerFocusQuality: "tack_sharp",
+        },
+      });
+
+    const visible = mk("visible", { x1: 0.35, y1: 0.15, x2: 0.65, y2: 0.9 }, visibleKeypoints);
+    const cut = mk("cut", { x1: 0, y1: 0.08, x2: 0.33, y2: 1 }, cutKeypoints);
+
+    expect(assessPrimaryOcclusion(visible.layer2)).toEqual({ severity: 0, reasons: [] });
+    const occlusion = assessPrimaryOcclusion(cut.layer2);
+    expect(occlusion.reasons).toEqual(["edge_cut", "head_hidden"]);
+    expect(occlusion.severity).toBeGreaterThan(0.7);
+
+    const sVisible = computePhotoScores(visible, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
+    const sCut = computePhotoScores(cut, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
+    expect(sCut.framingSubScore).toBeLessThan(sVisible.framingSubScore - 20);
+    expect(sCut.finalScore).toBeLessThan(sVisible.finalScore - 15);
+  });
+
   it("prioritizes player detail over preview priority, demotes back-focus, and gates blurry players", () => {
     const mkFocusPhoto = (
       id: string,
@@ -2225,7 +2278,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     ]);
   });
 
-  it("suppresses sharp empty dasher-board/QR frames (layer2 playerCount=0 / no_subject) strictly below real player frames", () => {
+  it("excludes sharp empty dasher-board/QR frames from automatic selection even with spare slots", () => {
     const roster = parseRosterCsv(
       "team,jersey_number,player_name,position\nSno-King Jr. Thunderbirds 18UC,19,Alex Mercer,F\n",
     );
@@ -2305,10 +2358,14 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     });
 
     const out = scoreAndRankAllPhotos(
-      [qrBoardPhoto, realPlayerPhoto],
+      [
+        qrBoardPhoto,
+        realPlayerPhoto,
+        { ...qrBoardPhoto, id: "favorite-empty", operatorDecision: "pick" },
+      ],
       DEFAULT_SCORING_WEIGHTS,
       roster,
-      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
+      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 3 },
       "Sno-King Jr. Thunderbirds 18UC",
     );
 
@@ -2316,7 +2373,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     const rankedSkater = out.photos.find((p) => p.id === "real-skater-19")!;
     expect(rankedBoard.finalScore).toBeLessThanOrEqual(24.5);
     expect(rankedSkater.finalScore).toBeGreaterThan(rankedBoard.finalScore);
-    expect(out.selectedPhotos.map((p) => p.id)).toEqual(["real-skater-19"]);
+    expect(rankedBoard.selectedForGame).toBe(false);
+    expect(out.selectedPhotos.find((p) => p.id === "favorite-empty")?.selectionReason).toBe(
+      "manual_pick",
+    );
+    expect(out.selectedPhotos.map((p) => p.id).sort()).toEqual(["favorite-empty", "real-skater-19"]);
 
     // Verify 18UC Boys team matching without cross-matching opponents
     expect(

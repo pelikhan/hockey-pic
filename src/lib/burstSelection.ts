@@ -9,6 +9,7 @@ import {
 } from "../types.ts";
 import { effectiveExposureScore, hasPreview, isPhotoBlurry, measuredPlayerSharpness } from "./photoAnalysis.ts";
 import { computeBoxIoU } from "./poseScoring.ts";
+import { assessPrimaryOcclusion } from "./primaryOcclusion.ts";
 import { isMainPlayerOpponentByJersey, locateTorso } from "./teamJersey.ts";
 
 const TORSO_KEYPOINTS = [5, 6, 11, 12] as const;
@@ -274,6 +275,11 @@ export function evaluateBurstCandidateQuality(
   } else if (l2.framingType === "no_subject") {
     defectReasons.push("no_subject");
   }
+  const occlusion = assessPrimaryOcclusion(l2);
+  if (occlusion.severity >= 0.4) {
+    defectReasons.push("primary_occluded");
+  }
+  penalty += 16 * occlusion.severity;
   if (isMainPlayerOpponentByJersey(photo)) {
     defectReasons.push("opponent_jersey");
     penalty += 12;

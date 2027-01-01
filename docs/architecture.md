@@ -78,7 +78,7 @@ The compute worker handles SD-card scanning, burst grouping, live ranking, metad
    - Propagates identities idempotently across same-frame teammate exclusion, pan-compensated burst tracklets, and active goalie backfill while counting confirmed and resolved matches toward roster coverage.
 
 5. **Layer 4 — portfolio construction**
-   - Scores all ranked photos.
+   - Scores all ranked photos. A main player cut off by the side of the frame, with a hidden head, or buried behind another player lowers the framing score and the rank, and counts as a defect when choosing a burst's best frame.
    - Reserves framing and roster quota needs.
    - Fills the remaining game selection while respecting burst limits and player coverage.
 

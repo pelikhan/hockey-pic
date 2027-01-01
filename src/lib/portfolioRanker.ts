@@ -39,6 +39,7 @@ import {
   fuseGroupSemanticsAndTeam,
   withAppliedGroupRankingBonus,
 } from "./groupInteraction";
+import { assessPrimaryOcclusion } from "./primaryOcclusion";
 import { analyzeScoreboardBacktracking } from "./scoreboardBacktrack";
 
 const HIGH_INTENSITY_ACTIONS = new Set<HockeyAction>([
@@ -313,6 +314,9 @@ export function computePhotoScores(
     }
   }
   let portraitActionBoost = 0;
+  // A main player sliced by the frame edge, head hidden or buried behind another player.
+  const occlusion = assessPrimaryOcclusion(layer2);
+  frameBase -= 30 * occlusion.severity;
   if (
     layer3?.actions?.includes("portrait") &&
     layer3.siglipPortraitScore !== null &&
@@ -416,17 +420,17 @@ export function computePhotoScores(
   // zero at 15% coverage to 18 points at 40% without changing the gate.
   const obstruction = layer1?.foregroundObstructionRatio ?? 0;
   const obstructionPenalty = 18 * Math.min(1, Math.max(0, (obstruction - 0.15) / 0.25));
-  const adjustedComposite = clamp100(rawComposite - softnessPenalty - obstructionPenalty);
+  const occlusionPenalty = 18 * occlusion.severity;
+  const adjustedComposite = clamp100(
+    rawComposite - softnessPenalty - obstructionPenalty - occlusionPenalty,
+  );
 
   // Empty rink / dasher-board ad / QR-code shots detected with zero players by Layer 2
   // should never outrank real player photos (unless manually picked or player-tagged).
   const hasManualTargetOverride =
     photo.operatorDecision === "pick" ||
     Boolean(photo.manualJerseyNumber?.trim() || photo.manualPlayerName?.trim());
-  const isEmptyNoSubject =
-    layer2 !== null &&
-    (layer2.playerCount === 0 || layer2.framingType === "no_subject") &&
-    !hasManualTargetOverride;
+  const isEmptyNoSubject = hasNoPlayerSubject(photo) && !hasManualTargetOverride;
 
   // Photos dominated by an opponent player (or flagged by the operator as wrong team)
   // should rank low unless the operator overrode them or a confirmed target roster
@@ -486,6 +490,11 @@ export function computePhotoScores(
     isBlurry,
     groupRankingBonus,
   };
+}
+
+function hasNoPlayerSubject(photo: PhotoRecord): boolean {
+  const { layer2 } = photo;
+  return layer2 !== null && (layer2.playerCount === 0 || layer2.framingType === "no_subject");
 }
 
 function syncMatchedPlayers(
@@ -945,7 +954,7 @@ export function selectGamePortfolio(
 
   const autoPool: PhotoRecord[] = [];
 
-  // Pass 0: Honor explicit operator decisions & exclude blurry photos
+  // Pass 0: Honor explicit operator decisions and screen automatic candidates.
   for (const photo of workingPhotos) {
     const keys = matchPhotoToRosterKeys(
       photo,
@@ -957,6 +966,14 @@ export function selectGamePortfolio(
     const blurry = isBlurryPhoto(photo);
     if (!blurry && photo.operatorDecision === "auto" && evaluateOffBalance(photo) === "review") {
       photo.selectionReason = "excluded_review";
+      continue;
+    }
+    // Scoreboard anchors still inform backtracking but are not album candidates.
+    if (
+      photo.operatorDecision === "auto" &&
+      !blurry &&
+      (photo.scoreboardAnchor || hasNoPlayerSubject(photo))
+    ) {
       continue;
     }
     if (
@@ -990,14 +1007,6 @@ export function selectGamePortfolio(
       continue;
     }
 
-    // Scoreboard reference bookmarks are used to backtrack into the action stream and
-    // should not displace game action photos in the curated selection unless favorited.
-    if (photo.scoreboardAnchor) {
-      photo.selectedForGame = false;
-      photo.selectionReason = "not_selected";
-      continue;
-    }
-
     // Distinct already collapsed near-duplicate burst frames; keep them out of auto-selection
     // (explicit operator picks were already handled above).
     if (photo.stageStatus === "burst_duplicate") {
@@ -1005,7 +1014,6 @@ export function selectGamePortfolio(
       photo.selectionReason = "not_selected";
       continue;
     }
-
     autoPool.push(photo);
     for (const k of keys) {
       playerEligibleCandidates.get(k)?.push(photo);
