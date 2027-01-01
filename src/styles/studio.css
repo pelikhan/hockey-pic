@@ -2060,8 +2060,8 @@ button.timeline__slot:focus-visible {
 .loupe__compare--framed {
   inset: 0;
   margin: auto;
-  inline-size: min(100cqi, calc(100cqb * var(--compare-ratio, 1.5)));
-  block-size: min(100cqb, calc(100cqi / var(--compare-ratio, 1.5)));
+  inline-size: min(100cqi, var(--compare-width));
+  block-size: min(100cqb, var(--compare-height));
 }
 
 .loupe__compare-divider {

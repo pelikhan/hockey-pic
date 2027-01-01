@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -172,6 +173,7 @@ const SKELETON: ReadonlyArray<readonly [number, number]> = [
 ];
 const MIN_KEYPOINT_SCORE = 0.3;
 const EYE_ZOOM = 4;
+const MAX_SCROLL_ZOOM = 8;
 const ORIGINAL_DELAY_MS = 80;
 const DEFAULT_ENHANCE_SPLIT = 50;
 const CROP_ADJUSTMENT_STEP = 20;
@@ -186,7 +188,7 @@ function formatCropAdjustmentLabel(adjustment: number, disabled: boolean): strin
  * Maps a visible before/after split percentage (`0..100`, left = Before/original,
  * right = After/enhanced) onto the `clip-path: inset(0 0 0 X%)` percentage of the
  * enhanced photo layer. In unzoomed views the compare frame matches the visible
- * photo bounds 1:1; in `Zoom to Eyes` mode the stage split is projected back into
+ * photo bounds 1:1; when zoomed, the visible split is projected back into
  * normalized photo coordinates.
  */
 export function computeEnhanceClipPercent(options: {
@@ -195,8 +197,18 @@ export function computeEnhanceClipPercent(options: {
   eyeBox: BoundingBoxNormalized | null;
   natural: ImageSize | null;
   stageSize: ImageSize | null;
+  scrollZoom?: number;
 }): number {
   const split = Math.max(0, Math.min(100, options.splitPercent));
+  const scrollZoom = options.scrollZoom ?? 1;
+  if (scrollZoom > 1 && options.natural && options.stageSize) {
+    const { natural, stageSize } = options;
+    const width = Math.min(stageSize.width, stageSize.height * natural.width / natural.height);
+    if (width > 0) {
+      const visibleFraction = Math.min(1, stageSize.width / (width * scrollZoom));
+      return 50 + (split - 50) * visibleFraction;
+    }
+  }
   if (!options.zoomed || !options.eyeBox || !options.natural) {
     return split;
   }
@@ -488,15 +500,18 @@ function EnhancedCanvas({
 function EnhanceCompareSlider({
   split,
   aspectRatio,
+  scrollZoom,
+  trackRef,
   onChange,
   onReset,
 }: {
   split: number;
   aspectRatio: number | null;
+  scrollZoom: number;
+  trackRef: React.RefObject<HTMLDivElement | null>;
   onChange: (nextSplit: number) => void;
   onReset: () => void;
 }) {
-  const trackRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
 
   const updateFromClientX = (clientX: number) => {
@@ -550,7 +565,10 @@ function EnhanceCompareSlider({
 
   const rounded = Math.round(split);
   const frameStyle = aspectRatio
-    ? ({ "--compare-ratio": String(aspectRatio) } as CSSProperties)
+    ? ({
+        "--compare-width": `${100 * aspectRatio * scrollZoom}cqb`,
+        "--compare-height": `${100 * scrollZoom / aspectRatio}cqi`,
+      } as CSSProperties)
     : undefined;
 
   return (
@@ -589,7 +607,7 @@ function EnhanceCompareSlider({
         aria-valuemax={100}
         aria-valuenow={rounded}
         aria-valuetext={`${rounded}% original, ${100 - rounded}% enhanced`}
-        title="Drag left or right to compare Before (original) and After (enhanced). Double-click to reset to 50%."
+        title="Drag or scroll left or right to compare Before (original) and After (enhanced). Double-click to reset to 50%."
         onKeyDown={handleKeyDown}
       >
         <span className="loupe__compare-line" aria-hidden="true" />
@@ -646,6 +664,7 @@ export function LoupeModal({
   const [enhanceSplit, setEnhanceSplit] = useState(DEFAULT_ENHANCE_SPLIT);
   const [stageSize, setStageSize] = useState<ImageSize | null>(null);
   const [zoomed, setZoomed] = useState(false);
+  const [scrollZoomState, setScrollZoom] = useState<{ photoId: string; scale: number } | null>(null);
   const [status, setStatus] = useState("");
   const [warning, setWarning] = useState("");
   const [sizes, setSizes] = useState<ReadonlyMap<string, ImageSize | null>>(new Map());
@@ -667,6 +686,7 @@ export function LoupeModal({
     null,
   );
   const homeRef = useRef<HTMLDivElement>(null);
+  const compareTrackRef = useRef<HTMLDivElement>(null);
   const playerInputRef = useRef<HTMLInputElement>(null);
 
   const index = photos.findIndex((p) => p.id === photoId);
@@ -740,13 +760,16 @@ export function LoupeModal({
   const enhancedMetrics = enhanced?.metrics ?? null;
   const isShown =
     shownId !== null && (original != null || sizes.get(shownId) != null || enhanced != null);
+  const scrollZoom = scrollZoomState && scrollZoomState.photoId === shownId ? scrollZoomState.scale : 1;
+  const eyeZoomActive = zoomed && Boolean(photo?.layer2?.eyeFocusBox);
+  useEffect(() => setScrollZoom(null), [shownId]);
   useEffect(() => {
     decisionGuard.photoShown(isShown ? shownId : null, performance.now());
     setWarning("");
   }, [shownId, isShown]);
 
   useEffect(() => {
-    if (!zoomed) return;
+    if (shownId === null) return;
     const el = homeRef.current;
     if (!el) return;
     const measure = () => {
@@ -764,7 +787,38 @@ export function LoupeModal({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [zoomed]);
+  }, [shownId]);
+
+  const onPreviewWheel = useEffectEvent((event: WheelEvent) => {
+    if (!isShown || !shownId || event.ctrlKey || event.metaKey) return;
+    const stage = homeRef.current;
+    if (!stage) return;
+    const unit = event.deltaMode;
+    const x = event.deltaX * (unit === 1 ? 16 : unit === 2 ? stage.clientWidth : 1);
+    const y = event.deltaY * (unit === 1 ? 16 : unit === 2 ? stage.clientHeight : 1);
+    if (Math.abs(x) > Math.abs(y)) {
+      const width = compareTrackRef.current?.clientWidth;
+      if (!width) return;
+      event.preventDefault();
+      setEnhanceSplit((split) => Math.max(0, Math.min(100, split + x * 100 / width)));
+    } else if (y !== 0 && !event.shiftKey) {
+      event.preventDefault();
+      if (zoomed) setZoomed(false);
+      setScrollZoom((previous) => {
+        const current = previous?.photoId === shownId ? previous.scale : eyeZoomActive ? EYE_ZOOM : 1;
+        const scale = Math.max(1, Math.min(MAX_SCROLL_ZOOM, current * Math.exp(-y / 500)));
+        return { photoId: shownId, scale };
+      });
+    }
+  });
+
+  useEffect(() => {
+    if (shownId === null) return;
+    const stage = homeRef.current;
+    const handleWheel = (event: WheelEvent) => onPreviewWheel(event);
+    stage?.addEventListener("wheel", handleWheel, { passive: false });
+    return () => stage?.removeEventListener("wheel", handleWheel);
+  }, [shownId]);
 
   // Keys go to the focused element. When that element is gone, the keys must still work.
   useLayoutEffect(() => {
@@ -793,6 +847,10 @@ export function LoupeModal({
   const previous = photos[index - 1];
   const next = photos[index + 1];
   const eyeBox = layer2?.eyeFocusBox ?? null;
+  const toggleEyeZoom = () => {
+    setScrollZoom(null);
+    setZoomed((value) => !value);
+  };
   const verdict = operatorVerdict(photo);
   const surface = isAlternative ? "burst" : "loupe";
   const selectedFrames = burst.filter((p) => checked.includes(p.id));
@@ -1071,7 +1129,7 @@ export function LoupeModal({
     } else if (key === "v" && activeCrop) {
       setCropPreview((v) => !v);
     } else if (key === "z" && eyeBox) {
-      setZoomed((v) => !v);
+      toggleEyeZoom();
     } else if ((key === "j" && !event.shiftKey) || event.key === "#") {
       playerInputRef.current?.focus();
       playerInputRef.current?.select();
@@ -1134,8 +1192,11 @@ export function LoupeModal({
     splitPercent: enhanceSplit,
     zoomed: isEyeZoomed,
     eyeBox,
-    natural,
+    natural: showCropped && activeCrop
+      ? { width: activeCrop.aspectRatio, height: 1 }
+      : natural,
     stageSize,
+    scrollZoom,
   });
 
   return (
@@ -1170,7 +1231,7 @@ export function LoupeModal({
           style={
             zoomed && eyeBox && natural
               ? eyeZoomStyle(eyeBox, natural.width / natural.height)
-              : undefined
+              : scrollZoom > 1 ? { scale: scrollZoom } : undefined
           }
         >
           {stack.map((p) => (
@@ -1253,6 +1314,8 @@ export function LoupeModal({
           <EnhanceCompareSlider
             split={enhanceSplit}
             aspectRatio={compareAspectRatio}
+            scrollZoom={scrollZoom}
+            trackRef={compareTrackRef}
             onChange={setEnhanceSplit}
             onReset={() => setEnhanceSplit(DEFAULT_ENHANCE_SPLIT)}
           />
@@ -1430,7 +1493,7 @@ export function LoupeModal({
             aria-keyshortcuts="Z"
             aria-pressed={zoomed}
             disabledReason={eyeBox ? null : "No eyes were detected in this photo."}
-            onClick={() => setZoomed((v) => !v)}
+            onClick={toggleEyeZoom}
           >
             Zoom to Eyes
           </ActionButton>

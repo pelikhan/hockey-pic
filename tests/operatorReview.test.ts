@@ -1290,4 +1290,19 @@ describe("preview pane main player ID assignment", () => {
       }),
     ).toBeCloseTo(37.5, 5);
   });
+
+  it("keeps the split aligned with the visible photo during scroll zoom", () => {
+    const options = {
+      splitPercent: 25,
+      zoomed: false,
+      eyeBox: null,
+      natural: { width: 1000, height: 1500 },
+      stageSize: { width: 1000, height: 750 },
+    };
+    // The fitted image is 500px wide. At 1.5× it remains entirely visible.
+    expect(computeEnhanceClipPercent({ ...options, scrollZoom: 1.5 })).toBe(25);
+    // At 4× only the middle half is visible; 25% of that area is at 37.5%.
+    expect(computeEnhanceClipPercent({ ...options, scrollZoom: 4 })).toBe(37.5);
+    expect(computeEnhanceClipPercent({ ...options, scrollZoom: 4, splitPercent: 100 })).toBe(75);
+  });
 });
