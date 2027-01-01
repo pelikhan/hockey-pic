@@ -2,6 +2,8 @@
 
 Design proposal against `cab6b40` | [Research and sources](hockey-photo-ranking.md)
 
+The jersey reads and roster recovery described in this proposal are historical; Studio no longer identifies players automatically.
+
 **Decision:** Separate finding the play, choosing its best frame and assembling a balanced gallery. Improve the existing selectors before adding another model. Initially treat a burst as a candidate group, not proof that every frame shows the same player or that the whole play was captured. Keep manual review in control.
 
 ## Success means more keepers, not more detections

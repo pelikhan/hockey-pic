@@ -4,14 +4,14 @@ Hockey Pic Studio is a local, browser-only culling pipeline. It uses dedicated w
 
 ## Why a layered pipeline
 
-A hockey game can contain 4,000–8,000 frames. Running a vision-language model or full RAW demosaic on every frame wastes I/O and GPU time. The pipeline narrows candidates through cheap technical checks before running expensive semantic and roster analysis.
+A hockey game can contain 4,000–8,000 frames. The pipeline uses embedded previews where possible and narrows the candidates through technical, pose and focus checks before running Action scoring.
 
 ```mermaid
 flowchart LR
   Card["Canon card or folder"] --> L0["Layer 0: scan and pair"]
   L0 --> L1["Layer 1: previews and technical cues"]
   L1 --> L2["Layer 2: pose and player sharpness"]
-  L2 --> L3["Layer 3: SigLIP and jersey reads"]
+  L2 --> L3["Layer 3: SigLIP and Distinct"]
   L3 --> L4["Layer 4: portfolio ranking"]
   L4 --> Save["Ratings and keywords"]
   L4 --> Enhance["Optional enhanced JPEGs"]
@@ -43,7 +43,6 @@ The serialized `InferenceWorker` runs WebGPU models:
 - RTMO for initial pose detection
 - ViTPose for eye and player detail
 - SigLIP for action, framing, and semantic quality
-- Qwen3-VL for team-and-jersey identification
 
 Only one resident inference stage runs at a time.
 
@@ -71,16 +70,14 @@ The compute worker handles SD-card scanning, burst grouping, live ranking, metad
    - Separates recognized officials from eligible skaters.
    - Groups burst candidates and protects favorites from duplicate limits.
 
-4. **Layer 3 — semantic reranking and player resolution**
-   - Waits for Capture, Pose & Eyes, Player Sharp, and Distinct to drain, then completes SigLIP Action scoring and panoramic verification before Florence-2 jersey OCR. OCR feeds provisional ranking and roster coverage checks.
-   - Both models require WebGPU. A load failure can trigger one WebGPU retry after freeing other models, never a CPU/WASM model retry. Action retains its pixel estimate when scoring fails. The first failure for each stage is available as a category in the issue draft; raw errors stay local.
-   - Uses Qwen for targeted jersey, partial-cue, and captaincy reads on selected candidates, appending upright-rectified jersey/nameplate/sleeve detail strips when skater keypoints indicate torso tilt.
-   - Propagates identities idempotently across same-frame teammate exclusion, pan-compensated burst tracklets, and active goalie backfill while counting confirmed and resolved matches toward roster coverage.
+4. **Layer 3 — Action, panoramic verification, and Distinct**
+   - Completes SigLIP Action scoring and panoramic verification after Capture, Pose & Eyes, and Player Sharp, then selects distinct frames for portfolio ranking.
+   - Action requires WebGPU. A model load failure can trigger one WebGPU retry after freeing other models, never a CPU/WASM model retry. Action retains its pixel estimate when scoring fails. The first Action failure is available as a category in the issue draft; raw errors stay local.
 
 5. **Layer 4 — portfolio construction**
    - Scores all ranked photos. A main player cut off by the side of the frame, with a hidden head, or buried behind another player lowers the framing score and the rank, and counts as a defect when choosing a burst's best frame.
-   - Reserves framing and roster quota needs.
-   - Fills the remaining game selection while respecting burst limits and player coverage.
+   - Uses the team preset and jersey color to prioritize the team's photos. Manual assignments and saved matches remain available without a roster. New runs do not identify players from images or propagate identities to other photos.
+   - Fills the game selection while respecting burst limits.
 
 ## Photographic calibration
 

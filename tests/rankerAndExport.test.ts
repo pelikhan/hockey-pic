@@ -1,6 +1,5 @@
 import { isOwnDatabase } from "../src/lib/clearBrowserData";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { DEFAULT_14UAA_ROSTER_CSV } from "./fixtures/syntheticRoster";
 import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_EXPORT_OPTIONS,
@@ -21,7 +20,6 @@ import {
   selectBurstIdentityAnchorCandidates,
 } from "../src/pipeline/identityPropagation";
 import {
-  DEFAULT_14UAA_ROSTER_CSV,
   normalizeJerseyNumber,
   normalizeTeamName,
   parseRosterCsv,
@@ -1162,15 +1160,7 @@ describe("Enhanced picks", () => {
 });
 
 describe("Roster CSV, Normalization & Fuzzy Player Resolution", () => {
-  it("parses both DEFAULT_14UAA_ROSTER_CSV and Sno-King roster.example.csv cleanly", () => {
-    const exampleCsv = readFileSync(
-      resolve(process.cwd(), "roster.example.csv"),
-      "utf-8",
-    );
-    const examplePlayers = parseRosterCsv(exampleCsv);
-    expect(examplePlayers).toHaveLength(16);
-    expect(examplePlayers[0].team).toContain("Sno-King");
-
+  it("round trips a synthetic roster and parses a tab-separated roster with no team column", () => {
     const players = parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV);
     expect(players).toHaveLength(16);
     expect(players[0]).toEqual({
@@ -2439,11 +2429,8 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     ).toBe(false);
   });
 
-  it("ranks opponent-dominant and wrong-team photos low while preserving operator overrides", () => {
+  it("ranks opponent jerseys low without a roster while preserving operator overrides", () => {
     const team = "Sno-King Jr. Thunderbirds 14UAA";
-    const roster = parseRosterCsv(
-      `team,jersey_number,player_name,position\n${team},14,Claire Tremblay,F\n`,
-    );
     const makeSkater = (id: string, over: Partial<PhotoRecord> = {}) =>
       makePhotoRecord({
         id,
@@ -2507,7 +2494,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     const out = scoreAndRankAllPhotos(
       [teammate, opponent, wrongTeamFlagged, overriddenOpponent],
       DEFAULT_SCORING_WEIGHTS,
-      roster,
+      [],
       { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 2 },
       team,
     );
@@ -3848,6 +3835,30 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     expect(restored.layer1).not.toHaveProperty("sharpnessScore");
     expect(photos.find((p) => p.id === "player")?.stageStatus).toBe("rejected_blur");
     await clearSession("legacy");
+  });
+
+  it("restores old manual labels without leaving a stale match when the assignment is cleared", async () => {
+    const team = "Sno-King Jr. Thunderbirds 14UAA";
+    const photo = makePhotoRecord({
+      id: "legacy-label", sessionId: "legacy-label", layer3: null,
+      manualJerseyNumber: "14",
+      matchedPlayers: [{
+        team, jerseyNumber: "14", playerName: "Sample player",
+        isPrimary: true, isTargetTeam: true, confidence: 1,
+      }],
+    });
+    try {
+      await savePhotosBatch([photo]);
+      const [restored] = await loadSessionPhotos(photo.sessionId);
+      expect(restored?.manualPlayerName).toBe("Sample player");
+      const result = scoreAndRankAllPhotos(
+        [{ ...restored!, manualJerseyNumber: null, manualPlayerName: null }],
+        DEFAULT_SCORING_WEIGHTS, [], DEFAULT_PORTFOLIO_CONFIG, team,
+      );
+      expect(result.photos[0]?.matchedPlayers).toEqual([]);
+    } finally {
+      await clearSession(photo.sessionId);
+    }
   });
 
   it("persists and clears session checkpoints, blobs, handles, and settings via storage helpers", async () => {

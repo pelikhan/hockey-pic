@@ -18,7 +18,7 @@ import {
 } from "../types";
 import { withSavedFile } from "./photoAnalysis";
 import { previewQuality } from "./imageMetrics";
-import { migrateSingleRoster, type RosterEdits } from "./teamRosters";
+import { normalizeJerseyNumber } from "./roster";
 
 export const DEFAULT_REPO_SLUG = "hockey-pic";
 export const STUDIO_DB_VERSION = 1;
@@ -107,7 +107,6 @@ export interface UserSettingsRecord {
   scoringWeights: ScoringWeights;
   portfolioConfig: PortfolioConfig;
   exportOptions: ExportOptions;
-  rosterEdits: RosterEdits;
   enhanceCropMode?: EnhanceCropMode;
   cropAggressiveness?: CropAggressiveness;
   backgroundBlur: BackgroundBlurMode;
@@ -313,7 +312,6 @@ export function createDefaultUserSettings(): UserSettingsRecord {
     scoringWeights: { ...DEFAULT_SCORING_WEIGHTS },
     portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG },
     exportOptions: { ...DEFAULT_EXPORT_OPTIONS },
-    rosterEdits: {},
     enhanceCropMode: "original",
     cropAggressiveness: DEFAULT_CROP_AGGRESSIVENESS,
     backgroundBlur: "off",
@@ -397,6 +395,18 @@ export async function saveFileIdentity(photo: PhotoRecord, file: SavedFile): Pro
 }
 
 function restorePhoto(photo: PhotoRecord): PhotoRecord {
+  if (photo.manualJerseyNumber) {
+    const number = normalizeJerseyNumber(photo.manualJerseyNumber);
+    const manual = photo.matchedPlayers.find((player) =>
+      player.isPrimary && player.isTargetTeam && normalizeJerseyNumber(player.jerseyNumber) === number &&
+      (player.source === "manual" || (!player.source && player.confidence === 1)),
+    );
+    if (manual) {
+      // Older edits saved the manual match without a source and sometimes kept its name only here.
+      manual.source = "manual";
+      photo.manualPlayerName ??= manual.playerName;
+    }
+  }
   const frame = photo.layer1;
   if (frame && "isBlurry" in frame) {
     // Older checkpoints gated previews before a player could be measured.
@@ -536,7 +546,14 @@ const LEGACY_BURST_GAP_MS = 450;
 export async function loadUserSettings(): Promise<UserSettingsRecord> {
   const defaults = createDefaultUserSettings();
   const settingsKey = scopedStorageKey("settings:default");
-  let stored: (Partial<UserSettingsRecord> & { rosterCsv?: string }) | undefined;
+  let stored: (Omit<Partial<UserSettingsRecord>, "pipelineConfig"> & {
+    pipelineConfig?: Partial<PipelineConfig> & {
+      maxVlmCandidates?: number;
+      jerseyOcrModelId?: string | null;
+      vlmModelId?: string;
+      enableRosterRecoveryPass?: boolean;
+    };
+  }) | undefined;
 
   if (!hasIndexedDbSupport()) {
     stored = memoryStore.settings.get(settingsKey);
@@ -549,16 +566,24 @@ export async function loadUserSettings(): Promise<UserSettingsRecord> {
     return defaults;
   }
 
+  const {
+    maxVlmCandidates,
+    jerseyOcrModelId: _jerseyOcrModelId,
+    vlmModelId: _vlmModelId,
+    enableRosterRecoveryPass: _enableRosterRecoveryPass,
+    ...pipelineConfig
+  } = stored.pipelineConfig ?? {};
   return {
     pipelineConfig: {
       ...defaults.pipelineConfig,
-      ...(stored.pipelineConfig ?? {}),
+      ...pipelineConfig,
+      maxActionCandidates: pipelineConfig.maxActionCandidates ??
+        maxVlmCandidates ?? defaults.pipelineConfig.maxActionCandidates,
       // 450 ms was the previous default; it split half-press taps into separate bursts.
-      ...(stored.pipelineConfig?.burstGapMs === LEGACY_BURST_GAP_MS
+      ...(pipelineConfig.burstGapMs === LEGACY_BURST_GAP_MS
         ? { burstGapMs: defaults.pipelineConfig.burstGapMs } : {}),
-      teamDescriptions: stored.pipelineConfig?.teamDescriptions
-        ? [...stored.pipelineConfig.teamDescriptions]
-        : defaults.pipelineConfig.teamDescriptions,
+      teamDescriptions: pipelineConfig.teamDescriptions
+        ? [...pipelineConfig.teamDescriptions] : defaults.pipelineConfig.teamDescriptions,
     },
     scoringWeights: restoreScoringWeights(stored.scoringWeights),
     portfolioConfig: {
@@ -569,7 +594,6 @@ export async function loadUserSettings(): Promise<UserSettingsRecord> {
       ...defaults.exportOptions,
       ...(stored.exportOptions ?? {}),
     },
-    rosterEdits: stored.rosterEdits ?? migrateSingleRoster(stored.rosterCsv),
     enhanceCropMode: stored.enhanceCropMode ?? "original",
     cropAggressiveness: stored.cropAggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS,
     backgroundBlur: restoreBackgroundBlur(stored.backgroundBlur),
@@ -600,7 +624,6 @@ export async function saveUserSettings(
     exportOptions: settings.exportOptions
       ? { ...current.exportOptions, ...settings.exportOptions }
       : current.exportOptions,
-    rosterEdits: settings.rosterEdits ?? current.rosterEdits,
     enhanceCropMode: settings.enhanceCropMode ?? current.enhanceCropMode ?? "original",
     cropAggressiveness:
       settings.cropAggressiveness ?? current.cropAggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS,

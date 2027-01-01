@@ -23,7 +23,7 @@ For example, `pelikhan/hockey-pic` uses names such as:
 
 ## Data and photos
 
-The studio does not upload photos or roster edits. It can save a learning library in a browser or in a private folder selected outside the camera card.
+The studio does not upload photos or player labels. It can save a learning library in a browser or in a private folder selected outside the camera card.
 
 Browser caches may include:
 
@@ -31,7 +31,7 @@ Browser caches may include:
 - previews
 - session checkpoints
 - rankings and selections
-- roster edits
+- manual player labels and saved photo matches
 - learning records and settings
 - folder permissions
 
@@ -39,10 +39,10 @@ Models are downloaded from public Hugging Face repositories on first use. Each c
 
 ## Clearing browser data
 
-After synchronizing pending learning changes, open **System check** in the header and choose **Clear all databases**. Confirming deletes every IndexedDB database in this deployment's namespace: cached models, sessions, selections, player assignments, previews, folder handles, settings, preferences, roster edits, and the learning library. Close other studio tabs if asked; they release their databases automatically.
+After synchronizing pending learning changes, open **System check** in the header and choose **Clear all databases**. Confirming deletes every IndexedDB database in this deployment's namespace: cached models, sessions, selections, player assignments, previews, folder handles, settings, preferences, and the learning library. Close other studio tabs if asked; they release their databases automatically.
 
 This does not delete photos or folders on disk.
 
-## Roster privacy
+## Team presets
 
-Roster CSVs under `rosters/` become part of the published site. They are public to anyone who opens the deployment. Use only the minimum names needed for the team, and do not add full names of minors.
+The site includes team names but no player lists. Existing photo labels stay in your local browser or in the metadata files you have chosen to save.

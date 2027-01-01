@@ -8,11 +8,8 @@ import {
   computeFocusChunkSize,
   DistinctOutputChunker,
   FocusOutputChunker,
-  groupActionOutputsForJersey,
   groupDistinctOutputsForAction,
-  groupRecoveryOutputsForJersey,
   isWideSceneTransition,
-  JERSEY_CHUNK_SIZE,
   PoseOutputChunker,
 } from "../src/pipeline/stageChunks";
 import {
@@ -30,8 +27,6 @@ import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   type PhotoRecord,
-  type RosterCoverageSummary,
-  type RosterPlayer,
 } from "../src/types";
 
 function makePhoto(id: string, overrides: Partial<PhotoRecord> = {}): PhotoRecord {
@@ -536,7 +531,7 @@ describe("isWideSceneTransition & DistinctOutputChunker", () => {
   });
 
   it("holds same-scene bursts open and releases completed scenes with proportional Action budgets", () => {
-    const pipelineConfig = { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: 4, burstHashSplitDistance: 28 };
+    const pipelineConfig = { ...DEFAULT_PIPELINE_CONFIG, maxActionCandidates: 4, burstHashSplitDistance: 28 };
     const chunker = new DistinctOutputChunker({
       totalPhotos: 12,
       pipelineConfig,
@@ -583,7 +578,7 @@ describe("isWideSceneTransition & DistinctOutputChunker", () => {
   });
 });
 
-describe("Downstream stage chunk groupers (Distinct -> Action -> Jersey)", () => {
+describe("Action chunk grouping", () => {
   it("respects already-scored streamed budget while still including reconciled priority survivors", () => {
     const photos = Array.from({ length: 8 }, (_, i) =>
       makePhoto(`p${i + 1}`, {
@@ -606,7 +601,7 @@ describe("Downstream stage chunk groupers (Distinct -> Action -> Jersey)", () =>
             : null,
       }),
     );
-    const config = { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: 4 };
+    const config = { ...DEFAULT_PIPELINE_CONFIG, maxActionCandidates: 4 };
     const chunks = groupDistinctOutputsForAction(
       photos,
       config,
@@ -621,12 +616,11 @@ describe("Downstream stage chunk groupers (Distinct -> Action -> Jersey)", () =>
     // 1 remaining non-pick slot (p4) + priority reconciled survivor (p8).
     expect(ids).toEqual(["p4", "p8"]);
   });
-  it("groups Distinct survivors for Action Scoring and finalists/reserves for Jersey Reading", () => {
+  it("groups Distinct survivors for Action scoring", () => {
     const photos = Array.from({ length: 15 }, (_, i) =>
       makePhoto(`p${i + 1}`, {
         layer2: makeLayer2(true, 85),
         stageStatus: i === 14 ? "burst_duplicate" : "layer2_scored",
-        selectedForGame: i < 6,
       }),
     );
 
@@ -638,44 +632,6 @@ describe("Downstream stage chunk groupers (Distinct -> Action -> Jersey)", () =>
     );
     expect(actionChunks.map((c) => c.items.length)).toEqual([12, 2]);
     expect(actionChunks.flatMap((c) => c.items.map((p) => p.id))).not.toContain("p15");
-
-    const selected = photos.filter((p) => p.selectedForGame);
-    const jerseyChunks = groupActionOutputsForJersey(
-      selected,
-      DEFAULT_PIPELINE_CONFIG,
-      DEFAULT_PORTFOLIO_CONFIG,
-      JERSEY_CHUNK_SIZE,
-    );
-    expect(jerseyChunks.map((c) => c.items.length)).toEqual([4, 2]);
-
-    const roster: RosterPlayer[] = [{ team: "Kraken 14UAA", jerseyNumber: "19", playerName: "Alex" }];
-    const missing: RosterCoverageSummary[] = [
-      {
-        player: roster[0]!,
-        candidateCount: 0,
-        selectedCount: 0,
-        missingPortraits: 1,
-        missingBody: 1,
-        bestScore: null,
-        bestPhotoId: null,
-        status: "missing",
-      },
-    ];
-    const recoveryChunks = groupRecoveryOutputsForJersey(
-      photos,
-      selected,
-      missing,
-      roster,
-      DEFAULT_PIPELINE_CONFIG,
-      DEFAULT_PORTFOLIO_CONFIG,
-      6,
-      JERSEY_CHUNK_SIZE,
-    );
-    expect(recoveryChunks.length).toBeGreaterThan(0);
-    expect(recoveryChunks.every((c) => c.items.length <= JERSEY_CHUNK_SIZE)).toBe(true);
-    expect(
-      recoveryChunks.flatMap((c) => c.items.map((p) => p.id)).every((id) => !selected.some((s) => s.id === id)),
-    ).toBe(true);
   });
 });
 

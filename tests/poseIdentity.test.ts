@@ -3,8 +3,6 @@ import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
-  type ComputeWorkerRequest,
-  type ComputeWorkerResponse,
   type Keypoint2D,
   type PhotoRecord,
   type RosterPlayer,
@@ -19,11 +17,8 @@ import {
   runPoseLearningAndInference,
 } from "../src/lib/poseIdentity";
 import { scoreAndRankAllPhotos, withTeamJersey } from "../src/lib/portfolioRanker";
-import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
-import { handleComputeWorkerRequest } from "../src/workers/computeWorker";
 import { propagateCrossFrameHockeyIdentities } from "../src/pipeline/identityPropagation";
 import { resolvePhotoPlayer } from "../src/components/photoPresentation";
-import type { WorkerLike } from "../src/pipeline/workerClient";
 
 const TEAM = "Sno-King Jr. Thunderbirds 14UAA";
 
@@ -489,25 +484,7 @@ describe("Non-face pose player learning and inference", () => {
     ).toBe(false);
   });
 
-  it("runs learnAndInferPoses in ComputeWorker and prefers confirmed jersey reads over pose estimates in quotas", async () => {
-    const receivedTypes: string[] = [];
-    const mockWorker: WorkerLike = {
-      onmessage: null,
-      onerror: null,
-      postMessage(msg: unknown) {
-        const req = msg as ComputeWorkerRequest;
-        receivedTypes.push(req.type);
-        queueMicrotask(() => {
-          void handleComputeWorkerRequest(req, (response: ComputeWorkerResponse) => {
-            mockWorker.onmessage?.({ data: response });
-          });
-        });
-      },
-      terminate() {},
-    };
-
-    const client = new ComputeWorkerClient(() => mockWorker);
-
+  it("prefers confirmed jersey reads over saved pose estimates in quotas", () => {
     // Confirmed #10 photo has slightly lower score than unnumbered pose-inferred #10 photo
     const confirmedA = makePosePhoto("conf-10-a", TALL_LEFTY, {
       jerseyNumber: "10",
@@ -530,17 +507,16 @@ describe("Non-face pose player learning and inference", () => {
     });
     inferredHigherScore.layer2!.subjectSharpnessScore = 96;
 
-    const poseRes = await client.learnAndInferPoses({
-      photos: [
+    const poseRes = runPoseLearningAndInference(
+      [
         confirmedA, confirmedB, inferredHigherScore,
         makePosePhoto("conf-24-a", SHORT_RIGHTY, { jerseyNumber: "24" }),
         makePosePhoto("conf-24-b", SHORT_RIGHTY, { jerseyNumber: "24" }),
       ],
-      targetTeamName: TEAM,
-      roster: ROSTER,
-    });
+      TEAM,
+      ROSTER,
+    );
 
-    expect(receivedTypes).toContain("learn_and_infer_poses");
     expect(poseRes.corpus.prototypes).toHaveLength(2);
     expect(poseRes.inferredCount).toBe(1);
 
@@ -597,8 +573,8 @@ describe("Non-face pose player learning and inference", () => {
     // The numbers on the other team's jerseys teach nothing about our players.
     expect(runPoseLearningAndInference(set("color"), TEAM, ROSTER).corpus.prototypes).toEqual([]);
 
-    // Without the setting, the guess is made again.
-    const cleared = set(null);
-    expect(needsPoseLearningAndInference(cleared, { poseCorpusVersion: POSE_IDENTITY_VERSION, learnedPosePlayers: 2 }, TEAM, ROSTER)).toBe(true);
+    // Clearing the color restores the saved match without running pose identity inference.
+    const cleared = withTeamJersey(set("white").find((p) => p.id === "q")!, null, ROSTER, TEAM);
+    expect(cleared.matchedPlayers[0]).toMatchObject({ jerseyNumber: "10", source: "pose_inference" });
   });
 });

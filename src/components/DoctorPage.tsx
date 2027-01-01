@@ -3,7 +3,7 @@ import { orderCapturePhotos, resolveCaptureTime } from "../lib/captureTime";
 import { ComputeWorkerClient } from "../lib/computeWorkerClient";
 import { comparePhotoPaths, scanDirectoryHandle } from "../lib/sdScanner";
 import { loadDirectoryHandle, loadUserSettings, type UserSettingsRecord } from "../lib/storage";
-import { findTeamRoster, playersForTeam } from "../lib/teamRosters";
+import { findTeamPreset } from "../lib/teamPresets";
 import { runDoctorChecks, type DoctorCheck } from "../pipeline/doctorChecks";
 import {
   buildDiscoveryResult,
@@ -11,7 +11,7 @@ import {
   createPauseController,
   runLayeredPipeline,
 } from "../pipeline/pipelineController";
-import type { DiscoveredAsset, PhotoRecord, PipelineProgress, RankedGameOutput, RosterPlayer } from "../types";
+import type { DiscoveredAsset, PhotoRecord, PipelineProgress, RankedGameOutput } from "../types";
 import { ActionButton } from "./ActionButton";
 import { PlatformChecklist } from "./PlatformGateModal";
 import { usePlatformGate, type PlatformGateState } from "./usePlatformGate";
@@ -26,14 +26,11 @@ const PHASES = [
   ["distinct", "Distinct / bursts"],
   ["action", "Action (SigLIP)"],
   ["panoramic_verify", "Panoramic verification"],
-  ["jersey_ocr", "Jersey OCR (Florence-2)"],
-  ["jersey_finalists", "Finalist jerseys (Qwen3-VL)"],
-  ["jersey_recovery", "Roster recovery"],
   ["ranking", "Portfolio ranking"],
 ] as const;
 type PhaseCounts = Partial<Record<(typeof PHASES)[number][0], number>>;
 type StudioSource = { handle: FileSystemDirectoryHandle | null; error?: string };
-type DoctorSettings = Pick<UserSettingsRecord, "pipelineConfig" | "scoringWeights" | "portfolioConfig" | "enhanceCropMode" | "cropAggressiveness"> & { roster: RosterPlayer[] };
+type DoctorSettings = Pick<UserSettingsRecord, "pipelineConfig" | "scoringWeights" | "portfolioConfig" | "enhanceCropMode" | "cropAggressiveness">;
 interface DoctorStudio {
   handle: FileSystemDirectoryHandle | null;
   assets: ReadonlyMap<string, DiscoveredAsset>;
@@ -43,11 +40,10 @@ interface DoctorStudio {
 
 async function loadDoctorSettings(): Promise<DoctorSettings> {
   const stored = await loadUserSettings();
-  const team = findTeamRoster(stored.pipelineConfig.targetTeamName);
+  const team = findTeamPreset(stored.pipelineConfig.targetTeamName);
   return {
     ...stored,
     pipelineConfig: { ...stored.pipelineConfig, targetTeamName: team.teamName },
-    roster: playersForTeam(team, stored.rosterEdits),
   };
 }
 
@@ -61,13 +57,8 @@ function phaseCounts(previous: PhaseCounts, progress: PipelineProgress): PhaseCo
   };
   switch (progress.phase) {
     case "layer3_siglip":
-    case "layer3_jersey_ocr":
-    case "layer3_vlm":
-    case "roster_recovery":
       if (progress.semanticPass) {
-        next[progress.semanticPass] = progress.semanticPass === "jersey_ocr"
-          ? progress.jerseyOcrCompleted
-          : progress.layer3Completed;
+        next[progress.semanticPass] = progress.layer3Completed;
       }
       break;
     case "complete":
@@ -219,10 +210,9 @@ function DoctorContent({ studio, platform: { report, isChecking, recheck } }: { 
       const sessionId = `doctor-${crypto.randomUUID()}`;
       const { initialPhotos, assetMap } = buildDiscoveryResult(assets, sessionId);
       const memoryBlobs = { thumbnails: new Map<string, Blob>(), previews: new Map<string, Blob>() };
-      const roster = settings.roster;
       const config = {
         ...settings.pipelineConfig,
-        maxVlmCandidates: Math.min(settings.pipelineConfig.maxVlmCandidates, MAX_MODEL_CANDIDATES),
+        maxActionCandidates: Math.min(settings.pipelineConfig.maxActionCandidates, MAX_MODEL_CANDIDATES),
       };
       let runCounts: PhaseCounts = {};
       setProgress({ ...createInitialProgress(initialPhotos.length), message: `Starting analysis of ${initialPhotos.length} photos…` });
@@ -231,7 +221,7 @@ function DoctorContent({ studio, platform: { report, isChecking, recheck } }: { 
         sourceName: folder.name,
         photos: initialPhotos,
         assetMap,
-        roster,
+        roster: [],
         pipelineConfig: config,
         scoringWeights: settings.scoringWeights,
         portfolioConfig: settings.portfolioConfig,
@@ -251,7 +241,7 @@ function DoctorContent({ studio, platform: { report, isChecking, recheck } }: { 
       setResult(ranked);
       setWorkerMessage("Checking remaining phases on one preview…");
       await runDoctorChecks({
-        result: ranked, previews: memoryBlobs.previews, config, portfolio: settings.portfolioConfig, roster, phases: runCounts, signal: controller.signal,
+        result: ranked, previews: memoryBlobs.previews, config, signal: controller.signal,
         onCheck: check => setWorkerChecks(current => ({ ...current, [check.id]: check })),
         onProgress: (model, percent, message, load) => {
           setWorkerMessage(`${model} (${message}) · ${Math.round(percent)}%`);
@@ -322,7 +312,7 @@ function DoctorContent({ studio, platform: { report, isChecking, recheck } }: { 
         </ol>
         <p className="muted">Counts show the normal pipeline, including attempts. Checks below each count say whether the pipeline or a separate worker probe exercised that phase.</p>
         {Object.values(progress?.modelLoads ?? {}).map(load => (
-          <p key={load.stage}>{load.stage === "jersey_ocr" ? "Florence-2" : "SigLIP"}: {load.state} · {load.precision} · {load.filesLoaded}/{load.filesStarted} files · {(load.elapsedMs / 1000).toFixed(1)} s</p>
+          <p key={load.stage}>SigLIP: {load.state} · {load.precision} · {load.filesLoaded}/{load.filesStarted} files · {(load.elapsedMs / 1000).toFixed(1)} s</p>
         ))}
       </section>
       {result && <BurstResults result={result} />}

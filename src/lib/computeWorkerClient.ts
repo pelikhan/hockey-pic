@@ -9,7 +9,6 @@ import {
   type EnhanceCropMode,
   type EnhancementPreviewOptions,
   type PhotoRecord,
-  type PlayerPoseCorpus,
   type PortfolioConfig,
   type RankedGameOutput,
   type RosterPlayer,
@@ -286,31 +285,6 @@ export class ComputeWorkerClient {
       ...params,
     }));
     return res.ranked;
-  }
-
-  async learnAndInferPoses(params: {
-    photos: PhotoRecord[];
-    targetTeamName: string;
-    roster: RosterPlayer[];
-  }): Promise<{
-    photos: PhotoRecord[];
-    updatedPhotoIds: string[];
-    corpus: PlayerPoseCorpus;
-    inferredCount: number;
-  }> {
-    const res = await this.send<
-      Extract<ComputeWorkerResponse, { type: "learn_and_infer_poses_result" }>
-    >((requestId) => ({
-      type: "learn_and_infer_poses",
-      requestId,
-      ...params,
-    }));
-    return {
-      photos: res.photos,
-      updatedPhotoIds: res.updatedPhotoIds,
-      corpus: res.corpus,
-      inferredCount: res.inferredCount,
-    };
   }
 
   /**

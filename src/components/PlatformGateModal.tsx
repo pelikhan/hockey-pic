@@ -129,7 +129,7 @@ function ClearDatabasesButton({ busy }: { busy: boolean }) {
               Clear all databases
             </ActionButton>
           </>}>
-          <p>Saved sessions, selections, previews, folder access, settings, roster edits and
+          <p>Saved sessions, selections, previews, folder access, settings and
             local learning data will be lost. Sync any pending learning changes first.</p>
           <p>Hugging Face models will download again when needed. Photos and libraries on disk stay unchanged.</p>
         </ModalDialog>

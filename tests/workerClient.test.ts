@@ -10,7 +10,6 @@ import {
   type WorkerLike,
 } from "../src/pipeline/workerClient";
 import {
-  DEFAULT_PIPELINE_CONFIG,
   type InferenceWorkerRequest,
   type MetricsWorkerRequest,
 } from "../src/types";
@@ -251,7 +250,7 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
     pool.terminate();
   });
 
-  it("routes WebGPU model download progress and resolves pose/VLM calls", async () => {
+  it("routes WebGPU model download progress and resolves pose calls", async () => {
     const progressEvents: Array<{ modelId: string; percent: number }> = [];
 
     const createMockInferenceWorker = (): WorkerLike => {
@@ -332,7 +331,7 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
     client.terminate();
   });
 
-  it("immediately rejects and terminates an in-flight VLM call on abort without stale callbacks or unload delay", async () => {
+  it("immediately rejects and terminates an in-flight Action call on abort without stale callbacks or unload delay", async () => {
     const progressEvents: number[] = [];
     let terminatedCount = 0;
     let unloadCalled = false;
@@ -351,7 +350,7 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
           if (req.type === "unload_models") {
             unloadCalled = true;
           }
-          // Deliberately never resolves run_layer3_vlm to simulate a slow GPU frame
+          // Deliberately leave Action in flight to simulate a slow GPU frame.
         },
       };
       return worker;
@@ -363,21 +362,16 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
     );
     const abortController = new AbortController();
 
-    const pendingVlm = client.runLayer3Vlm(
-      {
-        photoId: "p1",
-        imageBlob: new Blob(["jpg"]),
-        jerseyCropBox: null,
-        gameJersey: null,
-        config: DEFAULT_PIPELINE_CONFIG,
-        rosterHint: [],
-      },
+    const pendingAction = client.runLayer3Siglip(
+      "p1",
+      new Blob(["jpg"]),
+      "siglip",
       abortController.signal,
     );
 
     abortController.abort();
 
-    await expect(pendingVlm).rejects.toMatchObject({ name: "AbortError" });
+    await expect(pendingAction).rejects.toMatchObject({ name: "AbortError" });
     expect(terminatedCount).toBe(1);
 
     // Late worker message arriving after termination must not fire progress callbacks
@@ -385,7 +379,7 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
     staleHandler?.({
       data: {
         type: "model_progress",
-        modelId: "qwen",
+        modelId: "siglip",
         percent: 99,
         statusText: "late",
       },
@@ -612,9 +606,9 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
       layer3Completed: 63,
       layer3Total: 450,
       modelDownloadPercent: 42,
-      activeModelLabel: "Qwen3-VL (downloading)",
+      activeModelLabel: "SigLIP (downloading)",
       errorDetail: "stale error",
-      message: "Paused. Reading jersey numbers: 63 / 450",
+      message: "Paused. Scoring action: 63 / 450",
     });
 
     expect(cancelled.phase).toBe("idle");

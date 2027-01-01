@@ -1,14 +1,12 @@
 import { useMemo } from "react";
 import { ChevronLeft, FolderOutput, ListChecks, SkipForward } from "lucide-react";
 import { operatorVerdict } from "../lib/operatorEdits";
-import type { PhotoRecord, RosterCoverageSummary } from "../types";
+import type { PhotoRecord } from "../types";
 import { ActionButton } from "./ActionButton";
-import { missingFramingText } from "./photoPresentation";
 
 export interface ReviewSummaryProps {
   queue: readonly PhotoRecord[];
   allPhotos: readonly PhotoRecord[];
-  coverage: readonly RosterCoverageSummary[];
   onReview: (photoIds: string[]) => void;
   onReviewUndecided: () => void;
   onBack: () => void;
@@ -22,7 +20,6 @@ const photosText = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "pho
 export function ReviewSummary({
   queue,
   allPhotos,
-  coverage,
   onReview,
   onReviewUndecided,
   onBack,
@@ -40,15 +37,6 @@ export function ReviewSummary({
       .filter((p) => p.selectedForGame && p.operatorDecision === "auto" && !seen.has(p.id))
       .sort((a, b) => (a.selectionRank ?? 0) - (b.selectionRank ?? 0));
   }, [queue, allPhotos]);
-  const missing = coverage.filter((c) => c.status === "missing");
-  const partial = coverage.filter((c) => c.status === "partial");
-  const names = (list: readonly RosterCoverageSummary[]) =>
-    list
-      .map((c) => {
-        const needs = c.status === "partial" ? missingFramingText(c) : "";
-        return `#${c.player.jerseyNumber} ${c.player.playerName}${needs && ` (needs ${needs})`}`;
-      })
-      .join(", ");
 
   return (
     <div className="review-summary">
@@ -89,8 +77,6 @@ export function ReviewSummary({
         {undecided > 0 && (
           <li>Undecided photos are saved too, if they are in the selection.</li>
         )}
-        {missing.length > 0 && <li>No confirmed selected photo: {names(missing)}.</li>}
-        {partial.length > 0 && <li>Below the per-player target: {names(partial)}.</li>}
         <li>Excluding a photo or flagging it as blurry or wrong team never deletes the file.</li>
       </ul>
 

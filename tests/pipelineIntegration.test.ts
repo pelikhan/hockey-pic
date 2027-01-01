@@ -10,7 +10,6 @@ import {
   type MetricsWorkerRequest,
   type PhotoRecord,
   type PipelineProgress,
-  type RankedGameOutput,
 } from "../src/types";
 import { droppedAt } from "../src/components/filterFunnel";
 import { countByFilter } from "../src/components/photoPresentation";
@@ -20,7 +19,8 @@ import { withSavedFile } from "../src/lib/photoAnalysis";
 import { evaluatePoseAndFraming } from "../src/lib/poseScoring";
 import { assignBursts } from "../src/lib/sdScanner";
 import { loadSessionMeta, loadSessionPhotos } from "../src/lib/storage";
-import { DEFAULT_14UAA_ROSTER_CSV, parseRosterCsv } from "../src/lib/roster";
+import { parseRosterCsv } from "../src/lib/roster";
+import { DEFAULT_14UAA_ROSTER_CSV } from "./fixtures/syntheticRoster";
 import {
   createPauseController,
   discoverAssetsFromFiles,
@@ -209,8 +209,6 @@ const coverageRoster = [
 ];
 
 function createFakeInferenceWorker(
-  rosterJerseys: string[],
-  readJersey?: (photoId: string) => { number: string; uncertain?: boolean },
   keypoints: Keypoint2D[] | null = null,
   pose?: Layer2PoseAnalysis,
 ): WorkerLike {
@@ -266,61 +264,6 @@ function createFakeInferenceWorker(
           });
           return;
         }
-        if (req.type === "run_layer3_jersey_ocr") {
-          worker.onmessage?.({
-            data: {
-              type: "layer3_jersey_ocr_result",
-              requestId: req.requestId,
-              ok: true,
-              photoId: req.photoId,
-              result: {
-                resolved: false,
-                semantic: {
-                  vlmAnalyzed: false,
-                  detectedPlayers: [],
-                  actions: [],
-                  caption: "",
-                  vlmCoolnessScore: null,
-                  vlmFaceEyesVisible: null,
-                  needsJerseyReview: false,
-                  modelUsed: null,
-                },
-                escalationReason: "mock_escalate_to_vlm",
-              },
-            },
-          });
-          return;
-        }
-        if (req.type === "run_layer3_vlm") {
-          const idx = Number(req.photoId.replace(/\D+/g, "")) || 1;
-          const read = readJersey?.(req.photoId);
-          const jersey = read?.number ?? rosterJerseys[(idx - 1) % rosterJerseys.length];
-          worker.onmessage?.({
-            data: {
-              type: "layer3_vlm_result",
-              requestId: req.requestId,
-              ok: true,
-              photoId: req.photoId,
-              semantic: {
-                vlmAnalyzed: true,
-                detectedPlayers: [
-                  {
-                    team: "Sno-King Jr. Thunderbirds 14UAA",
-                    jerseyNumber: jersey,
-                    confidence: 0.92,
-                    isPrimary: true,
-                  },
-                ],
-                actions: [idx % 2 === 0 ? "shooting" : "skating"],
-                caption: `Skater #${jersey} driving to the net with eyes on puck`,
-                vlmCoolnessScore: 85 + (idx % 12),
-                vlmFaceEyesVisible: true,
-                needsJerseyReview: read?.uncertain ?? false,
-                modelUsed: "mock-qwen2-vl",
-              },
-            },
-          });
-        }
       });
     },
   };
@@ -341,7 +284,7 @@ async function syntheticRun(count: number) {
     photos: initialPhotos,
     assetMap,
     roster: [],
-    pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: 16 },
+    pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, maxActionCandidates: 16 },
     scoringWeights: DEFAULT_SCORING_WEIGHTS,
     portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 8 },
     signal: new AbortController().signal,
@@ -350,7 +293,7 @@ async function syntheticRun(count: number) {
     onRankedSnapshot: () => {},
     hooks: {
       createMetricsWorker: createFakeMetricsWorker,
-      createInferenceWorker: () => createFakeInferenceWorker(["14"], undefined, [{ x: 0.4, y: 0.2, score: 0.9 }]),
+      createInferenceWorker: () => createFakeInferenceWorker([{ x: 0.4, y: 0.2, score: 0.9 }]),
       persistToIndexedDb: false,
       memoryBlobs: { thumbnails: new Map(), previews: new Map() },
     },
@@ -367,153 +310,52 @@ function intercept(
   return worker;
 }
 
-async function runCoverageFixture({
-  roster = coverageRoster,
-  targetCount = 3,
-  limit = 6,
-  recovery = true,
-  read,
-  prepare,
-}: {
-  roster?: typeof coverageRoster;
-  targetCount?: number;
-  limit?: number;
-  recovery?: boolean;
-  read: (attempt: number) => { number: string; uncertain?: boolean };
-  prepare?: (photos: PhotoRecord[]) => void;
-}) {
-  const files = Array.from({ length: 6 }, (_, i) =>
-    new File([buildMinimalJpeg(i + 1)], `IMG_000${i + 1}.JPG`, {
-      type: "image/jpeg",
-      lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
-    }),
-  );
-  const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "coverage");
-  prepare?.(initialPhotos);
-  const reads: string[] = [];
-  const progress: PipelineProgress[] = [];
-  const events: string[] = [];
-  let provisional: RankedGameOutput | undefined;
-  const result = await runLayeredPipeline({
-    sessionId: "coverage",
-    sourceName: "fixtures",
-    photos: initialPhotos,
-    assetMap,
-    roster,
-    pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: limit, enableRosterRecoveryPass: recovery },
-    scoringWeights: DEFAULT_SCORING_WEIGHTS,
-    portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount },
-    signal: new AbortController().signal,
-    pauseController: createPauseController().controller,
-    onProgress: (p) => progress.push(p),
-    onRankedSnapshot: (ranked) => {
-      const phase = progress.at(-1)?.phase;
-      if (phase === "layer3_jersey_ocr" || phase === "layer3_siglip") {
-        provisional = ranked;
-        events.push("provisional");
-      }
-    },
-    hooks: {
-      createMetricsWorker: createFakeMetricsWorker,
-      createInferenceWorker: () => createFakeInferenceWorker([], (id) => {
-        events.push("read");
-        reads.push(id);
-        return read(reads.length);
-      }),
-      persistToIndexedDb: false,
-      memoryBlobs: { thumbnails: new Map(), previews: new Map() },
-    },
-  });
-  return { result, provisional, reads, events, progress, message: progress.at(-1)!.message };
-}
-
-describe("Final jersey coverage", () => {
-  it("checks provisional picks first, stops at coverage, and reuses the results on rerun", async () => {
-    const run = await runCoverageFixture({ read: (n) => ({ number: n === 1 ? "14" : "88" }) });
-    expect(run.events).toEqual(["provisional", "read", "read"]);
-    expect(run.provisional!.photos.every((p) =>
-      p.layer3?.siglipActionScore === 84 && p.layer3.jerseyOcrChecked && !p.layer3.vlmAnalyzed,
-    )).toBe(true);
-    expect(run.provisional!.selectedPhotos.map((p) => p.id)).toEqual(expect.arrayContaining(run.reads));
-    expect(run.progress.filter((p) => p.phase === "layer3_vlm").at(-1))
-      .toMatchObject({ layer3Completed: 2, layer3Total: 2 });
-    expect(run.message).toContain("All roster players have a confirmed selected photo");
-    expect(run.result.rosterCoverage.map((c) => c.status)).toEqual(["partial", "partial"]);
-
-    const cached = await runCoverageFixture({
-      prepare: (photos) => photos.splice(0, photos.length, ...run.result.photos),
-      read: () => ({ number: "14" }),
-    });
-    expect(cached.reads).toEqual([]);
-    expect(cached.message).toContain("All roster players");
-  });
-
-  it("recovers a missing player from outside the provisional picks and stops immediately", async () => {
-    const run = await runCoverageFixture({
-      targetCount: 2,
-      read: (n) => ({ number: n <= 2 ? "14" : "88" }),
-    });
-    expect(run.reads).toHaveLength(3);
-    expect(run.provisional!.selectedPhotos.map((p) => p.id)).not.toContain(run.reads[2]);
-    expect(run.result.selectedPhotos.map((p) => p.id)).toContain(run.reads[2]);
-    expect(run.result.rosterCoverage.map((c) => c.selectedCount)).toEqual([1, 1]);
-    expect(run.progress.filter((p) => p.phase === "roster_recovery").at(-1))
-      .toMatchObject({ layer3Completed: 1, layer3Total: 1 });
-  });
-
-  it("bounds uncertain-only reads and names unconfirmed players without claiming absence", async () => {
-    const run = await runCoverageFixture({
-      targetCount: 2,
-      limit: 4,
-      read: (n) => ({ number: n % 2 ? "14" : "88", uncertain: true }),
-    });
-    expect(run.reads).toHaveLength(4);
-    expect(new Set(run.reads).size).toBe(4);
-    expect(run.result.rosterCoverage.map((c) => c.selectedCount)).toEqual([0, 0]);
-    expect(run.message).toContain("No confirmed selected photo for #14 Casey, #88 Robin");
-    expect(run.message).not.toContain("absent");
-  });
-
-  it("respects manual assignments, exclusions, and disabled recovery", async () => {
-    const run = await runCoverageFixture({
-      recovery: false,
-      prepare: ([favorite, excluded]) => {
-        favorite.operatorDecision = "pick";
-        favorite.manualJerseyNumber = "14";
-        excluded.operatorDecision = "reject";
-      },
-      read: () => ({ number: "14" }),
-    });
-    expect(run.reads).toHaveLength(2);
-    expect(run.result.selectedPhotos.find((p) => p.operatorDecision === "pick")?.manualJerseyNumber).toBe("14");
-    expect(run.result.photos.filter((p) => p.operatorDecision !== "auto").every((p) => !run.reads.includes(p.id))).toBe(true);
-    expect(run.message).toContain("No confirmed selected photo for #88 Robin");
-    expect(run.message).not.toContain("#14 Casey");
-  });
-
-  it("does not load the jersey model without a roster", async () => {
-    const run = await runCoverageFixture({ roster: [], read: () => ({ number: "14" }) });
-    expect(run.reads).toEqual([]);
-    expect(run.message).not.toContain("confirmed");
-  });
-
-  it("reports final selection gaps even when a player appears elsewhere in the game", async () => {
-    const run = await runCoverageFixture({
-      targetCount: 1,
-      prepare: ([favorite, other]) => {
-        favorite.operatorDecision = "pick";
-        favorite.manualJerseyNumber = "14";
-        other.manualJerseyNumber = "88";
-      },
-      read: () => ({ number: "88" }),
-    });
-    expect(run.reads).toEqual([]);
-    expect(run.result.rosterCoverage[1]).toMatchObject({ candidateCount: 1, selectedCount: 0 });
-    expect(run.message).toContain("No confirmed selected photo for #88 Robin");
-  });
-});
-
 describe("Full 5-layer hockey photo pipeline integration", () => {
+  it("ranks rostered games without generating player identities and retains manual and saved tags", async () => {
+    const params = await syntheticRun(6);
+    const [manual, saved, unassigned] = params.photos;
+    manual.manualJerseyNumber = "14";
+    saved.layer3 = {
+      siglipActionScore: null,
+      siglipPortraitScore: null,
+      siglipFramingScore: null,
+      vlmAnalyzed: true,
+      detectedPlayers: [{
+        team: coverageRoster[1]!.team,
+        jerseyNumber: "88",
+        confidence: 0.95,
+        isPrimary: true,
+        source: "jersey_ocr",
+      }],
+      actions: [],
+      caption: "",
+      vlmCoolnessScore: null,
+      vlmFaceEyesVisible: null,
+      needsJerseyReview: false,
+      modelUsed: "saved-reader",
+    };
+    const requests = new Set<string>();
+    const ranked = await runLayeredPipeline({
+      ...params,
+      roster: coverageRoster,
+      hooks: {
+        ...params.hooks,
+        createInferenceWorker: () => intercept(params.hooks.createInferenceWorker(), (req, send) => {
+          if (req.type.startsWith("run_")) requests.add(req.type);
+          send();
+        }),
+      },
+    });
+    expect(requests).toEqual(new Set(["run_layer2_pose", "run_layer3_siglip"]));
+    const byId = new Map(ranked.photos.map((photo) => [photo.id, photo]));
+    expect(byId.get(manual.id)?.matchedPlayers[0]).toMatchObject({ jerseyNumber: "14", source: "manual" });
+    expect(byId.get(saved.id)?.matchedPlayers[0]).toMatchObject({ jerseyNumber: "88", source: "jersey_ocr" });
+    expect(byId.get(unassigned.id)).toMatchObject({ layer2: { playerCount: 1 }, matchedPlayers: [] });
+    expect(ranked.photos.filter((photo) => photo.matchedPlayers.length > 0).map((photo) => photo.id).sort())
+      .toEqual([manual.id, saved.id].sort());
+    expect(ranked.selectedPhotos.some((photo) => photo.matchedPlayers.length === 0)).toBe(true);
+  });
+
   it.runIf(process.env.HOCKEY_PIC_BENCH)("benchmarks synthetic worker scheduling", async () => {
     const delayed = (worker: WorkerLike) => intercept(worker, (req, send) => {
       const ms = req.type === "analyze_file"
@@ -524,8 +366,6 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
             run_layer2_pose: 4,
             run_layer3_siglip: 3,
             run_siglip_embeddings: 3,
-            run_layer3_jersey_ocr: 2,
-            run_layer3_vlm: 8,
             check_capabilities: 0,
             unload_models: 0,
           }[req.type];
@@ -655,8 +495,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
           intercept(params.hooks.createInferenceWorker(), (req, send) => {
             if (
               req.type === "run_layer2_pose" ||
-              req.type === "run_layer3_siglip" ||
-              req.type === "run_layer3_vlm"
+              req.type === "run_layer3_siglip"
             ) {
               if (modelOrder.at(-1) !== req.type) modelOrder.push(req.type);
               peakGpu = Math.max(peakGpu, ++activeGpu);
@@ -730,9 +569,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     let activeGpu = 0;
     let peakGpu = 0;
     let siglipCalls = 0;
-    let vlmStartedBeforePoseFinished = false;
     let poseCompleted = 0;
-    let siglipCompletedAtVlmStart = -1;
+    let poseCompletedAtFirstSiglip = -1;
     const gpuModelRuns: string[] = [];
 
     const ranked = await runLayeredPipeline({
@@ -740,8 +578,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       roster: coverageRoster,
       pipelineConfig: {
         ...params.pipelineConfig,
-        jerseyOcrModelId: "",
-        maxVlmCandidates: maxActionBudget,
+        maxActionCandidates: maxActionBudget,
       },
       hooks: {
         ...params.hooks,
@@ -791,8 +628,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
                 const msg = (event as MessageEvent).data as Record<string, unknown>;
                 if (
                   msg.type === "layer2_pose_result" ||
-                  msg.type === "layer3_siglip_result" ||
-                  msg.type === "layer3_vlm_result"
+                  msg.type === "layer3_siglip_result"
                 ) {
                   activeGpu -= 1;
                 }
@@ -800,8 +636,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
               };
               if (
                 req.type === "run_layer2_pose" ||
-                req.type === "run_layer3_siglip" ||
-                req.type === "run_layer3_vlm"
+                req.type === "run_layer3_siglip"
               ) {
                 if (gpuModelRuns.at(-1) !== req.type) gpuModelRuns.push(req.type);
                 peakGpu = Math.max(peakGpu, ++activeGpu);
@@ -809,12 +644,9 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
                   siglipCalls += 1;
                   if (captureCompletedAtFirstSiglip < 0) {
                     captureCompletedAtFirstSiglip = captureCompleted;
+                    poseCompletedAtFirstSiglip = poseCompleted;
                     distinctCompletedAtFirstSiglip = lastDistinctCompleted;
                   }
-                }
-                if (req.type === "run_layer3_vlm") {
-                  if (poseCompleted < 36) vlmStartedBeforePoseFinished = true;
-                  if (siglipCompletedAtVlmStart < 0) siglipCompletedAtVlmStart = siglipCalls;
                 }
               }
               base.postMessage(raw);
@@ -838,299 +670,11 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     // Action scoring waits until Pose & Eyes finishes and runs before Distinct so GPU models never interleave.
     expect(captureCompletedAtFirstSiglip).toBe(36);
     expect(distinctCompletedAtFirstSiglip).toBe(0);
-    expect(gpuModelRuns.slice(0, 2)).toEqual(["run_layer2_pose", "run_layer3_siglip"]);
-    expect(gpuModelRuns.filter((m) => m === "run_layer2_pose")).toHaveLength(1);
-    expect(gpuModelRuns.filter((m) => m === "run_layer3_siglip")).toHaveLength(1);
+    expect(poseCompletedAtFirstSiglip).toBe(36);
+    expect(gpuModelRuns).toEqual(["run_layer2_pose", "run_layer3_siglip"]);
 
-    // GPU stayed strictly single-flight and VLM only ran after Pose and all SigLIP passes completed.
     expect(peakGpu).toBe(1);
-    expect(vlmStartedBeforePoseFinished).toBe(false);
     expect(siglipCalls).toBe(maxActionBudget);
-    expect(siglipCompletedAtVlmStart).toBe(maxActionBudget);
-    expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
-  });
-
-  it("runs Jersey OCR only after Action scoring has drained", async () => {
-    const params = await syntheticRun(36);
-    const maxBudget = 6;
-    const sceneHashes = [
-      "0000000000000000",
-      "ffffffffffffffff",
-      "0000ffff0000ffff",
-    ];
-    const sceneSwatches = ["#102448", "#e8d2b4", "#1b5e20"];
-
-    let captureCompleted = 0;
-    let captureAtFirstOcr = -1;
-    let progressAtFirstOcr: PipelineProgress | undefined;
-    let latestProgress: PipelineProgress | undefined;
-    let firstOcrOrder = -1;
-    let firstSiglipOrder = -1;
-    let opCounter = 0;
-    const gpuModelRuns: string[] = [];
-
-    const ranked = await runLayeredPipeline({
-      ...params,
-      roster: coverageRoster,
-      pipelineConfig: {
-        ...params.pipelineConfig,
-        maxVlmCandidates: maxBudget,
-      },
-      portfolioConfig: { ...params.portfolioConfig, targetCount: 3 },
-      onProgress: (p) => { latestProgress = p; },
-      hooks: {
-        ...params.hooks,
-        createMetricsWorker: () => {
-          const base = createFakeMetricsWorker();
-          const wrapped: WorkerLike = {
-            onmessage: null,
-            onerror: null,
-            terminate: () => base.terminate(),
-            postMessage(raw) {
-              const req = raw as MetricsWorkerRequest;
-              base.onmessage = (event) => {
-                const msg = (event as MessageEvent).data as Record<string, unknown>;
-                if (msg.type === "analyze_result" && req.type === "analyze_file") {
-                  const num = Number(req.fileName.slice(4, 8));
-                  const sceneIdx = Math.min(2, Math.floor((num - 1) / 12));
-                  const l1 = msg.layer1 as Record<string, unknown>;
-                  msg.layer1 = {
-                    ...l1,
-                    dHashHex: sceneHashes[sceneIdx],
-                    dominantSwatchHex: sceneSwatches[sceneIdx],
-                  };
-                }
-                wrapped.onmessage?.({ data: msg } as MessageEvent);
-              };
-              if (req.type === "analyze_file") {
-                const num = Number(req.fileName.slice(4, 8));
-                if (num > 24) {
-                  setTimeout(() => base.postMessage(raw), 15);
-                  return;
-                }
-              }
-              base.postMessage(raw);
-            },
-          };
-          return wrapped;
-        },
-        createInferenceWorker: () => {
-          const base = createFakeInferenceWorker(["14", "88"]);
-          const wrapped: WorkerLike = {
-            onmessage: null,
-            onerror: null,
-            terminate: () => base.terminate(),
-            postMessage(raw) {
-              const req = raw as InferenceWorkerRequest;
-              base.onmessage = (event) => wrapped.onmessage?.(event);
-              if (
-                req.type === "run_layer2_pose" ||
-                req.type === "run_layer3_jersey_ocr" ||
-                req.type === "run_layer3_siglip" ||
-                req.type === "run_layer3_vlm"
-              ) {
-                if (gpuModelRuns.at(-1) !== req.type) gpuModelRuns.push(req.type);
-              }
-              if (req.type === "run_layer3_jersey_ocr") {
-                opCounter += 1;
-                if (firstOcrOrder < 0) {
-                  firstOcrOrder = opCounter;
-                  captureAtFirstOcr = captureCompleted;
-                  progressAtFirstOcr = latestProgress;
-                }
-              } else if (req.type === "run_layer3_siglip") {
-                opCounter += 1;
-                if (firstSiglipOrder < 0) firstSiglipOrder = opCounter;
-              }
-              base.postMessage(raw);
-            },
-          };
-          return wrapped;
-        },
-      },
-      onPhotoProcessed: (photo) => {
-        if (photo.stageStatus === "layer1_passed") {
-          captureCompleted += 1;
-        }
-      },
-    });
-
-    expect(captureAtFirstOcr).toBe(36);
-    expect(progressAtFirstOcr).toMatchObject({
-      layer2Completed: 36,
-      playerSharpCompleted: 36,
-      distinctCompleted: progressAtFirstOcr?.distinctTotal,
-    });
-    expect(progressAtFirstOcr?.distinctCompleted).toBeGreaterThan(0);
-    expect(firstSiglipOrder).toBeGreaterThan(0);
-    expect(firstOcrOrder).toBeGreaterThan(firstSiglipOrder);
-    expect(progressAtFirstOcr?.layer3Completed).toBe(progressAtFirstOcr?.layer3Total);
-    expect(progressAtFirstOcr?.layer3Completed).toBeGreaterThan(0);
-    expect(gpuModelRuns.slice(0, 3)).toEqual([
-      "run_layer2_pose",
-      "run_layer3_siglip",
-      "run_layer3_jersey_ocr",
-    ]);
-    // No GPU model may ever appear twice (zero model-switch interleaving).
-    expect(new Set(gpuModelRuns).size).toBe(gpuModelRuns.length);
-    expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
-  });
-
-  it("never interleaves GPU phases (Pose -> Action -> Jersey OCR -> VLM) even when OCR is slow and VLM recovery runs", async () => {
-    const params = await syntheticRun(24);
-    const gpuTransitions: string[] = [];
-    let poseDispatched = 0;
-    let poseCompleted = 0;
-    let siglipStartedBeforeAllPosesDone = false;
-    let ocrStartedBeforeSiglipDone = false;
-    let vlmStartedBeforeOcrDone = false;
-    let ocrDispatched = 0;
-    let ocrCompleted = 0;
-    let siglipDispatched = 0;
-    let siglipCompleted = 0;
-    let activeGpu = 0;
-    let peakGpu = 0;
-
-    const ranked = await runLayeredPipeline({
-      ...params,
-      // Roster has player #99 that OCR never reads, forcing Qwen3-VL fallback after Action.
-      roster: [
-        ...coverageRoster,
-        { jerseyNumber: "99", playerName: "Missing Skater", team: "Northstars" },
-      ],
-      pipelineConfig: {
-        ...params.pipelineConfig,
-        maxVlmCandidates: 12,
-      },
-      hooks: {
-        ...params.hooks,
-        createInferenceWorker: () => {
-          const base = createFakeInferenceWorker(["14", "88"]);
-          const wrapped: WorkerLike = {
-            onmessage: null,
-            onerror: null,
-            terminate: () => base.terminate(),
-            postMessage(raw) {
-              const req = raw as InferenceWorkerRequest;
-              base.onmessage = (event) => {
-                const msg = (event as MessageEvent).data as Record<string, unknown>;
-                if (msg.type === "layer2_pose_result") {
-                  poseCompleted += 1;
-                  activeGpu -= 1;
-                } else if (msg.type === "layer3_jersey_ocr_result") {
-                  ocrCompleted += 1;
-                  activeGpu -= 1;
-                } else if (msg.type === "layer3_siglip_result") {
-                  siglipCompleted += 1;
-                  activeGpu -= 1;
-                } else if (msg.type === "layer3_vlm_result") {
-                  activeGpu -= 1;
-                }
-                wrapped.onmessage?.(event);
-              };
-              if (
-                req.type === "run_layer2_pose" ||
-                req.type === "run_layer3_jersey_ocr" ||
-                req.type === "run_layer3_siglip" ||
-                req.type === "run_layer3_vlm"
-              ) {
-                if (gpuTransitions.at(-1) !== req.type) gpuTransitions.push(req.type);
-                peakGpu = Math.max(peakGpu, ++activeGpu);
-              }
-              if (req.type === "run_layer2_pose") {
-                poseDispatched += 1;
-              } else if (req.type === "run_layer3_jersey_ocr") {
-                if (siglipCompleted < siglipDispatched) ocrStartedBeforeSiglipDone = true;
-                ocrDispatched += 1;
-                // Simulate slower Florence-2 OCR; must never stall or interleave with Pose.
-                setTimeout(() => base.postMessage(raw), 5);
-                return;
-              } else if (req.type === "run_layer3_siglip") {
-                if (poseCompleted < poseDispatched) siglipStartedBeforeAllPosesDone = true;
-                siglipDispatched += 1;
-              } else if (req.type === "run_layer3_vlm") {
-                if (ocrCompleted < ocrDispatched) vlmStartedBeforeOcrDone = true;
-              }
-              base.postMessage(raw);
-            },
-          };
-          return wrapped;
-        },
-      },
-    });
-
-    expect(peakGpu).toBe(1);
-    expect(siglipStartedBeforeAllPosesDone).toBe(false);
-    expect(ocrStartedBeforeSiglipDone).toBe(false);
-    expect(vlmStartedBeforeOcrDone).toBe(false);
-    // Each GPU model phase runs exactly once in contiguous order with zero model-switch thrashing.
-    expect(gpuTransitions).toEqual([
-      "run_layer2_pose",
-      "run_layer3_siglip",
-      "run_layer3_jersey_ocr",
-      "run_layer3_vlm",
-    ]);
-    expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
-  });
-
-  it("retracts failed Jersey OCR calls instead of counting them as completed", async () => {
-    const params = await syntheticRun(12);
-    const ocrProgress: Array<{ done: number; total: number; resolved: number; message: string }> = [];
-    let finalMessage = "";
-
-    const ranked = await runLayeredPipeline({
-      ...params,
-      roster: coverageRoster,
-      hooks: {
-        ...params.hooks,
-        createInferenceWorker: () => {
-          const base = createFakeInferenceWorker(["14", "88"]);
-          const wrapped: WorkerLike = {
-            onmessage: null,
-            onerror: null,
-            terminate: () => base.terminate(),
-            postMessage(raw) {
-              const req = raw as InferenceWorkerRequest;
-              base.onmessage = (event) => wrapped.onmessage?.(event);
-              if (req.type === "run_layer3_jersey_ocr") {
-                setTimeout(() => {
-                  wrapped.onmessage?.({
-                    data: {
-                      type: "layer3_jersey_ocr_result",
-                      requestId: req.requestId,
-                      photoId: req.photoId,
-                      ok: false,
-                      error: "simulated florence2 OOM",
-                    },
-                  } as MessageEvent);
-                }, 0);
-                return;
-              }
-              base.postMessage(raw);
-            },
-          };
-          return wrapped;
-        },
-      },
-      onProgress: (p) => {
-        if (p.phase === "complete") {
-          finalMessage = p.message;
-          expect(p.modelFailures?.jersey_ocr).toBe("simulated florence2 OOM");
-        }
-        if (p.phase === "layer3_jersey_ocr" || (p.jerseyOcrTotal ?? 0) > 0) {
-          ocrProgress.push({
-            done: p.jerseyOcrCompleted ?? 0,
-            total: p.jerseyOcrTotal ?? 0,
-            resolved: p.jerseyOcrResolved ?? 0,
-            message: p.message,
-          });
-        }
-      },
-    });
-
-    expect(ocrProgress.every((entry) => entry.done === 0)).toBe(true);
-    expect(ocrProgress.some((entry) => entry.message.includes("Fast jersey OCR failed"))).toBe(true);
-    expect(finalMessage).toContain("simulated florence2 OOM");
     expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
   });
 
@@ -1156,7 +700,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       ...params,
       pipelineConfig: {
         ...params.pipelineConfig,
-        maxVlmCandidates: 16,
+        maxActionCandidates: 16,
       },
       hooks: {
         ...params.hooks,
@@ -1453,7 +997,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       ...params,
       sessionId,
       photos,
-      pipelineConfig: { ...params.pipelineConfig, maxVlmCandidates: 6 },
+      pipelineConfig: { ...params.pipelineConfig, maxActionCandidates: 6 },
       portfolioConfig: { ...params.portfolioConfig, targetCount: 3 },
       pauseController: pause.controller,
       onProgress: (p) => {
@@ -1601,7 +1145,6 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
 
   it("runs discovery -> Layer 1 -> Layer 2 -> Layer 3 -> Layer 4 quotas -> lossless Finder write-back", async () => {
     const roster = parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV);
-    const rosterJerseys = roster.map((p) => p.jerseyNumber);
     const baseTime = Date.UTC(2026, 2, 14, 18, 0, 0);
 
     // 48 Canon EOS 7D Mark II photos across 16 rostered players (~3 shots per player)
@@ -1621,6 +1164,9 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     const discovered = await discoverAssetsFromFiles(files, "integration-session");
     expect(discovered.initialPhotos).toHaveLength(48);
     expect(discovered.games).toHaveLength(1);
+    for (const [index, photo] of discovered.initialPhotos.entries()) {
+      photo.manualJerseyNumber = roster[index % roster.length]!.jerseyNumber;
+    }
 
     const abortController = new AbortController();
     const { controller: pauseController } = createPauseController();
@@ -1639,7 +1185,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       roster,
       pipelineConfig: {
         ...DEFAULT_PIPELINE_CONFIG,
-        maxVlmCandidates: 48,
+        maxActionCandidates: 48,
       },
       scoringWeights: DEFAULT_SCORING_WEIGHTS,
       portfolioConfig: {
@@ -1652,7 +1198,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       onRankedSnapshot: (snap) => snapshots.push(snap.photos),
       hooks: {
         createMetricsWorker: createFakeMetricsWorker,
-        createInferenceWorker: () => createFakeInferenceWorker(rosterJerseys),
+        createInferenceWorker: () => createFakeInferenceWorker(),
         persistToIndexedDb: false,
         memoryBlobs,
       },
@@ -1662,7 +1208,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(phasesSeen.has("layer2_pose")).toBe(true);
     expect(phasesSeen.has("layer3_siglip")).toBe(true);
     expect(phasesSeen.has("complete")).toBe(true);
-    expect(snapshots.length).toBeGreaterThanOrEqual(3);
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0]?.some((p) => p.layer3?.siglipActionScore != null)).toBe(true);
 
     expect(ranked.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
     expect(ranked.selectedPhotos).toHaveLength(32);
@@ -1744,12 +1291,12 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 8 },
       signal: new AbortController().signal,
       pauseController: createPauseController().controller,
-      onProgress: () => {},
-      onRankedSnapshot: () => {
-        if (!live.get(original.id)?.cameraLastModified) {
+      onProgress: (progress) => {
+        if (progress.phase === "layer4_ranking") {
           live.set(original.id, withSavedFile(original, file));
         }
       },
+      onRankedSnapshot: () => {},
       onPhotoProcessed: () => {
         live.get(rejectedId)!.operatorDecision = "reject";
         live.get(pinnedId)!.operatorDecision = "pick";
@@ -1758,7 +1305,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       hooks: {
         createMetricsWorker: createFakeMetricsWorker,
         createInferenceWorker: () => {
-          const worker = createFakeInferenceWorker(["14"]);
+          const worker = createFakeInferenceWorker();
           return {
             ...worker,
             postMessage(raw) {
@@ -1774,12 +1321,9 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       },
     });
 
-    // Qwen3-VL runs last only for unresolved finalists.
     expect(modelOrder).toEqual([
       "run_layer2_pose",
       "run_layer3_siglip",
-      "run_layer3_jersey_ocr",
-      "run_layer3_vlm",
     ]);
 
     const result = new Map(ranked.photos.map((p) => [p.id, p]));
@@ -1798,7 +1342,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(stored.find((p) => p.id === original.id)).toMatchObject(identity);
   });
 
-  it("skips no-player frames in action and jersey passes without undoing manual picks or tags", async () => {
+  it("skips no-player frames in Action without undoing manual picks or tags", async () => {
     const files = Array.from({ length: 6 }, (_, i) =>
       new File([buildMinimalJpeg(i + 1)], `IMG_000${i + 1}.JPG`, {
         type: "image/jpeg",
@@ -1815,7 +1359,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       photos: initialPhotos,
       assetMap,
       roster: parseRosterCsv(DEFAULT_14UAA_ROSTER_CSV),
-      pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: files.length },
+      pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, maxActionCandidates: files.length },
       scoringWeights: DEFAULT_SCORING_WEIGHTS,
       portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
       signal: new AbortController().signal,
@@ -1825,7 +1369,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       hooks: {
         createMetricsWorker: createFakeMetricsWorker,
         createInferenceWorker: () =>
-          createFakeInferenceWorker(["14"], undefined, null, evaluatePoseAndFraming([], 768, 512)),
+          createFakeInferenceWorker(null, evaluatePoseAndFraming([], 768, 512)),
         persistToIndexedDb: false,
         memoryBlobs: { thumbnails: new Map(), previews: new Map() },
       },
@@ -1834,65 +1378,9 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     const noPlayers = ranked.photos.filter((p) => p.layer2?.playerCount === 0);
     expect(noPlayers).toHaveLength(files.length);
     expect(noPlayers.filter((p) => p.layer3).map((p) => p.id)).toEqual([picked.id]);
-    expect(noPlayers.some((p) => p.layer3?.vlmAnalyzed)).toBe(false);
     expect(ranked.selectedPhotos).toMatchObject([
       { id: picked.id, operatorDecision: "pick", manualJerseyNumber: "19" },
     ]);
-  });
-
-  it("stops a jersey model that keeps failing, and says so", async () => {
-    const files = Array.from(
-      { length: 6 },
-      (_, i) =>
-        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
-          type: "image/jpeg",
-          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
-        }),
-    );
-    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "failing-session");
-    let attempts = 0;
-    let lastMessage = "";
-    const ranked = await runLayeredPipeline({
-      sessionId: "failing-session",
-      sourceName: "EOS_DIGITAL",
-      photos: initialPhotos,
-      assetMap,
-      roster: coverageRoster,
-      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
-      scoringWeights: DEFAULT_SCORING_WEIGHTS,
-      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 6 },
-      signal: new AbortController().signal,
-      pauseController: createPauseController().controller,
-      onProgress: (progress) => {
-        lastMessage = progress.message;
-      },
-      onRankedSnapshot: () => {},
-      hooks: {
-        createMetricsWorker: createFakeMetricsWorker,
-        createInferenceWorker: () => {
-          const worker = createFakeInferenceWorker(["14"]);
-          return {
-            ...worker,
-            postMessage(raw) {
-              worker.onmessage = this.onmessage;
-              const request = raw as InferenceWorkerRequest;
-              if (request.type !== "run_layer3_vlm") return worker.postMessage(raw);
-              attempts += 1;
-              const { requestId, photoId } = request;
-              const data = { type: "worker_error", requestId, photoId, error: "GPU buffer mismatch" };
-              queueMicrotask(() => this.onmessage?.({ data } as MessageEvent));
-            },
-          };
-        },
-        persistToIndexedDb: false,
-        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
-      },
-    });
-    expect(attempts).toBe(3);
-    expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
-    expect(lastMessage).toContain(`Jersey numbers were not read on ${files.length} photos: `);
-    expect(lastMessage).toContain("GPU buffer mismatch");
-    expect(lastMessage).toContain("No confirmed selected photo for #14 Casey, #88 Robin");
   });
 
   it("reports pose and action models that fell back to pixel estimates", async () => {
@@ -1924,7 +1412,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       hooks: {
         createMetricsWorker: createFakeMetricsWorker,
         createInferenceWorker: () => {
-          const worker = createFakeInferenceWorker(["14"]);
+          const worker = createFakeInferenceWorker();
           const fake: WorkerLike = {
             ...worker,
             postMessage(raw) {
@@ -1956,7 +1444,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(messages.some((m) => m.startsWith("Scoring action and portraits") && m.includes("Invalid array length"))).toBe(true);
   });
 
-  it("cancels immediately while paused during Layer 3 VLM without waiting for unload_models", async () => {
+  it("cancels immediately while paused during Action without waiting for unload_models", async () => {
     const files = Array.from(
       { length: 6 },
       (_, i) =>
@@ -1969,7 +1457,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     const abortController = new AbortController();
     const pauseCtrl = createPauseController();
 
-    let vlmCompletedBeforePause = 0;
+    let actionCompletedBeforePause = 0;
     let inferenceTerminated = false;
     let unloadRequested = false;
     let cancelPhotosSynchronouslyReceived: PhotoRecord[] | null = null;
@@ -1986,8 +1474,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       photos: initialPhotos,
       assetMap,
       roster: coverageRoster,
-      pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, jerseyOcrModelId: null },
       scoringWeights: DEFAULT_SCORING_WEIGHTS,
+      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
       portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 6 },
       signal: abortController.signal,
       pauseController: pauseCtrl.controller,
@@ -1996,8 +1484,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
           progressAfterAbort += 1;
           return;
         }
-        if (p.phase === "layer3_vlm" && p.layer3Completed >= 2 && !pauseCtrl.controller.isPaused()) {
-          vlmCompletedBeforePause = p.layer3Completed;
+        if (p.phase === "layer3_siglip" && p.layer3Completed >= 2 && !pauseCtrl.controller.isPaused()) {
+          actionCompletedBeforePause = p.layer3Completed;
           pauseCtrl.pause();
         } else if (p.phase === "paused") {
           resolvePaused();
@@ -2010,7 +1498,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       hooks: {
         createMetricsWorker: createFakeMetricsWorker,
         createInferenceWorker: () => {
-          const worker = createFakeInferenceWorker(["14"]);
+          const worker = createFakeInferenceWorker();
           return {
             onmessage: null,
             onerror: null,
@@ -2036,23 +1524,23 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     });
 
     await pausedPromise;
-    expect(vlmCompletedBeforePause).toBeGreaterThanOrEqual(2);
+    expect(actionCompletedBeforePause).toBeGreaterThanOrEqual(2);
 
     // Clicking cancel while paused must synchronously terminate workers and flush partial photos
     abortController.abort();
     expect(inferenceTerminated).toBe(true);
     expect(cancelPhotosSynchronouslyReceived).not.toBeNull();
-    const vlmSavedCount = (cancelPhotosSynchronouslyReceived as PhotoRecord[] | null)!.filter(
-      (p) => p.layer3?.vlmAnalyzed,
+    const actionSavedCount = (cancelPhotosSynchronouslyReceived as PhotoRecord[] | null)!.filter(
+      (p) => p.layer3?.siglipActionScore != null,
     ).length;
-    expect(vlmSavedCount).toBeGreaterThanOrEqual(2);
+    expect(actionSavedCount).toBeGreaterThanOrEqual(2);
 
     await expect(runPromise).rejects.toMatchObject({ name: "AbortError" });
     expect(unloadRequested).toBe(false);
     expect(progressAfterAbort).toBe(0);
   });
 
-  it("cancels immediately during a slow in-flight Layer 3 VLM frame and preserves partial progress on immediate re-run", async () => {
+  it("cancels immediately during a slow in-flight Action frame and preserves partial progress on immediate re-run", async () => {
     const files = Array.from(
       { length: 4 },
       (_, i) =>
@@ -2068,15 +1556,15 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       previews: new Map<string, Blob>(),
     };
 
-    let vlmCallsRun1 = 0;
+    let actionCallsRun1 = 0;
     let hangingPhotoId: string | null = null;
     let inferenceTerminated = false;
     let partialPhotos: PhotoRecord[] = [];
     let progressAfterAbort = 0;
 
-    let resolveSecondVlmStarted!: () => void;
-    const secondVlmStarted = new Promise<void>((resolve) => {
-      resolveSecondVlmStarted = resolve;
+    let resolveSecondActionStarted!: () => void;
+    const secondActionStarted = new Promise<void>((resolve) => {
+      resolveSecondActionStarted = resolve;
     });
 
     const firstRun = runLayeredPipeline({
@@ -2100,7 +1588,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       hooks: {
         createMetricsWorker: createFakeMetricsWorker,
         createInferenceWorker: () => {
-          const worker = createFakeInferenceWorker(["14"]);
+          const worker = createFakeInferenceWorker();
           return {
             onmessage: null,
             onerror: null,
@@ -2110,12 +1598,12 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
             },
             postMessage(raw) {
               const req = raw as InferenceWorkerRequest;
-              if (req.type === "run_layer3_vlm") {
-                vlmCallsRun1 += 1;
-                if (vlmCallsRun1 === 2) {
+              if (req.type === "run_layer3_siglip") {
+                actionCallsRun1 += 1;
+                if (actionCallsRun1 === 2) {
                   hangingPhotoId = req.photoId;
-                  resolveSecondVlmStarted();
-                  // Hang indefinitely to simulate a multi-second WebGPU VLM frame
+                  resolveSecondActionStarted();
+                  // Hang indefinitely to simulate a multi-second WebGPU Action frame
                   return;
                 }
               }
@@ -2129,22 +1617,22 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       },
     });
 
-    await secondVlmStarted;
+    await secondActionStarted;
 
-    // Abort mid-VLM frame: must terminate worker synchronously and not corrupt the aborted frame
+    // Abort mid-Action frame: must terminate worker synchronously and not corrupt the aborted frame
     abortController.abort();
     expect(inferenceTerminated).toBe(true);
     expect(partialPhotos).toHaveLength(4);
-    expect(partialPhotos.filter((p) => p.layer3?.vlmAnalyzed)).toHaveLength(1);
+    expect(partialPhotos.filter((p) => p.layer3?.siglipActionScore != null)).toHaveLength(1);
     const hangingRecord = partialPhotos.find((p) => p.id === hangingPhotoId)!;
-    expect(hangingRecord.layer3?.vlmAnalyzed).toBe(false);
+    expect(hangingRecord.layer3?.siglipActionScore).toBeUndefined();
     expect(hangingRecord.stageStatus).not.toBe("error");
 
     await expect(firstRun).rejects.toMatchObject({ name: "AbortError" });
     expect(progressAfterAbort).toBe(0);
 
-    // Immediate Re-Run with partialPhotos skips already-completed Layer 1/2/SigLIP and the 1 completed VLM photo
-    let vlmCallsRun2 = 0;
+    // Immediate Re-Run with partialPhotos skips cached Capture, Pose and the completed Action photo
+    let actionCallsRun2 = 0;
     const secondRun = await runLayeredPipeline({
       sessionId: "inflight-cancel-session",
       sourceName: "EOS_DIGITAL",
@@ -2161,12 +1649,12 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       hooks: {
         createMetricsWorker: createFakeMetricsWorker,
         createInferenceWorker: () => {
-          const worker = createFakeInferenceWorker(["14"]);
+          const worker = createFakeInferenceWorker();
           return {
             ...worker,
             postMessage(raw) {
               const req = raw as InferenceWorkerRequest;
-              if (req.type === "run_layer3_vlm") vlmCallsRun2 += 1;
+              if (req.type === "run_layer3_siglip") actionCallsRun2 += 1;
               worker.onmessage = this.onmessage;
               worker.postMessage(raw);
             },
@@ -2177,8 +1665,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       },
     });
 
-    expect(vlmCallsRun2).toBe(3); // Only the 3 remaining frames, not the already-completed frame
-    expect(secondRun.photos.every((p) => p.layer3?.vlmAnalyzed)).toBe(true);
+    expect(actionCallsRun2).toBe(3); // Only the 3 remaining frames, not the already-completed frame
+    expect(secondRun.photos.every((p) => p.layer3?.siglipActionScore != null)).toBe(true);
   });
 
   it("cancels immediately during an in-flight Layer 1 batch without marking aborted frames as error", async () => {
@@ -2239,7 +1727,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
             },
           };
         },
-        createInferenceWorker: () => createFakeInferenceWorker(["14"]),
+        createInferenceWorker: () => createFakeInferenceWorker(),
         persistToIndexedDb: false,
         memoryBlobs: { thumbnails: new Map(), previews: new Map() },
       },
@@ -2345,7 +1833,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
           return worker;
         },
         createInferenceWorker: () => {
-          const worker = createFakeInferenceWorker(["14"]);
+          const worker = createFakeInferenceWorker();
           return {
             ...worker,
             postMessage(raw) {
@@ -2376,7 +1864,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
                 });
                 return;
               }
-              if (req.type === "run_layer3_siglip" || req.type === "run_layer3_vlm") {
+              if (req.type === "run_layer3_siglip") {
                 layer3RequestedIds.push(req.photoId);
               }
               worker.onmessage = this.onmessage;
@@ -2412,7 +1900,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       "layer2_player_sharp",
       "layer3_siglip",
       "grouping_bursts",
-      "layer3_jersey_ocr",
+      "layer4_ranking",
     ]);
 
     // Every posed photo was measured by the Player Sharp worker using pose keypoints
@@ -2432,7 +1920,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     // The remaining 3 tack-sharp players survived Player Sharp and ran Layer 3
     const sharpSurvivors = ranked.photos.filter((p) => p.id !== backFocusedPhotoId);
     expect(sharpSurvivors.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
-    expect(sharpSurvivors.every((p) => p.layer3?.vlmAnalyzed)).toBe(true);
+    expect(sharpSurvivors.every((p) => p.layer3?.siglipActionScore != null)).toBe(true);
   });
 
   it("aborts and awaits sibling pre-Distinct stages cleanly on a non-abort Capture error", async () => {
@@ -2510,431 +1998,6 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(resumed.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
   });
 
-  it("counts all remaining unread photos when the 3rd consecutive VLM failure lands on the last item of a chunk", async () => {
-    // JERSEY_CHUNK_SIZE is 4: 8 finalists -> chunk 0 (items 0..3) and chunk 1 (items 4..7).
-    // Item 0 succeeds; items 1..3 fail so the 3rd failure lands on the LAST item of chunk 0.
-    // With IndexedDB preview loads, prefetchTask sees vlmHasStopped() before pushing chunk 1
-    // and closes prefetchChannel, exercising the post-loop unread accounting (3 failed + 4 skipped = 7).
-    const files = Array.from(
-      { length: 8 },
-      (_, i) =>
-        new File([buildMinimalJpeg(i + 1)], `0Q2A000${i + 1}.JPG`, {
-          type: "image/jpeg",
-          lastModified: Date.UTC(2026, 2, 14, 18) + i * 60_000,
-        }),
-    );
-    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "vlm-chunk-boundary");
-    let vlmCalls = 0;
-    let lastMessage = "";
-
-    await runLayeredPipeline({
-      sessionId: "vlm-chunk-boundary",
-      sourceName: "EOS_DIGITAL",
-      photos: initialPhotos,
-      assetMap,
-      roster: coverageRoster,
-      pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: 8 },
-      scoringWeights: DEFAULT_SCORING_WEIGHTS,
-      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 8 },
-      signal: new AbortController().signal,
-      pauseController: createPauseController().controller,
-      onProgress: (p) => {
-        lastMessage = p.message;
-      },
-      onRankedSnapshot: () => {},
-      hooks: {
-        createMetricsWorker: createFakeMetricsWorker,
-        createInferenceWorker: () => {
-          const worker = createFakeInferenceWorker(["14"]);
-          return {
-            ...worker,
-            postMessage(raw) {
-              worker.onmessage = this.onmessage;
-              const request = raw as InferenceWorkerRequest;
-              if (request.type !== "run_layer3_vlm") return worker.postMessage(raw);
-              vlmCalls += 1;
-              if (vlmCalls === 1) return worker.postMessage(raw);
-              const { requestId, photoId } = request;
-              queueMicrotask(() =>
-                this.onmessage?.({
-                  data: { type: "worker_error", requestId, photoId, error: "WebGPU OOM" },
-                } as MessageEvent),
-              );
-            },
-          };
-        },
-        persistToIndexedDb: true,
-      },
-    });
-
-    expect(vlmCalls).toBe(4);
-    expect(lastMessage).toContain("Jersey numbers were not read on 7 photos: WebGPU OOM");
-  });
-
-  it("resolves partial jersey digits + nameplate across burst frames and forwards pose keypoints to VLM", async () => {
-    // 2 frames in the same temporal burst (120 ms apart) with distinct dHashes (1 vs 65535 -> 15 bits):
-    // - Frame 0 (IMG_0001.JPG): turned-away skater with partial digits "8_" + nameplate "MA___NALD".
-    // - Frame 1 (IMG_65535.JPG): higher-scoring frontal shot in the same burst with NO visible number.
-    // Pass 1 (jersey_finalists) analyzes Frame 1 (unnumbered), then Pass 2 (jersey_recovery) selects
-    // Frame 0 as a burst identity anchor, resolves #87 from partial cues, and propagates #87 to Frame 1!
-    const files = [
-      new File([buildMinimalJpeg(1)], "IMG_0001.JPG", {
-        type: "image/jpeg",
-        lastModified: Date.UTC(2026, 2, 14, 18, 0, 0, 0),
-      }),
-      new File([buildMinimalJpeg(2)], "IMG_65535.JPG", {
-        type: "image/jpeg",
-        lastModified: Date.UTC(2026, 2, 14, 18, 0, 0, 120),
-      }),
-    ];
-    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "partial-pipeline");
-    const targetTeam = DEFAULT_PIPELINE_CONFIG.targetTeamName;
-    const roster = [
-      { team: targetTeam, jerseyNumber: "87", playerName: "Riley MacDonald", position: "F", nameplate: "MACDONALD" },
-      { team: targetTeam, jerseyNumber: "88", playerName: "Tessa O'Connor", position: "F", captaincy: "A" as const },
-    ];
-    const stubKeypoints: Keypoint2D[] = Array.from({ length: 17 }, (_, idx) => ({
-      x: 0.38 + (idx % 3) * 0.06,
-      y: 0.2 + Math.floor(idx / 3) * 0.1,
-      score: 0.9,
-    }));
-    const vlmKeypointChecks: boolean[] = [];
-
-    const ranked = await runLayeredPipeline({
-      sessionId: "partial-pipeline",
-      sourceName: "EOS_DIGITAL",
-      photos: initialPhotos,
-      assetMap,
-      roster,
-      pipelineConfig: {
-        ...DEFAULT_PIPELINE_CONFIG,
-        maxVlmCandidates: 6,
-      },
-      scoringWeights: DEFAULT_SCORING_WEIGHTS,
-      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 2 },
-      signal: new AbortController().signal,
-      pauseController: createPauseController().controller,
-      onProgress: () => {},
-      onRankedSnapshot: () => {},
-      hooks: {
-        createMetricsWorker: createFakeMetricsWorker,
-        createInferenceWorker: () => {
-          const worker = createFakeInferenceWorker(["87"]);
-          const custom: WorkerLike = {
-            onmessage: null,
-            onerror: null,
-            terminate: () => worker.terminate(),
-            postMessage(raw) {
-              const req = raw as InferenceWorkerRequest;
-              if (req.type === "run_layer2_pose") {
-                const isAwayAnchor = req.photoId === initialPhotos[0]!.id;
-                queueMicrotask(() => {
-                  custom.onmessage?.({
-                    data: {
-                      type: "layer2_pose_result",
-                      requestId: req.requestId,
-                      ok: true,
-                      photoId: req.photoId,
-                      analysis: {
-                        playerCount: 1,
-                        primarySubjectBox: { x1: 0.28, y1: 0.16, x2: 0.68, y2: 0.88 },
-                        jerseyCropBox: { x1: 0.32, y1: 0.24, x2: 0.64, y2: 0.62 },
-                        eyeFocusBox: { x1: 0.42, y1: 0.18, x2: 0.54, y2: 0.28 },
-                        primaryKeypoints: stubKeypoints,
-                        faceEyeScore: isAwayAnchor ? 35 : 92,
-                        eyesVisible: !isAwayAnchor,
-                        faceOrientation: isAwayAnchor ? "away" : "frontal",
-                        poseMovementScore: 84,
-                        framingType: "whole_body",
-                        framingScore: 88,
-                      },
-                    },
-                  });
-                });
-                return;
-              }
-              if (req.type === "run_layer3_vlm") {
-                vlmKeypointChecks.push(
-                  Array.isArray(req.primaryKeypoints) &&
-                    req.primaryKeypoints.length === 17 &&
-                    Boolean(req.primarySubjectBox),
-                );
-                const isAwayAnchor = req.photoId === initialPhotos[0]!.id;
-                queueMicrotask(() => {
-                  custom.onmessage?.({
-                    data: {
-                      type: "layer3_vlm_result",
-                      requestId: req.requestId,
-                      ok: true,
-                      photoId: req.photoId,
-                      semantic: {
-                        siglipActionScore: 82,
-                        siglipPortraitScore: 76,
-                        siglipFramingScore: 80,
-                        vlmAnalyzed: true,
-                        detectedPlayers: [
-                          {
-                            team: targetTeam,
-                            jerseyNumber: null,
-                            confidence: 0.72,
-                            isPrimary: true,
-                          },
-                        ],
-                        partialObservations: isAwayAnchor
-                          ? [
-                              {
-                                playerIndex: 0,
-                                isPrimary: true,
-                                team: targetTeam,
-                                partialDigits: "8_",
-                                digitCountHint: 2,
-                                nameplateText: "MA___NALD",
-                                isGoalie: false,
-                                confidence: 0.88,
-                              },
-                            ]
-                          : [],
-                        actions: ["skating"],
-                        caption: "Skater in stride",
-                        vlmCoolnessScore: 84,
-                        vlmFaceEyesVisible: !isAwayAnchor,
-                        needsJerseyReview: true,
-                        modelUsed: "fake-vlm",
-                      },
-                    },
-                  });
-                });
-                return;
-              }
-              worker.onmessage = custom.onmessage;
-              worker.postMessage(raw);
-            },
-          };
-          return custom;
-        },
-        persistToIndexedDb: false,
-        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
-      },
-    });
-
-    expect(vlmKeypointChecks).toHaveLength(2);
-    expect(vlmKeypointChecks.every(Boolean)).toBe(true);
-
-    // Both the partial back-read anchor frame AND the unnumbered frontal finalist resolve to #87!
-    for (const photo of ranked.photos) {
-      expect(photo.matchedPlayers[0]).toMatchObject({
-        jerseyNumber: "87",
-        playerName: "Riley MacDonald",
-        source: "partial_deduction",
-      });
-    }
-    expect(ranked.selectedPhotos[0]?.matchedPlayers[0]).toMatchObject({
-      jerseyNumber: "87",
-      playerName: "Riley MacDonald",
-    });
-  });
-
-  it("front-ends Qwen3-VL with lightweight jersey OCR so VLM only runs on ambiguous frames", async () => {
-    const files = Array.from(
-      { length: 4 },
-      (_, i) =>
-        new File([buildMinimalJpeg(i + 1)], `OCR_000${i + 1}.JPG`, {
-          type: "image/jpeg",
-          lastModified: Date.UTC(2026, 2, 14, 19) + i * 30_000,
-        }),
-    );
-    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "ocr-front-end");
-    const ocrRequestedIds: string[] = [];
-    const vlmRequestedIds: string[] = [];
-    const targetTeam = DEFAULT_PIPELINE_CONFIG.targetTeamName;
-
-    const ranked = await runLayeredPipeline({
-      sessionId: "ocr-front-end",
-      sourceName: "EOS_DIGITAL",
-      photos: initialPhotos,
-      assetMap,
-      roster: coverageRoster, // #14 Casey and #88 Robin
-      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
-      scoringWeights: DEFAULT_SCORING_WEIGHTS,
-      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 4 },
-      signal: new AbortController().signal,
-      pauseController: createPauseController().controller,
-      onProgress: () => {},
-      onRankedSnapshot: () => {},
-      hooks: {
-        createMetricsWorker: createFakeMetricsWorker,
-        createInferenceWorker: () => {
-          const worker = createFakeInferenceWorker(["88"]);
-          const custom: WorkerLike = {
-            onmessage: null,
-            onerror: null,
-            terminate: () => worker.terminate(),
-            postMessage(raw) {
-              const req = raw as InferenceWorkerRequest;
-              if (req.type === "run_layer3_jersey_ocr") {
-                ocrRequestedIds.push(req.photoId);
-                // First two frames resolve cleanly via fast OCR (#14); remaining two are ambiguous.
-                const isClearFrame =
-                  req.photoId === initialPhotos[0]!.id || req.photoId === initialPhotos[1]!.id;
-                queueMicrotask(() => {
-                  custom.onmessage?.({
-                    data: {
-                      type: "layer3_jersey_ocr_result",
-                      requestId: req.requestId,
-                      ok: true,
-                      photoId: req.photoId,
-                      result: isClearFrame
-                        ? {
-                            resolved: true,
-                            semantic: {
-                              vlmAnalyzed: true,
-                              detectedPlayers: [
-                                {
-                                  team: targetTeam,
-                                  jerseyNumber: "14",
-                                  confidence: 0.88,
-                                  isPrimary: true,
-                                  source: "jersey_ocr",
-                                },
-                              ],
-                              actions: [],
-                              caption: "",
-                              vlmCoolnessScore: null,
-                              vlmFaceEyesVisible: null,
-                              needsJerseyReview: false,
-                              modelUsed: "Xenova/trocr-small-printed",
-                            },
-                          }
-                        : {
-                            resolved: false,
-                            semantic: {
-                              vlmAnalyzed: false,
-                              detectedPlayers: [],
-                              actions: [],
-                              caption: "",
-                              vlmCoolnessScore: null,
-                              vlmFaceEyesVisible: null,
-                              needsJerseyReview: false,
-                              modelUsed: null,
-                            },
-                            escalationReason: "no_roster_match",
-                          },
-                    },
-                  });
-                });
-                return;
-              }
-              if (req.type === "run_layer3_vlm") {
-                vlmRequestedIds.push(req.photoId);
-              }
-              worker.onmessage = custom.onmessage;
-              worker.postMessage(raw);
-            },
-          };
-          return custom;
-        },
-        persistToIndexedDb: false,
-        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
-      },
-    });
-
-    // OCR ran across finalists; VLM NEVER ran on the two OCR-resolved frames and only handled ambiguous frames.
-    expect(ocrRequestedIds.length).toBeGreaterThanOrEqual(2);
-    expect(vlmRequestedIds).not.toContain(initialPhotos[0]!.id);
-    expect(vlmRequestedIds).not.toContain(initialPhotos[1]!.id);
-    expect(vlmRequestedIds.length).toBeGreaterThanOrEqual(1);
-    expect(ranked.rosterCoverage.every((c) => c.selectedCount >= 1)).toBe(true);
-  });
-
-  it("skips loading Qwen3-VL completely when lightweight jersey OCR satisfies all roster coverage", async () => {
-    const files = Array.from(
-      { length: 2 },
-      (_, i) =>
-        new File([buildMinimalJpeg(i + 10)], `OCR_ALL_${i + 1}.JPG`, {
-          type: "image/jpeg",
-          lastModified: Date.UTC(2026, 2, 14, 20) + i * 30_000,
-        }),
-    );
-    const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, "ocr-full-coverage");
-    let vlmCalls = 0;
-    const targetTeam = DEFAULT_PIPELINE_CONFIG.targetTeamName;
-
-    const ranked = await runLayeredPipeline({
-      sessionId: "ocr-full-coverage",
-      sourceName: "EOS_DIGITAL",
-      photos: initialPhotos,
-      assetMap,
-      roster: coverageRoster,
-      pipelineConfig: DEFAULT_PIPELINE_CONFIG,
-      scoringWeights: DEFAULT_SCORING_WEIGHTS,
-      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 2 },
-      signal: new AbortController().signal,
-      pauseController: createPauseController().controller,
-      onProgress: () => {},
-      onRankedSnapshot: () => {},
-      hooks: {
-        createMetricsWorker: createFakeMetricsWorker,
-        createInferenceWorker: () => {
-          const worker = createFakeInferenceWorker(["14", "88"]);
-          const custom: WorkerLike = {
-            onmessage: null,
-            onerror: null,
-            terminate: () => worker.terminate(),
-            postMessage(raw) {
-              const req = raw as InferenceWorkerRequest;
-              if (req.type === "run_layer3_jersey_ocr") {
-                const jersey = req.photoId === initialPhotos[0]!.id ? "14" : "88";
-                queueMicrotask(() => {
-                  custom.onmessage?.({
-                    data: {
-                      type: "layer3_jersey_ocr_result",
-                      requestId: req.requestId,
-                      ok: true,
-                      photoId: req.photoId,
-                      result: {
-                        resolved: true,
-                        semantic: {
-                          vlmAnalyzed: true,
-                          detectedPlayers: [
-                            {
-                              team: targetTeam,
-                              jerseyNumber: jersey,
-                              confidence: 0.9,
-                              isPrimary: true,
-                              source: "jersey_ocr",
-                            },
-                          ],
-                          actions: [],
-                          caption: "",
-                          vlmCoolnessScore: null,
-                          vlmFaceEyesVisible: null,
-                          needsJerseyReview: false,
-                          modelUsed: "Xenova/trocr-small-printed",
-                        },
-                      },
-                    },
-                  });
-                });
-                return;
-              }
-              if (req.type === "run_layer3_vlm") {
-                vlmCalls += 1;
-              }
-              worker.onmessage = custom.onmessage;
-              worker.postMessage(raw);
-            },
-          };
-          return custom;
-        },
-        persistToIndexedDb: false,
-        memoryBlobs: { thumbnails: new Map(), previews: new Map() },
-      },
-    });
-
-    expect(vlmCalls).toBe(0);
-    expect(ranked.rosterCoverage.every((c) => c.selectedCount >= 1)).toBe(true);
-  });
-
   it("drains all queued items across Pose, Player Sharp, Distinct, and Action after Capture finishes", async () => {
     const params = await syntheticRun(20);
     let captureFinishedAtPoseDone = -1;
@@ -2943,7 +2006,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
 
     const ranked = await runLayeredPipeline({
       ...params,
-      pipelineConfig: { ...params.pipelineConfig, maxVlmCandidates: 20 },
+      pipelineConfig: { ...params.pipelineConfig, maxActionCandidates: 20 },
       portfolioConfig: { ...params.portfolioConfig, targetCount: 20 },
       onProgress: (p) => {
         if (captureFinishedAtPoseDone < 0 && p.phase === "layer2_pose") {
@@ -2963,7 +2026,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
             send();
           }),
         createInferenceWorker: () =>
-          intercept(createFakeInferenceWorker(["14"]), (req, send) => {
+          intercept(createFakeInferenceWorker(), (req, send) => {
             if (req.type === "run_layer2_pose" || req.type === "run_layer3_siglip") {
               setTimeout(send, 10);
               return;
@@ -2991,98 +2054,6 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
   });
 
-  it("completes Capture ahead of deep multi-window queues and drains Pose, Player Sharp, Distinct, Action, and Jersey OCR", async () => {
-    // 60 photos = 5 Capture windows of 12 (exceeds old capacity-2 captureToPoseChannel).
-    const params = await syntheticRun(60);
-    const previewReads = vi.spyOn(params.hooks.memoryBlobs.previews, "get");
-    let poseDoneWhenCaptureFinished = -1;
-    let focusDoneWhenCaptureFinished = -1;
-    let ocrDoneWhenCaptureFinished = -1;
-    let actionDoneWhenCaptureFinished = -1;
-    let ocrCalls = 0;
-    const seenPhases: PipelineProgress["phase"][] = [];
-
-    const ranked = await runLayeredPipeline({
-      ...params,
-      roster: coverageRoster,
-      pipelineConfig: {
-        ...params.pipelineConfig,
-        jerseyOcrModelId: "onnx-community/Florence-2-base-ft",
-        maxVlmCandidates: 60,
-      },
-      portfolioConfig: { ...params.portfolioConfig, targetCount: 20 },
-      onProgress: (p) => {
-        if (seenPhases.at(-1) !== p.phase) seenPhases.push(p.phase);
-        if (poseDoneWhenCaptureFinished < 0 && p.layer1Completed === 60 && p.phase === "layer2_pose") {
-          poseDoneWhenCaptureFinished = p.layer2Completed;
-          focusDoneWhenCaptureFinished = p.playerSharpCompleted;
-          ocrDoneWhenCaptureFinished = p.jerseyOcrCompleted ?? 0;
-          actionDoneWhenCaptureFinished = p.layer3Completed;
-        }
-      },
-      hooks: {
-        ...params.hooks,
-        createMetricsWorker: () =>
-          intercept(createFakeMetricsWorker(), (req, send) => {
-            if (req.type === "measure_player_sharpness") {
-              setTimeout(send, 6);
-              return;
-            }
-            send();
-          }),
-        createInferenceWorker: () =>
-          intercept(
-            createFakeInferenceWorker(["14", "88"], (photoId) => ({
-              number: photoId.endsWith("0") ? "88" : "14",
-            })),
-            (req, send) => {
-              if (req.type === "run_layer3_jersey_ocr") {
-                ocrCalls += 1;
-              }
-              if (
-                req.type === "run_layer2_pose" ||
-                req.type === "run_layer3_jersey_ocr" ||
-                req.type === "run_layer3_siglip"
-              ) {
-                setTimeout(send, 8);
-                return;
-              }
-              send();
-            },
-          ),
-      },
-    });
-
-    // Capture finished all 60 photos across 5 windows without blocking on Pose.
-    expect(poseDoneWhenCaptureFinished).toBeGreaterThanOrEqual(0);
-    expect(poseDoneWhenCaptureFinished).toBeLessThan(12);
-    expect(focusDoneWhenCaptureFinished).toBeLessThan(12);
-    expect(ocrDoneWhenCaptureFinished).toBeLessThan(12);
-    expect(actionDoneWhenCaptureFinished).toBe(0);
-
-    // Inline blobs beyond MAX_INLINE_PREVIEW_CHUNKS were evicted and lazily reloaded cleanly.
-    expect(previewReads.mock.calls.length).toBeGreaterThan(0);
-
-    // Every downstream phase drained 100% of its queued work after Capture completed.
-    expect(ranked.photos).toHaveLength(60);
-    expect(ranked.photos.every((p) => p.layer1 !== null)).toBe(true);
-    const posed = ranked.photos.filter((p) => p.layer2 !== null);
-    expect(posed.length).toBeGreaterThan(20);
-    expect(posed.every((p) => p.layer2?.playerSharpnessChecked === true)).toBe(true);
-    expect(ranked.photos.every((p) => p.burstId !== null)).toBe(true);
-    const burstLeaders = posed.filter(
-      (p) => p.isBurstLeader && p.stageStatus !== "rejected_blur",
-    );
-    expect(burstLeaders.length).toBeGreaterThan(0);
-    expect(ocrCalls).toBeGreaterThan(0);
-    expect(burstLeaders.every((p) => p.layer3?.siglipActionScore != null)).toBe(true);
-    expect(ranked.photos.some((p) => p.layer3?.vlmAnalyzed === true)).toBe(true);
-    expect(ranked.rosterCoverage.every((c) => c.candidateCount >= 1)).toBe(true);
-    expect(seenPhases).toContain("layer2_pose");
-    expect(seenPhases).toContain("layer3_siglip");
-    expect(seenPhases.at(-1)).toBe("complete");
-  });
-
   it("drains all separate downstream queues when Capture pauses mid-run with multiple windows queued", async () => {
     const params = await syntheticRun(48);
     const pause = createPauseController();
@@ -3092,7 +2063,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     const ranked = await runLayeredPipeline({
       ...params,
       pauseController: pause.controller,
-      pipelineConfig: { ...params.pipelineConfig, maxVlmCandidates: 48 },
+      pipelineConfig: { ...params.pipelineConfig, maxActionCandidates: 48 },
       portfolioConfig: { ...params.portfolioConfig, targetCount: 16 },
       onProgress: (p) => {
         if (capturePausedAtLayer1 < 0 && p.layer1Completed >= 24) {
@@ -3112,7 +2083,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
             send();
           }),
         createInferenceWorker: () =>
-          intercept(createFakeInferenceWorker(["14"]), (req, send) => {
+          intercept(createFakeInferenceWorker(), (req, send) => {
             if (req.type === "run_layer2_pose" || req.type === "run_layer3_siglip") {
               setTimeout(send, 8);
               return;

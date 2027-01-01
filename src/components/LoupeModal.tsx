@@ -50,7 +50,6 @@ import {
   cropAdjustmentEdit,
   cropModeOverrideEdit,
   decisionEdit,
-  formatRosterOption,
   groupAutoCropEdit,
   groupCategoryEdit,
   groupExceptionalEdit,
@@ -101,8 +100,6 @@ import {
   type PanoramicActionAnalysis,
   type PanoramicOperatorOverride,
   type PhotoRecord,
-  type RosterCoverageSummary,
-  type RosterPlayer,
   type SecondaryPlayerBox,
 } from "../types";
 import { ActionButton } from "./ActionButton";
@@ -122,7 +119,6 @@ import {
   PANORAMIC_PERSPECTIVE_LABELS,
   PANORAMIC_PHASE_LABELS,
   PANORAMIC_TYPE_LABELS,
-  playerKey,
   formatPlayerFocus,
   POSE_ARCHETYPE_LABELS,
   POSE_SCORE_ENTRIES,
@@ -141,8 +137,6 @@ export interface LoupeModalProps {
   photoId: string;
   /** Change it to show `photoId` even when the end-of-review summary is open. */
   revealCount?: number;
-  roster: readonly RosterPlayer[];
-  coverage: readonly RosterCoverageSummary[];
   history: OperatorHistoryControls;
   enhanceCropMode?: EnhanceCropMode;
   cropAggressiveness?: CropAggressiveness;
@@ -638,8 +632,6 @@ export function LoupeModal({
   allPhotos,
   photoId,
   revealCount = 0,
-  roster,
-  coverage,
   history,
   enhanceCropMode = "original",
   cropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
@@ -990,15 +982,15 @@ export function LoupeModal({
 
   const applyPlayerAssignment = (
     jerseyNumber: string | null,
-    explicitPlayerName?: string | null,
+    playerName: string | null,
   ) => {
-    const edit = playerAssignmentEdit(photo, jerseyNumber, roster, explicitPlayerName);
+    const edit = playerAssignmentEdit(photo, jerseyNumber, playerName);
     const assignedNum = edit.patch.manualJerseyNumber ?? null;
     const assignedName = edit.patch.manualPlayerName ?? null;
     onEdit(
       assignedNum
         ? `Assigned ${photo.fileName} to #${assignedNum}${assignedName ? ` ${assignedName}` : ""}`
-        : `Reset the player on ${photo.fileName}`,
+        : `Cleared the player assignment on ${photo.fileName}`,
       [edit],
     );
     setPlayerDraftState(null);
@@ -1006,32 +998,18 @@ export function LoupeModal({
     setStatus(
       assignedNum
         ? `Assigned main player to #${assignedNum}${assignedName ? ` ${assignedName}` : ""}`
-        : "Using automatic detection",
+        : "Cleared the manual player assignment",
     );
   };
 
   const handlePlayerDraftChange = (rawValue: string) => {
     setPlayerErrorState(null);
-    const trimmed = rawValue.trim();
-    const exactOption =
-      trimmed.length > 0
-        ? roster.find(
-            (p) =>
-              formatRosterOption(p).replace(/\s+/g, " ").toLowerCase() ===
-              trimmed.replace(/\s+/g, " ").toLowerCase(),
-          )
-        : undefined;
-    if (exactOption) {
-      applyPlayerAssignment(exactOption.jerseyNumber, exactOption.playerName);
-      homeRef.current?.focus();
-      return;
-    }
     setPlayerDraftState({ key: playerDraftKey, value: rawValue });
   };
 
   const handlePlayerIdSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const resolved = resolvePlayerIdInput(playerDraft, roster);
+    const resolved = resolvePlayerIdInput(playerDraft);
     if (resolved.kind === "invalid") {
       setPlayerErrorState({ key: playerDraftKey, message: resolved.message });
       setStatus(resolved.message);
@@ -1048,10 +1026,8 @@ export function LoupeModal({
 
   const playerPlaceholder =
     photo.manualJerseyNumber === null && player
-      ? `Auto: #${player.jerseyNumber}${player.playerName ? ` ${player.playerName}` : ""}`
-      : roster.length > 0
-        ? "# or roster player"
-        : "Player # (e.g. 14)";
+      ? `Saved: #${player.jerseyNumber}${player.playerName ? ` ${player.playerName}` : ""}`
+      : "# and optional name";
 
   const toggleEnhancePreview = () => {
     const nextEnabled = !enhancePreview;
@@ -1153,7 +1129,6 @@ export function LoupeModal({
           <ReviewSummary
             queue={photos}
             allPhotos={allPhotos}
-            coverage={coverage}
             onReview={onReview}
             onReviewUndecided={() => go(photos.find((p) => p.operatorDecision === "auto"))}
             onBack={() => setFinished(false)}
@@ -1166,16 +1141,6 @@ export function LoupeModal({
     );
   }
 
-  const manualValue =
-    photo.manualJerseyNumber === null
-      ? ""
-      : (roster.find(
-          (p) =>
-            p.jerseyNumber === photo.manualJerseyNumber &&
-            (photo.manualPlayerName === null || p.playerName === photo.manualPlayerName),
-        ) ?? null);
-  const selectValue =
-    manualValue === "" ? "" : manualValue ? playerKey(manualValue) : "custom";
   const natural =
     original ??
     sizes.get(photo.id) ??
@@ -1626,14 +1591,13 @@ export function LoupeModal({
                 type="text"
                 inputMode="text"
                 autoComplete="off"
-                list={`${id}-roster-options`}
                 className="loupe__player-input num"
                 value={playerDraft}
                 placeholder={playerPlaceholder}
                 aria-keyshortcuts="J #"
                 aria-invalid={Boolean(playerError) || undefined}
                 aria-describedby={playerError ? `${id}-preview-player-error` : undefined}
-                title="Assign a player ID (# or roster player) to the main player. Press J or # to edit."
+                title="Enter a jersey number and an optional name. Press J or # to edit."
                 onChange={(e) => handlePlayerDraftChange(e.target.value)}
                 onFocus={(e) => e.currentTarget.select()}
                 onKeyDown={(e) => {
@@ -1664,8 +1628,8 @@ export function LoupeModal({
               <button
                 type="button"
                 className="loupe__player-clear"
-                title="Reset main player to automatic detection"
-                aria-label="Reset main player to automatic detection"
+                title="Clear the manual player assignment"
+                aria-label="Clear the manual player assignment"
                 onClick={() => {
                   applyPlayerAssignment(null, null);
                   homeRef.current?.focus();
@@ -1674,11 +1638,6 @@ export function LoupeModal({
                 <X size={14} aria-hidden="true" />
               </button>
             )}
-            <datalist id={`${id}-roster-options`}>
-              {roster.map((p) => (
-                <option key={playerKey(p)} value={formatRosterOption(p)} />
-              ))}
-            </datalist>
             {playerError && (
               <span id={`${id}-preview-player-error`} className="loupe__player-error" role="alert">
                 {playerError}
@@ -1807,32 +1766,7 @@ export function LoupeModal({
 
         <section aria-labelledby={`${id}-player`}>
           <h3 id={`${id}-player`}>Player</h3>
-          <div className="field">
-            <label htmlFor={`${id}-assign`}>Assigned to</label>
-            <select
-              id={`${id}-assign`}
-              value={selectValue}
-              onChange={(e) => {
-                const chosen = roster.find((p) => playerKey(p) === e.target.value) ?? null;
-                applyPlayerAssignment(
-                  chosen?.jerseyNumber ?? null,
-                  chosen?.playerName ?? null,
-                );
-              }}
-            >
-              <option value="">Automatic detection</option>
-              {selectValue === "custom" && (
-                <option value="custom" disabled>
-                  {formatPlayer(player)} (custom ID)
-                </option>
-              )}
-              {roster.map((p) => (
-                <option key={playerKey(p)} value={playerKey(p)}>
-                  #{p.jerseyNumber} {p.playerName}
-                </option>
-              ))}
-            </select>
-          </div>
+          <p>{formatPlayer(player)}</p>
           {player?.isPoseInferred && photo.poseInference ? (
             <p className="hint hint--warn">
               Inferred from learned pose ({Math.round(photo.poseInference.confidence * 100)}% match,
@@ -1848,7 +1782,7 @@ export function LoupeModal({
             </p>
           ) : player?.source === "goalie_backfill" && !player.isManual ? (
             <p className="hint hint--warn">
-              Attributed to active roster goalie. Check or assign above.
+              Saved attribution to the active goalie. Check or assign above.
             </p>
           ) : (
             layer3?.needsJerseyReview &&
@@ -2796,7 +2730,7 @@ export function LoupeModal({
         </section>
 
         <section aria-labelledby={`${id}-l3`}>
-          <h3 id={`${id}-l3`}>Layer 3: action and jersey</h3>
+          <h3 id={`${id}-l3`}>Layer 3: Action</h3>
           {balance && <p>Off balance · {balance}. Check the full frame before sharing.</p>}
           {photo.selectionReason === "excluded_review" && (
             <p>Not auto-selected. Check the full frame for possible injury or unsafe contact.</p>
@@ -2806,7 +2740,9 @@ export function LoupeModal({
               <Meter label="Hockey action" value={layer3.siglipActionScore} />
               <Meter label="Portrait appeal" value={layer3.siglipPortraitScore} />
               <Meter label="Clean framing" value={layer3.siglipFramingScore} />
-              <Meter label="VLM impact" value={layer3.vlmCoolnessScore} />
+              {layer3.vlmCoolnessScore != null && (
+                <Meter label="Saved VLM impact" value={layer3.vlmCoolnessScore} />
+              )}
               {layer3.actions.length > 0 && (
                 <p>{layer3.actions.map(formatAction).join(", ")}</p>
               )}

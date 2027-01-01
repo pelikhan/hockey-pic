@@ -146,10 +146,6 @@ describe("Assigned gallery filter", () => {
     expect(filterAndSortPhotos(photos, view).map((p) => p.id)).toEqual(["manual", "detected"]);
     expect(countByFilter(photos).assigned).toBe(2);
 
-    const player = "sno-king 14uaa::14";
-    expect(filterAndSortPhotos(photos, { ...view, player }).map((p) => p.id)).toEqual(["manual"]);
-    expect(countByFilter(photos, player).assigned).toBe(1);
-    expect(countByFilter(photos, "unassigned").assigned).toBe(0);
   });
 });
 

@@ -2,7 +2,7 @@
  * Hockey Pic Studio: darkroom skin for macOS and Google Chrome.
  *
  * Page structure expected from App.tsx:
- *   .studio > PipelineHeader, FunnelTelemetry, RosterCoverageBar,
+ *   .studio > PipelineHeader, FunnelTelemetry,
  *             .studio__body > (WeightControls, PhotoGrid)
  *
  * Lowest contrast, against --surface-3, the lightest surface: --text-1 is 13:1,
@@ -746,13 +746,6 @@ button.platform-pill:hover {
   scrollbar-width: thin;
 }
 
-.roster-bar__hint {
-  align-self: center;
-  padding-inline: 8px;
-  color: var(--text-2);
-  font-size: 13px;
-}
-
 .funnel__summary {
   display: flex;
   flex-wrap: wrap;
@@ -1218,22 +1211,6 @@ button.timeline__slot:focus-visible {
   font-size: 0.75rem;
 }
 
-/* ---------- Roster strip ---------- */
-
-.roster-bar {
-  border-block-end: 1px solid var(--line);
-  background: var(--surface-1);
-}
-
-.roster-bar ul {
-  display: flex;
-  gap: 6px;
-  padding: 8px 16px;
-  overflow-x: auto;
-  scroll-padding-inline: 16px;
-  scrollbar-width: thin;
-}
-
 .pill {
   display: inline-flex;
   align-items: center;
@@ -1255,14 +1232,6 @@ button.timeline__slot:focus-visible {
   border-color: var(--accent);
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px var(--accent);
-}
-
-.pill__count {
-  min-inline-size: 22px;
-  padding: 0 6px;
-  border-radius: 10px;
-  background: var(--surface-3);
-  text-align: center;
 }
 
 /* ---------- Weights ---------- */
@@ -1944,12 +1913,6 @@ button.timeline__slot:focus-visible {
   background: var(--surface-0);
 }
 
-/* Roster editor */
-
-.sheet--roster {
-  inline-size: min(760px, calc(100vw - 32px));
-}
-
 .sheet summary {
   inline-size: fit-content;
   font-weight: 500;
@@ -1961,35 +1924,6 @@ button.timeline__slot:focus-visible {
 
 .sheet textarea {
   resize: vertical;
-}
-
-.error-list {
-  padding-inline-start: 18px;
-  color: var(--fail);
-  list-style: disc;
-}
-
-.roster-table {
-  inline-size: 100%;
-  border-collapse: collapse;
-}
-
-.roster-table th {
-  padding: 0 4px 6px;
-  color: var(--text-2);
-  font-size: 0.75rem;
-  font-weight: 500;
-  text-align: start;
-}
-
-.roster-table td {
-  padding: 3px 4px;
-  vertical-align: top;
-}
-
-.roster-table :is(td, th):nth-child(even) input:not([size]),
-.roster-table td:nth-child(4) input {
-  inline-size: 100%;
 }
 
 /* Loupe */
@@ -2868,28 +2802,6 @@ button.timeline__slot:focus-visible {
     border-block-start: 1px solid var(--line);
   }
 
-  .roster-table,
-  .roster-table :is(tbody, tr, td) {
-    display: block;
-    inline-size: 100%;
-  }
-
-  .roster-table thead {
-    display: none;
-  }
-
-  .roster-table td[data-label]::before {
-    display: block;
-    color: var(--text-2);
-    font-size: 0.75rem;
-    /* The inputs already carry these names for screen readers. */
-    content: attr(data-label) / "";
-  }
-
-  .roster-table tr {
-    padding-block: 8px;
-    border-block-end: 1px solid var(--line);
-  }
 }
 
 @media (max-width: 480px) {
@@ -2955,7 +2867,7 @@ button.timeline__slot:focus-visible {
     color: CanvasText;
   }
 
-  [aria-pressed="true"] :is(.pill__count, svg) {
+  [aria-pressed="true"] svg {
     forced-color-adjust: none;
     background: transparent;
     color: HighlightText;
