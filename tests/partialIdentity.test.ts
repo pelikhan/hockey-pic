@@ -271,6 +271,50 @@ describe("Partial jersey digit parsing and roster narrowing", () => {
     );
     expect([...res.hardMatches].sort()).toEqual(["87", "88"]);
   });
+
+  it("combines two partial digits from the same player (e.g. '1_ + _6', '1 and 6', '1_, _6') into the valid 2-digit roster number instead of #1", () => {
+    const rosterWith1And16: RosterPlayer[] = [
+      { team: "Wildcats", jerseyNumber: "1", playerName: "Player One", position: "F" },
+      { team: "Wildcats", jerseyNumber: "13", playerName: "Player Thirteen", position: "F" },
+      { team: "Wildcats", jerseyNumber: "16", playerName: "Player Sixteen", position: "C" },
+      { team: "Wildcats", jerseyNumber: "86", playerName: "Player EightySix", position: "D" },
+    ];
+
+    for (const raw of ["1_ + _6", "1 and 6", "1_, _6", "6_, 1_"]) {
+      const parsed = parsePartialDigitPattern(raw);
+      expect(parsed.kind).toBe("combo");
+      const scored = scorePartialDigitCandidates(
+        { partialDigits: raw, isGoalie: false, confidence: 0.85 },
+        rosterWith1And16,
+      );
+      expect([...scored.hardMatches]).toEqual(["16"]);
+    }
+
+    // VLM round-trip: even if VLM emits jerseyNumber="1" alongside partialDigits="_6" on the same player,
+    // demote the single digit and deduce #16 instead of mislabeling as #1.
+    const vlmJson = JSON.stringify({
+      detectedPlayers: [
+        {
+          team: "Wildcats",
+          jerseyNumber: "1",
+          partialDigits: "_6",
+          numberComplete: true,
+          confidence: 0.9,
+          isPrimary: true,
+        },
+      ],
+      actions: ["skating"],
+      caption: "Skater turning with 6 on back and 1 on sleeve.",
+      vlmCoolnessScore: 76,
+      vlmFaceEyesVisible: true,
+      needsJerseyReview: false,
+    });
+    const parsedVlm = parseVlmJsonResponse(vlmJson, "qwen3-vl", "Wildcats");
+    expect(parsedVlm.detectedPlayers[0]?.jerseyNumber).toBeNull();
+    const enriched = applyHockeyIdentityHeuristics(parsedVlm, TEST_CONFIG, rosterWith1And16);
+    expect(enriched.detectedPlayers[0]?.jerseyNumber).toBe("16");
+    expect(enriched.detectedPlayers[0]?.source).toBe("partial_deduction");
+  });
 });
 
 describe("Back shoulder-yoke nameplate matching", () => {

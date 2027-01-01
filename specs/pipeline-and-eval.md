@@ -57,7 +57,7 @@ Key architectural invariants:
 ### 2.2 Layer 1 — Preview Preparation & Technical Signals (`src/lib/imageMetrics.ts`, `src/pipeline/recoveryPlanner.ts`)
 
 - Produces oriented `768 px` analysis previews and `320 px` gallery thumbnails.
-- **Pause capture** stops dispatching new reads for this run. In-flight reads finish, partial windows flush under the existing pose quotas, and cached and newly captured photos proceed through ranking. Unread records stay in the session so **Resume capture** can reuse those results on the next run. If requested during analysis, resumption waits for the current run to finish.
+- **Pause capture** stops dispatching new reads for this run. In-flight reads finish, partial windows flush and unused pose quota from deferred windows is redistributed to already-captured photos, and cached and newly captured photos proceed through ranking. Unread records stay in the session so **Resume capture** can reuse those results on the next run. If requested during analysis, resumption waits for the current run to finish.
 - Computes:
   - `exposureScore` (`0..100`, ice-aware clipping/underexposure check),
   - `opticalMotionScore` (`0..100`, panning/ice-spray motion and shutter cues),

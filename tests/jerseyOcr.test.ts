@@ -133,7 +133,7 @@ describe("Lightweight jersey OCR front-end", () => {
     expect(ambiguous.resolved).toBe(false);
     expect(ambiguous.escalationReason).toBe("ambiguous_single_digit");
     expect(ambiguous.semantic.vlmAnalyzed).toBe(false);
-    expect(ambiguous.semantic.partialObservations?.[0]?.partialDigits).toBe("7_");
+    expect(ambiguous.semantic.partialObservations?.[0]?.partialDigits).toBe("_7_");
 
     // Corroborated by sleeve -> resolves cleanly
     const corroborated = interpretJerseyOcrReads({
@@ -223,6 +223,94 @@ describe("Lightweight jersey OCR front-end", () => {
     });
     expect(emptyRoster.resolved).toBe(false);
     expect(emptyRoster.escalationReason).toBe("empty_target_roster");
+  });
+
+  it("combines two partial single-digit reads on the same player into a unique 2-digit roster match instead of mislabeling as a 1-digit player", () => {
+    const rosterWith1And16: RosterPlayer[] = [
+      { team: "Thunderbirds", jerseyNumber: "1", playerName: "Player One", position: "RW" },
+      { team: "Thunderbirds", jerseyNumber: "4", playerName: "Player Four", position: "LW" },
+      { team: "Thunderbirds", jerseyNumber: "16", playerName: "Player Sixteen", position: "C" },
+      { team: "Thunderbirds", jerseyNumber: "86", playerName: "Player EightySix", position: "D" },
+    ];
+
+    // Back shows "6" (partially occluded #16) and sleeve shows "1" (partially occluded #16)
+    const backAndSleeve = interpretJerseyOcrReads({
+      reads: [
+        { kind: "back_number", text: "6", roiConfidence: 0.88 },
+        { kind: "right_sleeve", text: "1", roiConfidence: 0.8 },
+      ],
+      roster: rosterWith1And16,
+      targetTeamName: "Thunderbirds",
+      gameJersey: { team: "white", mainPlayer: "white" },
+      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+    });
+    expect(backAndSleeve.resolved).toBe(true);
+    expect(backAndSleeve.semantic.detectedPlayers[0]?.jerseyNumber).toBe("16");
+
+    // Both digits mapped into back_number region by Florence-2 -> still resolves #16, never #1
+    const bothTorso = interpretJerseyOcrReads({
+      reads: [
+        { kind: "back_number", text: "6", roiConfidence: 0.88 },
+        { kind: "back_number", text: "1", roiConfidence: 0.88 },
+      ],
+      roster: rosterWith1And16,
+      targetTeamName: "Thunderbirds",
+      gameJersey: null,
+      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+    });
+    expect(bothTorso.resolved).toBe(true);
+    expect(bothTorso.semantic.detectedPlayers[0]?.jerseyNumber).toBe("16");
+
+    // Full 2-digit back "16" + partial sleeve "1" (also on roster as #1) -> consistent, resolves #16
+    const fullPlusPartial = interpretJerseyOcrReads({
+      reads: [
+        { kind: "back_number", text: "16", roiConfidence: 0.88 },
+        { kind: "right_sleeve", text: "1", roiConfidence: 0.8 },
+      ],
+      roster: rosterWith1And16,
+      targetTeamName: "Thunderbirds",
+      gameJersey: null,
+      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+    });
+    expect(fullPlusPartial.resolved).toBe(true);
+    expect(fullPlusPartial.semantic.detectedPlayers[0]?.jerseyNumber).toBe("16");
+    expect(fullPlusPartial.semantic.detectedPlayers[0]?.confidence).toBe(0.92);
+
+    // Ambiguous combo when both digit orders exist on roster (#12 and #21) -> never mislabels as #1
+    const ambiguousRoster: RosterPlayer[] = [
+      { team: "Thunderbirds", jerseyNumber: "1", playerName: "Player One", position: "RW" },
+      { team: "Thunderbirds", jerseyNumber: "12", playerName: "Player Twelve", position: "C" },
+      { team: "Thunderbirds", jerseyNumber: "21", playerName: "Player TwentyOne", position: "LW" },
+    ];
+    const ambiguousCombo = interpretJerseyOcrReads({
+      reads: [
+        { kind: "back_number", text: "1", roiConfidence: 0.88 },
+        { kind: "right_sleeve", text: "2", roiConfidence: 0.8 },
+      ],
+      roster: ambiguousRoster,
+      targetTeamName: "Thunderbirds",
+      gameJersey: null,
+      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+    });
+    expect(ambiguousCombo.resolved).toBe(false);
+    expect(ambiguousCombo.escalationReason).toBe("ambiguous_partial_combo");
+    expect(
+      ambiguousCombo.semantic.partialObservations?.map((o) => o.partialDigits).sort(),
+    ).toEqual(["_1_", "_2_"]);
+
+    // Non-combinable single digits (#1 and #4 when neither #14 nor #41 is on roster) -> conflict
+    const nonCombinable = interpretJerseyOcrReads({
+      reads: [
+        { kind: "back_number", text: "1", roiConfidence: 0.88 },
+        { kind: "right_sleeve", text: "4", roiConfidence: 0.8 },
+      ],
+      roster: rosterWith1And16,
+      targetTeamName: "Thunderbirds",
+      gameJersey: null,
+      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+    });
+    expect(nonCombinable.resolved).toBe(false);
+    expect(nonCombinable.escalationReason).toBe("ambiguous_conflict");
   });
 
   it("treats jersey_ocr matches as confirmed direct reads and burst propagation anchors", () => {

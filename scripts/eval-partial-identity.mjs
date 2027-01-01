@@ -803,6 +803,63 @@ function runSyntheticBenchmark(mods, rosterCsvPlayers, seed) {
     parsed.partialObservations?.[0]?.nameplateText === "DES__RDINS" &&
     parsed.partialObservations?.[0]?.captainLetter === "A";
 
+  // --- Suite 7: Split 2-partial-digit combo (e.g. back "6" + sleeve "1" -> #16, never #1) ---
+  let s7OcrTotal = 0;
+  let s7OcrResolvedCorrect = 0;
+  let s7OcrFalsePositives = 0;
+  let s7VlmComboTotal = 0;
+  let s7VlmComboCorrect = 0;
+  let s7VlmComboFalsePositives = 0;
+  const realTargetTeam = realRoster[0]?.team ?? targetTeam;
+  const realRosterNumSet = new Set(
+    realRoster.map((p) => mods.roster.normalizeJerseyNumber(p.jerseyNumber)),
+  );
+  for (const player of realRoster) {
+    const num = mods.roster.normalizeJerseyNumber(player.jerseyNumber);
+    if (num.length !== 2 || num[0] === num[1]) continue;
+    const d1 = num[0];
+    const d2 = num[1];
+    const reverseExists = realRosterNumSet.has(`${d2}${d1}`);
+
+    // OCR path: back shows second digit (e.g. "6"), sleeve shows first digit (e.g. "1")
+    const ocrRes = mods.jerseyOcr.interpretJerseyOcrReads({
+      reads: [
+        { kind: "back_number", text: d2, roiConfidence: 0.88 },
+        { kind: "right_sleeve", text: d1, roiConfidence: 0.8 },
+      ],
+      roster: realRoster,
+      targetTeamName: realTargetTeam,
+      gameJersey: null,
+      modelId: mods.jerseyOcr.DEFAULT_JERSEY_OCR_MODEL_ID,
+    });
+    if (!reverseExists) {
+      s7OcrTotal++;
+      if (ocrRes.resolved && ocrRes.semantic.detectedPlayers[0]?.jerseyNumber === num) {
+        s7OcrResolvedCorrect++;
+      } else if (ocrRes.resolved) {
+        s7OcrFalsePositives++;
+      }
+    } else if (ocrRes.resolved) {
+      s7OcrFalsePositives++;
+    }
+
+    // VLM combo path: "d1_ + _d2"
+    s7VlmComboTotal++;
+    const comboRes = mods.partialIdentity.scorePartialDigitCandidates(
+      {
+        partialDigits: `${d1}_ + _${d2}`,
+        isGoalie: mods.partialIdentity.isRosterGoalie(player),
+        confidence: 0.85,
+      },
+      realRoster,
+    );
+    if (comboRes.hardMatches.size === 1 && comboRes.hardMatches.has(num)) {
+      s7VlmComboCorrect++;
+    } else if (comboRes.hardMatches.size === 1) {
+      s7VlmComboFalsePositives++;
+    }
+  }
+
   const elapsedMs = performance.now() - t0;
 
   return {
@@ -836,6 +893,14 @@ function runSyntheticBenchmark(mods, rosterCsvPlayers, seed) {
     suite5BurstCurve: burstCurve,
     suite6PromptParser: {
       passed: promptAndParserOk,
+    },
+    suite7SplitPartialCombo: {
+      ocrTotal: s7OcrTotal,
+      ocrAccuracy: s7OcrResolvedCorrect / Math.max(1, s7OcrTotal),
+      ocrFalsePositives: s7OcrFalsePositives,
+      vlmComboTotal: s7VlmComboTotal,
+      vlmComboAccuracy: s7VlmComboCorrect / Math.max(1, s7VlmComboTotal),
+      vlmComboFalsePositives: s7VlmComboFalsePositives,
     },
   };
 }
@@ -1790,6 +1855,11 @@ function printSyntheticReport(syn) {
           "Partial + nameplate + captaincy round-trip",
           syn.suite6PromptParser.passed ? "PASS" : "FAIL",
         ],
+        [
+          "7. Split 2-Partial",
+          "OCR back+sleeve combo / VLM combo acc",
+          `${formatNumber(syn.suite7SplitPartialCombo.ocrAccuracy * 100, 1)}% (${syn.suite7SplitPartialCombo.ocrTotal} pairs, ${syn.suite7SplitPartialCombo.ocrFalsePositives} FPs) / ${formatNumber(syn.suite7SplitPartialCombo.vlmComboAccuracy * 100, 1)}% (${syn.suite7SplitPartialCombo.vlmComboFalsePositives} FPs)`,
+        ],
       ],
     ),
   );
@@ -1979,6 +2049,7 @@ async function main() {
     imageMetrics,
     poseScoring,
     sdScanner,
+    jerseyOcr,
   ] = await Promise.all([
     import("../src/types.ts"),
     import("../src/lib/roster.ts"),
@@ -1990,6 +2061,7 @@ async function main() {
     import("../src/lib/imageMetrics.ts"),
     import("../src/lib/poseScoring.ts"),
     import("../src/lib/sdScanner.ts"),
+    import("../src/lib/jerseyOcr.ts"),
   ]);
 
   let rosterPlayers = [];
@@ -2014,6 +2086,7 @@ async function main() {
     imageMetrics,
     poseScoring,
     sdScanner,
+    jerseyOcr,
   };
 
   const report = {

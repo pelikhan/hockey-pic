@@ -263,6 +263,8 @@ export interface CaptureWindowGroupingResult {
   readonly selected: PhotoChunkItem[];
   readonly skipped: PhotoRecord[];
   readonly expectedPoseTotal: number;
+  /** Number of items in `selected` promoted from previously skipped captured photos. */
+  readonly reclaimedFromSkipped?: number;
 }
 
 const isCachedPose = (photo: PhotoRecord) => hasPreview(photo) && photo.layer2 !== null;
@@ -282,6 +284,7 @@ export class CaptureOutputChunker {
   readonly windows: readonly CaptureWindowPlan[];
   readonly plannedPoseCount: number;
   private readonly windowSlots: Map<string, PhotoChunkItem>[];
+  private readonly windowSkipped: PhotoRecord[][];
   private readonly windowRemaining: number[];
   private readonly windowClosed: boolean[];
   private nextWindowToFinalize = 0;
@@ -346,6 +349,7 @@ export class CaptureOutputChunker {
       }
       return slots;
     });
+    this.windowSkipped = this.windows.map(() => []);
     this.windowRemaining = this.windows.map((w) => w.pendingCapturePhotos.length);
     this.windowClosed = this.windows.map(() => false);
     this.plannedPoseCount = this.expectedPoseTotal;
@@ -396,13 +400,18 @@ export class CaptureOutputChunker {
     deferredIds?: ReadonlySet<string>,
   ): CaptureWindowGroupingResult[] {
     if (deferredIds && deferredIds.size > 0) {
-      // When Capture pauses early, reclaim non-pick pose quota reserved for deferred
-      // windows that have no captured/cached photos so the partial subset gets its share.
+      // When Capture pauses early, reclaim non-pick pose quota (and deferred unposed pick
+      // slots) reserved for unread windows so the captured subset gets its full Pose share.
       let reclaimed = 0;
       for (let i = this.nextWindowToFinalize; i < this.windows.length; i += 1) {
         if (this.windowClosed[i]) continue;
         const plan = this.windows[i]!;
         const slots = this.windowSlots[i]!;
+        for (const photo of plan.photos) {
+          if (deferredIds.has(photo.id) && !isCachedPose(photo) && photo.operatorDecision === "pick") {
+            reclaimed += 1;
+          }
+        }
         const hasRemainingWork = plan.photos.some(
           (photo) => !deferredIds.has(photo.id) && slots.has(photo.id),
         );
@@ -415,7 +424,79 @@ export class CaptureOutputChunker {
       this.carryOverNonPickQuota += reclaimed;
     }
     this.windowRemaining.fill(0, this.nextWindowToFinalize);
-    return this.drainReadyWindows(syncOperatorEdits);
+    const results = this.drainReadyWindows(syncOperatorEdits);
+
+    // If Capture paused after earlier windows already finalized with smaller full-card
+    // quotas, redistribute leftover reclaimed Pose quota across their skipped photos so
+    // Pose & Eyes does not stop short on the captured subset.
+    if (deferredIds && deferredIds.size > 0 && this.carryOverNonPickQuota > 0) {
+      const candidatesByWindow: Array<{
+        windowIndex: number;
+        eligiblePicks: PhotoRecord[];
+        eligibleNonPicks: PhotoRecord[];
+      }> = [];
+      for (let i = 0; i < this.windows.length; i += 1) {
+        const skipped = this.windowSkipped[i];
+        if (!skipped || skipped.length === 0) continue;
+        syncOperatorEdits?.(skipped);
+        const eligiblePicks = skipped.filter(
+          (p) => !isCachedPose(p) && hasPreview(p) && p.operatorDecision === "pick",
+        );
+        const eligibleNonPicks = skipped.filter(
+          (p) =>
+            !isCachedPose(p) &&
+            hasPreview(p) &&
+            p.operatorDecision !== "pick" &&
+            p.operatorDecision !== "reject",
+        );
+        if (eligiblePicks.length > 0 || eligibleNonPicks.length > 0) {
+          candidatesByWindow.push({ windowIndex: i, eligiblePicks, eligibleNonPicks });
+        }
+      }
+
+      if (candidatesByWindow.length > 0) {
+        const quotas = allocateProportionalQuotas(
+          candidatesByWindow.map((entry) => entry.eligibleNonPicks.length),
+          this.carryOverNonPickQuota,
+        );
+        const backfillSelections: Array<{ windowIndex: number; selected: PhotoChunkItem[] }> = [];
+        for (let idx = 0; idx < candidatesByWindow.length; idx += 1) {
+          const { windowIndex, eligiblePicks, eligibleNonPicks } = candidatesByWindow[idx]!;
+          const extraNonPickQuota = quotas[idx] ?? 0;
+          const cap = eligiblePicks.length + extraNonPickQuota;
+          if (cap <= 0) continue;
+          const pool = eligiblePicks.length > 0
+            ? [...eligiblePicks, ...eligibleNonPicks]
+            : eligibleNonPicks;
+          const chosenPhotos = selectLayer2Candidates(pool, cap);
+          if (chosenPhotos.length === 0) continue;
+          const chosen = new Set(chosenPhotos);
+          this.windowSkipped[windowIndex] = this.windowSkipped[windowIndex]!.filter(
+            (photo) => !chosen.has(photo),
+          );
+          const usedNonPick = chosenPhotos.filter((p) => p.operatorDecision !== "pick").length;
+          this.carryOverNonPickQuota = Math.max(0, this.carryOverNonPickQuota - usedNonPick);
+          this.emittedCount += chosenPhotos.length;
+          backfillSelections.push({
+            windowIndex,
+            selected: chosenPhotos.map((photo) => ({ photo, previewBlob: null })),
+          });
+        }
+
+        const expectedPoseTotal = this.expectedPoseTotal;
+        for (const entry of backfillSelections) {
+          results.push({
+            windowIndex: entry.windowIndex,
+            selected: entry.selected,
+            skipped: [],
+            expectedPoseTotal,
+            reclaimedFromSkipped: entry.selected.length,
+          });
+        }
+      }
+    }
+
+    return results;
   }
 
   /**
@@ -483,11 +564,13 @@ export class CaptureOutputChunker {
     // Release previewBlob references for photos that are not advancing to Pose.
     slotMap.clear();
     this.emittedCount += selected.length;
+    const skipped = orderedUnposed.filter((photo) => !chosen.has(photo));
+    this.windowSkipped[windowIndex] = skipped;
 
     return {
       windowIndex,
       selected,
-      skipped: orderedUnposed.filter((photo) => !chosen.has(photo)),
+      skipped,
       expectedPoseTotal: this.expectedPoseTotal,
     };
   }

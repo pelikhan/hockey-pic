@@ -1133,6 +1133,7 @@ export async function runLayeredPipeline(
     );
 
     const pendingCapturePushes: CaptureWindowGroupingResult[] = [];
+    const backfilledPoseIds = new Set<string>();
     let capturePushDrain: Promise<void> | null = null;
     const drainCapturePushes = async (activeSignal: AbortSignal) => {
       try {
@@ -1152,7 +1153,17 @@ export async function runLayeredPipeline(
     ): Promise<void> => {
       const nextPlannedPose = cachedPoses.length + captureChunker.expectedPoseTotal;
       for (const grouped of groupedWindows) {
-        poseCounter.addQueued(grouped.selected.length);
+        const reclaimed = grouped.reclaimedFromSkipped ?? 0;
+        if (reclaimed > 0) {
+          poseCounter.promoteGatedToQueued(reclaimed);
+          for (const item of grouped.selected) {
+            backfilledPoseIds.add(item.photo.id);
+          }
+        }
+        const freshSelected = grouped.selected.length - reclaimed;
+        if (freshSelected > 0) {
+          poseCounter.addQueued(freshSelected);
+        }
         poseCounter.addGatedDropped(grouped.skipped.length);
         if (grouped.selected.length || grouped.skipped.length) {
           pendingCapturePushes.push(grouped);
@@ -1275,10 +1286,10 @@ export async function runLayeredPipeline(
           coordinator.meterFor("pose").reset();
           emitPreDistinctProgress("pose");
         }
-        await trailing;
-        throwIfAborted(ctx.signal);
         // Keep unread records in the saved session so Capture can resume after a reload.
         if (deferred.length > 0) await persistCheckpoint(deferred);
+        await trailing;
+        throwIfAborted(ctx.signal);
       },
     };
 
@@ -1340,7 +1351,9 @@ export async function runLayeredPipeline(
           if (pauseController.isPaused()) await ctx.waitToDispatch();
 
           if (!photo.layer2 || photo.layer2.playerSharpnessChecked) {
-            await focusToDistinctChannel.push([photo], ctx.signal);
+            if (!backfilledPoseIds.has(photo.id)) {
+              await focusToDistinctChannel.push([photo], ctx.signal);
+            }
           } else {
             const readyFocusChunk = poseChunker.add(
               { photo, previewBlob },
@@ -1412,7 +1425,12 @@ export async function runLayeredPipeline(
       if (itemFailure) throw itemFailure.error;
       throwIfAborted(activeSignal);
 
-      await emitFocusOut(items.map((item) => item.photo));
+      const toDistinct = items
+        .map((item) => item.photo)
+        .filter((photo) => !backfilledPoseIds.has(photo.id));
+      if (toDistinct.length > 0) {
+        await emitFocusOut(toDistinct);
+      }
       if (pauseController.isPaused()) await waitToDispatch(activeSignal);
       await coordinator.maybeFlushCheckpoints();
     };
@@ -1621,6 +1639,7 @@ export async function runLayeredPipeline(
     for (const [index, group] of groups.entries()) {
       const burstId = burstIdForIndex(index);
       const changed = group.some((p, i) =>
+        backfilledPoseIds.has(p.id) ||
         p.burstId !== group[0]!.burstId || p.burstIndex !== i || p.burstSize !== group.length ||
         preBurstOperatorSigs.get(p.id) !== burstOperatorSignature(p),
       );

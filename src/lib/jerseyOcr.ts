@@ -458,16 +458,51 @@ export function interpretJerseyOcrReads(
     }
   }
 
-  interface CandidateHit {
-    player: RosterPlayer;
+  interface ParsedDigitRead {
+    jerseyNumber: string;
     kind: JerseyScanRoiKind;
     roiConfidence: number;
     cleanStandalone: boolean;
+    box?: BoundingBoxNormalized | null;
+    matchedPlayer: RosterPlayer | null;
   }
 
-  const digitHits: CandidateHit[] = [];
+  const allDigitReads: ParsedDigitRead[] = [];
   const nameplateHits: Array<{ player: RosterPlayer; exact: boolean; roiConfidence: number }> = [];
   const partialObservations: PartialIdentityObservation[] = [];
+
+  const toObsLocation = (kind: JerseyScanRoiKind): PartialIdentityObservation["location"] =>
+    kind === "back_number"
+      ? "back"
+      : kind === "left_sleeve" || kind === "right_sleeve"
+        ? kind
+        : kind === "helmet"
+          ? "helmet"
+          : "unknown";
+
+  const seenPartialKeys = new Set<string>();
+  const addSingleDigitPartialObs = (
+    digit: string,
+    kind: JerseyScanRoiKind,
+    roiConfidence: number,
+    box: BoundingBoxNormalized | null | undefined,
+    digitCountHint: 1 | 2 | null,
+  ) => {
+    const location = toObsLocation(kind);
+    const key = `${digit}:${location}:${digitCountHint ?? "null"}`;
+    if (seenPartialKeys.has(key)) return;
+    seenPartialKeys.add(key);
+    partialObservations.push({
+      playerIndex: -1,
+      team: targetTeamName,
+      isPrimary: true,
+      partialDigits: `_${digit}_`,
+      digitCountHint,
+      location,
+      box: box ?? primarySubjectBox,
+      confidence: clamp01(roiConfidence * 0.65),
+    });
+  };
 
   for (const read of reads) {
     if (read.kind === "nameplate") {
@@ -497,109 +532,252 @@ export function interpretJerseyOcrReads(
 
     const parsed = parseOcrJerseyDigits(read.text);
     if (!parsed) continue;
-    const matchedPlayer = rosterByNumber.get(parsed.jerseyNumber);
-    if (matchedPlayer) {
-      digitHits.push({
-        player: matchedPlayer,
-        kind: read.kind,
-        roiConfidence: read.roiConfidence,
-        cleanStandalone: parsed.cleanStandalone,
-      });
-    } else if (parsed.jerseyNumber.length === 1) {
+    const matchedPlayer = rosterByNumber.get(parsed.jerseyNumber) ?? null;
+    allDigitReads.push({
+      jerseyNumber: parsed.jerseyNumber,
+      kind: read.kind,
+      roiConfidence: read.roiConfidence,
+      cleanStandalone: parsed.cleanStandalone,
+      box: read.box,
+      matchedPlayer,
+    });
+
+    if (!matchedPlayer && parsed.jerseyNumber.length === 1) {
       // Single digit not itself on roster, but may be a partial read of a 2-digit roster number
       const matchingTwoDigit = [...rosterByNumber.keys()].some(
         (num) => num.length === 2 && num.includes(parsed.jerseyNumber),
       );
       if (matchingTwoDigit) {
-        const obsLocation =
-          read.kind === "back_number"
-            ? "back"
-            : read.kind === "left_sleeve" || read.kind === "right_sleeve"
-              ? read.kind
-              : "unknown";
-        partialObservations.push({
-          playerIndex: -1,
-          team: targetTeamName,
-          isPrimary: true,
-          partialDigits: `${parsed.jerseyNumber}_`,
-          digitCountHint: 2,
-          location: obsLocation,
-          box: read.box ?? primarySubjectBox,
-          confidence: clamp01(read.roiConfidence * 0.65),
-        });
+        addSingleDigitPartialObs(
+          parsed.jerseyNumber,
+          read.kind,
+          read.roiConfidence,
+          read.box,
+          2,
+        );
       }
     }
   }
 
-  // Detect conflicting roster numbers across ROIs -> escalate to VLM
-  const distinctNumbers = new Set<string>([
-    ...digitHits.map((h) => h.player.jerseyNumber),
-    ...nameplateHits.map((h) => h.player.jerseyNumber),
-  ]);
-  if (distinctNumbers.size > 1) {
+  const twoDigitReads = allDigitReads.filter((r) => r.jerseyNumber.length === 2);
+  const singleDigitReads = allDigitReads.filter((r) => r.jerseyNumber.length === 1);
+  const twoDigitRosterHits = twoDigitReads.filter(
+    (r): r is ParsedDigitRead & { matchedPlayer: RosterPlayer } => r.matchedPlayer !== null,
+  );
+  const twoDigitNonRosterReads = twoDigitReads.filter((r) => r.matchedPlayer === null);
+  const singleDigitRosterHits = singleDigitReads.filter(
+    (r): r is ParsedDigitRead & { matchedPlayer: RosterPlayer } => r.matchedPlayer !== null,
+  );
+
+  const distinctNameplateNumbers = new Set(nameplateHits.map((h) => h.player.jerseyNumber));
+  if (distinctNameplateNumbers.size > 1) {
     return {
       resolved: false,
       semantic: emptyUnresolvedSemantic(partialObservations),
       escalationReason: "ambiguous_conflict",
     };
   }
-
-  const backHit = digitHits.find((h) => h.kind === "back_number");
-  const sleeveHits = digitHits.filter(
-    (h) => h.kind === "left_sleeve" || h.kind === "right_sleeve",
-  );
-  const helmetHits = digitHits.filter((h) => h.kind === "helmet");
   const nameplateHit = nameplateHits[0];
 
-  // Case 1: Back number matched target roster
-  if (backHit) {
-    const num = backHit.player.jerseyNumber;
-    const corroborated =
-      sleeveHits.length > 0 || helmetHits.length > 0 || Boolean(nameplateHit);
-    const hasTwoDigitSuperstring =
-      num.length === 1 &&
-      [...rosterByNumber.keys()].some((cand) => cand.length === 2 && cand.includes(num));
+  // Case A: At least one 2-digit roster hit
+  if (twoDigitRosterHits.length > 0) {
+    const distinctTwoDigit = new Set(twoDigitRosterHits.map((h) => h.jerseyNumber));
+    if (distinctTwoDigit.size > 1) {
+      return {
+        resolved: false,
+        semantic: emptyUnresolvedSemantic(partialObservations),
+        escalationReason: "ambiguous_conflict",
+      };
+    }
+    const [num2] = distinctTwoDigit;
+    if (nameplateHit && nameplateHit.player.jerseyNumber !== num2) {
+      return {
+        resolved: false,
+        semantic: emptyUnresolvedSemantic(partialObservations),
+        escalationReason: "ambiguous_conflict",
+      };
+    }
+    // Single-digit reads that are digits of `num2` (e.g. back "16" + sleeve "1") are consistent
+    // partial views of the same jersey; any other single digit is a conflict.
+    const conflictingSingle = singleDigitReads.some((r) => !num2!.includes(r.jerseyNumber));
+    if (conflictingSingle) {
+      return {
+        resolved: false,
+        semantic: emptyUnresolvedSemantic(partialObservations),
+        escalationReason: "ambiguous_conflict",
+      };
+    }
 
-    if (hasTwoDigitSuperstring && !corroborated) {
-      // Guard against partially occluded 2-digit jerseys reading as a 1-digit roster number
-      if (!backHit.cleanStandalone || backHit.roiConfidence < 0.78) {
-        partialObservations.push({
-          playerIndex: -1,
-          team: targetTeamName,
-          isPrimary: true,
-          partialDigits: `${num}_`,
-          digitCountHint: null,
-          location: "back",
-          box: primarySubjectBox,
-          confidence: clamp01(backHit.roiConfidence * 0.7),
-        });
+    const backHit = twoDigitRosterHits.find((h) => h.kind === "back_number");
+    const sleeveHits = twoDigitRosterHits.filter(
+      (h) => h.kind === "left_sleeve" || h.kind === "right_sleeve",
+    );
+    const helmetHits = twoDigitRosterHits.filter((h) => h.kind === "helmet");
+
+    if (backHit) {
+      const corroborated =
+        sleeveHits.length > 0 ||
+        helmetHits.length > 0 ||
+        Boolean(nameplateHit) ||
+        singleDigitReads.some((r) => r.kind !== "back_number");
+      return buildResolvedResult(backHit.matchedPlayer, corroborated ? 0.92 : 0.86, gameJersey, modelId);
+    }
+
+    if (sleeveHits.length > 0) {
+      const first = sleeveHits[0]!;
+      const multiCorroborated = sleeveHits.length >= 2 || Boolean(nameplateHit);
+      const strongTwoDigitSleeve = first.cleanStandalone && first.roiConfidence >= 0.72;
+      if (multiCorroborated || strongTwoDigitSleeve) {
+        return buildResolvedResult(
+          first.matchedPlayer,
+          multiCorroborated ? 0.86 : 0.8,
+          gameJersey,
+          modelId,
+        );
+      }
+    }
+  }
+
+  // Case B: No 2-digit roster hits, but single-digit reads are present
+  if (singleDigitReads.length > 0) {
+    // A non-roster 2-digit read on the player contradicts resolving a 1-digit roster number.
+    if (twoDigitNonRosterReads.length > 0) {
+      return {
+        resolved: false,
+        semantic: emptyUnresolvedSemantic(partialObservations),
+        escalationReason: "ambiguous_conflict",
+      };
+    }
+
+    const distinctSingleDigits = [...new Set(singleDigitReads.map((r) => r.jerseyNumber))];
+
+    // Subcase B1: Two distinct single digits on the same player (e.g. "6" on back + "1" on sleeve -> "16").
+    // Never resolve as a single-digit player; check if they uniquely combine to a valid 2-digit roster number.
+    if (distinctSingleDigits.length === 2) {
+      const [d1, d2] = distinctSingleDigits as [string, string];
+      for (const r of singleDigitReads) {
+        addSingleDigitPartialObs(r.jerseyNumber, r.kind, r.roiConfidence, r.box, 2);
+      }
+
+      let comboCandidates = [d1 + d2, d2 + d1].filter(
+        (cand, idx, arr) =>
+          cand.length === 2 &&
+          arr.indexOf(cand) === idx &&
+          rosterByNumber.has(cand),
+      );
+
+      if (nameplateHit) {
+        if (!comboCandidates.includes(nameplateHit.player.jerseyNumber)) {
+          return {
+            resolved: false,
+            semantic: emptyUnresolvedSemantic(partialObservations),
+            escalationReason: "ambiguous_conflict",
+          };
+        }
+        comboCandidates = [nameplateHit.player.jerseyNumber];
+      }
+
+      if (comboCandidates.length === 1) {
+        const combinedPlayer = rosterByNumber.get(comboCandidates[0]!)!;
+        const bestConf1 = Math.max(
+          ...singleDigitReads.filter((r) => r.jerseyNumber === d1).map((r) => r.roiConfidence),
+        );
+        const bestConf2 = Math.max(
+          ...singleDigitReads.filter((r) => r.jerseyNumber === d2).map((r) => r.roiConfidence),
+        );
+        if (Math.min(bestConf1, bestConf2) >= 0.72 || Boolean(nameplateHit)) {
+          return buildResolvedResult(
+            combinedPlayer,
+            nameplateHit ? 0.9 : 0.84,
+            gameJersey,
+            modelId,
+          );
+        }
         return {
           resolved: false,
           semantic: emptyUnresolvedSemantic(partialObservations),
-          escalationReason: "ambiguous_single_digit",
+          escalationReason: "ambiguous_partial_combo",
         };
       }
+
+      return {
+        resolved: false,
+        semantic: emptyUnresolvedSemantic(partialObservations),
+        escalationReason: comboCandidates.length > 1 ? "ambiguous_partial_combo" : "ambiguous_conflict",
+      };
     }
 
-    const confidence = corroborated ? 0.92 : 0.86;
-    return buildResolvedResult(backHit.player, confidence, gameJersey, modelId);
-  }
+    // Subcase B2: Three or more distinct single digits -> noisy conflict
+    if (distinctSingleDigits.length >= 3) {
+      return {
+        resolved: false,
+        semantic: emptyUnresolvedSemantic(partialObservations),
+        escalationReason: "ambiguous_conflict",
+      };
+    }
 
-  // Case 2: Sleeve consensus or high-confidence 2-digit sleeve hit (or sleeve + nameplate)
-  if (sleeveHits.length > 0) {
-    const first = sleeveHits[0]!;
-    const num = first.player.jerseyNumber;
-    const multiCorroborated = sleeveHits.length >= 2 || Boolean(nameplateHit);
-    const strongTwoDigitSleeve =
-      num.length === 2 && first.cleanStandalone && first.roiConfidence >= 0.72;
+    // Subcase B3: Exactly one distinct single digit across all ROIs
+    const singleDigit = distinctSingleDigits[0]!;
+    if (nameplateHit && nameplateHit.player.jerseyNumber !== singleDigit) {
+      // Allow a partial single-digit read that is contained in the matched 2-digit nameplate player
+      if (
+        nameplateHit.player.jerseyNumber.length === 2 &&
+        nameplateHit.player.jerseyNumber.includes(singleDigit)
+      ) {
+        return buildResolvedResult(
+          nameplateHit.player,
+          nameplateHit.exact ? 0.88 : 0.82,
+          gameJersey,
+          modelId,
+        );
+      }
+      return {
+        resolved: false,
+        semantic: emptyUnresolvedSemantic(partialObservations),
+        escalationReason: "ambiguous_conflict",
+      };
+    }
 
-    if (multiCorroborated || strongTwoDigitSleeve) {
-      const confidence = multiCorroborated ? 0.86 : 0.8;
-      return buildResolvedResult(first.player, confidence, gameJersey, modelId);
+    const backHit = singleDigitRosterHits.find((h) => h.kind === "back_number");
+    const sleeveHits = singleDigitRosterHits.filter(
+      (h) => h.kind === "left_sleeve" || h.kind === "right_sleeve",
+    );
+    const helmetHits = singleDigitRosterHits.filter((h) => h.kind === "helmet");
+
+    if (backHit) {
+      const num = backHit.matchedPlayer.jerseyNumber;
+      const corroborated =
+        sleeveHits.length > 0 || helmetHits.length > 0 || Boolean(nameplateHit);
+      const hasTwoDigitSuperstring = [...rosterByNumber.keys()].some(
+        (cand) => cand.length === 2 && cand.includes(num),
+      );
+
+      if (hasTwoDigitSuperstring && !corroborated) {
+        // Guard against partially occluded 2-digit jerseys reading as a 1-digit roster number
+        if (!backHit.cleanStandalone || backHit.roiConfidence < 0.78) {
+          addSingleDigitPartialObs(num, "back_number", backHit.roiConfidence, backHit.box, null);
+          return {
+            resolved: false,
+            semantic: emptyUnresolvedSemantic(partialObservations),
+            escalationReason: "ambiguous_single_digit",
+          };
+        }
+      }
+
+      const confidence = corroborated ? 0.92 : 0.86;
+      return buildResolvedResult(backHit.matchedPlayer, confidence, gameJersey, modelId);
+    }
+
+    if (sleeveHits.length > 0) {
+      const first = sleeveHits[0]!;
+      const multiCorroborated = sleeveHits.length >= 2 || Boolean(nameplateHit);
+      if (multiCorroborated) {
+        return buildResolvedResult(first.matchedPlayer, 0.86, gameJersey, modelId);
+      }
     }
   }
 
-  // Case 3: Unique nameplate match
+  // Case C: Unique nameplate match (no conflicting digits)
   if (nameplateHit) {
     const confidence = nameplateHit.exact ? 0.84 : 0.78;
     return buildResolvedResult(nameplateHit.player, confidence, gameJersey, modelId);
