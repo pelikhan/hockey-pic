@@ -6,7 +6,7 @@ Learning is optional and local. It uses your culling decisions to rank future ph
 
 Before the next game:
 
-1. Open **Learning** in the studio header, next to the photo actions, and enable **Record my culling decisions**.
+1. Open **Learning** beside the phase status and enable **Record my culling decisions**.
 2. Run analysis and cull normally.
 3. Use favorites, exclusions, ratings, burst comparisons, and Loupe decisions consistently.
 

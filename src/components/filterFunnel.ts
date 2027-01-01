@@ -22,6 +22,33 @@ export const FUNNEL_LABELS: Record<FunnelStepId, string> = {
   selected: "Best",
 };
 
+export const FUNNEL_EXPLANATIONS: Record<FunnelStepId, string> = {
+  captured:
+    "Scans the SD card or folder, pairs RAW+JPEG shots, reads EXIF capture times and oriented previews (≤768 px, using embedded previews for RAWs), computes file fingerprints, exposure, motion cues, and perceptual hashes, and splits sessions into games on 45+ min breaks.",
+  pose:
+    "Runs WebGPU pose detection (RTMO) and keypoint refinement (ViTPose) on every readable photo. Locates players, keypoints, face angle, and visible eyes; scores framing, stride/motion, group interactions, and off-balance poses; separates officials from skaters; and flags cut-off or occluded main subjects.",
+  player_sharp:
+    "Measures focus sharpness directly inside the detected player’s head, face, and jersey rather than the whole frame. Compares subject sharpness against the rink background to catch back-focused shots (sharp boards, soft player) and filters out frames below your Minimum player sharpness gate.",
+  action:
+    "Runs the WebGPU vision model (SigLIP) on the top-ranked sharp finalists from each scene (capped per run to keep processing fast). Scores hockey action intensity, portrait quality, framing appeal, peak moments (saves, shots, celebrations, net battles, scoreboards, slips/falls), group interactions, and panoramic action.",
+  distinct:
+    "Groups rapid-fire camera bursts using capture timestamps and perceptual hashes, splits sub-bursts when the scene changes, and keeps the strongest frame(s) from each moment by sharpness, eyes, framing, and action. Favorites are always protected from duplicate removal.",
+  selected:
+    "Ranks all surviving photos using your weighted Scoring controls (face & eyes, player sharpness, motion, framing, semantic quality), prioritizes your team’s jersey color, applies scoreboard-backtracked event bonuses, and fills each game’s portfolio up to Photos per game while respecting Maximum per burst.",
+};
+
+export const DROPPED_EXPLANATIONS: Record<DroppableStepId, string> = {
+  pose: "Skipped before pose analysis because the file had no readable preview, couldn’t be decoded, or was excluded before running.",
+  player_sharp:
+    "Dropped because the player’s head and jersey fell below the Minimum player sharpness gate, or the camera back-focused on the boards or glass behind them.",
+  action:
+    "Skipped by the Action model’s finalist cap to keep WebGPU runs fast. Only the highest-scoring sharp photos from each scene advance to SigLIP action scoring. Click to browse them — any photo you Favorite is still included.",
+  distinct:
+    "Near-duplicate frames shot in the same rapid-fire burst where a sharper, better-framed, or higher-action frame from that moment was kept instead.",
+  selected:
+    "Finalists that finished outside your Photos per game target or exceeded your Maximum per burst quota. Adjust Scoring controls or Favorite any photo to include it.",
+};
+
 export interface FunnelStep {
   id: FunnelStepId;
   /** Photos still in the running after this step. Null until the step has a result. */

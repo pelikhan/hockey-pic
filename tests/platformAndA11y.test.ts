@@ -11,11 +11,20 @@ import {
 } from "../src/lib/platformGate";
 import { PlatformGateModal } from "../src/components/PlatformGateModal";
 import { issueDiagnostics } from "../src/components/ReportIssue";
-import { PipelineHeader, type PipelineHeaderProps } from "../src/components/PipelineHeader";
+import { PipelineActions, PipelineHeader, type PipelineHeaderProps } from "../src/components/PipelineHeader";
 import { FunnelTelemetry, type FunnelTelemetryProps } from "../src/components/FunnelTelemetry";
+import { DROPPED_EXPLANATIONS, FUNNEL_EXPLANATIONS, FUNNEL_STEPS } from "../src/components/filterFunnel";
+import { PhotoGrid } from "../src/components/PhotoGrid";
 import { SaveStatus } from "../src/components/SaveStatus";
+import { WeightControls } from "../src/components/WeightControls";
 import { filterAndSortPhotos, DEFAULT_GALLERY_VIEW } from "../src/components/photoPresentation";
-import { SNOKING_ORGANIZATION, type PhotoRecord, type PipelineProgress } from "../src/types";
+import {
+  DEFAULT_PORTFOLIO_CONFIG,
+  DEFAULT_SCORING_WEIGHTS,
+  SNOKING_ORGANIZATION,
+  type PhotoRecord,
+  type PipelineProgress,
+} from "../src/types";
 import { createInitialProgress } from "../src/pipeline/pipelineController";
 
 const MAC_UA =
@@ -197,7 +206,7 @@ describe("platform gate", () => {
 describe("Funnel telemetry", () => {
   const render = (
     progress: Partial<PipelineProgress>,
-    state: Partial<Pick<FunnelTelemetryProps, "captureResumeQueued" | "captureResumeBlocked" | "forecast" | "gameCount" | "photos">> = {},
+    state: Partial<Pick<FunnelTelemetryProps, "actions" | "captureResumeQueued" | "captureResumeBlocked" | "forecast" | "gameCount" | "photos">> = {},
   ) => renderToStaticMarkup(createElement(FunnelTelemetry, {
     progress: { ...createInitialProgress(48), layer1Completed: 12, ...progress },
     onPauseCapture: vi.fn(), onResumeCapture: vi.fn(),
@@ -207,6 +216,16 @@ describe("Funnel telemetry", () => {
     filter: "all", onFilterChange: vi.fn(), timeRange: null, onTimeRangeChange: vi.fn(),
     ...state,
   }));
+
+  it("keeps actions in the phase summary when details are collapsed", () => {
+    const markup = render({ phase: "complete" }, {
+      actions: createElement("button", null, "Run"),
+      photos: [{ layer1: {} } as PhotoRecord],
+    });
+    const summary = markup.split('<ol id=')[0];
+    expect(summary).toMatch(/class="funnel__summary"[\s\S]*?Complete<\/p>[\s\S]*?<button>Run<\/button>/);
+    expect(markup).toMatch(/class="funnel__stages" role="list" hidden=""/);
+  });
 
   it("shows one visible model download percentage and exposes it on the progress bar", () => {
     const markup = render({ activeModelLabel: "Loading sample-model", modelDownloadPercent: 90 });
@@ -269,6 +288,88 @@ describe("Funnel telemetry", () => {
     expect(running).toContain('class="funnel__stages" role="list">');
     expect(running).toContain('class="funnel__details">');
   });
+
+  it("renders a detailed tooltip for every pipeline phase and explains why photos are not finalists", () => {
+    const markup = render({
+      phase: "complete",
+      totalDiscovered: 100,
+      layer1Completed: 100,
+      layer2Total: 100,
+      layer2Completed: 100,
+      poseSurvivors: 90,
+      playerSharpTotal: 90,
+      playerSharpCompleted: 90,
+      playerSharpSurvivors: 80,
+      layer3Total: 30,
+      layer3Completed: 30,
+      layer3Survivors: 30,
+      layer3Dropped: 50,
+      distinctTotal: 30,
+      distinctCompleted: 30,
+      distinctSurvivors: 20,
+      distinctDuplicates: 10,
+      selectedCount: 8,
+    });
+    for (const stepId of FUNNEL_STEPS) {
+      expect(markup).toContain(`aria-describedby="funnel-${stepId}-tip"`);
+      expect(markup).toContain(`id="funnel-${stepId}-tip" role="tooltip"`);
+      expect(markup).toContain(FUNNEL_EXPLANATIONS[stepId].replaceAll("&", "&amp;"));
+    }
+    expect(markup).toContain("50 not finalists");
+    expect(markup).toContain(DROPPED_EXPLANATIONS.action);
+    expect(markup).toContain(DROPPED_EXPLANATIONS.distinct);
+    expect(markup).toContain(DROPPED_EXPLANATIONS.player_sharp);
+
+    // Also verifies dropped explanation tooltip renders while the stage is still running.
+    const inFlight = render({
+      phase: "layer3_siglip",
+      totalDiscovered: 100,
+      layer1Completed: 100,
+      layer2Total: 100,
+      layer2Completed: 100,
+      poseSurvivors: 90,
+      playerSharpTotal: 90,
+      playerSharpCompleted: 90,
+      playerSharpSurvivors: 80,
+      layer3Total: 30,
+      layer3Completed: 10,
+      layer3Survivors: 10,
+      layer3Dropped: 50,
+    });
+    expect(inFlight).toContain("50 not finalists");
+    expect(inFlight).toContain(DROPPED_EXPLANATIONS.action);
+  });
+
+  it("explains gallery filter tabs, dropped-filter pills, and portfolio quotas", () => {
+    const gridMarkup = renderToStaticMarkup(
+      createElement(PhotoGrid, {
+        photos: [],
+        view: { ...DEFAULT_GALLERY_VIEW, filter: "dropped:action" },
+        onViewChange: vi.fn(),
+        targetCount: 100,
+        loadImage: vi.fn(),
+        onOpenPhoto: vi.fn(),
+        onEdit: vi.fn(),
+        history: { undoLabel: null, redoLabel: null, onUndo: vi.fn(), onRedo: vi.fn() },
+        hasRanking: true,
+      }),
+    );
+    expect(gridMarkup).toContain("Dropped: not finalists");
+    expect(gridMarkup).toContain(DROPPED_EXPLANATIONS.action);
+    expect(gridMarkup).toContain("Wide-angle action sequences");
+    expect(gridMarkup).toContain("Photos matched to a player jersey number");
+
+    const controlsMarkup = renderToStaticMarkup(
+      createElement(WeightControls, {
+        weights: DEFAULT_SCORING_WEIGHTS,
+        portfolio: DEFAULT_PORTFOLIO_CONFIG,
+        onWeightsChange: vi.fn(),
+        onPortfolioChange: vi.fn(),
+      }),
+    );
+    expect(controlsMarkup).toContain("Target number of Best photos selected per game");
+    expect(controlsMarkup).toContain("Limit how many frames from one rapid-fire burst can enter Best");
+  });
 });
 
 describe("Save and import actions", () => {
@@ -289,21 +390,28 @@ describe("Save and import actions", () => {
     expect(last).toContain('aria-valuenow="99"');
   });
 
-  const header = (platformReport: PlatformGateReport, phase: PipelineHeaderProps["phase"], exportCount = 2, isSaving = false, enhancedFolder: string | null = null, exportGameCount = 1) => {
+  const actions = (platformReport: PlatformGateReport, phase: PipelineHeaderProps["phase"], exportCount = 2, isSaving = false, enhancedFolder: string | null = null, exportGameCount = 1) => {
     const noop = vi.fn();
-    return renderToStaticMarkup(createElement(PipelineHeader, {
+    return renderToStaticMarkup(createElement(PipelineActions, {
       platformReport, phase, exportCount, exportGameCount, isSaving, photoCount: 10,
-      organization: SNOKING_ORGANIZATION, teamJersey: null, canReset: true,
-      onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
+      canReset: true, onRun: noop,
       onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
-      onOpenDiagnostics: noop,
       enhancedFolder, onChooseEnhancedFolder: noop,
       onEnhanceNow: noop, onBackgroundBlur: noop,
     }));
   };
 
+  const studioHeader = (platformReport: PlatformGateReport) => {
+    const noop = vi.fn();
+    return renderToStaticMarkup(createElement(PipelineHeader, {
+      platformReport, phase: "idle", isSaving: false, photoCount: 10,
+      organization: SNOKING_ORGANIZATION, teamJersey: null,
+      onSelectTeamJersey: noop, onOpenFolder: noop, onOpenDiagnostics: noop,
+    }));
+  };
+
   it("shows one organization and keeps the jersey color selector without a roster action", async () => {
-    const markup = header(await runPlatformPreflight(chromeScope()), "idle");
+    const markup = studioHeader(await runPlatformPreflight(chromeScope()));
     expect(markup).toContain(">Organization</span>");
     expect(markup).toContain(">SnoKing Jr Thunderbirds</a>");
     expect(markup).toContain(">Our jerseys</label>");
@@ -323,16 +431,13 @@ describe("Save and import actions", () => {
       { id: "game_2", label: "Game 2 · Jan 18, 9:00 AM (520 photos)", photoCount: 520, teamJersey: "color" as const },
     ];
     const baseProps: PipelineHeaderProps = {
-      platformReport: report, phase: "idle", exportCount: 2, exportGameCount: 2, isSaving: false, photoCount: 970,
+      platformReport: report, phase: "idle", isSaving: false, photoCount: 970,
       organization: SNOKING_ORGANIZATION,
       detectedGames, selectedGameId: "__all_games__", onSelectGame: noop,
       gameJerseys, onSelectGameTeamJersey: noop,
-      teamJersey: "mixed", canReset: true,
-      onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
-      onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
+      teamJersey: "mixed",
+      onSelectTeamJersey: noop, onOpenFolder: noop,
       onOpenDiagnostics: noop,
-      enhancedFolder: null, onChooseEnhancedFolder: noop,
-      onEnhanceNow: noop, onBackgroundBlur: noop,
     };
 
     const allGamesMarkup = renderToStaticMarkup(createElement(PipelineHeader, baseProps));
@@ -355,7 +460,7 @@ describe("Save and import actions", () => {
   it("links to the GitHub repository and the privacy page", async () => {
     vi.stubEnv("VITE_PUBLISHED_COMMIT_SHA", undefined);
     try {
-      const markup = header(await runPlatformPreflight(chromeScope()), "idle");
+      const markup = studioHeader(await runPlatformPreflight(chromeScope()));
       expect(markup).toContain('href="https://github.com/pelikhan/hockey-pic"');
       expect(markup).toContain('href="./privacy.html"');
     } finally {
@@ -367,7 +472,7 @@ describe("Save and import actions", () => {
     const sha = "0123456789abcdef0123456789abcdef01234567";
     vi.stubEnv("VITE_PUBLISHED_COMMIT_SHA", sha);
     try {
-      const markup = header(await runPlatformPreflight(chromeScope()), "idle");
+      const markup = studioHeader(await runPlatformPreflight(chromeScope()));
       expect(markup).toContain(`href="https://github.com/pelikhan/hockey-pic/commit/${sha}"`);
       expect(markup).toContain('title="View published commit 0123456 on GitHub"');
       expect(markup).toContain("<code>0123456</code>");
@@ -379,19 +484,19 @@ describe("Save and import actions", () => {
 
   it("requires a destination to export and has no Update EXIF or automatic export", async () => {
     const report = await runPlatformPreflight(chromeScope());
-    const markup = header(report, "complete");
+    const markup = actions(report, "complete");
     expect(markup).not.toContain('type="checkbox"');
     expect(markup).not.toMatch(/Update EXIF|Meta\+E|automatically/);
-    const configured = header(report, "complete", 2, false, "Prints");
+    const configured = actions(report, "complete", 2, false, "Prints");
     expect(configured).toContain("Prints");
     expect(configured).toContain('value="off" selected="">Off</option>');
     expect(configured).toContain('value="auto">Auto (portrait face closeups on rink)');
     const exportButton = (html: string) => html.match(/<button[^>]*><span>Export now /)?.[0];
     expect(exportButton(markup)).toContain('aria-disabled="true"');
     expect(exportButton(configured)).not.toContain('aria-disabled="true"');
-    expect(exportButton(header(report, "complete", 0, false, "Prints"))).toContain('aria-disabled="true"');
+    expect(exportButton(actions(report, "complete", 0, false, "Prints"))).toContain('aria-disabled="true"');
     expect(configured).not.toContain("own subfolder");
-    const multiGame = header(report, "complete", 600, false, "Prints", 3);
+    const multiGame = actions(report, "complete", 600, false, "Prints", 3);
     expect(multiGame).toMatch(/600 photos shown in the gallery\s*from 3 games/);
     expect(multiGame).toContain("Each game&#x27;s picks go into their own subfolder");
     expect(multiGame).toMatch(/Export now \(600 photos, 3 games\)/);
@@ -402,7 +507,7 @@ describe("Save and import actions", () => {
     try {
       for (const platform of ["Win32", "MacIntel"]) {
         vi.stubGlobal("navigator", { platform });
-        const markup = header(report, "complete", 3);
+        const markup = actions(report, "complete", 3);
         expect(markup).toContain("Export Photos");
         expect(markup).not.toContain("Enhance picks");
         expect(markup).not.toContain("Finder Tags");
