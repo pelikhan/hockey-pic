@@ -724,7 +724,7 @@ describe("filter funnel", () => {
     expect(drainingQueues[4]).toMatchObject({ id: "action", status: "current", done: 4, total: 12 });
   });
 
-  it("places photos on the game timeline and refuses spans of several days", () => {
+  it("places photos on the game timeline", () => {
     const at = (id: string, ms: number, over: Partial<PhotoRecord> = {}) =>
       photo(id, { lastModified: ms, ...over });
     const buckets = bucketByCaptureTime(
@@ -733,7 +733,24 @@ describe("filter funnel", () => {
     );
     expect(buckets?.map((b) => b.captured)).toEqual([1, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
     expect(buckets?.[9]).toMatchObject({ sharp: 1, selected: 1 });
-    expect(bucketByCaptureTime([at("a", 0), at("b", 48 * 3_600_000)], 10)).toBeNull();
+    expect(bucketByCaptureTime([at("a", 0), at("b", 0)], 10)).toBeNull();
+  });
+
+  it("shares the timeline between games and leaves out the breaks between them", () => {
+    const hour = 3_600_000;
+    const at = (id: string, ms: number) => photo(id, { lastModified: 1_700_000_000_000 + ms });
+    const shots = [
+      ...Array.from({ length: 31 }, (_, i) => at(`g1-${i}`, i * 60_000)),
+      at("lone", 5 * hour),
+      ...Array.from({ length: 11 }, (_, i) => at(`g2-${i}`, 48 * hour + i * 60_000)),
+    ];
+    const buckets = bucketByCaptureTime(shots, 10)!;
+    expect(buckets.map((b) => b.game)).toEqual([0, 0, 0, 0, 0, 0, 1, 2, 2, 2]);
+    expect(buckets.map((b) => b.captured)).toEqual([5, 5, 5, 5, 5, 6, 1, 4, 3, 4]);
+    for (const { startMs, endMs, captured } of buckets) {
+      const shown = filterAndSortPhotos(shots, { ...DEFAULT_GALLERY_VIEW, filter: "all", time: { startMs, endMs } });
+      expect(shown).toHaveLength(captured);
+    }
   });
 
   it("counts each multi-frame burst once per occupied slot and ignores single photos", () => {
