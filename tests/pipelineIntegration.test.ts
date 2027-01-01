@@ -695,11 +695,11 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(captureAtFirstFocus).toBeGreaterThanOrEqual(12);
     expect(captureAtFirstFocus).toBeLessThan(36);
 
-    // Distinct now runs after Action so burst inference sees intact bursts.
+    // Distinct processes all 36 frames but no longer keeps two from every burst.
     expect(distinctProgress.at(-1)).toMatchObject({
       distinctCompleted: 36,
-      distinctSurvivors: 24,
-      distinctDuplicates: 12,
+      distinctSurvivors: 19,
+      distinctDuplicates: 17,
     });
     expect(focusCompleted).toBe(poseCompleted);
     expect(new Set(ranked.photos.map((p) => p.burstId)).size).toBe(12);
