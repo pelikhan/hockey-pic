@@ -34,6 +34,32 @@ Run the offline script tests with `node --test scripts/*.test.mjs`.
 
 See [`specs/pipeline-and-eval.md`](../specs/pipeline-and-eval.md) for the full 4-tier evaluation strategy and promotion gates. Both evaluation scripts run directly against the live TypeScript modules in `src/lib/` on Node.js 22.18+ (zero extra runner required) and print aggregate Markdown tables without exposing private filenames or paths.
 
+### Hockey-specific model evaluation
+
+[`evaluation/hockey-models.json`](../evaluation/hockey-models.json) pins verified checkpoints and records tensor contracts and hardware measurements. Null metrics mean **not measured**, not zero.
+
+Generate the comparison, or benchmark local ONNX graphs in installed Chrome:
+
+```sh
+node scripts/hockey-model-report.mjs
+node scripts/hockey-model-report.mjs --format json
+node scripts/bench-hockey-onnx.mjs /private/models/jerseynet.onnx --out /private/jerseynet-browser.json
+```
+
+The benchmark uses the lockfile's ONNX Runtime Web version, a loopback-only server, a fresh page per provider, and synthetic FP32 input tensors. It records actual GPU dispatches and node placement with CPU fallback disabled, then compares against four-thread WASM. If strict WebGPU fails, the separate relaxed run is diagnostic only. Raw tensor parity and timings do **not** measure model accuracy or decoder cost. If app dependencies cannot be installed, `--node-modules` can point to an isolated install of the same pinned `onnxruntime-web` and `playwright-core`.
+
+To reproduce an export, download the manifest's `checkpoint` from `<sourceUrl>/resolve/<revision>/<checkpoint>` to a local directory outside the repo. Use a Python 3.12 virtual environment with `torch==2.10.0`, `torchvision==0.25.0`, `ultralytics==8.4.0`, `ultralytics-thop==2.0.18`, `onnx==1.20.1`, and `onnxruntime==1.24.2`:
+
+```sh
+YOLO_AUTOINSTALL=false python scripts/export-hockey-onnx.py \
+  --directory /private/models --out /private/export.json \
+  hockey-vision-puck hockey-vision-player hockey-vision-jersey-digits \
+  hockey-vision-rink hockey-vision-faceoff-dots hockeyorient hockeyai hockeyrink
+node scripts/bench-hockey-onnx.mjs /private/models/hockey-vision-puck.onnx --out /private/puck-browser.json
+```
+
+The exporter verifies source SHA-256 before loading a checkpoint, then checks graph operators and native/ONNX parity. A PyTorch checkpoint can execute code when loaded; do not run the exporter on untrusted weights. OSNet native comparison also needs the original checkpoint named in its [ONNX card](https://huggingface.co/mprib/osnet-ain-x1-0-msmt17-onnx) and [`osnet_ain.py` from Torchreid `f8cd150`](https://github.com/KaiyangZhou/deep-person-reid/blob/f8cd150/torchreid/models/osnet_ain.py) in that directory; both are checksum-checked. JerseyNet's published ONNX can be benchmarked as-is, but no matching native checkpoint was located. Keep model binaries, private photos and annotations out of the repo.
+
 ### Action burst inference strategy evaluation
 
 ```sh

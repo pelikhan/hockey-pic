@@ -2,6 +2,8 @@
 
 Research for RinkRank | 31 December 2026 | Source revision `cab6b40` | [Evaluation and rollout plan](hockey-ranking-plan.md)
 
+The [hockey model evaluation spec](../specs/hockey-model-evaluation.md) lists candidate uses and the first hardware results: ten candidate graphs ran entirely on WebGPU in Chrome on an Apple M5 Pro, with four-thread WASM as the control. This is tensor-level runtime evidence, not accuracy on held-out local photos.
+
 **Recommendation:** Keep the current technical quality checks and roster optimizer. Give action frames a route into the shortlist, identify who is doing what, and compare adjacent frames of the same play. Start with the existing SigLIP 2 model and evaluate HockeyAI in parallel as a source of boxes. Spend original-resolution reads on likely puck locations, not on every photograph.
 
 The most useful output is a photograph a person would keep, not a confident event label. A sharp glove extension with the puck just short of the glove can be the best picture even if the next frame reveals a goal. A frame that proves a save but hides the action behind three players can be the worst.
@@ -134,6 +136,8 @@ Run incremental comparisons on the same games: current baseline; time-diverse ca
 
 ## 6. Browser feasibility
 
+* The five Hockey-Vision checkpoints are YOLO26n. The standard export with in-graph TopK required CPU placement and failed the raw output parity check on the benchmark inputs. Exporting the same one-to-one head before TopK passed native parity and ran entirely on WebGPU (14.4–15.9 ms warm p50). Test a shared JavaScript decoder before judging detection accuracy or end-to-end cost.
+* JerseyNet (9.0 ms WebGPU vs 63.2 ms WASM) and Hockey-Vision's compact puck/role models are the first local photo comparisons. Keep the pose-guided crop, stripe and existing motion controls. HockeyAI (27.7 ms, 104 MB FP32 ONNX) is a role/net challenger, not the default. HockeyRink (57.1 ms, 186 MB) is a later panoramic challenger. OSNet and HockeyOrient were faster on WASM at batch 1 on this device despite full GPU placement; test them only against the corresponding SigLIP and pose baselines.
 * Run models in batches, one GPU session at a time. Start in shadow mode: store evidence without altering selections. Compare versions using the same source images and cached baseline. Version evidence by model revision, preprocessing, prompts and crop geometry. Keep deterministic slider reranking free of model calls.
 * For HockeyAI, verify provenance and class IDs, [export ONNX](https://docs.ultralytics.com/modes/export), validate letterboxing, box decoding and suppression against the original checkpoint, then check [ONNX Runtime WebGPU](https://onnxruntime.ai/docs/tutorials/web/ep-webgpu.html) on the target laptop. Compare FP32, FP16 and quantized results on tiny pucks before accepting a smaller file. A published ONNX file alone does not establish WebGPU performance.
 * Example bounded experiment: 30 candidate plays x 3 frames x 2 tiles = **180 tile calls** and at most 90 source reads if each frame is decoded once. Compare this with spending the same time on more candidate frames. Measure cold download, warm p50/p95 per stage, extra bytes read from the card, memory, fallback rate and full-game wall time. Report the tradeoff as additional accepted keepers per minute of extra processing.

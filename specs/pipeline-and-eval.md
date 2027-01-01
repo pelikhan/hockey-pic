@@ -161,6 +161,8 @@ Measures framed player sharpness on the `768 px` preview across head/helmet, vis
 
 All pipeline changes must be validated across a **four-tier evaluation ladder**. Keep private photos, filenames, player identities, and local filesystem paths out of the repository and PR descriptions.
 
+For optional models, see the [hockey-specific model inventory and WebGPU benchmark](hockey-model-evaluation.md). Hardware compatibility is not a substitute for held-out game evaluation.
+
 ### Tier 1 — Automated Unit & Integration Gate (CI Required)
 
 Every PR must pass:
