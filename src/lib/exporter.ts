@@ -243,9 +243,6 @@ function buildXmpWithCaptionLimit(
 
   addTag(rankTag);
   addTag(scoreTag);
-  if (photo.selectedForGame) {
-    addTag("Selected-Top-200");
-  }
 
   const subjectItemsXml = subjectTags
     .map((tag) => `          <rdf:li>${escapeXml(tag)}</rdf:li>`)
@@ -1870,11 +1867,11 @@ export async function exportPhotosToFinder(
     if (options.writeMode === "in_place_subfolder") {
       if (photo.selectedForGame) {
         if (!topRankedDir) {
-          topRankedDir = await rootDir.getDirectoryHandle("Selected-Top-200", {
+          topRankedDir = await rootDir.getDirectoryHandle("Best", {
             create: true,
           });
         }
-        return { dir: topRankedDir, dirPrefix: "Selected-Top-200" };
+        return { dir: topRankedDir, dirPrefix: "Best" };
       }
       if (!alternatesDir) {
         alternatesDir = await rootDir.getDirectoryHandle("Alternates-Ranked", {

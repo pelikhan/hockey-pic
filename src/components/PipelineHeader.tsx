@@ -1,6 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import {
-  FileDown,
   Github,
   HardDrive,
   ImagePlus,
@@ -53,9 +52,8 @@ export interface PipelineHeaderProps {
   /** Name of the opened folder or card, for example "EOS_DIGITAL". */
   sourceName?: string | null;
   photoCount: number;
-  selectedCount: number;
   /** Photos that the gallery shows with its current filter; Export Photos writes these. */
-  exportCount?: number;
+  exportCount: number;
   /** Games with at least one photo in `exportCount`. */
   exportGameCount?: number;
   teams: ReadonlyArray<{ id: string; label?: string; teamName: string }>;
@@ -78,15 +76,12 @@ export interface PipelineHeaderProps {
   /** False until a photo has filter results or operator edits. */
   canReset: boolean;
   onOpenReset: () => void;
-  onSave: () => void;
   enhancedFolder: string | null;
-  enhanceAfterRun: boolean;
   enhanceCropMode?: EnhanceCropMode;
   cropAggressiveness?: CropAggressiveness;
   backgroundBlur?: BackgroundBlurMode;
   onBackgroundBlur?: (mode: BackgroundBlurMode) => void;
   onChooseEnhancedFolder: () => void;
-  onEnhanceAfterRun: (enabled: boolean) => void;
   onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
   onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
   onEnhanceNow: () => void;
@@ -97,8 +92,7 @@ export interface PipelineHeaderProps {
 }
 
 export function PipelineHeader(props: PipelineHeaderProps) {
-  const { platformReport, phase, isSaving, photoCount, selectedCount, detectedGames = [] } = props;
-  const exportCount = props.exportCount ?? selectedCount;
+  const { platformReport, phase, isSaving, photoCount, exportCount, detectedGames = [] } = props;
   const exportGameCount = props.exportGameCount ?? 1;
   const exportPhotos = `${exportCount.toLocaleString("en-US")} ${exportCount === 1 ? "photo" : "photos"}`;
   const publishedCommit = import.meta.env.VITE_PUBLISHED_COMMIT_SHA;
@@ -133,14 +127,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const runReason = isStopped
     ? saving ?? (photoCount === 0 ? "Open a card or folder first." : props.runBlocked ?? null)
     : null;
-  const saveReason =
-    fsBlocked ??
-    saving ??
-    (phase === "scanning"
-      ? "Wait for the folder to open."
-      : selectedCount === 0
-        ? "No best photos yet."
-        : null);
   const exportReason =
     fsBlocked ??
     saving ??
@@ -154,7 +140,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
     if (!event.metaKey || event.shiftKey || event.altKey || event.ctrlKey) return;
     const actions: Record<string, [string | null, () => void]> = {
       o: [openReason, props.onOpenFolder],
-      e: [saveReason, props.onSave],
     };
     const action = actions[event.key.toLowerCase()];
     if (!action) return;
@@ -356,22 +341,11 @@ export function PipelineHeader(props: PipelineHeaderProps) {
 
       <div className="app-header__actions" role="group" aria-label="Save">
         <ActionButton
-          icon={<FileDown size={16} />}
-          shortcut="⌘E"
-          aria-keyshortcuts="Meta+E"
-          disabledReason={saveReason}
-          title={!saveReason && isActive ? "Save the current selection. Rankings may still change." : undefined}
-          onClick={props.onSave}
-        >
-          Update EXIF
-        </ActionButton>
-        <ActionButton
           icon={<ImagePlus size={16} />}
           popoverTarget={enhanceId}
           disabledReason={openReason}
-          title={props.enhanceAfterRun ? `After Run, export to "${props.enhancedFolder}"` : undefined}
         >
-          {props.enhanceAfterRun ? "Export Photos: On" : "Export Photos"}
+          Export Photos
         </ActionButton>
         <section id={enhanceId} popover="auto" className="finder-help" aria-label="Export Photos">
           <h2>Export Photos</h2>
@@ -440,13 +414,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
               onChange={props.onBackgroundBlur}
             />
           )}
-          <p>
-            <label>
-              <input type="checkbox" checked={props.enhanceAfterRun} disabled={!!enhanceReason}
-                onChange={(event) => props.onEnhanceAfterRun(event.target.checked)} />{" "}
-              Export automatically after each Run
-            </label>
-          </p>
           <p>
             <ActionButton variant="primary" disabledReason={enhanceReason ?? exportReason}
               onClick={props.onEnhanceNow} popoverTarget={enhanceId} popoverTargetAction="hide">

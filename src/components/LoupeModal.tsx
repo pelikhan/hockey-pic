@@ -149,7 +149,6 @@ export interface LoupeModalProps {
   /** Starts a new review queue at its first photo. */
   onReview: (photoIds: string[]) => void;
   isSaving: boolean;
-  onSave: () => void;
   onClose: () => void;
   /** All edits in one call are undone together. */
   onEdit: (label: string, edits: OperatorEdit[]) => void;
@@ -643,7 +642,6 @@ export function LoupeModal({
   onNavigate,
   onReview,
   isSaving,
-  onSave,
   onClose,
   onEdit,
   learningDetails,
@@ -1132,8 +1130,6 @@ export function LoupeModal({
             onReview={onReview}
             onReviewUndecided={() => go(photos.find((p) => p.operatorDecision === "auto"))}
             onBack={() => setFinished(false)}
-            isSaving={isSaving}
-            onSave={onSave}
           />
           <HistoryControls {...history} />
         </div>

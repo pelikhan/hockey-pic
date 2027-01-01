@@ -60,7 +60,7 @@ test("Loupe wheel zoom and horizontal comparison work independently", async (t) 
         return createElement(LoupeModal, {
           photos, allPhotos: photos, photoId, onNavigate, roster: [], coverage: [],
           history: { undoLabel: null, redoLabel: null, onUndo: noOp, onRedo: noOp },
-          loadImage: load, loadOriginal: load, onReview: noOp, onSave: noOp,
+          loadImage: load, loadOriginal: load, onReview: noOp,
           onClose: noOp, onEdit: noOp,
         });
       }

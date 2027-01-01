@@ -1,31 +1,6 @@
-# Saving metadata and exporting photos
+# Exporting photos
 
-## Update EXIF
-
-**Update EXIF** (`⌘E`) writes metadata to selected original JPEG files. It does not modify image pixels or copy files.
-
-The browser writes:
-
-- XMP rating from 1–5
-- a green label
-- the `Selected-Top-200` keyword
-- a caption and keywords containing player, jersey number, team, action, framing, and rank
-
-Finder and Spotlight can index the keywords. Photo applications can read the ratings and label.
-
-No metadata is written to RAW or CR3/CR2 files. Saving also updates JPEGs that were saved previously when the selection changes.
-
-The save worker replaces only the metadata block at the start of the file. A file whose metadata has conflicting edits from another application is skipped and reported instead of overwritten.
-
-The browser File System Access API cannot restore the operating system's file
-modification time after writing. The application refreshes the current file time
-for change detection; it is not the capture time or metadata-update time.
-Before saving a JPEG without a reliable camera capture date, Hockey Pic stores
-the best available original time, its source and precision, and the original
-file modification time in the versioned XMP namespace
-`https://github.com/pelikhan/hockey-pic/ns/1.0/`. Existing camera XMP dates
-are retained. Camera EXIF capture dates take precedence over inferred times.
-Keep backups of original photographs.
+Hockey Pic never changes the original photos. **Export Photos** writes edited copies to a folder that you choose.
 
 ## Export Photos
 
@@ -33,7 +8,7 @@ Open **Export Photos → Choose output folder** and select a folder outside the 
 
 Export Photos writes the photos that the gallery shows: the current tab (for example **Best**, **Panoramic** or **Favorites**), time range, group filter and search. Change the gallery view to export other photos. The dialog and the **Export now** button show how many photos will be written.
 
-Export Photos can write automatically after a run or only when **Export now** is clicked. An automatic export uses the gallery view at the end of the run.
+Export Photos writes only when **Export now** is clicked. It does not run automatically after a run.
 
 Up to three local workers:
 

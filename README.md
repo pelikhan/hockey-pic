@@ -22,12 +22,12 @@ For local debugging, filter the browser console for `[hockey-pic]` to see the or
 
 ## Main features
 
-- **Local-only analysis**: previews, pose detection, semantic ranking, and selected-photo metadata stay in the browser and on folders you choose.
-- **Five-stage ranking pipeline**: from Canon previews and technical filtering through pose, semantic scoring, and a 200-photo portfolio.
+- **Local-only analysis**: previews, pose detection, semantic ranking, and exported photos stay in the browser and on folders you choose.
+- **Five-stage ranking pipeline**: from Canon previews and technical filtering through pose, semantic scoring, and the Best photos of each game (200 by default).
 - **Team filtering**: the team preset and your selected jersey color help prioritize your team's photos.
 - **Manual control**: favorites, exclusions, ratings, assignments, blur flags, and Loupe comparisons remain operator-controlled.
 - **Optional learning**: improve rankings from your own culling decisions using a local, private learning library.
-- **XMP and export workflows**: save ratings and keywords to original JPEGs, or create enhanced JPEG copies.
+- **Export**: create enhanced JPEG copies of the photos shown in the gallery. Originals are never changed.
 
 ## Privacy
 
@@ -44,7 +44,7 @@ Studio includes team presets for Sno-King Jr. Thunderbirds **14UAA Girls** and *
 - [Architecture and ranking pipeline](docs/architecture.md)
 - [Privacy and browser requirements](docs/privacy.md)
 - [Learning from culling decisions](docs/learning.md)
-- [Saving metadata and exporting photos](docs/export-and-metadata.md)
+- [Exporting photos](docs/export-and-metadata.md)
 - [Development and testing](docs/development.md)
 - [Ranking research and rollout plan](docs/hockey-ranking-plan.md)
 - [Distinct burst selection proposal](docs/distinct-bursts.md)

@@ -32,12 +32,10 @@ export function describeSave(summary: SaveSummary): { title: string; notes: stri
   const names = failedFiles.slice(0, MAX_LISTED_FILES).join(", ");
   const more = failedFiles.length - MAX_LISTED_FILES;
   return {
-    title: (summary.stopped ? "Stopped. " : "") + (summary.enhancedFolder
-      ? `Saved ${count(saved, "enhanced JPEG", "enhanced JPEGs")} to "${summary.enhancedFolder}".`
-      : `Saved ${count(saved, "photo", "photos")}.`),
+    title: (summary.stopped ? "Stopped. " : "") +
+      `Saved ${count(saved, "enhanced JPEG", "enhanced JPEGs")} to "${summary.enhancedFolder}".`,
     notes: [
-      summary.enhancedFolder &&
-        summary.cropped !== undefined &&
+      summary.cropped !== undefined &&
         summary.cropped > 0 &&
         `Auto-cropped ${count(summary.cropped, "photo", "photos")} around the player.`,
       unchanged > 0 && `${count(unchanged, "photo was", "photos were")} already up to date.`,
@@ -60,9 +58,9 @@ export function SaveStatus({ progress, summary, error, onStop, onDismiss }: Save
     const { completed, total, currentFile, estimate } = progress;
     const percent = total > 0 ? Math.floor((completed / total) * 100) : 0;
     return (
-      <section className="save-status" aria-label={progress.enhancedFolder ? "Export Photos" : "Update EXIF"}>
+      <section className="save-status" aria-label="Export Photos">
         <p id={id} className="save-status__title num">
-          {progress.enhancedFolder ? "Enhancing" : "Saving"} {completed.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
+          Exporting {completed.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
           {completed < total && (
             <span className="save-status__estimate hint">{describeEstimate(estimate)}</span>
           )}
@@ -88,20 +86,16 @@ export function SaveStatus({ progress, summary, error, onStop, onDismiss }: Save
   const report = error ? { title: error, notes: [] } : summary && describeSave(summary);
   if (!report) return null;
   const hasFailed = Boolean(error || summary?.failedFiles.length);
-  const savedMetadata = summary && !summary.enhancedFolder && summary.saved + summary.unchanged > 0;
   return (
     <section
       className={`save-status ${hasFailed ? "save-status--fail" : "save-status--pass"}`}
-      aria-label={summary?.enhancedFolder ? "Export Photos" : "Update EXIF"}
+      aria-label="Export Photos"
     >
       <div className="save-status__report">
         <p className="save-status__title">{report.title}</p>
         {report.notes.map((note) => (
           <p key={note}>{note}</p>
         ))}
-        {savedMetadata ? (
-          <p>In Finder, search the source folder for the Selected-Top-200 keyword. Sort by Date Modified to see recently saved files, not rank.</p>
-        ) : null}
       </div>
       <ActionButton icon={<X size={16} />} onClick={onDismiss}>
         Close
