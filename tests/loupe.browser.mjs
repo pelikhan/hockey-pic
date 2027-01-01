@@ -95,4 +95,16 @@ test("Loupe wheel zoom and horizontal comparison work independently", async (t) 
   await stage.press("ArrowRight");
   await page.getByText(/2 of 2 · next-sample/).waitFor();
   assert.equal(await image.evaluate((el) => el.style.scale), "");
+  const slide = () => image.evaluate((el) => ({
+    nav: el.dataset.nav,
+    animations: el.getAnimations().map((a) => a.animationName),
+  }));
+  const forward = await slide();
+  assert.match(forward.nav, /^next-/);
+  assert.ok(forward.animations.some((name) => name.startsWith("loupe-slide-next")));
+  await stage.press("ArrowLeft");
+  await page.getByText(/1 of 2 · sample-rink/).waitFor();
+  const back = await slide();
+  assert.match(back.nav, /^prev-/);
+  assert.ok(back.animations.some((name) => name.startsWith("loupe-slide-prev")));
 });

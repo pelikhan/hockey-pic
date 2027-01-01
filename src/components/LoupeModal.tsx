@@ -700,6 +700,21 @@ export function LoupeModal({
   ];
   const stackKey = stack.map((p) => p.id).join("\n");
 
+  // Slide the picture in from the side it came from; the parity flips the keyframes so each step replays.
+  const [slide, setSlide] = useState({ queueId: photoId, photoId: photo?.id, index, at, step: 0, dir: "" });
+  if (photo && (slide.queueId !== photoId || slide.photoId !== photo.id)) {
+    const forward = slide.queueId !== photoId ? index > slide.index : at > slide.at;
+    setSlide({
+      queueId: photoId,
+      photoId: photo.id,
+      index,
+      at,
+      step: slide.step + 1,
+      dir: forward ? "next" : "prev",
+    });
+  }
+  const slideNav = slide.dir ? `${slide.dir}-${slide.step % 2}` : undefined;
+
   useEffect(() => {
     setFinished(false);
     setAlternative(null);
@@ -1188,6 +1203,7 @@ export function LoupeModal({
       <div className="loupe__stage" ref={homeRef} tabIndex={-1}>
         <div
           className="loupe__canvas"
+          data-nav={slideNav}
           data-zoomed={(zoomed && eyeBox !== null) || undefined}
           style={
             zoomed && eyeBox && natural
