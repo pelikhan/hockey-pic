@@ -16,7 +16,19 @@ export function summarize(rows, poseOnly) {
   const counts = { sampled: rows.length, withPlayers: 0, candidates: 0, possibleContact: 0 };
   const poses = { fall: 0, airborne: 0, bracing: 0, stumble: 0 };
   const matches = poseOnly ? null : { ...poses };
-  const labels = { positives: 0, controlled: 0, unsafe: 0, truePositives: 0, falsePositives: 0, unsafeMatches: 0 };
+  const createLabelMetrics = () => ({
+    positives: 0, controlled: 0, unsafe: 0,
+    truePositives: 0, falsePositives: 0, unsafeMatches: 0,
+  });
+  const labels = createLabelMetrics();
+  const byFraming = new Map();
+  const byPose = new Map();
+  const recordLabel = (metrics, label, detected) => {
+    metrics[label === "off_balance" ? "positives" : label]++;
+    if (detected && label === "off_balance") metrics.truePositives++;
+    else if (detected) metrics.falsePositives++;
+    if (detected && label === "unsafe") metrics.unsafeMatches++;
+  };
   let withheld = 0;
   for (const { photo, label } of rows) {
     if (photo.layer2.playerCount) counts.withPlayers++;
@@ -34,22 +46,33 @@ export function summarize(rows, poseOnly) {
 
     // Pose-only recall measures candidate generation, never safety or shareability.
     const detected = poseOnly ? Boolean(cue) : match;
-    if (label === "off_balance") {
-      labels.positives++;
-      if (detected) labels.truePositives++;
-    } else if (label === "controlled" || label === "unsafe") {
-      labels[label]++;
-      if (detected) labels.falsePositives++;
-      if (detected && label === "unsafe") labels.unsafeMatches++;
+    if (["off_balance", "controlled", "unsafe"].includes(label)) {
+      recordLabel(labels, label, detected);
+      const framing = photo.layer2.framingType ?? "unknown";
+      const pose = cue?.kind ?? "no_candidate";
+      for (const [groups, key] of [[byFraming, framing], [byPose, pose]]) {
+        if (!groups.has(key)) groups.set(key, createLabelMetrics());
+        recordLabel(groups.get(key), label, detected);
+      }
     }
   }
-  const predicted = labels.truePositives + labels.falsePositives;
+  const finalizeLabels = (metrics) => {
+    const predicted = metrics.truePositives + metrics.falsePositives;
+    return {
+      ...metrics,
+      precision: predicted ? metrics.truePositives / predicted : null,
+      recall: metrics.positives ? metrics.truePositives / metrics.positives : null,
+    };
+  };
+  const hasLabels = labels.positives + labels.controlled + labels.unsafe > 0;
   return {
     ...counts, poses, matches, withheld: poseOnly ? null : withheld,
-    labeled: labels.positives + labels.controlled + labels.unsafe ? {
-      ...labels,
-      precision: predicted ? labels.truePositives / predicted : null,
-      recall: labels.positives ? labels.truePositives / labels.positives : null,
+    labeled: hasLabels ? {
+      ...finalizeLabels(labels),
+      byFraming: Object.fromEntries([...byFraming].sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, value]) => [key, finalizeLabels(value)])),
+      byPose: Object.fromEntries([...byPose].sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, value]) => [key, finalizeLabels(value)])),
     } : null,
   };
 }

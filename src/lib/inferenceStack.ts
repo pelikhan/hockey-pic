@@ -82,7 +82,7 @@ export type ModelProgressCallback = (
   statusText: string,
 ) => void;
 
-export const SIGLIP_PROMPT_VERSION = 4;
+export const SIGLIP_PROMPT_VERSION = 5;
 
 export interface SiglipZeroShotScores {
   siglipActionScore: number;
@@ -166,6 +166,22 @@ const SIGLIP_MOMENT_LABELS = {
     "cinematic panoramic ice hockey breakaway or one-timer shot on goal with clear separation between shooter and net",
   panoStoryNeg1:
     "cluttered ice hockey scrum or distant spectators with no clear shot on goal",
+  scoreboardPos1:
+    "indoor ice hockey arena electronic LED scoreboard displaying scores, game clock, period, and penalty time",
+  scoreboardPos2:
+    "overhead digital hockey rink scoreboard or jumbotron with glowing red and yellow numbers on a dark display",
+  scoreboardNeg1:
+    "ice hockey players skating, shooting, or battling on the white ice rink",
+  scoreboardNeg2:
+    "close-up sports photo of a hockey player or goaltender wearing jersey and helmet",
+  penaltyPos1:
+    "ice hockey referee with raised arm calling a penalty or players colliding, tripping, and falling on the ice",
+  penaltyPos2:
+    "ice hockey roughing foul, hard board check, scrum, or player skating toward the penalty box during a stoppage",
+  penaltyNeg1:
+    "clean open-ice hockey skating, smooth passing, or calm faceoff with no collision",
+  penaltyNeg2:
+    "hockey players smiling in a portrait or hugging in a goal celebration",
 } as const;
 
 const SIGLIP_BALANCE_LABELS = {
@@ -251,6 +267,14 @@ const ALL_SIGLIP_LABELS: string[] = [
   SIGLIP_MOMENT_LABELS.panoStoryPos2,
   SIGLIP_MOMENT_LABELS.panoStoryNeg1,
   ...Object.values(SIGLIP_BALANCE_LABELS),
+  SIGLIP_MOMENT_LABELS.scoreboardPos1,
+  SIGLIP_MOMENT_LABELS.scoreboardPos2,
+  SIGLIP_MOMENT_LABELS.scoreboardNeg1,
+  SIGLIP_MOMENT_LABELS.scoreboardNeg2,
+  SIGLIP_MOMENT_LABELS.penaltyPos1,
+  SIGLIP_MOMENT_LABELS.penaltyPos2,
+  SIGLIP_MOMENT_LABELS.penaltyNeg1,
+  SIGLIP_MOMENT_LABELS.penaltyNeg2,
 ];
 
 type RuntimeDevice = "webgpu" | "wasm" | "cpu";
@@ -1850,6 +1874,16 @@ export async function runSiglipZeroShot(
           scoreMap,
           [SIGLIP_MOMENT_LABELS.panoStoryPos1, SIGLIP_MOMENT_LABELS.panoStoryPos2],
           SIGLIP_MOMENT_LABELS.panoStoryNeg1,
+        ),
+        scoreboardScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_MOMENT_LABELS.scoreboardPos1, SIGLIP_MOMENT_LABELS.scoreboardPos2],
+          [SIGLIP_MOMENT_LABELS.scoreboardNeg1, SIGLIP_MOMENT_LABELS.scoreboardNeg2],
+        ),
+        penaltyScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_MOMENT_LABELS.penaltyPos1, SIGLIP_MOMENT_LABELS.penaltyPos2],
+          [SIGLIP_MOMENT_LABELS.penaltyNeg1, SIGLIP_MOMENT_LABELS.penaltyNeg2],
         ),
       };
 

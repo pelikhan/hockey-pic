@@ -4,6 +4,7 @@ import type {
   ComputeWorkerRequest,
   ComputeWorkerResponse,
   DiscoveredAsset,
+  EnhancementPreviewOptions,
   PhotoRecord,
   PlayerPoseCorpus,
   PortfolioConfig,
@@ -17,9 +18,11 @@ import type {
 import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
 import { resolveBlurSubject } from "./backgroundBlur";
-import type { EnhancedPreviewResult } from "./enhancePicks";
+import { shadowGuardEyeBox, type EnhancedPreviewResult } from "./enhancePicks";
 import { selectPhotosForExportScope } from "./exporter";
 import { buildSmartCropInput } from "./smartCrop";
+
+type PreviewParams = EnhancementPreviewOptions & { blob: Blob };
 
 interface ProgressCallbacks {
   onScanProgress?: (count: number) => void;
@@ -31,8 +34,6 @@ interface SaveOptions {
   signal: AbortSignal;
   onProgress: (progress: SaveProgress, savedFile: SavedFile | null) => void;
 }
-
-type PreviewParams = Omit<Extract<ComputeWorkerRequest, { type: "enhance_preview" }>, "type" | "requestId">;
 
 // Each full-size decode needs a bitmap, a canvas and a pixel buffer.
 function enhancementConcurrency(): number {
@@ -452,6 +453,7 @@ export class ComputeWorkerClient {
               fileSize,
               lastModified,
               rank: photo.selectionRank ?? photo.globalRank,
+              eyeBox: shadowGuardEyeBox(photo.layer2),
               ...(crop ? { crop } : {}),
               ...(blurSubject ? { blurSubject } : {}),
             },

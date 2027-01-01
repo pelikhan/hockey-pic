@@ -4,9 +4,13 @@ import { isConfirmedMatch } from "../lib/roster";
 import { isMainPlayerOpponentByJersey } from "../lib/teamJersey";
 import { isActivePanoramicPhoto } from "../lib/panoramicDetection";
 import { evaluateOffBalance, offBalanceCue } from "../lib/offBalance";
+import { collectPreScoreboardPhotoIds } from "../lib/scoreboardBacktrack";
 
 /** Larger than any quality difference, so the slow model checks our own team first. */
 const OPPONENT_JERSEY_PENALTY = 200;
+
+/** Priority boost for sharp frames immediately preceding a detected scoreboard bookmark. */
+const PRE_SCOREBOARD_PRIORITY_BONUS = 12;
 
 /** Minimum pose archetype cue score (0..100) to qualify for the pre-SigLIP action reserve. */
 const ACTION_CUE_RESERVE_MIN_SCORE = 45;
@@ -102,12 +106,19 @@ export function selectLayer3VlmCandidates(
       (p.layer2 == null || p.layer2.playerCount > 0 || p.operatorDecision === "pick"),
   );
 
+  const preScoreboardIds = collectPreScoreboardPhotoIds(photos);
+  const priorityFor = (p: PhotoRecord) =>
+    computePreSemanticPriority(p) +
+    (preScoreboardIds.has(p.id) && !isMainPlayerOpponentByJersey(p)
+      ? PRE_SCOREBOARD_PRIORITY_BONUS
+      : 0);
+
   const sorted = [...eligible].sort((a, b) => {
     const pinDiff =
       (b.operatorDecision === "pick" ? 1 : 0) -
       (a.operatorDecision === "pick" ? 1 : 0);
     if (pinDiff !== 0) return pinDiff;
-    return computePreSemanticPriority(b) - computePreSemanticPriority(a);
+    return priorityFor(b) - priorityFor(a);
   });
 
   const burstCounts = new Map<string, number>();
@@ -168,12 +179,19 @@ export function selectPreSiglipCandidates(
       (p.layer2 == null || p.layer2.playerCount > 0 || p.operatorDecision === "pick"),
   );
 
+  const preScoreboardIds = collectPreScoreboardPhotoIds(photos);
+  const priorityFor = (p: PhotoRecord) =>
+    computePreSemanticPriority(p) +
+    (preScoreboardIds.has(p.id) && !isMainPlayerOpponentByJersey(p)
+      ? PRE_SCOREBOARD_PRIORITY_BONUS
+      : 0);
+
   const sorted = [...eligible].sort((a, b) => {
     const pinDiff =
       (b.operatorDecision === "pick" ? 1 : 0) -
       (a.operatorDecision === "pick" ? 1 : 0);
     if (pinDiff !== 0) return pinDiff;
-    return computePreSemanticPriority(b) - computePreSemanticPriority(a);
+    return priorityFor(b) - priorityFor(a);
   });
 
   const pinned: PhotoRecord[] = [];

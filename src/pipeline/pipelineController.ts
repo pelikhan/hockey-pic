@@ -1314,7 +1314,7 @@ export async function runLayeredPipeline(
     const burstOperatorSignature = (p: PhotoRecord): string =>
       JSON.stringify([
         p.operatorDecision, p.starRating, p.manualJerseyNumber, p.manualPlayerName,
-        p.panoramicOverride?.status,
+        p.panoramicOverride?.status, p.scoreboardOverride,
       ]);
     const burstPolicy = pipelineConfig.burstSelectionPolicy ?? "distinct-v1";
     const preBurstOperatorSigs = new Map<string, string>();
