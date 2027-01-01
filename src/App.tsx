@@ -795,7 +795,7 @@ export function App() {
       const permission = await dirHandle?.requestPermission?.(options);
       if (mode === "readwrite" && permission && permission !== "granted") {
         throw new Error(
-          "The browser needs your permission to change the photos. Press Save to Folder again, then allow the changes.",
+          "The browser needs your permission to change the photos. Press Update EXIF again, then allow the changes.",
         );
       }
       if (!dirHandle || permission === "denied") {

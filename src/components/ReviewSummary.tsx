@@ -121,7 +121,7 @@ export function ReviewSummary({
           }
           onClick={onSave}
         >
-          Save to Folder
+          Update EXIF
         </ActionButton>
         <ActionButton
           icon={<ChevronLeft size={16} />}

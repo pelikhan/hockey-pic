@@ -1,4 +1,4 @@
-// Run with `swift finder-tags.swift [photo-folder]` before Save to Folder.
+// Run with `swift finder-tags.swift [photo-folder]` before Update EXIF.
 import AppKit
 
 func log(_ message: String, error: Bool = false) {
@@ -137,7 +137,7 @@ func run() throws {
     signal(SIGINT) { _ in stopping = true }
     signal(SIGTERM) { _ in stopping = true }
     signal(SIGHUP) { _ in stopping = true }
-    log("Ready for Save to Folder in \(folder.path.debugDescription). Press Control-C after saving to stop.")
+    log("Ready for Update EXIF in \(folder.path.debugDescription). Press Control-C after saving to stop.")
     log("Watching \(mailbox.lastPathComponent). Choose this same folder in Hockey Pic.")
     var pending: String?
     var snapshots: [String: FinderTags] = [:]

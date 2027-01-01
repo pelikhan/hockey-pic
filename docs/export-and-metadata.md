@@ -1,8 +1,8 @@
 # Saving metadata and exporting photos
 
-## Save to Folder
+## Update EXIF
 
-**Save to Folder** (`⌘E`) writes metadata to selected original JPEG files. It does not modify image pixels or copy files.
+**Update EXIF** (`⌘E`) writes metadata to selected original JPEG files. It does not modify image pixels or copy files.
 
 The browser writes:
 
@@ -21,7 +21,7 @@ The save worker replaces only the metadata block at the start of the file. A fil
 
 In Photos settings, enable copying items into the library and iCloud Photos if desired.
 
-Download the generated AppleScript import, open it in Script Editor, and choose the same source card or folder used in the studio. Save to Folder first if the Photos copies should include ratings and keywords.
+Download the generated AppleScript import, open it in Script Editor, and choose the same source card or folder used in the studio. Use Update EXIF first if the Photos copies should include ratings and keywords.
 
 The script verifies originals before importing and imports the JPEG for RAW+JPEG pairs or the original RAW for RAW-only picks.
 
