@@ -41,6 +41,33 @@
   --radius-m: 9px;
   --radius-l: 14px;
   --ease: cubic-bezier(0.25, 0.8, 0.3, 1);
+  --disclosure-duration: 220ms;
+}
+
+/* Keep native disclosure behavior where intrinsic size transitions aren't available. */
+@media (prefers-reduced-motion: no-preference) {
+  @supports (interpolate-size: allow-keywords) and (interactivity: inert) and selector(details::details-content) {
+    details::details-content {
+      interpolate-size: allow-keywords;
+      block-size: 0;
+      overflow: clip;
+      overflow-clip-margin: 4px;
+      transition: block-size var(--disclosure-duration) var(--ease),
+        content-visibility var(--disclosure-duration) allow-discrete;
+    }
+
+    details[open]::details-content {
+      block-size: auto;
+    }
+
+    details:not([open])::details-content {
+      interactivity: inert;
+    }
+
+    .sheet summary {
+      transition: margin-block-end var(--disclosure-duration) var(--ease);
+    }
+  }
 }
 
 @media (color-gamut: p3) {
@@ -227,6 +254,10 @@ kbd {
 }
 
 @media (width > 900px) {
+  .studio__body {
+    transition: grid-template-columns var(--disclosure-duration) var(--ease);
+  }
+
   .studio__body:has(> .controls > details:not([open])) {
     grid-template-columns: 56px minmax(0, 1fr);
   }
@@ -1037,6 +1068,29 @@ input[type="range"]::-webkit-slider-thumb {
   display: none;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  @supports (interpolate-size: allow-keywords) and (transition-behavior: allow-discrete) {
+    .funnel > :is(.funnel__stages, .funnel__details) {
+      interpolate-size: allow-keywords;
+      block-size: auto;
+      overflow: clip;
+      overflow-clip-margin: 4px;
+      transition: block-size var(--disclosure-duration) var(--ease),
+        display var(--disclosure-duration) allow-discrete;
+    }
+
+    .funnel > :is(.funnel__stages, .funnel__details)[hidden] {
+      block-size: 0;
+    }
+
+    @starting-style {
+      .funnel > :is(.funnel__stages, .funnel__details):not([hidden]) {
+        block-size: 0;
+      }
+    }
+  }
+}
+
 .recent,
 .timeline {
   min-inline-size: 0;
@@ -1324,6 +1378,11 @@ button.timeline__slot:focus-visible {
 
 .controls__toggle:hover {
   background: var(--surface-3);
+}
+
+.controls__toggle svg {
+  flex: none;
+  transition: rotate var(--disclosure-duration) var(--ease);
 }
 
 details[open] > .controls__toggle svg {

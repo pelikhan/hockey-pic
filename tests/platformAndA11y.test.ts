@@ -279,8 +279,8 @@ describe("Funnel telemetry", () => {
     const complete = render({ phase: "complete" }, { photos });
     expect(complete).toMatch(/aria-expanded="false" aria-controls="(\S+)-stages \1-details"/);
     expect(complete).toContain('class="icon-button" aria-label="Show details"');
-    expect(complete).toContain('class="funnel__stages" role="list" hidden=""');
-    expect(complete).toContain('class="funnel__details" hidden=""');
+    expect(complete).toContain('class="funnel__stages" role="list" hidden="" inert=""');
+    expect(complete).toContain('class="funnel__details" hidden="" inert=""');
 
     const running = render({ phase: "layer2_pose" }, { photos });
     expect(running).toContain('aria-expanded="true"');
