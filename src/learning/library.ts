@@ -32,13 +32,21 @@ interface LibraryDB extends DBSchema {
 
 const LIBRARY_DB_NAME = buildRepoIndexedDbName("learning-v1");
 let connection: Promise<IDBPDatabase<LibraryDB>> | undefined;
+let deleted = false;
 function database() {
+  if (deleted) return Promise.reject(new Error("Browser data was cleared. Reload the page."));
   return connection ??= openDB<LibraryDB>(LIBRARY_DB_NAME, 1, {
     upgrade(db) {
       const records = db.createObjectStore("records", { keyPath: "key" });
       records.createIndex("group", "group");
       records.createIndex("training", "training");
       db.createObjectStore("state");
+    },
+    blocking(_current, next, event) {
+      // A null version means another tab is deleting the database; never recreate it here.
+      if (next === null) deleted = true;
+      (event.target as IDBDatabase).close();
+      connection = undefined;
     },
     terminated() { connection = undefined; },
   }).catch((error) => {
@@ -48,7 +56,8 @@ function database() {
 }
 
 export async function deleteLearningDatabase(blocked: () => void) {
-  (await connection)?.close();
+  deleted = true;
+  (await connection?.catch(() => undefined))?.close();
   connection = undefined;
   await deleteDB(LIBRARY_DB_NAME, { blocked });
 }

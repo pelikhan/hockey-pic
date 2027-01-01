@@ -1,3 +1,4 @@
+import { isOwnDatabase } from "../src/lib/clearBrowserData";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -64,11 +65,12 @@ import {
   loadPhotoThumbnail,
   loadSessionPhotos,
   loadUserSettings,
-  readScopedLocalStorage,
-  removeScopedLocalStorage,
   resolveRepoSlug,
   resolveRepoStoragePrefix,
   resolveStudioDbName,
+  scopedStorageKey,
+  loadPreference,
+  migrateLegacyLocalStorage,
   restoreScoringWeights,
   saveAnalysisPreview,
   saveDirectoryHandle,
@@ -77,8 +79,6 @@ import {
   savePhotoThumbnail,
   saveSessionMeta,
   saveUserSettings,
-  scopedStorageKey,
-  writeScopedLocalStorage,
 } from "../src/lib/storage";
 
 /* ---------------- Test Helpers & Mock File System Access API ---------------- */
@@ -3761,7 +3761,7 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     ]);
   });
 
-  it("scopes IndexedDB database names and localStorage keys with repo prefix for GitHub Pages origin isolation", () => {
+  it("scopes IndexedDB database names with repo prefix for GitHub Pages origin isolation", () => {
     expect(STUDIO_DB_NAME).toBe("hockey-pic:studio-v1");
     expect(resolveRepoSlug("/")).toBe("hockey-pic");
     expect(resolveRepoSlug("/index.html")).toBe("hockey-pic");
@@ -3775,54 +3775,46 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     expect(resolveRepoStoragePrefix("/other-repo/")).toBe("other-repo:");
     expect(resolveStudioDbName("/hockey-pic/")).toBe("hockey-pic:studio-v1");
     expect(resolveStudioDbName("/other-repo/")).toBe("other-repo:studio-v1");
+    expect(scopedStorageKey("source", "/hockey-pic/")).toBe("hockey-pic:source");
+    expect(scopedStorageKey("hockey-pic:source", "/hockey-pic/")).toBe("hockey-pic:source");
+  });
 
-    expect(scopedStorageKey("ui-filter", "/hockey-pic/")).toBe(
-      "hockey-pic:ui-filter",
-    );
-    // Idempotent when already prefixed
-    expect(scopedStorageKey("hockey-pic:ui-filter", "/hockey-pic/")).toBe(
-      "hockey-pic:ui-filter",
-    );
-    expect(scopedStorageKey("ui-filter", "/other-repo/")).toBe(
-      "other-repo:ui-filter",
-    );
-
-    const backingMap = new Map<string, string>();
-    const prevDesc = Object.getOwnPropertyDescriptor(
-      globalThis,
-      "localStorage",
-    );
+  it("moves legacy localStorage preferences into IndexedDB and removes this deployment's keys", async () => {
+    const backing = new Map<string, string>([
+      ["hockey-pic:review-auto-advance", "off"],
+      ["hockey-pic:stage-speeds", JSON.stringify({ pose: 3 })],
+      ["hockey-pic:onedrive-upload-vault", "x"],
+      ["other-repo:theme", "dark"],
+    ]);
+    const prevDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
     Object.defineProperty(globalThis, "localStorage", {
       configurable: true,
       writable: true,
       value: {
-        getItem: (k: string) => backingMap.get(k) ?? null,
-        setItem: (k: string, v: string) => {
-          backingMap.set(k, v);
-        },
-        removeItem: (k: string) => {
-          backingMap.delete(k);
-        },
+        get length() { return backing.size; },
+        key: (i: number) => [...backing.keys()][i] ?? null,
+        getItem: (k: string) => backing.get(k) ?? null,
+        removeItem: (k: string) => { backing.delete(k); },
       },
     });
     try {
-      writeScopedLocalStorage("theme", "dark", "/hockey-pic/");
-      writeScopedLocalStorage("theme", "light", "/another-pages-app/");
-      expect(backingMap.get("hockey-pic:theme")).toBe("dark");
-      expect(backingMap.get("another-pages-app:theme")).toBe("light");
-      expect(readScopedLocalStorage("theme", "/hockey-pic/")).toBe("dark");
-      removeScopedLocalStorage("theme", "/hockey-pic/");
-      expect(readScopedLocalStorage("theme", "/hockey-pic/")).toBeNull();
-      expect(readScopedLocalStorage("theme", "/another-pages-app/")).toBe(
-        "light",
-      );
+      await migrateLegacyLocalStorage();
+      expect(await loadPreference("review-auto-advance")).toBe(false);
+      expect(await loadPreference("stage-speeds")).toEqual({ pose: 3 });
+      expect([...backing.keys()]).toEqual(["other-repo:theme"]);
     } finally {
-      if (prevDesc) {
-        Object.defineProperty(globalThis, "localStorage", prevDesc);
-      } else {
-        Reflect.deleteProperty(globalThis, "localStorage");
-      }
+      if (prevDesc) Object.defineProperty(globalThis, "localStorage", prevDesc);
+      else Reflect.deleteProperty(globalThis, "localStorage");
     }
+  });
+
+  it("clears only this deployment's IndexedDB databases", () => {
+    const loc = { hostname: "pelikhan.github.io", pathname: "/hockey-pic/" };
+    expect(isOwnDatabase("hockey-pic:studio-v1", loc)).toBe(true);
+    expect(isOwnDatabase("pelikhan__hockey-pic:idb:learning-v1", loc)).toBe(true);
+    expect(isOwnDatabase("pelikhan__hockey-pic:idb:models-v1", loc)).toBe(true);
+    expect(isOwnDatabase("cracktro:studio-v1", loc)).toBe(false);
+    expect(isOwnDatabase("pelikhan__cracktro:idb:models-v1", loc)).toBe(false);
   });
 });
 

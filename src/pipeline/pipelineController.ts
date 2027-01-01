@@ -1866,16 +1866,35 @@ export async function runLayeredPipeline(
       .slice(0, MAX_HIRES_VERIFY_PER_GAME);
 
     if (panoVerifyCandidates.length > 0) {
+      let panoVerified = 0;
+      const panoTotal = panoVerifyCandidates.length;
+      const reportPanoVerify = () =>
+        emitProgress({
+          phase: "layer3_siglip",
+          layer3Completed: panoVerified,
+          layer3Total: panoTotal,
+          layer3PlannedTotal: panoTotal,
+          layer3Survivors: layer3SurvivorsCount,
+          layer3Dropped: Math.max(0, distinctSurvivors - layer3SurvivorsCount),
+          modelDownloadPercent: null,
+          activeModelLabel: null,
+          message: `Verifying panoramic focus: ${panoVerified.toLocaleString()} / ${panoTotal.toLocaleString()}`,
+        });
+      reportPanoVerify();
       await runPhaseStage(
         {
           id: "panoramic_verify",
-          source: partitionIntoChunks(panoVerifyCandidates, 4),
-          lanes: 1,
+          source: partitionIntoChunks(panoVerifyCandidates, 1),
+          lanes: Math.max(1, Math.min(metricsPool.size, panoTotal)),
           processChunk: async (chunk, ctx) => {
             for (const photo of chunk.items) {
               await ctx.waitToDispatch();
               const pano = photo.panoramicAction;
-              if (!pano) continue;
+              if (!pano) {
+                panoVerified += 1;
+                reportPanoVerify();
+                continue;
+              }
               const asset = assetMap.get(photo.id);
               let originalBlob: Blob | undefined;
               if (asset) {
@@ -1888,7 +1907,11 @@ export async function runLayeredPipeline(
               const fallbackPreview = originalBlob
                 ? undefined
                 : await previewStore.loadPreview(photo.id, photo.fileName);
-              if (!originalBlob && !fallbackPreview) continue;
+              if (!originalBlob && !fallbackPreview) {
+                panoVerified += 1;
+                reportPanoVerify();
+                continue;
+              }
               const shooterCand = photo.layer2?.candidatePoses?.find(
                 (c) => c.detectionIndex === pano.shooter?.detectionIndex,
               );
@@ -1929,6 +1952,8 @@ export async function runLayeredPipeline(
               } catch (err) {
                 if (ctx.signal.aborted) throw err;
               }
+              panoVerified += 1;
+              reportPanoVerify();
             }
           },
         },

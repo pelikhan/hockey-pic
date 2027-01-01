@@ -104,13 +104,13 @@ import {
   loadSessionMeta,
   loadSessionPhotos,
   loadUserSettings,
-  readScopedLocalStorage,
+  loadPreference,
   saveDirectoryHandle,
   saveFileIdentity,
   savePhotosBatch,
   saveSessionMeta,
   saveUserSettings,
-  writeScopedLocalStorage,
+  savePreference,
 } from "./lib/storage";
 import {
   forecastRun,
@@ -264,13 +264,21 @@ export function App() {
   );
 
   // The forecast uses the speed of each stage, including speeds from earlier runs.
-  const [stageSpeeds, setStageSpeeds] = useState<StageSpeeds>(() =>
-    parseStageSpeeds(readScopedLocalStorage(STAGE_SPEEDS_KEY)),
-  );
+  const [stageSpeeds, setStageSpeeds] = useState<StageSpeeds>({});
   const [activePhase, setActivePhase] = useState<PipelineProgress["phase"]>("idle");
   useEffect(() => {
+    let active = true;
+    void loadPreference(STAGE_SPEEDS_KEY)
+      .then((saved) => {
+        // Speeds measured before loading finished take precedence.
+        if (active) setStageSpeeds((current) => ({ ...parseStageSpeeds(saved), ...current }));
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
     if (Object.keys(stageSpeeds).length > 0) {
-      writeScopedLocalStorage(STAGE_SPEEDS_KEY, JSON.stringify(stageSpeeds));
+      void savePreference(STAGE_SPEEDS_KEY, stageSpeeds).catch(() => {});
     }
   }, [stageSpeeds]);
 

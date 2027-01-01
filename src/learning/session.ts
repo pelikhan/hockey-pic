@@ -1,5 +1,5 @@
 import type { OperatorHistoryStep } from "../lib/operatorEdits";
-import { loadDirectoryHandle, readScopedLocalStorage, saveDirectoryHandle, writeScopedLocalStorage } from "../lib/storage";
+import { loadDirectoryHandle, loadPreference, saveDirectoryHandle, savePreference } from "../lib/storage";
 import type { PhotoRecord } from "../types";
 import type { HistoricalObservation } from "./contracts";
 import { burstKey, Corpus, extractionQueue, frameEntries, gameKey, pendingKey, type Frame, type Visit } from "./corpus";
@@ -35,11 +35,12 @@ const defaults: Settings = {
   },
 };
 
-function preferences(): Settings {
-  const saved = readScopedLocalStorage("learning-v1");
-  if (!saved) return defaults;
-  const options = JSON.parse(saved);
-  if (!["off", "shadow", "assisted"].includes(options.mode) || typeof options.collect !== "boolean") {
+const SETTINGS_KEY = "learning-v1";
+
+async function preferences(): Promise<Settings> {
+  const options = await loadPreference<Partial<Settings>>(SETTINGS_KEY);
+  if (!options) return defaults;
+  if (!["off", "shadow", "assisted"].includes(options.mode as string) || typeof options.collect !== "boolean") {
     throw new Error("Unrecognized learning settings.");
   }
   return { ...defaults, ...options };
@@ -73,13 +74,6 @@ export class LearningSession {
     results: new Map() as Results,
   };
 
-  constructor() {
-    try {
-      this.state.settings = preferences();
-    } catch (error) {
-      this.state.error = `Recording disabled: ${message(error)}`;
-    }
-  }
 
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
@@ -91,10 +85,14 @@ export class LearningSession {
     this.listeners.forEach((fn) => fn());
   }
 
+  /** Changes made before the saved settings finished loading. */
+  private configured: Partial<Settings> = {};
+
   configure(patch: Partial<Settings>) {
+    Object.assign(this.configured, patch);
     const settings = { ...this.state.settings, ...patch };
     if (!settings.collect) settings.mode = "off";
-    writeScopedLocalStorage("learning-v1", JSON.stringify(settings));
+    void savePreference(SETTINGS_KEY, settings).catch(() => {});
     const invalidate = settings.mode !== this.state.settings.mode || settings.history !== this.state.settings.history ||
       settings.burst !== this.state.settings.burst;
     this.update({ settings, ...(invalidate && { results: new Map() }) });
@@ -107,6 +105,11 @@ export class LearningSession {
   }
 
   async initialize() {
+    try {
+      this.update({ settings: { ...await preferences(), ...this.configured } });
+    } catch (error) {
+      this.update({ error: `Recording disabled: ${message(error)}` });
+    }
     try {
       this.dir = await loadDirectoryHandle("learning_dir") ?? undefined;
       this.update({ folder: this.dir?.name ?? "" });
