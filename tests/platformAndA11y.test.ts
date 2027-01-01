@@ -13,6 +13,7 @@ import { PlatformGateModal } from "../src/components/PlatformGateModal";
 import { issueDiagnostics } from "../src/components/ReportIssue";
 import { PipelineHeader, type PipelineHeaderProps } from "../src/components/PipelineHeader";
 import { FunnelTelemetry, type FunnelTelemetryProps } from "../src/components/FunnelTelemetry";
+import { RosterCoverageBar } from "../src/components/RosterCoverageBar";
 import { SaveStatus } from "../src/components/SaveStatus";
 import { filterAndSortPhotos, DEFAULT_GALLERY_VIEW } from "../src/components/photoPresentation";
 import { normalizeJerseyNumber, parseRosterCsv } from "../src/components/rosterCsv";
@@ -243,6 +244,25 @@ describe("Funnel telemetry", () => {
     expect(markup).toMatch(/<label for="[^"]+">Process up to<\/label>/);
     expect(markup).toMatch(/type="number" min="1" max="48" step="1"[^>]*value="48"/);
     expect(markup.indexOf("Process up to")).toBeGreaterThan(markup.indexOf("</button>"));
+  });
+});
+
+describe("Roster coverage bar", () => {
+  it("shows a player's jersey number and photo count without their name", () => {
+    const markup = renderToStaticMarkup(createElement(RosterCoverageBar, {
+      coverage: [{
+        player: { team: "Sample team", jerseyNumber: "21", playerName: "Sample player" },
+        selectedCount: 2, candidateCount: 2, missingPortraits: 0, missingBody: 0,
+        bestScore: null, bestPhotoId: null, status: "met",
+      }],
+      totalCount: 2, unassignedCount: 0, preferredMinPerPlayer: 2,
+      activeFilter: "all", hasRoster: true, onFilterChange: vi.fn(),
+    }));
+
+    expect(markup).toContain('<span class="num">#21</span>');
+    expect(markup).toContain('<span class="pill__count num" aria-hidden="true">2</span>');
+    expect(markup).toContain('<span class="sr-only">, 2 photos');
+    expect(markup).not.toContain("Sample player");
   });
 });
 
