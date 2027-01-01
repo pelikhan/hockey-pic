@@ -9,7 +9,7 @@ A photo workspace is one folder for imported photos, exported photos, and a reco
 3. Open **Games** in the workspace toolbar. Check the games to run, review and export, or choose **Only** for a single game. Set your team's jersey color per game or for all checked games. The workspace remembers both the selection and the colors, including for later imports into those games.
 4. Run, review and export as usual. Exports go to the `exports` folder.
 
-Once copying starts, the progress bar estimates the time remaining and the local finish time based on the current import speed. For a large card, choose **Stop** to finish the current photo and keep the copies so far. To continue, choose **Import Photos** again and select the same card or folder, even after reopening the workspace. RinkRank verifies and skips existing copies, restores missing copies, and adds later photos of a game to its folder. If two photos have the same name but different content, RinkRank keeps both.
+Once copying starts, the progress bar estimates the time remaining and the local finish time based on the current import speed. For a large card, choose **Stop** to finish the current photo and keep the copies so far. To continue, choose **Import Photos** again and select the same card or folder, even after reopening the workspace. RinkRank skips existing copies, restores missing copies, and adds later photos of a game to its folder. For returning files with the same source path, size, and modification time, RinkRank checks small samples of the source and saved copy instead of reading both files in full. Older records without samples and files that don't pass the quick check still use full verification, which keeps same-name photos with different content separate. Changes confined to unsampled bytes can go unnoticed by the quick check.
 
 Import and export results pop up in the bottom corner. Choose **Close** to dismiss them.
 
@@ -65,7 +65,7 @@ Each line in the three JSONL files is one JSON object. RinkRank only adds lines.
 
 ### photos.jsonl
 
-One line per imported file: `photo`, `game`, `file`, `original` (path on the card), `bytes`, `sha256`, `originalTime`, `importedAt` and `transaction`.
+One line per imported file: `photo`, `game`, `file`, `original` (path on the card), `bytes`, `sha256`, `originalTime`, `importedAt` and `transaction`. New records for files larger than 12 KiB also include `sampleSha256`, the SHA-256 of the first, middle and last 4 KiB concatenated.
 
 ### annotations.jsonl
 

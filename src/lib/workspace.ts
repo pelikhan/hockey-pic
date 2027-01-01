@@ -15,6 +15,7 @@ const UNSORTED = "unsorted";
 const SAME_TIME_MS = 2000;
 const MANIFEST_BATCH = 25;
 const MAX_CONSECUTIVE_FAILURES = 3;
+const SAMPLE_BYTES = 4096;
 const SESSION_PREFIX = "workspace_";
 
 export interface PhotoWorkspace {
@@ -38,6 +39,8 @@ export interface ImportedFile {
   original: string;
   bytes: number;
   sha256: string;
+  /** SHA-256 of the first, middle and last 4 KiB, for repeat imports. */
+  sampleSha256?: string;
   /** Time of the original file. Copies get a new time. */
   originalTime: string;
   importedAt: string;
@@ -207,6 +210,15 @@ async function sha256(data: ArrayBuffer): Promise<string> {
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+function sampleHash(file: Blob): Promise<string> {
+  const middle = Math.floor((file.size - SAMPLE_BYTES) / 2);
+  return new Blob([
+    file.slice(0, SAMPLE_BYTES),
+    file.slice(middle, middle + SAMPLE_BYTES),
+    file.slice(-SAMPLE_BYTES),
+  ]).arrayBuffer().then(sha256);
+}
+
 async function findFile(root: FileSystemDirectoryHandle, path: string): Promise<File | null> {
   const parts = path.split("/");
   const name = parts.pop()!;
@@ -281,8 +293,19 @@ async function copyPhotos({ workspace, source, assets, signal, onProgress }: Imp
     for (const id of session.photoIds) gameOf.set(id, folder);
   }
 
-  const importedCopy = async (file: File, name: string, hash: string): Promise<ImportedFile | undefined> => {
-    for (const row of bySize.get(sizeKey(name, file.size)) ?? []) {
+  const sampledCopy = async (file: File, original: string, candidates: ImportedFile[]): Promise<ImportedFile | undefined> => {
+    let sample: string | undefined;
+    for (const row of candidates) {
+      if (!row.sampleSha256 || row.original !== original || Date.parse(row.originalTime) !== file.lastModified) continue;
+      sample ??= await sampleHash(file);
+      if (sample !== row.sampleSha256) continue;
+      const copy = await findFile(workspace.games, row.file);
+      if (copy?.size === file.size && await sampleHash(copy) === sample) return row;
+    }
+  };
+
+  const importedCopy = async (hash: string, candidates: ImportedFile[]): Promise<ImportedFile | undefined> => {
+    for (const row of candidates) {
       if (row.sha256 !== hash) continue;
       const copy = await findFile(workspace.games, row.file);
       if (copy?.size === row.bytes && await sha256(await copy.arrayBuffer()) === hash) return row;
@@ -309,19 +332,26 @@ async function copyPhotos({ workspace, source, assets, signal, onProgress }: Imp
     if (asset.rawFileName && asset.rawFileName !== asset.fileName) {
       found.push({ name: asset.rawFileName, file: asset.rawFile });
     }
-    const files: Array<{ name: string; file: File; data: ArrayBuffer; hash: string }> = [];
+    const folders = asset.relativePath.split("/").slice(0, -1);
+    const files: Array<{ name: string; file: File; blob: Blob; hash: string; original: string }> = [];
     let companion: ImportedFile | undefined;
     for (const { name, file } of found) {
       if (!file) throw new Error(`Cannot read "${name}".`);
+      const original = [source.name, ...folders, name].join("/");
+      const candidates = bySize.get(sizeKey(name, file.size)) ?? [];
+      const sampled = await sampledCopy(file, original, candidates);
+      if (sampled) {
+        companion = sampled;
+        continue;
+      }
       const data = await file.arrayBuffer();
       const hash = await sha256(data);
-      const existing = await importedCopy(file, name, hash);
+      const existing = await importedCopy(hash, candidates);
       if (existing) companion = existing;
-      else files.push({ name, file, data, hash });
+      else files.push({ name, file, blob: new Blob([data]), hash, original });
     }
     if (files.length === 0) return;
 
-    const folders = asset.relativePath.split("/").slice(0, -1);
     // An earlier import may have put the matching JPEG in a collision folder.
     const parent = companion?.game === game
       ? companion.file.split("/").slice(1, -1).join("/")
@@ -354,11 +384,13 @@ async function copyPhotos({ workspace, source, assets, signal, onProgress }: Imp
       }
       if (isTaken) continue;
 
-      for (const { name, file, data, hash } of files) {
+      for (const { name, file, blob, hash, original } of files) {
         const path = `${pathPrefix}/${name}`;
+        const recorded = latestByFile.get(path)?.sha256 === hash;
+        const sampleSha256 = !recorded && blob.size > 3 * SAMPLE_BYTES ? await sampleHash(blob) : undefined;
         if (!present.has(name)) {
           try {
-            await writeChunksToNewFile(dir, name, [new Blob([data])]);
+            await writeChunksToNewFile(dir, name, [blob]);
             if ((await existingFile(dir, name))?.size !== file.size) {
               throw new Error(`The copy of "${name}" is not complete.`);
             }
@@ -369,11 +401,12 @@ async function copyPhotos({ workspace, source, assets, signal, onProgress }: Imp
         }
         summary.files++;
         // Restoring a missing copy does not need another manifest row.
-        if (latestByFile.get(path)?.sha256 === hash) continue;
+        if (recorded) continue;
         const row: ImportedFile = {
           v: 1, photo, game, file: path,
-          original: [source.name, ...folders, name].join("/"),
+          original,
           bytes: file.size, sha256: hash,
+          sampleSha256,
           originalTime: new Date(file.lastModified).toISOString(),
           importedAt: new Date().toISOString(), transaction,
         };
