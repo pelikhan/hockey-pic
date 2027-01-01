@@ -984,6 +984,79 @@ export interface GroupDistinctActionOptions {
 }
 
 /**
+ * Phase 3 (Player Sharp) -> Phase 4 (Action Scoring / SigLIP) output grouper.
+ *
+ * Selects sharp Layer-2-scored photos and operator picks across complete bursts
+ * BEFORE Distinct deduplication so burst inference can process intact bursts.
+ */
+export function groupPlayerSharpOutputsForAction(
+  photos: readonly PhotoRecord[],
+  pipelineConfig: PipelineConfig,
+  portfolioConfig: PortfolioConfig,
+  chunkSize = ACTION_CHUNK_SIZE,
+  options?: GroupDistinctActionOptions,
+): StageChunk<PhotoRecord>[] {
+  const eligible = photos.filter(
+    (p) =>
+      p.operatorDecision === "pick" ||
+      (p.operatorDecision !== "reject" &&
+        p.layer2 != null &&
+        !isPhotoBlurry(p, portfolioConfig.minSharpnessGate)),
+  );
+  const layer3Candidates = selectPreSiglipCandidates(
+    eligible,
+    pipelineConfig.maxVlmCandidates,
+    pipelineConfig.maxSurvivorsPerSubBurst,
+    { minSharpnessGate: portfolioConfig.minSharpnessGate },
+  );
+
+  const isPendingSharpOrPick = (photo: PhotoRecord) =>
+    photo.layer3?.siglipActionScore == null &&
+    !photo.layer3?.burstActionScreened &&
+    (!isPhotoBlurry(photo, portfolioConfig.minSharpnessGate) || photo.operatorDecision === "pick");
+
+  if (!options || ((options.alreadyScoredNonPicks ?? 0) === 0 && !options.priorityPhotoIds?.size)) {
+    return partitionIntoChunks(layer3Candidates.filter(isPendingSharpOrPick), chunkSize);
+  }
+
+  const maxCandidates = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
+  const alreadyScoredNonPicks = Math.max(0, Math.floor(options.alreadyScoredNonPicks ?? 0));
+  let remainingNonPickBudget = Math.max(0, maxCandidates - alreadyScoredNonPicks);
+  const priorityIds = options.priorityPhotoIds;
+
+  const selected: PhotoRecord[] = [];
+  const selectedIds = new Set<string>();
+
+  for (const photo of layer3Candidates) {
+    if (!isPendingSharpOrPick(photo)) continue;
+    const isPriority =
+      photo.operatorDecision === "pick" || (priorityIds?.has(photo.id) ?? false);
+    if (isPriority) {
+      selected.push(photo);
+      selectedIds.add(photo.id);
+    } else if (remainingNonPickBudget > 0) {
+      selected.push(photo);
+      selectedIds.add(photo.id);
+      remainingNonPickBudget -= 1;
+    }
+  }
+
+  if (priorityIds && priorityIds.size > 0) {
+    for (const photo of eligible) {
+      if (selectedIds.has(photo.id) || !priorityIds.has(photo.id)) continue;
+      if (photo.operatorDecision === "reject" || !isPendingSharpOrPick(photo)) continue;
+      if (photo.layer2 != null && photo.layer2.playerCount === 0 && photo.operatorDecision !== "pick") {
+        continue;
+      }
+      selected.push(photo);
+      selectedIds.add(photo.id);
+    }
+  }
+
+  return partitionIntoChunks(selected, chunkSize);
+}
+
+/**
  * Phase 4 (Distinct) -> Phase 5A (Action Scoring / SigLIP) output grouper.
  *
  * Selects burst survivors and picks eligible for SigLIP scoring and partitions them

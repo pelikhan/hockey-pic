@@ -6,6 +6,7 @@ import {
   Florence2ForConditionalGeneration,
   RawImage,
   SiglipVisionModel,
+  Tensor,
   env,
   pipeline,
   type ImageToTextPipeline,
@@ -14,7 +15,6 @@ import {
   type Processor,
   type ProgressCallback,
   type ProgressInfo,
-  type Tensor,
   type ZeroShotImageClassificationOutput,
   type ZeroShotImageClassificationPipeline,
 } from "@huggingface/transformers";
@@ -252,7 +252,7 @@ const SIGLIP_GROUP_LABELS = {
     "isolated hockey players skating far apart with no physical battle",
 } as const;
 
-const ALL_SIGLIP_LABELS: string[] = [
+export const ALL_SIGLIP_LABELS: string[] = [
   SIGLIP_CANDIDATE_LABELS.actionPos1,
   SIGLIP_CANDIDATE_LABELS.actionPos2,
   SIGLIP_CANDIDATE_LABELS.actionNeg,
@@ -1861,6 +1861,358 @@ export function scoreSkatingBalance(scores: Map<string, number>): SiglipMomentSc
   };
 }
 
+export function scoreSiglipFromScoreMap(
+  scoreMap: Map<string, number>,
+): SiglipZeroShotScores {
+  const siglipMoments: SiglipMomentScores = {
+    offBalance: scoreSkatingBalance(scoreMap),
+    effortScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [SIGLIP_MOMENT_LABELS.effortPos1, SIGLIP_MOMENT_LABELS.effortPos2],
+      [SIGLIP_MOMENT_LABELS.effortNeg1, SIGLIP_MOMENT_LABELS.effortNeg2],
+    ),
+    goalieSaveScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [SIGLIP_MOMENT_LABELS.goaliePos1, SIGLIP_MOMENT_LABELS.goaliePos2],
+      SIGLIP_MOMENT_LABELS.goalieNeg1,
+    ),
+    netActionScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [SIGLIP_MOMENT_LABELS.netPos1, SIGLIP_MOMENT_LABELS.netPos2],
+      SIGLIP_MOMENT_LABELS.netNeg1,
+    ),
+    reactionScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [SIGLIP_MOMENT_LABELS.reactionPos1, SIGLIP_MOMENT_LABELS.reactionPos2],
+      SIGLIP_MOMENT_LABELS.reactionNeg1,
+    ),
+    panoShotOnGoalScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [SIGLIP_MOMENT_LABELS.panoShotPos1, SIGLIP_MOMENT_LABELS.panoShotPos2],
+      [SIGLIP_MOMENT_LABELS.panoShotNeg1, SIGLIP_MOMENT_LABELS.panoShotNeg2],
+    ),
+    panoActionStoryScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [SIGLIP_MOMENT_LABELS.panoStoryPos1, SIGLIP_MOMENT_LABELS.panoStoryPos2],
+      SIGLIP_MOMENT_LABELS.panoStoryNeg1,
+    ),
+    scoreboardScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [SIGLIP_MOMENT_LABELS.scoreboardPos1, SIGLIP_MOMENT_LABELS.scoreboardPos2],
+      [SIGLIP_MOMENT_LABELS.scoreboardNeg1, SIGLIP_MOMENT_LABELS.scoreboardNeg2],
+    ),
+    penaltyScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [SIGLIP_MOMENT_LABELS.penaltyPos1, SIGLIP_MOMENT_LABELS.penaltyPos2],
+      [SIGLIP_MOMENT_LABELS.penaltyNeg1, SIGLIP_MOMENT_LABELS.penaltyNeg2],
+    ),
+  };
+
+  const siglipGroup: SiglipGroupScores = {
+    celebrationGroupScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [SIGLIP_GROUP_LABELS.celebrationPos1, SIGLIP_GROUP_LABELS.celebrationPos2],
+      SIGLIP_GROUP_LABELS.celebrationNeg1,
+    ),
+    sharedPortraitScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [SIGLIP_GROUP_LABELS.portraitPos1, SIGLIP_GROUP_LABELS.portraitPos2],
+      SIGLIP_GROUP_LABELS.portraitNeg1,
+    ),
+    connectionGroupScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [SIGLIP_GROUP_LABELS.connectionPos1, SIGLIP_GROUP_LABELS.connectionPos2],
+      SIGLIP_GROUP_LABELS.connectionNeg1,
+    ),
+    duelGroupScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [SIGLIP_GROUP_LABELS.duelPos1, SIGLIP_GROUP_LABELS.duelPos2],
+      SIGLIP_GROUP_LABELS.duelNeg1,
+    ),
+  };
+
+  return {
+    siglipActionScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [SIGLIP_CANDIDATE_LABELS.actionPos1, SIGLIP_CANDIDATE_LABELS.actionPos2],
+      SIGLIP_CANDIDATE_LABELS.actionNeg,
+    ),
+    siglipPortraitScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [
+        SIGLIP_CANDIDATE_LABELS.portraitPos1,
+        SIGLIP_CANDIDATE_LABELS.portraitPos2,
+      ],
+      SIGLIP_CANDIDATE_LABELS.portraitNeg,
+    ),
+    siglipFramingScore: scoreSiglipContrastAxis(
+      scoreMap,
+      [
+        SIGLIP_CANDIDATE_LABELS.framingPos1,
+        SIGLIP_CANDIDATE_LABELS.framingPos2,
+      ],
+      SIGLIP_CANDIDATE_LABELS.framingNeg,
+    ),
+    siglipMoments,
+    siglipGroup,
+    siglipPromptVersion: SIGLIP_PROMPT_VERSION,
+    siglipFallbackReason: null,
+  };
+}
+
+export function scoreSiglipEmbeddingRow(
+  imageEmbedsData: Float32Array,
+  rowIndex: number,
+  bank: Pick<CachedSiglipTextBank, "embedDim" | "textEmbeds" | "logitScale" | "logitBias">,
+): SiglipZeroShotScores {
+  const { embedDim, textEmbeds, logitScale, logitBias } = bank;
+  const imgOffset = rowIndex * embedDim;
+  const scoreMap = new Map<string, number>();
+  for (let j = 0; j < ALL_SIGLIP_LABELS.length; j += 1) {
+    const textOffset = j * embedDim;
+    let dot = 0;
+    for (let k = 0; k < embedDim; k += 1) {
+      dot += imageEmbedsData[imgOffset + k]! * textEmbeds[textOffset + k]!;
+    }
+    const logit = logitScale * dot + logitBias;
+    const prob = 1 / (1 + Math.exp(-logit));
+    scoreMap.set(ALL_SIGLIP_LABELS[j]!, clamp(prob, 0, 1));
+  }
+  return scoreSiglipFromScoreMap(scoreMap);
+}
+
+export interface SiglipBatchInferenceResult {
+  scores: SiglipZeroShotScores[];
+  modelExecutions: number;
+  batchFallback: boolean;
+}
+
+/**
+ * Runs Stage 3A SigLIP-2 zero-shot scoring over a batch of images in a single
+ * GPU forward pass when dynamic batching and `fastTextBank` are supported.
+ * Falls back cleanly to sequential scoring if the runtime rejects `N > 1`.
+ */
+export async function runSiglipZeroShotBatch(
+  imageBlobs: readonly Blob[],
+  modelId: string,
+  onProgress?: ModelProgressCallback,
+): Promise<SiglipBatchInferenceResult> {
+  if (imageBlobs.length === 0) {
+    return { scores: [], modelExecutions: 0, batchFallback: false };
+  }
+  if (imageBlobs.length === 1) {
+    const single = await runSiglipZeroShot(imageBlobs[0]!, modelId, onProgress);
+    return { scores: [single], modelExecutions: 1, batchFallback: false };
+  }
+
+  configureTransformersEnv();
+
+  return serializeInference(async () => {
+    const decoded: Array<RawImage | null> = [];
+    for (const blob of imageBlobs) {
+      decoded.push(await decodeImageSafely(blob));
+    }
+
+    const validIndices: number[] = [];
+    const boundedImages: RawImage[] = [];
+    const scores: Array<SiglipZeroShotScores | null> = new Array(imageBlobs.length).fill(null);
+
+    for (let i = 0; i < decoded.length; i += 1) {
+      const raw = decoded[i];
+      if (!raw) {
+        scores[i] = {
+          ...computeDeterministicSiglipFallback(null),
+          siglipFallbackReason: describeFallback(
+            "SigLIP",
+            "the preview image could not be decoded",
+          ),
+        };
+      } else {
+        const rgbSource = raw.channels === 3 ? raw : raw.clone().rgb();
+        validIndices.push(i);
+        boundedImages.push(boundRawImageDimensions(rgbSource, 224, 512));
+      }
+    }
+
+    if (validIndices.length === 0) {
+      return {
+        scores: scores as SiglipZeroShotScores[],
+        modelExecutions: 0,
+        batchFallback: false,
+      };
+    }
+
+    let session: SiglipModelSession;
+    try {
+      session = await ensureSiglipSession(modelId, onProgress);
+    } catch (err) {
+      const reason = describeFallback("SigLIP", err);
+      for (let k = 0; k < validIndices.length; k += 1) {
+        scores[validIndices[k]!] = {
+          ...computeDeterministicSiglipFallback(decoded[validIndices[k]!]!),
+          siglipFallbackReason: reason,
+        };
+      }
+      return {
+        scores: scores as SiglipZeroShotScores[],
+        modelExecutions: 0,
+        batchFallback: true,
+      };
+    }
+
+    if (session.fastTextBank) {
+      const processorFn = session.classifier.processor as unknown as (
+        image: RawImage,
+      ) => Promise<Record<string, unknown>>;
+      const modelFn = session.classifier.model as unknown as (
+        inputs: Record<string, unknown>,
+      ) => Promise<Record<string, unknown>>;
+
+      const perImageInputs: Array<Record<string, unknown>> = [];
+      let stackedTensor: Tensor | null = null;
+      let modelOutputs: Record<string, unknown> | null = null;
+
+      try {
+        for (const bounded of boundedImages) {
+          perImageInputs.push(await processorFn(bounded));
+        }
+        const firstPv = perImageInputs[0]?.pixel_values as
+          | { dims?: number[]; data?: Float32Array }
+          | undefined;
+        if (
+          firstPv?.data instanceof Float32Array &&
+          firstPv.dims &&
+          firstPv.dims.length === 4 &&
+          firstPv.dims[0] === 1
+        ) {
+          const batchSize = perImageInputs.length;
+          const perImageLen = firstPv.data.length;
+          const stackedData = new Float32Array(batchSize * perImageLen);
+          let allSameShape = true;
+          for (let i = 0; i < batchSize; i += 1) {
+            const pv = perImageInputs[i]?.pixel_values as
+              | { dims?: number[]; data?: Float32Array }
+              | undefined;
+            if (!(pv?.data instanceof Float32Array) || pv.data.length !== perImageLen) {
+              allSameShape = false;
+              break;
+            }
+            stackedData.set(pv.data, i * perImageLen);
+          }
+
+          if (allSameShape) {
+            stackedTensor = new Tensor("float32", stackedData, [
+              batchSize,
+              firstPv.dims[1]!,
+              firstPv.dims[2]!,
+              firstPv.dims[3]!,
+            ]);
+            modelOutputs = await modelFn({
+              ...session.fastTextBank.singleTextInputs,
+              pixel_values: stackedTensor,
+            });
+            const imageEmbeds = modelOutputs.image_embeds as
+              | { dims?: number[]; data?: Float32Array }
+              | undefined;
+            const { embedDim } = session.fastTextBank;
+            if (
+              imageEmbeds?.data instanceof Float32Array &&
+              imageEmbeds.dims?.[0] === batchSize &&
+              imageEmbeds.dims?.[1] === embedDim
+            ) {
+              for (let i = 0; i < batchSize; i += 1) {
+                scores[validIndices[i]!] = scoreSiglipEmbeddingRow(
+                  imageEmbeds.data,
+                  i,
+                  session.fastTextBank,
+                );
+              }
+              return {
+                scores: scores as SiglipZeroShotScores[],
+                modelExecutions: 1,
+                batchFallback: false,
+              };
+            }
+          }
+        }
+      } catch {
+        // Fall through to sequential per-image execution below.
+      } finally {
+        for (const inp of perImageInputs) disposeTensors(inp);
+        disposeTensors(stackedTensor ? { pixel_values: stackedTensor } : null);
+        disposeTensors(modelOutputs);
+      }
+    }
+
+    // Sequential fallback if dynamic batching failed or fastTextBank was unavailable.
+    let executions = 0;
+    for (let i = 0; i < validIndices.length; i += 1) {
+      const idx = validIndices[i]!;
+      const bounded = boundedImages[i]!;
+      try {
+        const scoreMap = new Map<string, number>();
+        if (session.fastTextBank) {
+          let imageInputs: Record<string, unknown> | null = null;
+          let modelOutputs: Record<string, unknown> | null = null;
+          try {
+            const processorFn = session.classifier.processor as unknown as (
+              image: RawImage,
+            ) => Promise<Record<string, unknown>>;
+            const modelFn = session.classifier.model as unknown as (
+              inputs: Record<string, unknown>,
+            ) => Promise<Record<string, unknown>>;
+            imageInputs = await processorFn(bounded);
+            modelOutputs = await modelFn({
+              ...session.fastTextBank.singleTextInputs,
+              pixel_values: imageInputs.pixel_values,
+            });
+            executions += 1;
+            const imageEmbeds = modelOutputs.image_embeds as
+              | { dims?: number[]; data?: Float32Array }
+              | undefined;
+            if (
+              imageEmbeds?.data instanceof Float32Array &&
+              imageEmbeds.dims?.[0] === 1 &&
+              imageEmbeds.dims?.[1] === session.fastTextBank.embedDim
+            ) {
+              scores[idx] = scoreSiglipEmbeddingRow(imageEmbeds.data, 0, session.fastTextBank);
+              continue;
+            }
+          } finally {
+            disposeTensors(imageInputs);
+            disposeTensors(modelOutputs);
+          }
+        }
+        const rawOutput = await session.classifier(bounded, ALL_SIGLIP_LABELS);
+        executions += 1;
+        type SiglipOutputItem = ZeroShotImageClassificationOutput[number];
+        const items: SiglipOutputItem[] = Array.isArray(rawOutput)
+          ? Array.isArray(rawOutput[0])
+            ? (rawOutput[0] as SiglipOutputItem[])
+            : (rawOutput as SiglipOutputItem[])
+          : [];
+        for (const item of items) {
+          if (item && typeof item.label === "string" && Number.isFinite(item.score)) {
+            scoreMap.set(item.label, clamp(item.score, 0, 1));
+          }
+        }
+        scores[idx] = scoreSiglipFromScoreMap(scoreMap);
+      } catch (err) {
+        scores[idx] = {
+          ...computeDeterministicSiglipFallback(decoded[idx]!),
+          siglipFallbackReason: describeFallback("SigLIP", err),
+        };
+      }
+    }
+
+    return {
+      scores: scores as SiglipZeroShotScores[],
+      modelExecutions: executions,
+      batchFallback: true,
+    };
+  });
+}
+
 /** Runs Stage 3A SigLIP2 zero-shot image aesthetic/action/cage-portrait scoring. */
 export async function runSiglipZeroShot(
   imageBlob: Blob,
@@ -1945,100 +2297,7 @@ export async function runSiglipZeroShot(
         }
       }
 
-      const siglipMoments: SiglipMomentScores = {
-        offBalance: scoreSkatingBalance(scoreMap),
-        effortScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [SIGLIP_MOMENT_LABELS.effortPos1, SIGLIP_MOMENT_LABELS.effortPos2],
-          [SIGLIP_MOMENT_LABELS.effortNeg1, SIGLIP_MOMENT_LABELS.effortNeg2],
-        ),
-        goalieSaveScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [SIGLIP_MOMENT_LABELS.goaliePos1, SIGLIP_MOMENT_LABELS.goaliePos2],
-          SIGLIP_MOMENT_LABELS.goalieNeg1,
-        ),
-        netActionScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [SIGLIP_MOMENT_LABELS.netPos1, SIGLIP_MOMENT_LABELS.netPos2],
-          SIGLIP_MOMENT_LABELS.netNeg1,
-        ),
-        reactionScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [SIGLIP_MOMENT_LABELS.reactionPos1, SIGLIP_MOMENT_LABELS.reactionPos2],
-          SIGLIP_MOMENT_LABELS.reactionNeg1,
-        ),
-        panoShotOnGoalScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [SIGLIP_MOMENT_LABELS.panoShotPos1, SIGLIP_MOMENT_LABELS.panoShotPos2],
-          [SIGLIP_MOMENT_LABELS.panoShotNeg1, SIGLIP_MOMENT_LABELS.panoShotNeg2],
-        ),
-        panoActionStoryScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [SIGLIP_MOMENT_LABELS.panoStoryPos1, SIGLIP_MOMENT_LABELS.panoStoryPos2],
-          SIGLIP_MOMENT_LABELS.panoStoryNeg1,
-        ),
-        scoreboardScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [SIGLIP_MOMENT_LABELS.scoreboardPos1, SIGLIP_MOMENT_LABELS.scoreboardPos2],
-          [SIGLIP_MOMENT_LABELS.scoreboardNeg1, SIGLIP_MOMENT_LABELS.scoreboardNeg2],
-        ),
-        penaltyScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [SIGLIP_MOMENT_LABELS.penaltyPos1, SIGLIP_MOMENT_LABELS.penaltyPos2],
-          [SIGLIP_MOMENT_LABELS.penaltyNeg1, SIGLIP_MOMENT_LABELS.penaltyNeg2],
-        ),
-      };
-
-      const siglipGroup: SiglipGroupScores = {
-        celebrationGroupScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [SIGLIP_GROUP_LABELS.celebrationPos1, SIGLIP_GROUP_LABELS.celebrationPos2],
-          SIGLIP_GROUP_LABELS.celebrationNeg1,
-        ),
-        sharedPortraitScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [SIGLIP_GROUP_LABELS.portraitPos1, SIGLIP_GROUP_LABELS.portraitPos2],
-          SIGLIP_GROUP_LABELS.portraitNeg1,
-        ),
-        connectionGroupScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [SIGLIP_GROUP_LABELS.connectionPos1, SIGLIP_GROUP_LABELS.connectionPos2],
-          SIGLIP_GROUP_LABELS.connectionNeg1,
-        ),
-        duelGroupScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [SIGLIP_GROUP_LABELS.duelPos1, SIGLIP_GROUP_LABELS.duelPos2],
-          SIGLIP_GROUP_LABELS.duelNeg1,
-        ),
-      };
-
-      return {
-        siglipActionScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [SIGLIP_CANDIDATE_LABELS.actionPos1, SIGLIP_CANDIDATE_LABELS.actionPos2],
-          SIGLIP_CANDIDATE_LABELS.actionNeg,
-        ),
-        siglipPortraitScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [
-            SIGLIP_CANDIDATE_LABELS.portraitPos1,
-            SIGLIP_CANDIDATE_LABELS.portraitPos2,
-          ],
-          SIGLIP_CANDIDATE_LABELS.portraitNeg,
-        ),
-        siglipFramingScore: scoreSiglipContrastAxis(
-          scoreMap,
-          [
-            SIGLIP_CANDIDATE_LABELS.framingPos1,
-            SIGLIP_CANDIDATE_LABELS.framingPos2,
-          ],
-          SIGLIP_CANDIDATE_LABELS.framingNeg,
-        ),
-        siglipMoments,
-        siglipGroup,
-        siglipPromptVersion: SIGLIP_PROMPT_VERSION,
-        siglipFallbackReason: null,
-      };
+      return scoreSiglipFromScoreMap(scoreMap);
     } catch (err) {
       return {
         ...computeDeterministicSiglipFallback(rawImage),
