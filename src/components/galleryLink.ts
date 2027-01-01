@@ -1,5 +1,4 @@
-import { teamPresetById } from "../lib/teamPresets";
-import type { PhotoRecord } from "../types";
+import { SNOKING_ORGANIZATION, type PhotoRecord } from "../types";
 import { FUNNEL_STEPS } from "./filterFunnel";
 import {
   DEFAULT_GALLERY_VIEW,
@@ -9,7 +8,7 @@ import {
 } from "./photoPresentation";
 
 export interface GalleryLink extends Pick<GalleryView, "filter" | "sort"> {
-  team: string;
+  organization: typeof SNOKING_ORGANIZATION.id;
   /** A partial cache may number games differently from the full card. */
   game: number | null;
   photo: string | null;
@@ -30,11 +29,11 @@ export function parseGalleryLink(hash: string): GalleryLink | null {
   if (!hash.startsWith("#") || hash.length > 512) return null;
   const params = new URLSearchParams(hash.slice(1));
   for (const key of params.keys()) {
-    if (!["team", "game", "filter", "sort", "photo"].includes(key) || params.getAll(key).length !== 1) {
+    if (!["organization", "game", "filter", "sort", "photo"].includes(key) || params.getAll(key).length !== 1) {
       return null;
     }
   }
-  const team = teamPresetById(params.get("team"));
+  if (params.get("organization") !== SNOKING_ORGANIZATION.id) return null;
   const start = params.get("game");
   const game = start === null ? null : Number(start);
   const photo = params.get("photo");
@@ -42,14 +41,14 @@ export function parseGalleryLink(hash: string): GalleryLink | null {
   const filter = /^(?:dropped:)?jersey(?:_ocr)?$/.test(storedFilter) ? DEFAULT_GALLERY_VIEW.filter
     : filters.find((f) => f === storedFilter);
   const sort = sorts.find((s) => s === (params.get("sort") ?? DEFAULT_GALLERY_VIEW.sort));
-  if (!team || !filter || !sort) return null;
+  if (!filter || !sort) return null;
   if (start !== null && (!/^[1-9]\d{0,15}$/.test(start) || !Number.isSafeInteger(game))) return null;
   if (photo !== null && !digest.test(photo)) return null;
-  return { team: team.id, game, filter, sort, photo };
+  return { organization: SNOKING_ORGANIZATION.id, game, filter, sort, photo };
 }
 
-export function galleryHash({ team, game, filter, sort, photo }: GalleryLink): string {
-  const params = new URLSearchParams({ team, filter, sort });
+export function galleryHash({ organization, game, filter, sort, photo }: GalleryLink): string {
+  const params = new URLSearchParams({ organization, filter, sort });
   if (game && game > 0 && Number.isSafeInteger(game)) params.set("game", String(game));
   if (photo && digest.test(photo)) params.set("photo", photo);
   return `#${params}`;

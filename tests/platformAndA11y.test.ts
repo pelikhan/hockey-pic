@@ -21,7 +21,7 @@ import { filterAndSortPhotos, DEFAULT_GALLERY_VIEW } from "../src/components/pho
 import {
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
-  SNOKING_TEAM_PRESETS,
+  SNOKING_ORGANIZATION,
   type PhotoRecord,
   type PipelineProgress,
 } from "../src/types";
@@ -206,13 +206,11 @@ describe("platform gate", () => {
 describe("Funnel telemetry", () => {
   const render = (
     progress: Partial<PipelineProgress>,
-    state: Partial<Pick<FunnelTelemetryProps, "captureResumeQueued" | "captureResumeBlocked" | "photos">> = {},
+    state: Partial<Pick<FunnelTelemetryProps, "captureResumeQueued" | "captureResumeBlocked" | "forecast" | "gameCount" | "photos">> = {},
   ) => renderToStaticMarkup(createElement(FunnelTelemetry, {
     progress: { ...createInitialProgress(48), layer1Completed: 12, ...progress },
     onPauseCapture: vi.fn(), onResumeCapture: vi.fn(),
     captureResumeQueued: false, captureResumeBlocked: null,
-    captureLimit: "48", captureLimitMin: 1, captureLimitMax: 48, captureLimitError: null,
-    captureLimitDisabled: false, onCaptureLimitChange: vi.fn(),
     targetCount: 8, forecast: null, photos: [], recentPhotos: [],
     loadImage: vi.fn(), onOpenRecent: vi.fn(),
     filter: "all", onFilterChange: vi.fn(), timeRange: null, onTimeRangeChange: vi.fn(),
@@ -246,12 +244,24 @@ describe("Funnel telemetry", () => {
       .toMatch(/<button[^>]*disabled="" title="Wait for saving to finish\.">Resume capture<\/button>/);
   });
 
-  it("shows a labeled capture limit outside the gallery filter button", () => {
+  it("does not show a manual capture limit", () => {
     const markup = render({ phase: "idle" });
-    expect(markup).toMatch(/<label for="[^"]+">Process up to<\/label>/);
-    expect(markup).toMatch(/type="number" min="1" max="48" step="1"[^>]*value="48"/);
-    expect(markup.indexOf("Process up to")).toBeGreaterThan(markup.indexOf("</button>"));
+    expect(markup).not.toContain("Process up to");
+    expect(markup).not.toContain('type="number"');
     expect(markup).toContain('class="funnel__stages" role="list">');
+  });
+
+  it("shows capture scope and estimate in one note without repeating the single-game scope", () => {
+    const seconds = { previews: 120, pose: 0, playerSharp: 0, action: 0 };
+    const forecast = { totalSeconds: 120, seconds, stageLeftSeconds: seconds, isRough: false };
+    expect(render({ phase: "idle" }, { gameCount: 4, forecast })).toContain(">4 games · 2 min</span>");
+    const singleGame = render({ phase: "idle" }, { forecast });
+    expect(singleGame).toContain(">2 min</span>");
+    expect(singleGame).not.toContain("in this game");
+    const short = { ...seconds, previews: 30 };
+    expect(render({ phase: "idle" }, { gameCount: 4, forecast: { ...forecast, seconds: short, stageLeftSeconds: short } }))
+      .toContain(">4 games · &lt;1 min</span>");
+    expect(render({ phase: "scanning" }, { gameCount: 4, forecast })).toContain("2 min left");
   });
 
   it("collapses the pipeline cards and photo details together after a completed run", () => {
@@ -374,8 +384,8 @@ describe("Save and import actions", () => {
     const noop = vi.fn();
     return renderToStaticMarkup(createElement(PipelineHeader, {
       platformReport, phase, exportCount, exportGameCount, isSaving, photoCount: 10,
-      teams: SNOKING_TEAM_PRESETS, selectedTeamId: SNOKING_TEAM_PRESETS[0].id, teamJersey: null, canReset: true,
-      onSelectTeam: noop, onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
+      organization: SNOKING_ORGANIZATION, teamJersey: null, canReset: true,
+      onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
       onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
       onOpenDiagnostics: noop,
       enhancedFolder, onChooseEnhancedFolder: noop,
@@ -383,12 +393,54 @@ describe("Save and import actions", () => {
     }));
   };
 
-  it("keeps team and jersey color selectors without a roster action", async () => {
+  it("shows one organization and keeps the jersey color selector without a roster action", async () => {
     const markup = header(await runPlatformPreflight(chromeScope()), "idle");
-    expect(markup).toContain(">14UAA Girls</option>");
-    expect(markup).toContain(">18C Szabo</option>");
+    expect(markup).toContain(">Organization</span>");
+    expect(markup).toContain(">SnoKing Jr Thunderbirds</a>");
     expect(markup).toContain(">Our jerseys</label>");
-    expect(markup).not.toMatch(/Roster|Meta\+R/);
+    expect(markup).not.toMatch(/14UAA|18C Szabo|Roster|Meta\+R/);
+  });
+
+  it("lets the operator specify jersey color for each game separately in All games view", async () => {
+    const report = await runPlatformPreflight(chromeScope());
+    const noop = vi.fn();
+    const detectedGames = [
+      { id: "__all_games__", label: "All games (970 photos)", photoCount: 970 },
+      { id: "game_1", label: "Game 1 · Jan 17, 6:30 PM (450 photos)", photoCount: 450 },
+      { id: "game_2", label: "Game 2 · Jan 18, 9:00 AM (520 photos)", photoCount: 520 },
+    ];
+    const gameJerseys = [
+      { id: "game_1", label: "Game 1 · Jan 17, 6:30 PM (450 photos)", photoCount: 450, teamJersey: "white" as const },
+      { id: "game_2", label: "Game 2 · Jan 18, 9:00 AM (520 photos)", photoCount: 520, teamJersey: "color" as const },
+    ];
+    const baseProps: PipelineHeaderProps = {
+      platformReport: report, phase: "idle", exportCount: 2, exportGameCount: 2, isSaving: false, photoCount: 970,
+      organization: SNOKING_ORGANIZATION,
+      detectedGames, selectedGameId: "__all_games__", onSelectGame: noop,
+      gameJerseys, onSelectGameTeamJersey: noop,
+      teamJersey: "mixed", canReset: true,
+      onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
+      onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
+      onOpenDiagnostics: noop,
+      enhancedFolder: null, onChooseEnhancedFolder: noop,
+      onEnhanceNow: noop, onBackgroundBlur: noop,
+    };
+
+    const allGamesMarkup = renderToStaticMarkup(createElement(PipelineHeader, baseProps));
+    expect(allGamesMarkup).toContain("Our jerseys: 1 white, 1 color");
+    expect(allGamesMarkup).toContain('aria-label="Our jerseys by game"');
+    expect(allGamesMarkup).toContain("Game 1 · Jan 17, 6:30 PM (450 photos)</label>");
+    expect(allGamesMarkup).toContain("Game 2 · Jan 18, 9:00 AM (520 photos)</label>");
+    expect(allGamesMarkup).toContain("Set all games:");
+
+    const singleGameMarkup = renderToStaticMarkup(createElement(PipelineHeader, {
+      ...baseProps,
+      selectedGameId: "game_1",
+      photoCount: 450,
+      teamJersey: "white",
+    }));
+    expect(singleGameMarkup).toContain(">Our jerseys</label>");
+    expect(singleGameMarkup).not.toContain('aria-label="Our jerseys by game"');
   });
 
   it("links to the GitHub repository and the privacy page", async () => {

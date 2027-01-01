@@ -16,7 +16,7 @@ import { isMainPlayerOpponentByJersey, playersByJersey } from "../src/lib/teamJe
 import { scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
 import { clearAnalysis } from "../src/lib/photoAnalysis";
 import { galleryHash, parseGalleryLink } from "../src/components/galleryLink";
-import { SNOKING_TEAM_PRESETS } from "../src/types";
+import { SNOKING_ORGANIZATION } from "../src/types";
 import {
   panoramicOverrideEdit,
   recordEdits,
@@ -580,7 +580,7 @@ describe("Panoramic Action detection, cropping, pipeline & learning", () => {
 
     // galleryLink supports panoramic filter/sort and clearAnalysis clears panoramicAction
     const link = {
-      team: SNOKING_TEAM_PRESETS[0].id,
+      organization: SNOKING_ORGANIZATION.id,
       game: null,
       filter: "panoramic" as const,
       sort: "panoramic" as const,

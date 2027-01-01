@@ -3,7 +3,6 @@ import { orderCapturePhotos, resolveCaptureTime } from "../lib/captureTime";
 import { ComputeWorkerClient } from "../lib/computeWorkerClient";
 import { comparePhotoPaths, scanDirectoryHandle } from "../lib/sdScanner";
 import { loadDirectoryHandle, loadUserSettings, type UserSettingsRecord } from "../lib/storage";
-import { findTeamPreset } from "../lib/teamPresets";
 import { runDoctorChecks, type DoctorCheck } from "../pipeline/doctorChecks";
 import {
   buildDiscoveryResult,
@@ -36,15 +35,6 @@ interface DoctorStudio {
   assets: ReadonlyMap<string, DiscoveredAsset>;
   settings: DoctorSettings;
   platform: PlatformGateState;
-}
-
-async function loadDoctorSettings(): Promise<DoctorSettings> {
-  const stored = await loadUserSettings();
-  const team = findTeamPreset(stored.pipelineConfig.targetTeamName);
-  return {
-    ...stored,
-    pipelineConfig: { ...stored.pipelineConfig, targetTeamName: team.teamName },
-  };
 }
 
 function phaseCounts(previous: PhaseCounts, progress: PipelineProgress): PhaseCounts {
@@ -205,7 +195,7 @@ function DoctorContent({ studio, platform: { report, isChecking, recheck } }: { 
       if (!assets.some(asset => asset.primaryFile || asset.rawFile)) {
         throw new Error("No readable photos were found in the Studio folder. Check that the folder is still connected and contains supported photos.");
       }
-      const settings = studio ? studio.settings : await loadDoctorSettings();
+      const settings = studio ? studio.settings : await loadUserSettings();
       controller.signal.throwIfAborted();
       const sessionId = `doctor-${crypto.randomUUID()}`;
       const { initialPhotos, assetMap } = buildDiscoveryResult(assets, sessionId);

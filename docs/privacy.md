@@ -39,7 +39,7 @@ Models are downloaded from public Hugging Face repositories on first use. Each c
 
 ## Clearing browser data
 
-After synchronizing pending learning changes, open **System check** in the header and choose **Clear all databases**. Confirming deletes every IndexedDB database in this deployment's namespace: cached models, sessions, selections, player assignments, previews, folder handles, settings, preferences, and the learning library. Close other studio tabs if asked; they release their databases automatically.
+After synchronizing pending learning changes, select the **System check** icon beside the studio title and choose **Clear all databases**. Confirming deletes every IndexedDB database in this deployment's namespace: cached models, sessions, selections, player assignments, previews, folder handles, settings, preferences, and the learning library. Close other studio tabs if asked; they release their databases automatically.
 
 This does not delete photos or folders on disk.
 

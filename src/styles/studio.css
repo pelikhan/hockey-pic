@@ -618,6 +618,40 @@ input[type="range"]::-webkit-slider-thumb {
   color: var(--accent);
 }
 
+.jersey-popover {
+  max-inline-size: min(520px, 95vw);
+}
+
+.jersey-popover__list {
+  display: grid;
+  gap: 8px;
+  max-block-size: 50vh;
+  overflow-y: auto;
+}
+
+.jersey-popover__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+  border-block-end: 1px solid var(--line);
+}
+
+.jersey-popover__row:last-child {
+  border-block-end: 0;
+}
+
+.jersey-popover__bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block-start: 4px;
+  border-block-start: 1px solid var(--line);
+}
+
 @media (width < 640px) {
   .save-status {
     grid-template-columns: 1fr auto;
@@ -734,34 +768,20 @@ input[type="range"]::-webkit-slider-thumb {
   gap: 6px;
 }
 
-.app-header__picker {
+.app-header__picker,
+.app-header__organization {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.platform-pill {
-  display: inline-flex;
+.app-header__organization {
   flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 10px;
-  min-block-size: 26px;
-  padding: 3px 11px;
-  border: 1px solid var(--control-line);
-  border-radius: 13px;
-  background: var(--surface-1);
+}
+
+.app-header__organization a {
   color: var(--text-1);
-  font-size: 0.75rem;
-}
-
-button.platform-pill:hover {
-  background: var(--surface-3);
-}
-
-.platform-pill__item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  font-weight: 600;
 }
 
 /* ---------- Funnel ---------- */
@@ -935,26 +955,6 @@ button.platform-pill:hover {
   column-gap: 8px;
 }
 
-.funnel__capture-limit {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  font-size: 0.8rem;
-}
-
-.funnel__capture-limit label {
-  text-decoration: underline dotted var(--control-line);
-  text-underline-offset: 3px;
-  cursor: help;
-}
-
-.funnel__capture-limit input {
-  width: 5rem;
-  max-width: 100%;
-}
-
 .funnel__stage[data-state="paused"] .funnel__label,
 .funnel__capture-actions .text-button {
   color: var(--accent-strong);
@@ -1002,6 +1002,11 @@ button.platform-pill:hover {
   color: var(--text-2);
   font-size: 0.6875rem;
   line-height: 24px;
+}
+
+.funnel__note--compact {
+  padding-block: 4px;
+  line-height: 16px;
 }
 
 .text-button {

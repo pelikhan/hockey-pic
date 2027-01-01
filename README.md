@@ -14,7 +14,7 @@ Open **Scoring controls** with the chevron to adjust scoring weights, the blur g
 
 In the **Loupe**, press **J** to enter a jersey number and optional name, such as `#14 Alex`. New runs do not identify players automatically; existing matches stay available. Use the gallery's **Assigned** filter to show photos with a manual assignment or saved match from your team.
 
-The **Captured** stage defaults to processing all photos in the game. Set **Process up to** before running to process a smaller total, including any previously captured photos. Use **Resume capture** to process the remaining photos.
+The **Captured** stage processes all photos in the game. If capture is paused, use **Resume capture** to process the remaining photos.
 
 For a desktop, Apple Silicon macOS is recommended. WebGPU and the required browser APIs must be available.
 
@@ -37,9 +37,9 @@ Photos are processed locally and are not uploaded by the studio. Studio does not
 
 See [Privacy and browser requirements](docs/privacy.md) for origin isolation and clearing local data.
 
-## Included teams
+## Built-in organization
 
-Studio includes team presets for Sno-King Jr. Thunderbirds **14UAA Girls** and **18C Szabo**.
+Studio includes **SnoKing Jr Thunderbirds** as one organization with shared home and away jersey colors and crest details across divisions. For each game, use **Our jerseys** to choose **White** or **Color**. No roster or division selection is required.
 
 ## Documentation
 

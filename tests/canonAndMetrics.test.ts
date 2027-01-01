@@ -25,7 +25,6 @@ import {
 import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
-  SNOKING_TEAM_PRESETS,
   type PhotoRecord,
 } from "../src/types.ts";
 
@@ -1435,13 +1434,8 @@ describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
     expect(g).toBeGreaterThan(b + 30);
   });
 
-  it("uses EOS 7D Mark II calibrated defaults and includes Sno-King 14UAA & 18UC presets", () => {
+  it("uses EOS 7D Mark II calibrated defaults", () => {
     expect(DEFAULT_PORTFOLIO_CONFIG.minSharpnessGate).toBe(44);
     expect(DEFAULT_PIPELINE_CONFIG.burstHashSplitDistance).toBe(28);
-    expect(SNOKING_TEAM_PRESETS.map((p) => p.id)).toEqual([
-      "snoking-14uaa-girls",
-      "snoking-18uc-boys",
-    ]);
-    expect(SNOKING_TEAM_PRESETS[1]!.sprocketTeamUrl).toContain("team/62931/program/15064");
   });
 });

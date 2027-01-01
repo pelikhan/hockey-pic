@@ -14,7 +14,7 @@ import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
-  SNOKING_TEAM_PRESETS,
+  SNOKING_ORGANIZATION,
   type BackgroundBlurMode,
   type CropAggressiveness,
   type DiscoveredAsset,
@@ -48,6 +48,7 @@ import {
   WeightControls,
   type DetectedGame,
   type GalleryView,
+  type GameJerseyOption,
 } from "./components";
 import { linkedPhoto } from "./components/galleryLink";
 import { useGalleryLink } from "./components/useGalleryLink";
@@ -81,7 +82,6 @@ import {
 } from "./lib/photoAnalysis";
 import { syncMatchedPlayers, withTeamJersey } from "./lib/portfolioRanker";
 import { sharedTeamJersey } from "./lib/teamJersey";
-import { findTeamPreset, teamPresetById } from "./lib/teamPresets";
 import {
   loadDirectoryHandle,
   loadLatestSessionMeta,
@@ -243,7 +243,6 @@ export function App() {
   const [pipelineConfig, setPipelineConfig] = useState<PipelineConfig>(
     DEFAULT_PIPELINE_CONFIG,
   );
-  const team = findTeamPreset(pipelineConfig.targetTeamName);
   const [weights, setWeights] = useState<ScoringWeights>(DEFAULT_SCORING_WEIGHTS);
   const [portfolioConfig, setPortfolioConfig] = useState<PortfolioConfig>(
     DEFAULT_PORTFOLIO_CONFIG,
@@ -254,7 +253,6 @@ export function App() {
   );
   const [runInFlight, setRunInFlight] = useState(false);
   const [captureResumeQueued, setCaptureResumeQueued] = useState(false);
-  const [captureLimitInput, setCaptureLimitInput] = useState<string | null>(null);
   const [photosPerSecond, setPhotosPerSecond] = useState<number | undefined>(
     undefined,
   );
@@ -339,10 +337,7 @@ export function App() {
         setBackgroundBlur(settings.backgroundBlur);
         setWeights(settings.scoringWeights);
         setPortfolioConfig(settings.portfolioConfig);
-        setPipelineConfig({
-          ...settings.pipelineConfig,
-          targetTeamName: findTeamPreset(settings.pipelineConfig.targetTeamName).teamName,
-        });
+        setPipelineConfig(settings.pipelineConfig);
       } catch {
         // Ignore IndexedDB unavailability in restricted environments
       }
@@ -400,7 +395,6 @@ export function App() {
   );
   const keepLinkedView = useRef(false);
   const changeGame = (start: number | null) => {
-    if (start !== gameStart) setCaptureLimitInput(null);
     if (progress.capturePaused && detectedGames.length > 1 && start !== gameStart) {
       const game = detectedGames.find((g) => g.startTimeMs === start);
       setCaptureResumeQueued(false);
@@ -413,7 +407,7 @@ export function App() {
     !!saveProgress || resetModalOpen;
   useGalleryLink(
     {
-      team: team.id,
+      organization: SNOKING_ORGANIZATION.id,
       game: gameStart,
       filter: galleryView.filter,
       sort: galleryView.sort,
@@ -424,14 +418,10 @@ export function App() {
     (link) => {
       // Restoring a view must not save preferences.
       keepLinkedView.current = allPhotos.length === 0;
-      if (link.team !== team.id) {
-        const next = teamPresetById(link.team);
-        if (next) setPipelineConfig((prev) => ({ ...prev, targetTeamName: next.teamName }));
-      }
       if (link.game && !detectedGames.length && allPhotos.length) {
         setDetectedGames(detectPhotoGames(allPhotos));
       }
-      if (link.game !== gameStart || link.team !== team.id) setRankedOutput(EMPTY_RANKED_OUTPUT);
+      if (link.game !== gameStart) setRankedOutput(EMPTY_RANKED_OUTPUT);
       changeGame(link.game);
       setGalleryView({ ...DEFAULT_GALLERY_VIEW, filter: link.filter, sort: link.sort });
       setLoupeState(null);
@@ -463,14 +453,6 @@ export function App() {
     () => getActiveGamePhotos(allPhotos),
     [allPhotos, getActiveGamePhotos],
   );
-  const captureLimitMin = Math.max(1, activeGamePhotos.filter((p) => p.layer1 !== null).length);
-  const captureLimitValue = captureLimitInput ?? String(activeGamePhotos.length);
-  const captureLimit = Number(captureLimitValue);
-  const captureLimitError = activeGamePhotos.length > 0 &&
-    (!/^\d+$/.test(captureLimitValue) || !Number.isSafeInteger(captureLimit) ||
-      captureLimit < captureLimitMin || captureLimit > activeGamePhotos.length)
-    ? `Enter a whole number from ${captureLimitMin} to ${activeGamePhotos.length}. Already captured photos are included.`
-    : null;
   const learningIds = useMemo(() => activeGamePhotos.flatMap((p) => p.learningId && p.layer1
     ? [p.learningId] : []).join(","), [activeGamePhotos]);
   useEffect(() => {
@@ -510,6 +492,24 @@ export function App() {
       })),
     ];
   }, [detectedGames, allPhotos.length]);
+
+  const gameJerseys: GameJerseyOption[] = useMemo(() => {
+    if (detectedGames.length <= 1) return [];
+    const photoById = new Map(allPhotos.map((p) => [p.id, p]));
+    return detectedGames.map((game) => {
+      const photos: PhotoRecord[] = [];
+      for (const id of game.photoIds) {
+        const photo = photoById.get(id);
+        if (photo) photos.push(photo);
+      }
+      return {
+        id: game.id,
+        label: game.label,
+        photoCount: game.photoCount,
+        teamJersey: sharedTeamJersey(photos),
+      };
+    });
+  }, [allPhotos, detectedGames]);
 
   // Export Photos writes exactly the photos that the gallery shows.
   const galleryPhotos = useMemo(
@@ -586,7 +586,6 @@ export function App() {
         progress.phase === "complete" && reused === discovered.initialPhotos.length;
 
       setAssetMap(discovered.assetMap);
-      setCaptureLimitInput(null);
       setDetectedGames(discovered.games);
       setRankedOutput(EMPTY_RANKED_OUTPUT);
       setLoupeState(null);
@@ -688,9 +687,9 @@ export function App() {
     JSON.stringify([weights, portfolioConfig]) !==
     JSON.stringify([DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG]);
 
-  const handleRunPipeline = useCallback(async (resumeCapture = false) => {
+  const handleRunPipeline = useCallback(async () => {
     const gamePhotos = getActiveGamePhotos();
-    if (gamePhotos.length === 0 || (!resumeCapture && captureLimitError)) return;
+    if (gamePhotos.length === 0) return;
     abortRef.current?.abort();
 
     setCaptureResumeQueued(false);
@@ -764,7 +763,6 @@ export function App() {
         sessionId,
         sourceName: sourceName ?? "Hockey Game",
         photos: gamePhotos,
-        captureLimit: resumeCapture ? undefined : captureLimit,
         assetMap: files,
         roster: [],
         pipelineConfig,
@@ -860,8 +858,6 @@ export function App() {
     }
   }, [
     assetMap,
-    captureLimit,
-    captureLimitError,
     connectSource,
     cropAggressiveness,
     enhanceCropMode,
@@ -968,8 +964,7 @@ export function App() {
       }
 
       if (useDefaultScoring) handleResetControls();
-      // The operator sets only the team. Everything else is part of the filters.
-      const config = { ...DEFAULT_PIPELINE_CONFIG, targetTeamName: team.teamName };
+      const config = DEFAULT_PIPELINE_CONFIG;
       setPipelineConfig(config);
       void saveUserSettings({ pipelineConfig: config }).catch(() => {});
 
@@ -1017,44 +1012,24 @@ export function App() {
       progress,
       reportSourceProblem,
       sessionId,
-      team.teamName,
       updateHistory,
       updatePhotos,
     ],
   );
 
-  const handleSelectTeam = useCallback(
-    (teamId: string) => {
-      const next = teamPresetById(teamId);
-      if (!next) return;
-      const nextConfig = { ...pipelineConfig, targetTeamName: next.teamName };
-      setPipelineConfig(nextConfig);
-      const activeIds = new Set(activeGamePhotos.map((p) => p.id));
-      if (activeIds.size > 0) {
-        updatePhotos(allPhotosRef.current.map((photo) =>
-          activeIds.has(photo.id)
-            ? { ...photo, matchedPlayers: syncMatchedPlayers(photo, [], next.teamName) }
-            : photo,
-        ));
-      }
-      void saveUserSettings({ pipelineConfig: nextConfig }).catch(() => {
-        setAssertiveAnnouncement("Could not save the team preference in this browser.");
-      });
-      setPoliteAnnouncement(`Switched to ${next.label}.`);
-    },
-    [activeGamePhotos, pipelineConfig, updatePhotos],
-  );
-
-  const handleSelectTeamJersey = useCallback(
-    (jersey: JerseyColor | null) => {
-      const ids = new Set(activeGamePhotos.map((p) => p.id));
+  const applyTeamJerseyToPhotos = useCallback(
+    (
+      targetIds: ReadonlySet<string>,
+      jersey: JerseyColor | null,
+      gameLabel?: string,
+    ) => {
       const photos = allPhotosRef.current.map((p) =>
-        ids.has(p.id)
+        targetIds.has(p.id)
           ? withTeamJersey(p, jersey, [], pipelineConfig.targetTeamName)
           : p,
       );
       updatePhotos(photos);
-      const changed = photos.filter((p) => ids.has(p.id));
+      const changed = photos.filter((p) => targetIds.has(p.id));
       void (async () => {
         // Before the first Run there is no saved session, so save all of it.
         const isSaved = (await loadSessionMeta(sessionId)) !== null;
@@ -1074,7 +1049,13 @@ export function App() {
         setAssertiveAnnouncement("Could not save the jersey setting in this browser.");
       });
 
-      const setting = jersey ? `Our team wears ${jersey}.` : "Jersey setting removed.";
+      const setting = gameLabel
+        ? jersey
+          ? `${gameLabel}: our team wears ${jersey}.`
+          : `${gameLabel}: jersey setting removed.`
+        : jersey
+          ? `Our team wears ${jersey}.`
+          : "Jersey setting removed.";
       // Results from an older version of the filters have no measured jersey.
       const needsReset =
         jersey !== null && changed.some((p) => p.layer2 && p.layer2.jerseyColor === undefined);
@@ -1085,12 +1066,31 @@ export function App() {
       setPoliteAnnouncement(message);
     },
     [
-      activeGamePhotos,
-      pipelineConfig,
+      pipelineConfig.targetTeamName,
       sessionId,
       sourceName,
       updatePhotos,
     ],
+  );
+
+  const handleSelectTeamJersey = useCallback(
+    (jersey: JerseyColor | null) => {
+      applyTeamJerseyToPhotos(
+        new Set(activeGamePhotos.map((p) => p.id)),
+        jersey,
+        selectedGame ? `Game ${selectedGame.index}` : undefined,
+      );
+    },
+    [activeGamePhotos, applyTeamJerseyToPhotos, selectedGame],
+  );
+
+  const handleSelectGameTeamJersey = useCallback(
+    (gameId: string, jersey: JerseyColor | null) => {
+      const game = detectedGames.find((g) => g.id === gameId);
+      if (!game) return;
+      applyTeamJerseyToPhotos(game.photoIds, jersey, `Game ${game.index}`);
+    },
+    [applyTeamJerseyToPhotos, detectedGames],
   );
 
   const applyHistoryStep = useCallback(
@@ -1348,9 +1348,8 @@ export function App() {
     activeGamePhotos.length === 0 ? "Open a card or folder first." : null;
   const handleResumeCapture = () => {
     if (captureResumeBlocked || captureResumeQueued) return;
-    setCaptureLimitInput(null);
     if (pipelineStopped) {
-      void handleRunPipeline(true);
+      void handleRunPipeline();
     } else {
       setCaptureResumeQueued(true);
       setPoliteAnnouncement("Capture will resume after the current analysis finishes.");
@@ -1358,7 +1357,7 @@ export function App() {
   };
   useEffect(() => {
     if (captureResumeQueued && progress.capturePaused && progress.phase === "complete" && !runInFlight && !isSaveBusy) {
-      void handleRunPipeline(true);
+      void handleRunPipeline();
     }
   }, [captureResumeQueued, progress.capturePaused, progress.phase, runInFlight, isSaveBusy, handleRunPipeline]);
 
@@ -1423,12 +1422,9 @@ export function App() {
         isSaving={isSaveBusy}
         sourceName={sourceName}
         photoCount={activeGamePhotos.length}
-        runBlocked={captureLimitError}
         exportCount={galleryPhotos.length}
         exportGameCount={exportGameCount}
-        teams={SNOKING_TEAM_PRESETS}
-        selectedTeamId={team.id}
-        onSelectTeam={handleSelectTeam}
+        organization={SNOKING_ORGANIZATION}
         detectedGames={headerDetectedGames}
         selectedGameId={missingGame ? undefined : selectedGame?.id ?? ALL_GAMES_ID}
         onSelectGame={(id) => {
@@ -1436,6 +1432,8 @@ export function App() {
           changeGame(detectedGames.find((game) => game.id === id)?.startTimeMs ?? null);
           setGalleryView((prev) => ({ ...prev, time: null }));
         }}
+        gameJerseys={gameJerseys}
+        onSelectGameTeamJersey={handleSelectGameTeamJersey}
         teamJersey={sharedTeamJersey(activeGamePhotos)}
         onSelectTeamJersey={handleSelectTeamJersey}
         onOpenFolder={() => {
@@ -1523,12 +1521,6 @@ export function App() {
         onResumeCapture={handleResumeCapture}
         captureResumeQueued={captureResumeQueued}
         captureResumeBlocked={captureResumeBlocked}
-        captureLimit={captureLimitValue}
-        captureLimitMin={captureLimitMin}
-        captureLimitMax={activeGamePhotos.length}
-        captureLimitError={captureLimitError}
-        captureLimitDisabled={!pipelineStopped || isSaveBusy || runInFlight}
-        onCaptureLimitChange={setCaptureLimitInput}
         targetCount={portfolioConfig.targetCount * rankedGameCount}
         gameCount={rankedGameCount}
         photosPerSecond={photosPerSecond}
