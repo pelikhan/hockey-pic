@@ -20,6 +20,31 @@ Toggle **List view** for compact previews. Choose a **Sort** field and click **A
 
 In the **Loupe**, press **J** to enter a jersey number and optional name, such as `#14 Alex`. New runs do not identify players automatically; existing matches stay available. Use the gallery's **Assigned** filter to show photos with a manual assignment or saved match from your team.
 
+### Keyboard-first review
+
+The Loupe shows AI suggestions separately from human decisions, with shortcuts beside the controls. Open **Keyboard shortcuts** to rebind the single shared map; there is no legacy preset or hidden alias. Text fields keep native editing keys.
+
+| Default keys | Action |
+| --- | --- |
+| Left / Right | Previous / next queued photo |
+| Up / Down | Previous / next burst frame, including filtered alternatives |
+| R / N | Confirm human review / next unreviewed |
+| F / X / B / T / U | Favorite / exclude / blurry / wrong team / clear decision |
+| 0-5 | Human star rating |
+| J / ; / G | Player and jersey / annotation / reconsider flag |
+| S / D / K | Replace the burst recommendation / keep a distinct moment / select a comparison frame |
+| Q / = / - | Toggle pinned burst comparison / synchronized zoom in / out |
+| Shift + arrow keys | Pan both comparison photos together |
+| H / backslash / I | Hide image overlays / collapse right-hand details / collapse secondary review tools |
+| A | Toggle optional auto-advance |
+| Ctrl/Cmd+Z / Ctrl/Cmd+Shift+Z | Undo / redo |
+
+The burst filmstrip stays visible when secondary review tools are collapsed. **Review tools** starts collapsed and remembers its state, as does the right-hand **Details** pane. Player entry temporarily opens the tools and returns to the uncluttered view after saving or cancelling. To review with minimal chrome, collapse both sections and hide the image controls; keyboard review and burst comparison keep working.
+
+Opening or comparing a photo never marks it reviewed. Confirmation, a saved annotation, or an explicit edit does. A reconsider flag alone does not. Human corrections, notes, timestamps, and the AI assessment/version at each decision are kept separately from live scores in browser storage, survive reranking and reloads, and participate in Undo/Redo. An explicit reset of analysis/operator data still clears them.
+
+Gallery **Human review filters** combine review states with OR, then apply the existing game, gallery tab, search, time, and group filters with AND. Clear the review states to show all; choose **All** in the gallery to include photos outside Best. Progress is per game, and **Resume review** restores the queue and active burst frame after a restart. Notes and decisions save asynchronously; keep this browser's data to preserve them.
+
 The **Captured** stage processes all photos in the game. If capture is paused, use **Resume capture** to process the remaining photos.
 
 For a desktop, Apple Silicon macOS is recommended. WebGPU and the required browser APIs must be available.

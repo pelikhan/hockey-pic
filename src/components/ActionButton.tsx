@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { Tooltip } from "./Tooltip";
+import { shortcutAria, useShortcuts, type ShortcutAction } from "../lib/shortcuts";
 
 export interface ActionButtonProps
   extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "disabled"> {
@@ -12,6 +13,7 @@ export interface ActionButtonProps
   icon?: ReactNode;
   /** Visible macOS shortcut, for example "⌘O". */
   shortcut?: string;
+  action?: ShortcutAction;
 }
 
 export function ActionButton({
@@ -19,17 +21,21 @@ export function ActionButton({
   variant = "default",
   icon,
   shortcut,
+  action,
   className = "",
   onClick,
   children,
   ...rest
 }: ActionButtonProps) {
+  const { label } = useShortcuts();
+  if (action) shortcut = label(action);
   return (
     <Tooltip text={disabledReason}>
       {(tipId) => (
         <button
           type="button"
           {...rest}
+          aria-keyshortcuts={action ? shortcutAria(action) : rest["aria-keyshortcuts"]}
           className={`button button--${variant} ${className}`}
           aria-disabled={disabledReason ? true : undefined}
           aria-describedby={[rest["aria-describedby"], tipId].filter(Boolean).join(" ") || undefined}

@@ -4,6 +4,61 @@ import type { AutoCropResult, PhotoRecord } from "../types";
 import type { LoadPhotoImage } from "./photoPresentation";
 import { useLatestCallback } from "./useLatestCallback";
 
+interface PreviewResource {
+  promise: Promise<string | null>;
+  url?: string;
+  image?: HTMLImageElement;
+  users: number;
+  disposed?: boolean;
+}
+
+const previewResources = new Map<string, PreviewResource>();
+const MAX_IDLE_PREVIEWS = 32;
+
+function trimPreviews() {
+  const idle = [...previewResources].filter(([, resource]) => resource.users === 0);
+  for (const [key, resource] of idle.slice(0, Math.max(0, idle.length - MAX_IDLE_PREVIEWS))) {
+    previewResources.delete(key);
+    resource.disposed = true;
+    if (resource.url) URL.revokeObjectURL(resource.url);
+    resource.image?.removeAttribute("src");
+  }
+}
+
+function acquirePreview(key: string, load: () => Promise<Blob | null>) {
+  let resource = previewResources.get(key);
+  if (!resource) {
+    const entry: PreviewResource = { users: 0, promise: Promise.resolve(null) };
+    entry.promise = load().then(async (blob) => {
+      if (entry.disposed) return null;
+      if (!blob) {
+        if (previewResources.get(key) === entry) previewResources.delete(key);
+        return null;
+      }
+      entry.url = URL.createObjectURL(blob);
+      entry.image = new Image();
+      entry.image.src = entry.url;
+      await entry.image.decode();
+      if (entry.disposed) return null;
+      return entry.url;
+    }).catch((error: unknown) => {
+      if (previewResources.get(key) === entry) previewResources.delete(key);
+      if (entry.url) URL.revokeObjectURL(entry.url);
+      throw error;
+    });
+    previewResources.set(key, entry);
+    resource = entry;
+  }
+  // Map insertion order is the LRU order; decoded neighbors survive unmounts.
+  previewResources.delete(key);
+  previewResources.set(key, resource);
+  resource.users++;
+  return {
+    resource,
+    release: () => { resource.users--; trimPreviews(); },
+  };
+}
+
 export interface ImageSize {
   width: number;
   height: number;
@@ -39,7 +94,7 @@ export function croppedImageStyles(
   };
 }
 
-/** Loads a photo blob on mount and releases its object URL on unmount. */
+/** Keeps a bounded decoded working set so returning to a nearby frame needs no decode. */
 export function PhotoImage({ photo, variant, loadImage, alt, crop, onReady }: PhotoImageProps) {
   const load = useLatestCallback(loadImage);
   const ready = useLatestCallback((size: ImageSize | null) => onReady?.(photo.id, size));
@@ -57,16 +112,18 @@ export function PhotoImage({ photo, variant, loadImage, alt, crop, onReady }: Ph
 
   useEffect(() => {
     let cancelled = false;
-    let url: string | null = null;
     setState({ url: null, failed: false });
-    load(photo, variant).then(
-      (blob) => {
+    const { resource, release } = acquirePreview(
+      JSON.stringify([photo.sessionId, photo.id, photo.fingerprint, hasMetrics, variant]),
+      () => load(photo, variant),
+    );
+    resource.promise.then(
+      (url) => {
         if (cancelled) return;
-        if (!blob) {
+        if (!url) {
           if (photo.stageStatus !== "discovered" || hasMetrics) fail();
           return;
         }
-        url = URL.createObjectURL(blob);
         setState({ url, failed: false });
       },
       () => {
@@ -75,11 +132,11 @@ export function PhotoImage({ photo, variant, loadImage, alt, crop, onReady }: Ph
     );
     return () => {
       cancelled = true;
-      if (url) URL.revokeObjectURL(url);
+      release();
     };
     // Score updates replace the record without changing its pixels.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [photo.id, photo.fingerprint, hasMetrics, variant, load, fail]);
+  }, [photo.sessionId, photo.id, photo.fingerprint, hasMetrics, variant, load, fail]);
 
   if (state.url) {
     const handleLoad = (event: React.SyntheticEvent<HTMLImageElement>) => {
