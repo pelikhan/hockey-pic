@@ -160,6 +160,18 @@ export function LabellingWorkspace({
   // never overwrite each other from a stale render closure.
   const latestLabelsRef = useRef<Map<string, EvalPhotoLabel | null>>(new Map());
 
+  // Tracks the photo currently shown in the preview and its live Jersey/Notes
+  // draft values so any uncommitted text is flushed to EXIF the instant the
+  // image leaves the preview (navigation, filter change, tab hide, or exit).
+  const activeDraftRef = useRef<{
+    item: EvalPhotoItem;
+    jersey: string;
+    notes: string;
+  } | null>(null);
+
+  // Active EXIF write promises so Exit / Change Folder can await completion.
+  const inFlightPromisesRef = useRef<Set<Promise<void>>>(new Set());
+
   // Per-file coalescing write queue so rapid keystrokes never race on disk.
   const writeQueuesRef = useRef<
     Map<
@@ -319,14 +331,6 @@ export function LabellingWorkspace({
     }
   }, [visibleItems, currentId]);
 
-  // Sync draft text inputs when switching photos.
-  useEffect(() => {
-    setJerseyDraft(currentItem?.label?.jersey ?? "");
-    setNotesDraft(currentItem?.label?.notes ?? "");
-    setZoomed(false);
-    setZoomOrigin({ x: 50, y: 50 });
-  }, [currentItem?.id]);
-
   // Load current photo URL and preload immediate neighbors.
   const ensureObjectUrl = useCallback(async (item: EvalPhotoItem): Promise<string | null> => {
     const existing = urlCacheRef.current.get(item.id);
@@ -399,7 +403,7 @@ export function LabellingWorkspace({
       queue.running = true;
       setInFlightCount((c) => c + 1);
 
-      void (async () => {
+      const writePromise = (async () => {
         try {
           while (queue.pending) {
             const job = queue.pending;
@@ -416,9 +420,19 @@ export function LabellingWorkspace({
           setInFlightCount((c) => Math.max(0, c - 1));
         }
       })();
+      inFlightPromisesRef.current.add(writePromise);
+      void writePromise.finally(() => {
+        inFlightPromisesRef.current.delete(writePromise);
+      });
     },
     [],
   );
+
+  const waitForAllWrites = useCallback(async () => {
+    while (inFlightPromisesRef.current.size > 0) {
+      await Promise.allSettled([...inFlightPromisesRef.current]);
+    }
+  }, []);
 
   const getLatestLabel = useCallback((item: EvalPhotoItem): EvalPhotoLabel | null => {
     return latestLabelsRef.current.has(item.id)
@@ -461,9 +475,66 @@ export function LabellingWorkspace({
     [autoAdvance, currentIndex, enqueueExifWrite, getLatestLabel, visibleItems],
   );
 
+  const flushActiveDraft = useCallback(() => {
+    const draft = activeDraftRef.current;
+    if (!draft) return;
+    const latest = getLatestLabel(draft.item);
+    const currentJersey = latest?.jersey ?? "";
+    const currentNotes = latest?.notes ?? "";
+    const nextJersey = draft.jersey.trim();
+    const nextNotes = draft.notes.trim();
+    if (nextJersey === currentJersey && nextNotes === currentNotes) return;
+    const nextLabel = updateLabelMetadata(latest, {
+      jersey: nextJersey,
+      notes: nextNotes,
+    });
+    commitLabel(
+      draft.item,
+      nextLabel,
+      `Updated details on ${draft.item.fileName}`,
+    );
+  }, [commitLabel, getLatestLabel]);
+
+  // Flush any pending draft the moment an image leaves the preview (navigation,
+  // filter change, auto-advance, or unmount) and hydrate drafts for the next photo.
+  const flushOnLeave = useLatestCallback(() => {
+    flushActiveDraft();
+  });
+
+  useEffect(() => {
+    const nextJersey = currentItem ? (getLatestLabel(currentItem)?.jersey ?? "") : "";
+    const nextNotes = currentItem ? (getLatestLabel(currentItem)?.notes ?? "") : "";
+    setJerseyDraft(nextJersey);
+    setNotesDraft(nextNotes);
+    activeDraftRef.current = currentItem
+      ? { item: currentItem, jersey: nextJersey, notes: nextNotes }
+      : null;
+    setZoomed(false);
+    setZoomOrigin({ x: 50, y: 50 });
+
+    return () => {
+      flushOnLeave();
+    };
+  }, [currentItem?.id, flushOnLeave, getLatestLabel]);
+
+  // Flush pending drafts if the user hides the tab or closes the page.
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") flushOnLeave();
+    };
+    const onPageHide = () => flushOnLeave();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [flushOnLeave]);
+
   const handleVerdict = useCallback(
     (verdict: EvalVerdict) => {
       if (!currentItem) return;
+      flushActiveDraft();
       const nextLabel = applyVerdictToLabel(getLatestLabel(currentItem), verdict);
       commitLabel(
         currentItem,
@@ -472,19 +543,25 @@ export function LabellingWorkspace({
         { advance: true },
       );
     },
-    [commitLabel, currentItem, getLatestLabel],
+    [commitLabel, currentItem, flushActiveDraft, getLatestLabel],
   );
 
   const handleClearLabel = useCallback(() => {
-    if (!currentItem || !getLatestLabel(currentItem)) return;
-    commitLabel(currentItem, null, `Cleared label on ${currentItem.fileName}`);
+    if (!currentItem) return;
+    if (activeDraftRef.current?.item.id === currentItem.id) {
+      activeDraftRef.current.jersey = "";
+      activeDraftRef.current.notes = "";
+    }
     setJerseyDraft("");
     setNotesDraft("");
+    if (!getLatestLabel(currentItem)) return;
+    commitLabel(currentItem, null, `Cleared label on ${currentItem.fileName}`);
   }, [commitLabel, currentItem, getLatestLabel]);
 
   const handleRating = useCallback(
     (rating: number) => {
       if (!currentItem) return;
+      flushActiveDraft();
       const nextLabel = applyRatingToLabel(getLatestLabel(currentItem), rating);
       commitLabel(
         currentItem,
@@ -492,12 +569,13 @@ export function LabellingWorkspace({
         `Rated ${currentItem.fileName} ${rating}★`,
       );
     },
-    [commitLabel, currentItem, getLatestLabel],
+    [commitLabel, currentItem, flushActiveDraft, getLatestLabel],
   );
 
   const handleToggleTag = useCallback(
     (tag: EvalReasonTag) => {
       if (!currentItem) return;
+      flushActiveDraft();
       const nextLabel = toggleTagOnLabel(getLatestLabel(currentItem), tag);
       const added = nextLabel.tags.includes(tag);
       const meta = EVAL_TAG_META.find((m) => m.id === tag);
@@ -507,30 +585,32 @@ export function LabellingWorkspace({
         `${added ? "Added" : "Removed"} ${meta?.label ?? tag} on ${currentItem.fileName}`,
       );
     },
-    [commitLabel, currentItem, getLatestLabel],
+    [commitLabel, currentItem, flushActiveDraft, getLatestLabel],
   );
 
   const commitDraftFields = useCallback(
     (patch: { jersey?: string; notes?: string }) => {
       if (!currentItem) return;
-      const latest = getLatestLabel(currentItem);
-      const currentJersey = latest?.jersey ?? "";
-      const currentNotes = latest?.notes ?? "";
-      const nextJersey = (patch.jersey ?? currentJersey).trim();
-      const nextNotes = (patch.notes ?? currentNotes).trim();
-      if (nextJersey === currentJersey && nextNotes === currentNotes) return;
-      const nextLabel = updateLabelMetadata(latest, {
-        jersey: nextJersey,
-        notes: nextNotes,
-      });
-      commitLabel(
-        currentItem,
-        nextLabel,
-        `Updated details on ${currentItem.fileName}`,
-      );
+      if (activeDraftRef.current?.item.id === currentItem.id) {
+        if (patch.jersey !== undefined) activeDraftRef.current.jersey = patch.jersey;
+        if (patch.notes !== undefined) activeDraftRef.current.notes = patch.notes;
+      }
+      flushActiveDraft();
     },
-    [commitLabel, currentItem, getLatestLabel],
+    [currentItem, flushActiveDraft],
   );
+
+  const handleExit = useCallback(async () => {
+    flushActiveDraft();
+    await waitForAllWrites();
+    onExit();
+  }, [flushActiveDraft, onExit, waitForAllWrites]);
+
+  const handleChangeFolder = useCallback(async () => {
+    flushActiveDraft();
+    await waitForAllWrites();
+    onChangeFolder();
+  }, [flushActiveDraft, onChangeFolder, waitForAllWrites]);
 
   const handleUndo = useCallback(() => {
     const last = undoStack[undoStack.length - 1];
@@ -542,9 +622,15 @@ export function LabellingWorkspace({
       recordUndo: false,
       advance: false,
     });
+    const prevJersey = last.previousLabel?.jersey ?? "";
+    const prevNotes = last.previousLabel?.notes ?? "";
+    if (activeDraftRef.current?.item.id === target.id) {
+      activeDraftRef.current.jersey = prevJersey;
+      activeDraftRef.current.notes = prevNotes;
+    }
     setCurrentId(target.id);
-    setJerseyDraft(last.previousLabel?.jersey ?? "");
-    setNotesDraft(last.previousLabel?.notes ?? "");
+    setJerseyDraft(prevJersey);
+    setNotesDraft(prevNotes);
   }, [commitLabel, items, undoStack]);
 
   const navigateBy = useCallback(
@@ -580,9 +666,11 @@ export function LabellingWorkspace({
   }, []);
 
   const handleExportJson = useCallback(() => {
+    flushActiveDraft();
     const labelsMap: Record<string, EvalPhotoLabel> = {};
     for (const item of items) {
-      if (item.label) labelsMap[item.relativePath] = item.label;
+      const latest = getLatestLabel(item);
+      if (latest) labelsMap[item.relativePath] = latest;
     }
     const payload = {
       schema: EVAL_LABEL_SCHEMA,
@@ -600,7 +688,7 @@ export function LabellingWorkspace({
     link.download = `${dirHandle.name || "eval-suite"}-labels.json`;
     link.click();
     URL.revokeObjectURL(url);
-  }, [dirHandle.name, items, summary]);
+  }, [dirHandle.name, flushActiveDraft, getLatestLabel, items, summary]);
 
   const handleStageClick = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
@@ -735,7 +823,9 @@ export function LabellingWorkspace({
           <button
             type="button"
             className="button"
-            onClick={onExit}
+            onClick={() => {
+              void handleExit();
+            }}
             disabled={inFlightCount > 0}
             title={inFlightCount > 0 ? "Wait for EXIF writes to finish." : "Return to Studio"}
           >
@@ -840,7 +930,9 @@ export function LabellingWorkspace({
             <button
               type="button"
               className="button"
-              onClick={onChangeFolder}
+              onClick={() => {
+                void handleChangeFolder();
+              }}
               disabled={inFlightCount > 0}
             >
               <FolderOpen size={14} aria-hidden="true" />
@@ -1171,7 +1263,13 @@ export function LabellingWorkspace({
                   maxLength={16}
                   placeholder="e.g. 17 or G31"
                   value={jerseyDraft}
-                  onChange={(event) => setJerseyDraft(event.target.value)}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setJerseyDraft(value);
+                    if (activeDraftRef.current?.item.id === currentItem.id) {
+                      activeDraftRef.current.jersey = value;
+                    }
+                  }}
                   onBlur={() => commitDraftFields({ jersey: jerseyDraft })}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
@@ -1194,7 +1292,13 @@ export function LabellingWorkspace({
                   maxLength={500}
                   placeholder="Optional ground-truth note stored in EXIF…"
                   value={notesDraft}
-                  onChange={(event) => setNotesDraft(event.target.value)}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setNotesDraft(value);
+                    if (activeDraftRef.current?.item.id === currentItem.id) {
+                      activeDraftRef.current.notes = value;
+                    }
+                  }}
                   onBlur={() => commitDraftFields({ notes: notesDraft })}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
