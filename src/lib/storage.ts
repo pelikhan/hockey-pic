@@ -282,7 +282,7 @@ export function createDefaultUserSettings(): UserSettingsRecord {
     portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG },
     exportOptions: { ...DEFAULT_EXPORT_OPTIONS },
     rosterEdits: {},
-    backgroundBlur: "auto",
+    backgroundBlur: "off",
     updatedAtMs: Date.now(),
   };
 }
@@ -473,9 +473,9 @@ export function restoreScoringWeights(saved: Partial<ScoringWeights> & { sharpne
 }
 
 function restoreBackgroundBlur(value: unknown): BackgroundBlurMode {
-  if (value === "off" || value === false) return "off";
+  if (value === "auto") return "auto";
   if (value === "on" || value === true) return "on";
-  return "auto";
+  return "off";
 }
 
 export async function loadUserSettings(): Promise<UserSettingsRecord> {

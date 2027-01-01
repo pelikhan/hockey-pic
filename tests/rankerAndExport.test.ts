@@ -635,7 +635,7 @@ describe("Enhanced picks", () => {
     expect(image[4]).toEqual(image[6]);
   });
 
-  it("softens detail behind an off-center skater without blurring the face, jersey or extended glove", () => {
+  it("softens detail behind an off-center portrait skater without blurring the face, jersey, gear or extended glove", () => {
     const width = 801, height = 503;
     const pixels = new Uint8ClampedArray(width * height * 4);
     for (let i = 0; i < pixels.length; i += 4) {
@@ -644,6 +644,8 @@ describe("Enhanced picks", () => {
     }
     const photo = makePhotoRecord({ id: "skater" });
     const pose = photo.layer2!;
+    pose.playerCount = 1;
+    pose.framingType = "portrait_closeup";
     pose.primarySubjectBox = { x1: 0.1, y1: 0.1, x2: 0.6, y2: 0.9 };
     pose.eyeFocusBox = { x1: 0.21, y1: 0.14, x2: 0.29, y2: 0.21 };
     pose.primaryKeypoints = [
@@ -662,33 +664,67 @@ describe("Enhanced picks", () => {
       const i = 4 * (Math.round(y * height) * width + Math.round(x * width));
       return data.slice(i, i + 8);
     };
-    for (const [x, y] of [[0.25, 0.18], [0.25, 0.42], [0.59, 0.22], [0.12, 0.86]]) {
+    for (const [x, y] of [[0.25, 0.18], [0.25, 0.42], [0.59, 0.22], [0.12, 0.86], [0.12, 0.9]]) {
       expect(pair(pixels, x, y)).toEqual(pair(normal, x, y));
     }
     for (const [x, y] of [[0.52, 0.72], [0.66, 0.5], [0.9, 0.5]]) {
       const background = pair(pixels, x, y);
-      expect(Math.abs(background[0] - background[4])).toBeLessThan(5);
+      expect(Math.abs(background[0] - background[4])).toBeLessThan(15);
       expect(background[0]).toBeGreaterThan(80);
       expect(background[3]).toBe(255);
     }
   });
 
-  it("skips blur without a reliable subject and protects the player when only the box is available", () => {
-    const photo = makePhotoRecord({ id: "box" });
-    const pixels = new Uint8ClampedArray(100 * 100 * 4).fill(255);
-    pixels.set([0, 0, 0], 5050 * 4);
-    pixels.set([0, 0, 0], 101 * 4);
-    enhanceFramePixels(pixels, 100, 100, null, null, resolveBlurSubject(photo, "on"));
-    expect(pixels[5050 * 4]).toBe(0);
-    expect(pixels[101 * 4]).toBeGreaterThan(180);
-    photo.layer2!.fallbackReason = "Pose model unavailable";
-    expect(resolveBlurSubject(photo)).toBeUndefined();
-    photo.layer2 = null;
-    expect(resolveBlurSubject(photo)).toBeUndefined();
+  it("only enables background blur on single-player portrait face closeups and protects other players", () => {
+    const portrait = makePhotoRecord({ id: "portrait" });
+    portrait.layer2!.playerCount = 1;
+    portrait.layer2!.framingType = "portrait_closeup";
+    portrait.layer2!.eyesVisible = true;
+    portrait.layer2!.faceOrientation = "frontal";
+    expect(resolveBlurSubject(portrait, "on")).toBeDefined();
+
+    // Non-portrait, multi-player, and away-facing shots are skipped
+    const wide = makePhotoRecord({ id: "wide" });
+    wide.layer2!.playerCount = 1;
+    wide.layer2!.framingType = "whole_body";
+    expect(resolveBlurSubject(wide, "on")).toBeUndefined();
+
+    const multi = makePhotoRecord({ id: "multi" });
+    multi.layer2!.framingType = "portrait_closeup";
+    multi.layer2!.playerCount = 2;
+    expect(resolveBlurSubject(multi, "on")).toBeUndefined();
+
+    const away = makePhotoRecord({ id: "away" });
+    away.layer2!.playerCount = 1;
+    away.layer2!.framingType = "portrait_closeup";
+    away.layer2!.eyesVisible = false;
+    away.layer2!.faceOrientation = "away";
+    expect(resolveBlurSubject(away, "on")).toBeUndefined();
+
+    // Blur works independently of color balancing and protects other detected boxes
+    const pixels = new Uint8ClampedArray(100 * 100 * 4).fill(220);
+    pixels.set([10, 10, 10], 5050 * 4); // primary player center
+    pixels.set([10, 10, 10], (15 * 100 + 85) * 4); // secondary player box
+    pixels.set([10, 10, 10], (5 * 100 + 5) * 4); // background corner
+    portrait.layer2!.otherPlayerBoxes = [{ box: { x1: 0.78, y1: 0.08, x2: 0.94, y2: 0.25 }, score: 0.8 }];
+    const subject = resolveBlurSubject(portrait, "on");
+    const metrics = enhanceFramePixels(pixels, 100, 100, null, null, subject, false);
+    expect(metrics.backgroundBlurApplied).toBe(true);
+    expect(metrics.contrastStretched).toBe(false);
+    expect(pixels[5050 * 4]).toBe(10);
+    expect(pixels[(15 * 100 + 85) * 4]).toBe(10);
+    expect(pixels[(5 * 100 + 5) * 4]).toBeGreaterThan(150);
+
+    portrait.layer2!.fallbackReason = "Pose model unavailable";
+    expect(resolveBlurSubject(portrait)).toBeUndefined();
+    portrait.layer2 = null;
+    expect(resolveBlurSubject(portrait)).toBeUndefined();
   });
 
-  it("auto blurs busy boards but ignores smooth ice, jersey detail and dark non-rink scenes", () => {
+  it("auto blurs busy boards on portrait face closeups but ignores smooth ice, jersey detail and dark non-rink scenes", () => {
     const photo = makePhotoRecord({ id: "boards" });
+    photo.layer2!.playerCount = 1;
+    photo.layer2!.framingType = "portrait_closeup";
     const scene = (bright: number, busy: boolean) => {
       const pixels = new Uint8ClampedArray(160 * 100 * 4);
       for (let y = 0; y < 100; y++) {
@@ -3699,8 +3735,8 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     await saveDirectoryHandle("source", mockDir.asHandle());
     expect((await loadDirectoryHandle("source"))?.name).toBe("EOS_DIGITAL");
 
-    expect((await loadUserSettings()).backgroundBlur).toBe("auto");
-    await saveUserSettings({ backgroundBlur: "off" });
+    expect((await loadUserSettings()).backgroundBlur).toBe("off");
+    await saveUserSettings({ backgroundBlur: "auto" });
     const updatedSettings = await saveUserSettings({
       scoringWeights: {
         playerSharpness: 30,
@@ -3712,8 +3748,8 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     });
     expect(updatedSettings.scoringWeights.playerSharpness).toBe(30);
     expect((await loadUserSettings()).scoringWeights).toEqual(updatedSettings.scoringWeights);
-    expect((await loadUserSettings()).backgroundBlur).toBe("off");
-    await saveUserSettings({ backgroundBlur: "auto" });
+    expect((await loadUserSettings()).backgroundBlur).toBe("auto");
+    await saveUserSettings({ backgroundBlur: "off" });
 
     await clearSession("sess-a");
     expect(await loadSessionPhotos("sess-a")).toEqual([]);

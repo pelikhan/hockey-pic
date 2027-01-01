@@ -348,7 +348,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           )}
           {props.onBackgroundBlur && (
             <BackgroundBlurSelect
-              value={props.backgroundBlur ?? "auto"}
+              value={props.backgroundBlur ?? "off"}
               disabled={isSaving}
               onChange={props.onBackgroundBlur}
             />

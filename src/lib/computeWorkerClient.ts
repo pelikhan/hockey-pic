@@ -407,7 +407,7 @@ export class ComputeWorkerClient {
     assetMap,
     destination,
     cropMode = "original",
-    backgroundBlur = "auto",
+    backgroundBlur = "off",
     organizePanoramicSubfolders,
     signal,
     onProgress,

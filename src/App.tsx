@@ -262,7 +262,7 @@ export function App() {
   const [enhancedFolder, setEnhancedFolder] = useState<FileSystemDirectoryHandle | null>(null);
   const [enhanceAfterRun, setEnhanceAfterRun] = useState(false);
   const [enhanceCropMode, setEnhanceCropMode] = useState<EnhanceCropMode>("original");
-  const [backgroundBlur, setBackgroundBlur] = useState<BackgroundBlurMode>("auto");
+  const [backgroundBlur, setBackgroundBlur] = useState<BackgroundBlurMode>("off");
   const [pendingEnhancement, setPendingEnhancement] = useState<FileSystemDirectoryHandle | null>(null);
   const saveAbortRef = useRef<AbortController | null>(null);
   const [politeAnnouncement, setPoliteAnnouncement] = useState("");

@@ -19,9 +19,9 @@ export function BackgroundBlurSelect({ value, onChange, disabled }: {
           if (mode === "auto" || mode === "on" || mode === "off") onChange(mode);
         }}
       >
-        <option value="auto">Auto (rink and boards)</option>
-        <option value="on">On (when a player is detected)</option>
         <option value="off">Off</option>
+        <option value="auto">Auto (portrait face closeups on rink)</option>
+        <option value="on">On (portrait face closeups)</option>
       </select>
     </p>
   );

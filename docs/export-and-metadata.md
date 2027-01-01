@@ -55,7 +55,7 @@ Up to three local workers:
 
 If the global correction would darken an already shaded eye area, the shadow guard gently lifts shadows around the main player's visible eyes. It skips uncertain detections, tiny or partially cropped eye regions and well-lit faces. Use the Loupe's **Before/After** view to preview the correction.
 
-**Background blur** defaults to **Auto**. It looks for bright ice or boards and distracting detail outside the main player, leaving smooth backgrounds alone. In **Enhance picks** or the Loupe's **Enhancement preview**, choose **Off** to disable blur or **On** to use it whenever a player is detected. The choice is remembered for all picks, even with auto-crop off. The Loupe shows whether Auto applied blur. The effect estimates the player's outline from the pose, so fine details such as sticks can soften. Without a reliable player detection, blur is skipped.
+**Background blur** defaults to **Off**. It only activates on single-player portrait face closeups (`portrait_closeup` with a visible face) and applies a subtle defocus while keeping detected players, bulky hockey gear, and sticks sharp. In **Enhance picks** or the Loupe preview pane (separately from color balancing), choose **Auto** to soften bright rink/board backgrounds or **On** to apply it on eligible portrait face closeups. The choice is remembered for all picks, even with auto-crop off. The Loupe shows whether blur was applied or skipped.
 
 Output names include rank and source photo name, for example `R0001_IMG_1234.jpg`. RAW+JPEG pairs use the JPEG. RAW-only picks use the embedded camera JPEG.
 

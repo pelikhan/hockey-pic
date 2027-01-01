@@ -158,11 +158,17 @@ export interface AutoCropResult {
 
 export type BackgroundBlurMode = "auto" | "on" | "off";
 
-export interface BlurSubject {
-  mode: "auto" | "on";
+export interface BlurPlayerMask {
   box: BoundingBoxNormalized;
+  keypoints?: Keypoint2D[] | null;
+  eyeFocusBox?: BoundingBoxNormalized | null;
+}
+
+export interface BlurSubject extends BlurPlayerMask {
+  mode: "auto" | "on";
   keypoints: Keypoint2D[] | null;
   eyeFocusBox: BoundingBoxNormalized | null;
+  otherPlayers?: BlurPlayerMask[];
 }
 
 export interface EnhancementSource {
@@ -177,6 +183,7 @@ export interface EnhancementSource {
 
 export interface EnhancementPreviewOptions {
   cropRect?: BoundingBoxNormalized | null;
+  colorBalance?: boolean;
   blurSubject?: BlurSubject;
   eyeBox?: BoundingBoxNormalized | null;
   maxDim?: number;

@@ -838,11 +838,12 @@ describe("preview pane main player ID assignment", () => {
     expect(html).toContain("Main player · #99");
     expect(html).toContain('aria-label="Reset main player to automatic detection"');
     expect(html).toMatch(/aria-keyshortcuts="E"[^>]*aria-pressed="true"[^>]*>.*Enhance preview/);
-    expect(html).toContain("Enhanced preview");
+    expect(html).toMatch(/aria-pressed="true"[^>]*>.*Blur: On/);
+    expect(html).toContain("Color balance preview");
     expect(html).toContain("Enhancement preview");
     expect(html).toMatch(/<input type="checkbox" checked=""\/>Preview export enhancements/);
-    expect(html).toContain('value="on" selected="">On (when a player is detected)');
-    expect(html).toContain("Blur skipped for this photo.");
+    expect(html).toContain('value="on" selected="">On (portrait face closeups)');
+    expect(html).toContain("Only single-player portrait face closeups support background blur.");
     expect(html).toContain('aria-label="Before and after view"');
     expect(html).toMatch(/aria-pressed="true">Split<\/button>/);
   });

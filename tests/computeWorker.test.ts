@@ -316,7 +316,7 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
       });
 
       expect(requests).toHaveLength(1);
-      expect(requests[0]).toHaveProperty("source.blurSubject.mode", "auto");
+      expect((requests[0] as { source?: { blurSubject?: unknown } }).source?.blurSubject).toBeUndefined();
       expect(requests[0]).toMatchObject({
         type: "enhance_pick",
         organizePanoramicSubfolders: true,
@@ -335,8 +335,18 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
         failedFiles: [],
       });
 
+      const portraitPhoto: PhotoRecord = {
+        ...photo,
+        layer2: {
+          ...photo.layer2!,
+          playerCount: 1,
+          framingType: "portrait_closeup",
+          eyesVisible: true,
+          faceOrientation: "frontal",
+        },
+      };
       await client.enhancePicks({
-        photos: [photo], assetMap, cropMode: "none", backgroundBlur: "on",
+        photos: [portraitPhoto], assetMap, cropMode: "none", backgroundBlur: "on",
         destination: { name: "Prints" } as FileSystemDirectoryHandle,
         signal: new AbortController().signal, onProgress: () => {},
       });

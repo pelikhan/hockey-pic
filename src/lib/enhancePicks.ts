@@ -227,34 +227,42 @@ export function enhanceFramePixels(
   cropRect?: BoundingBoxNormalized | null,
   eyeBox?: BoundingBoxNormalized | null,
   blurSubject?: BlurSubject,
+  colorBalance = true,
 ): EnhancementMetrics {
-  const whiteBalance = measureRinkWhiteBalance(data);
+  const whiteBalance = colorBalance ? measureRinkWhiteBalance(data) : { gr: 1, gg: 1, gb: 1 };
   const histogram = new Uint32Array(256);
   let samples = 0;
 
   const cropPixels = cropRect ? normalizedRectToPixelRect(cropRect, width, height) : null;
-  if (cropPixels && (cropPixels.sw < width || cropPixels.sh < height)) {
-    const { sx, sy, sw, sh } = cropPixels;
-    const cropPixelCount = sw * sh;
-    const pixelStride = Math.max(1, Math.floor(cropPixelCount / 200_000));
-    for (let p = 0; p < cropPixelCount; p += pixelStride) {
-      const row = sy + Math.floor(p / sw);
-      const col = sx + (p % sw);
-      histogram[lumaAt(data, (row * width + col) * 4)]++;
-      samples++;
-    }
-  } else {
-    const stride = 4 * Math.max(1, Math.floor(data.length / (4 * 200_000)));
-    for (let i = 0; i < data.length; i += stride) {
-      histogram[lumaAt(data, i)]++;
-      samples++;
+  if (colorBalance) {
+    if (cropPixels && (cropPixels.sw < width || cropPixels.sh < height)) {
+      const { sx, sy, sw, sh } = cropPixels;
+      const cropPixelCount = sw * sh;
+      const pixelStride = Math.max(1, Math.floor(cropPixelCount / 200_000));
+      for (let p = 0; p < cropPixelCount; p += pixelStride) {
+        const row = sy + Math.floor(p / sw);
+        const col = sx + (p % sw);
+        histogram[lumaAt(data, (row * width + col) * 4)]++;
+        samples++;
+      }
+    } else {
+      const stride = 4 * Math.max(1, Math.floor(data.length / (4 * 200_000)));
+      for (let i = 0; i < data.length; i += stride) {
+        histogram[lumaAt(data, i)]++;
+        samples++;
+      }
     }
   }
 
+  const curve = colorBalance
+    ? buildToneCurve(histogram, samples)
+    : { scale: new Float32Array(256).fill(1), low: 0, median: 128, high: 255, black: 0, white: 255, gamma: 1, contrastStretched: false };
+  if (colorBalance) {
+    applyRebalance(data, whiteBalance, curve.scale, eyeRegion(eyeBox, width, height, cropPixels));
+  }
+  const otherBoxes = (blurSubject?.otherPlayers ?? []).map((p) => p.box);
   const backgroundBlurApplied = !!blurSubject && (blurSubject.mode === "on" ||
-    hasDetailedRinkBackground(data, width, height, blurSubject.box));
-  const curve = buildToneCurve(histogram, samples);
-  applyRebalance(data, whiteBalance, curve.scale, eyeRegion(eyeBox, width, height, cropPixels));
+    hasDetailedRinkBackground(data, width, height, blurSubject.box, otherBoxes));
   if (backgroundBlurApplied) blurBackground(data, width, height, blurSubject);
   return {
     whiteBalance,
@@ -306,7 +314,13 @@ export async function createEnhancedPreview(
       ctx.drawImage(bitmap, 0, 0, width, height);
       const frame = ctx.getImageData(0, 0, width, height);
       const metrics = enhanceFramePixels(
-        frame.data, width, height, options?.cropRect, options?.eyeBox, options?.blurSubject,
+        frame.data,
+        width,
+        height,
+        options?.cropRect,
+        options?.eyeBox,
+        options?.blurSubject,
+        options?.colorBalance ?? true,
       );
       ctx.putImageData(frame, 0, 0);
       const outBitmap =
