@@ -923,6 +923,11 @@ button.platform-pill:hover {
   line-height: 24px;
 }
 
+.funnel__note--compact {
+  padding-block: 4px;
+  line-height: 16px;
+}
+
 .text-button {
   min-block-size: 24px;
   padding: 0;

@@ -197,7 +197,7 @@ describe("platform gate", () => {
 describe("Funnel telemetry", () => {
   const render = (
     progress: Partial<PipelineProgress>,
-    state: Partial<Pick<FunnelTelemetryProps, "captureResumeQueued" | "captureResumeBlocked" | "photos">> = {},
+    state: Partial<Pick<FunnelTelemetryProps, "captureResumeQueued" | "captureResumeBlocked" | "forecast" | "gameCount" | "photos">> = {},
   ) => renderToStaticMarkup(createElement(FunnelTelemetry, {
     progress: { ...createInitialProgress(48), layer1Completed: 12, ...progress },
     onPauseCapture: vi.fn(), onResumeCapture: vi.fn(),
@@ -240,6 +240,19 @@ describe("Funnel telemetry", () => {
     expect(markup).not.toContain("Process up to");
     expect(markup).not.toContain('type="number"');
     expect(markup).toContain('class="funnel__stages" role="list">');
+  });
+
+  it("shows capture scope and estimate in one note without repeating the single-game scope", () => {
+    const seconds = { previews: 120, pose: 0, playerSharp: 0, action: 0 };
+    const forecast = { totalSeconds: 120, seconds, stageLeftSeconds: seconds, isRough: false };
+    expect(render({ phase: "idle" }, { gameCount: 4, forecast })).toContain(">4 games · 2 min</span>");
+    const singleGame = render({ phase: "idle" }, { forecast });
+    expect(singleGame).toContain(">2 min</span>");
+    expect(singleGame).not.toContain("in this game");
+    const short = { ...seconds, previews: 30 };
+    expect(render({ phase: "idle" }, { gameCount: 4, forecast: { ...forecast, seconds: short, stageLeftSeconds: short } }))
+      .toContain(">4 games · &lt;1 min</span>");
+    expect(render({ phase: "scanning" }, { gameCount: 4, forecast })).toContain("2 min left");
   });
 
   it("collapses the pipeline cards and photo details together after a completed run", () => {

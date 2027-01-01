@@ -348,6 +348,14 @@ function Step({
                 ? ([LoaderCircle, "In progress"] as const)
                 : ([CircleDashed, "Not finished"] as const);
   const showsWork = isCurrent && step.total !== null && step.done !== null;
+  const compactCapture = id === "captured" && remaining === 0 && !showsWork;
+  const captureEstimate = secondsLeft < 60 ? "<1 min" : formatForecast(secondsLeft);
+  const captureNote = compactCapture
+    ? [
+        gameCount > 1 ? `${fmt(gameCount)} games` : null,
+        secondsLeft > 0 ? captureEstimate : null,
+      ].filter(Boolean).join(" · ")
+    : null;
   const share = step.kept !== null && captured > 0 ? (step.kept / captured) * 100 : 0;
   const work = showsWork && step.total! > 0 ? (step.done! / step.total!) * 100 : 0;
 
@@ -375,9 +383,9 @@ function Step({
           <span className="sr-only"> kept{canFilter && ", show them in the gallery"}</span>
         </span>
       </button>
-      <span className="funnel__note num">
+      <span className={`funnel__note num${compactCapture ? " funnel__note--compact" : ""}`}>
         {id === "captured" ? (
-          remaining > 0 ? `Paused · ${fmt(remaining)} left` : !showsWork && (gameCount > 1 ? `in ${gameCount} games` : "in this game")
+          remaining > 0 ? `Paused · ${fmt(remaining)} left` : captureNote
         ) : step.dropped !== null && step.dropped > 0 && step.status === "done" ? (
           <button
             type="button"
@@ -409,7 +417,7 @@ function Step({
             {remaining <= 0 && secondsLeft > 0 && `${formatForecast(secondsLeft)} left`}
             {captureAction}
           </span>
-        ) : secondsLeft > 0 && (
+        ) : !compactCapture && secondsLeft > 0 && (
           <span className="funnel__time">
             {showsWork ? `${formatForecast(secondsLeft)} left` : `needs ${formatForecast(secondsLeft)}`}
           </span>
