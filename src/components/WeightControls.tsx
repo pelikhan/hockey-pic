@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type CSSProperties } from "react";
-import { Minus, Plus, RotateCcw } from "lucide-react";
+import { ChevronRight, Minus, Plus, RotateCcw } from "lucide-react";
 import { CROP_AGGRESSIVENESS_DESCRIPTIONS } from "../lib/smartCrop";
 import {
   CROP_AGGRESSIVENESS_LABELS,
@@ -71,124 +71,132 @@ export function WeightControls({
 
   return (
     <aside className="controls" aria-label="Scoring weights and portfolio quotas">
-      <fieldset>
-        <legend>Scoring weights</legend>
-        {WEIGHTS.map(({ key, label, hint }) => {
-          const share = total > 0 ? Math.round((weights[key] / total) * 100) : DEFAULT_SCORING_WEIGHTS[key];
-          return (
-            <div className="range" key={key}>
-              <label htmlFor={`${id}-${key}`}>{label}</label>
-              <output className="num" htmlFor={`${id}-${key}`} aria-live="off">
-                {share}%
+      <details>
+        <summary className="controls__toggle" aria-label="Scoring controls" title="Scoring controls">
+          <span>Scoring controls</span>
+          <ChevronRight size={18} aria-hidden="true" />
+        </summary>
+        <div className="controls__content">
+          <fieldset>
+            <legend>Scoring weights</legend>
+            {WEIGHTS.map(({ key, label, hint }) => {
+              const share = total > 0 ? Math.round((weights[key] / total) * 100) : DEFAULT_SCORING_WEIGHTS[key];
+              return (
+                <div className="range" key={key}>
+                  <label htmlFor={`${id}-${key}`}>{label}</label>
+                  <output className="num" htmlFor={`${id}-${key}`} aria-live="off">
+                    {share}%
+                  </output>
+                  <input
+                    id={`${id}-${key}`}
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={weights[key]}
+                    style={fill(weights[key])}
+                    aria-valuetext={`${weights[key]}, ${share}% of the score`}
+                    aria-describedby={`${id}-${key}-hint`}
+                    onChange={(e) =>
+                      onWeightsChange({ ...weights, [key]: Number(e.target.value) })
+                    }
+                  />
+                  <p id={`${id}-${key}-hint`} className="hint">
+                    {hint}
+                  </p>
+                </div>
+              );
+            })}
+          </fieldset>
+
+          <fieldset>
+            <legend>Blur gate</legend>
+            <div className="range">
+              <label htmlFor={`${id}-gate`}>Minimum player sharpness</label>
+              <output className="num" htmlFor={`${id}-gate`} aria-live="off">
+                {portfolio.minSharpnessGate}
               </output>
               <input
-                id={`${id}-${key}`}
+                id={`${id}-gate`}
                 type="range"
                 min={0}
                 max={100}
                 step={1}
-                value={weights[key]}
-                style={fill(weights[key])}
-                aria-valuetext={`${weights[key]}, ${share}% of the score`}
-                aria-describedby={`${id}-${key}-hint`}
+                value={portfolio.minSharpnessGate}
+                style={fill(portfolio.minSharpnessGate)}
+                aria-valuetext={`${portfolio.minSharpnessGate} of 100`}
+                aria-describedby={`${id}-gate-hint`}
                 onChange={(e) =>
-                  onWeightsChange({ ...weights, [key]: Number(e.target.value) })
+                  onPortfolioChange(
+                    { ...portfolio, minSharpnessGate: Number(e.target.value) },
+                  )
                 }
               />
-              <p id={`${id}-${key}-hint`} className="hint">
-                {hint}
+              <p id={`${id}-gate-hint`} className="hint">
+                Photos below this score are treated as blurry
               </p>
             </div>
-          );
-        })}
-      </fieldset>
+          </fieldset>
 
-      <fieldset>
-        <legend>Blur gate</legend>
-        <div className="range">
-          <label htmlFor={`${id}-gate`}>Minimum player sharpness</label>
-          <output className="num" htmlFor={`${id}-gate`} aria-live="off">
-            {portfolio.minSharpnessGate}
-          </output>
-          <input
-            id={`${id}-gate`}
-            type="range"
-            min={0}
-            max={100}
-            step={1}
-            value={portfolio.minSharpnessGate}
-            style={fill(portfolio.minSharpnessGate)}
-            aria-valuetext={`${portfolio.minSharpnessGate} of 100`}
-            aria-describedby={`${id}-gate-hint`}
-            onChange={(e) =>
-              onPortfolioChange(
-                { ...portfolio, minSharpnessGate: Number(e.target.value) },
-              )
-            }
-          />
-          <p id={`${id}-gate-hint`} className="hint">
-            Photos below this score are treated as blurry
-          </p>
+          {onCropAggressivenessChange && (
+            <fieldset>
+              <legend>Auto-crop</legend>
+              <div className="range">
+                <label htmlFor={`${id}-crop-agg`}>Crop aggressiveness</label>
+                <output className="num" htmlFor={`${id}-crop-agg`} aria-live="off">
+                  {CROP_AGGRESSIVENESS_LABELS[cropAggressiveness]}
+                </output>
+                <input
+                  id={`${id}-crop-agg`}
+                  type="range"
+                  min={0}
+                  max={CROP_AGGRESSIVENESS_LEVELS.length - 1}
+                  step={1}
+                  value={aggIndex}
+                  disabled={cropDisabled}
+                  style={fill(aggFill)}
+                  aria-valuetext={`${CROP_AGGRESSIVENESS_LABELS[cropAggressiveness]}: ${CROP_AGGRESSIVENESS_DESCRIPTIONS[cropAggressiveness]}`}
+                  aria-describedby={`${id}-crop-agg-hint`}
+                  onChange={(e) => {
+                    const level =
+                      CROP_AGGRESSIVENESS_LEVELS[Number(e.target.value)] ??
+                      DEFAULT_CROP_AGGRESSIVENESS;
+                    onCropAggressivenessChange(level);
+                  }}
+                />
+                <div className="range__ticks" aria-hidden="true">
+                  <span>Conservative</span>
+                  <span>Balanced</span>
+                  <span>Aggressive</span>
+                  <span>Very agg.</span>
+                </div>
+                <p id={`${id}-crop-agg-hint`} className="hint">
+                  {cropDisabled
+                    ? "Auto-crop is currently off in Export Photos."
+                    : CROP_AGGRESSIVENESS_DESCRIPTIONS[cropAggressiveness]}
+                </p>
+              </div>
+            </fieldset>
+          )}
+
+          <fieldset>
+            <legend>Portfolio quotas</legend>
+            {QUOTAS.map(({ key, ...quota }) => (
+              <NumberStepper
+                key={key}
+                {...quota}
+                value={portfolio[key]}
+                onCommit={(value) => onPortfolioChange({ ...portfolio, [key]: value })}
+              />
+            ))}
+          </fieldset>
+
+          <button type="button" className="button button--default" onClick={reset}>
+            <RotateCcw size={16} />
+            <span>Reset Defaults</span>
+          </button>
         </div>
-      </fieldset>
-
-      {onCropAggressivenessChange && (
-        <fieldset>
-          <legend>Auto-crop</legend>
-          <div className="range">
-            <label htmlFor={`${id}-crop-agg`}>Crop aggressiveness</label>
-            <output className="num" htmlFor={`${id}-crop-agg`} aria-live="off">
-              {CROP_AGGRESSIVENESS_LABELS[cropAggressiveness]}
-            </output>
-            <input
-              id={`${id}-crop-agg`}
-              type="range"
-              min={0}
-              max={CROP_AGGRESSIVENESS_LEVELS.length - 1}
-              step={1}
-              value={aggIndex}
-              disabled={cropDisabled}
-              style={fill(aggFill)}
-              aria-valuetext={`${CROP_AGGRESSIVENESS_LABELS[cropAggressiveness]}: ${CROP_AGGRESSIVENESS_DESCRIPTIONS[cropAggressiveness]}`}
-              aria-describedby={`${id}-crop-agg-hint`}
-              onChange={(e) => {
-                const level =
-                  CROP_AGGRESSIVENESS_LEVELS[Number(e.target.value)] ??
-                  DEFAULT_CROP_AGGRESSIVENESS;
-                onCropAggressivenessChange(level);
-              }}
-            />
-            <div className="range__ticks" aria-hidden="true">
-              <span>Conservative</span>
-              <span>Balanced</span>
-              <span>Aggressive</span>
-              <span>Very agg.</span>
-            </div>
-            <p id={`${id}-crop-agg-hint`} className="hint">
-              {cropDisabled
-                ? "Auto-crop is currently off in Export Photos."
-                : CROP_AGGRESSIVENESS_DESCRIPTIONS[cropAggressiveness]}
-            </p>
-          </div>
-        </fieldset>
-      )}
-
-      <fieldset>
-        <legend>Portfolio quotas</legend>
-        {QUOTAS.map(({ key, ...quota }) => (
-          <NumberStepper
-            key={key}
-            {...quota}
-            value={portfolio[key]}
-            onCommit={(value) => onPortfolioChange({ ...portfolio, [key]: value })}
-          />
-        ))}
-      </fieldset>
-
-      <button type="button" className="button button--default" onClick={reset}>
-        <RotateCcw size={16} />
-        <span>Reset Defaults</span>
-      </button>
+      </details>
     </aside>
   );
 }
