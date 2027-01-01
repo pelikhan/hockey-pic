@@ -253,7 +253,7 @@ describe("Save and import actions", () => {
       teams: [], selectedTeamId: "", teamJersey: null, canReset: true,
       onSelectTeam: noop, onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
       onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
-      onOpenRoster: noop, onSave: noop, onDownloadPhotosImport: noop, onOpenDiagnostics: noop,
+      onOpenRoster: noop, onSave: noop, onOpenDiagnostics: noop,
       enhancedFolder, enhanceAfterRun: false, onChooseEnhancedFolder: noop,
       onEnhanceAfterRun: noop, onEnhanceNow: noop, onBackgroundBlur: noop,
     }));
@@ -309,18 +309,17 @@ describe("Save and import actions", () => {
     expect(saveButton("scanning")).toContain('aria-disabled="true"');
   });
 
-  it("offers Apple Photos only on Mac and blocks downloads during saves or without picks", async () => {
+  it("offers only Export Photos without Finder Tags or Apple Photos on any platform", async () => {
     const report = await runPlatformPreflight(chromeScope());
     try {
-      vi.stubGlobal("navigator", { platform: "Win32" });
-      expect(header(report, "complete")).not.toContain("Apple Photos");
-      vi.stubGlobal("navigator", { platform: "MacIntel" });
-      const download = (selected: number, saving = false) =>
-        header(report, "complete", selected, saving).match(/<button[^>]*><span>Download import script \(\d+ selected\)/)?.[0];
-      expect(download(3)).toContain("3 selected");
-      expect(download(3)).not.toContain('aria-disabled="true"');
-      expect(download(0)).toContain('aria-disabled="true"');
-      expect(download(3, true)).toContain('aria-disabled="true"');
+      for (const platform of ["Win32", "MacIntel"]) {
+        vi.stubGlobal("navigator", { platform });
+        const markup = header(report, "complete", 3);
+        expect(markup).toContain("Export Photos");
+        expect(markup).not.toContain("Enhance picks");
+        expect(markup).not.toContain("Finder Tags");
+        expect(markup).not.toContain("Apple Photos");
+      }
     } finally {
       vi.unstubAllGlobals();
     }

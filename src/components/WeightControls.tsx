@@ -196,7 +196,7 @@ export function WeightControls({
             </div>
             <p id={`${id}-crop-agg-hint`} className="hint">
               {cropDisabled
-                ? "Auto-crop is currently off in Enhance picks."
+                ? "Auto-crop is currently off in Export Photos."
                 : CROP_AGGRESSIVENESS_DESCRIPTIONS[cropAggressiveness]}
             </p>
           </div>

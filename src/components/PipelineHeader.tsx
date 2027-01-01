@@ -4,12 +4,10 @@ import {
   Github,
   HardDrive,
   ImagePlus,
-  Images,
   Pause,
   Play,
   RotateCcw,
   Square,
-  Tag,
   Users,
 } from "lucide-react";
 import {
@@ -86,7 +84,6 @@ export interface PipelineHeaderProps {
   onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
   onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
   onEnhanceNow: () => void;
-  onDownloadPhotosImport: () => void;
   onOpenDiagnostics: () => void;
 }
 
@@ -102,8 +99,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const gameSelectId = useId();
   const teamSelectId = useId();
   const jerseySelectId = useId();
-  const finderId = useId();
-  const photosId = useId();
   const enhanceId = useId();
   const enhanceCropId = useId();
   const enhanceCropAggId = useId();
@@ -326,16 +321,38 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         >
           Reset
         </ActionButton>
+      </div>
+
+      <div className="app-header__actions" role="group" aria-label="Roster and save">
+        <ActionButton
+          icon={<Users size={16} />}
+          shortcut="⌘R"
+          aria-keyshortcuts="Meta+R"
+          aria-haspopup="dialog"
+          onClick={props.onOpenRoster}
+        >
+          Roster<span className="sr-only">, {props.rosterCount} players</span>
+        </ActionButton>
+        <ActionButton
+          icon={<FileDown size={16} />}
+          shortcut="⌘E"
+          aria-keyshortcuts="Meta+E"
+          disabledReason={saveReason}
+          title={!saveReason && isActive ? "Save the current selection. Rankings may still change." : undefined}
+          onClick={props.onSave}
+        >
+          Update EXIF
+        </ActionButton>
         <ActionButton
           icon={<ImagePlus size={16} />}
           popoverTarget={enhanceId}
           disabledReason={openReason}
           title={props.enhanceAfterRun ? `After Run, export to "${props.enhancedFolder}"` : undefined}
         >
-          {props.enhanceAfterRun ? "Enhance picks: On" : "Enhance picks"}
+          {props.enhanceAfterRun ? "Export Photos: On" : "Export Photos"}
         </ActionButton>
-        <section id={enhanceId} popover="auto" className="finder-help" aria-label="Enhance picks">
-          <h2>Export enhanced JPEGs</h2>
+        <section id={enhanceId} popover="auto" className="finder-help" aria-label="Export Photos">
+          <h2>Export Photos</h2>
           <p>
             Auto-crop around the player, then balance rink colors and contrast on selected photos
             only. Full-size processing can take several minutes. Originals stay unchanged.
@@ -405,72 +422,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             <ActionButton popoverTarget={enhanceId} popoverTargetAction="hide">Close</ActionButton>
           </p>
         </section>
-      </div>
-
-      <div className="app-header__actions" role="group" aria-label="Roster and save">
-        <ActionButton
-          icon={<Users size={16} />}
-          shortcut="⌘R"
-          aria-keyshortcuts="Meta+R"
-          aria-haspopup="dialog"
-          onClick={props.onOpenRoster}
-        >
-          Roster<span className="sr-only">, {props.rosterCount} players</span>
-        </ActionButton>
-        <ActionButton
-          icon={<FileDown size={16} />}
-          shortcut="⌘E"
-          aria-keyshortcuts="Meta+E"
-          disabledReason={saveReason}
-          title={!saveReason && isActive ? "Save the current selection. Rankings may still change." : undefined}
-          onClick={props.onSave}
-        >
-          Update EXIF
-        </ActionButton>
-        {typeof navigator !== "undefined" && navigator.platform?.startsWith("Mac") && (
-          <>
-            <ActionButton icon={<Tag size={16} />} popoverTarget={finderId}>
-              Finder Tags
-            </ActionButton>
-            <section id={finderId} popover="auto" className="finder-help" aria-label="Finder Tags">
-              <h2>Tag selected JPEGs Red in Finder</h2>
-              <p>
-                Before saving, <a href="./finder-tags.swift" download>download the Mac helper</a>.
-                The browser alone can only write photo metadata.
-              </p>
-              <p>Run this in Terminal with Apple’s Command Line Tools installed:</p>
-              <code>swift ~/Downloads/finder-tags.swift</code>
-              <p>
-                Choose the same folder here and in the helper. Leave Terminal open while you
-                use Update EXIF. Press Control-C in Terminal when you’re done.
-              </p>
-              <p>In Finder, switch to List view and click the Tags column to sort.</p>
-              <ActionButton popoverTarget={finderId} popoverTargetAction="hide">Close</ActionButton>
-            </section>
-            <ActionButton icon={<Images size={16} />} popoverTarget={photosId} disabledReason={saveReason}>
-              Apple Photos
-            </ActionButton>
-            <section id={photosId} popover="auto" className="finder-help" aria-label="Apple Photos">
-              <h2>Copy picks to Apple Photos</h2>
-              <p>
-                In Photos → Settings → General, turn on <strong>Copy items to the Photos library</strong>.
-                Enable iCloud Photos if you want Photos to sync the copies.
-              </p>
-              <p>
-                Download the script for the current selection. Open it in Script Editor, click
-                Run, then choose the same card or folder you opened here. The originals stay unchanged.
-              </p>
-              <ActionButton
-                variant="primary"
-                disabledReason={saveReason}
-                onClick={props.onDownloadPhotosImport}
-              >
-                Download import script ({selectedCount.toLocaleString("en-US")} selected)
-              </ActionButton>{" "}
-              <ActionButton popoverTarget={photosId} popoverTargetAction="hide">Close</ActionButton>
-            </section>
-          </>
-        )}
       </div>
 
       <PlatformStatusBar

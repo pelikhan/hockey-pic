@@ -494,7 +494,6 @@ export class ComputeWorkerClient {
   /** Aborting the signal stops after the current file. The summary still arrives. */
   async saveMetadata(params: SaveOptions & {
     assets: DiscoveredAsset[];
-    sourceDir?: FileSystemDirectoryHandle;
   }): Promise<SaveSummary> {
     params.signal.throwIfAborted();
     let cancel = () => {};
@@ -512,7 +511,6 @@ export class ComputeWorkerClient {
         return {
           type: "save_metadata",
           requestId,
-          sourceDir: params.sourceDir,
           photos: params.photos,
           assets: params.assets,
         };

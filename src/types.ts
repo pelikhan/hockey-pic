@@ -1283,9 +1283,6 @@ export interface SaveSummary {
   cropped?: number;
   /** Number of enhanced picks exported with a panoramic action crop. */
   panoramic?: number;
-  /** Confirmed by the optional macOS Finder helper, including existing Red tags. */
-  finderTagged?: number;
-  finderError?: string;
   /** The file already had the same metadata. */
   unchanged: number;
   /** There is no JPEG to write to, only a RAW file or another format. */
@@ -1646,7 +1643,6 @@ export type ComputeWorkerRequest =
   | {
       type: "save_metadata";
       requestId: string;
-      sourceDir?: FileSystemDirectoryHandle;
       photos: PhotoRecord[];
       assets: DiscoveredAsset[];
     }
