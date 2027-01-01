@@ -108,7 +108,7 @@ function deriveXmpStarRating(photo: PhotoRecord): number {
   if (photo.starRating >= 1 && photo.starRating <= 5) {
     return Math.round(photo.starRating);
   }
-  if (photo.operatorDecision === "reject") {
+  if (photo.operatorDecision === "reject" || photo.selectionReason === "excluded_review") {
     return 1;
   }
   if (
@@ -137,6 +137,7 @@ function deriveXmpColorLabel(photo: PhotoRecord): "Green" | "Blue" | "Yellow" {
   if (
     photo.finalScore >= 65 &&
     photo.selectionReason !== "excluded_blurry" &&
+    photo.selectionReason !== "excluded_review" &&
     photo.selectionReason !== "excluded_wrong_team"
   ) {
     return "Blue";
@@ -1772,6 +1773,7 @@ export function selectPhotosForExportScope(
         (p) =>
           !p.selectedForGame &&
           p.operatorDecision !== "reject" &&
+          p.selectionReason !== "excluded_review" &&
           p.selectionReason !== "excluded_blurry",
       )
       .sort((a, b) => a.globalRank - b.globalRank)
@@ -2133,6 +2135,7 @@ export async function exportPhotosToFinder(
       options.createByPlayerFolders &&
       streamableJpegBlobForByPlayer &&
       photo.selectionReason !== "excluded_blurry" &&
+      photo.selectionReason !== "excluded_review" &&
       photo.operatorDecision !== "reject"
     ) {
       const targetPlayers = photo.matchedPlayers.filter(

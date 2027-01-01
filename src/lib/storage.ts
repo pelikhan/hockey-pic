@@ -5,6 +5,7 @@ import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
+  type BackgroundBlurMode,
   type CropAggressiveness,
   type EnhanceCropMode,
   type ExportOptions,
@@ -168,6 +169,7 @@ export interface UserSettingsRecord {
   rosterEdits: RosterEdits;
   enhanceCropMode?: EnhanceCropMode;
   cropAggressiveness?: CropAggressiveness;
+  backgroundBlur: BackgroundBlurMode;
   updatedAtMs: number;
 }
 
@@ -285,6 +287,7 @@ export function createDefaultUserSettings(): UserSettingsRecord {
     rosterEdits: {},
     enhanceCropMode: "original",
     cropAggressiveness: DEFAULT_CROP_AGGRESSIVENESS,
+    backgroundBlur: "auto",
     updatedAtMs: Date.now(),
   };
 }
@@ -474,6 +477,12 @@ export function restoreScoringWeights(saved: Partial<ScoringWeights> & { sharpne
   };
 }
 
+function restoreBackgroundBlur(value: unknown): BackgroundBlurMode {
+  if (value === "off" || value === false) return "off";
+  if (value === "on" || value === true) return "on";
+  return "auto";
+}
+
 export async function loadUserSettings(): Promise<UserSettingsRecord> {
   const defaults = createDefaultUserSettings();
   const settingsKey = scopedStorageKey("settings:default");
@@ -510,6 +519,7 @@ export async function loadUserSettings(): Promise<UserSettingsRecord> {
     rosterEdits: stored.rosterEdits ?? migrateSingleRoster(stored.rosterCsv),
     enhanceCropMode: stored.enhanceCropMode ?? "original",
     cropAggressiveness: stored.cropAggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS,
+    backgroundBlur: restoreBackgroundBlur(stored.backgroundBlur),
     updatedAtMs: stored.updatedAtMs ?? defaults.updatedAtMs,
   };
 }
@@ -541,6 +551,7 @@ export async function saveUserSettings(
     enhanceCropMode: settings.enhanceCropMode ?? current.enhanceCropMode ?? "original",
     cropAggressiveness:
       settings.cropAggressiveness ?? current.cropAggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS,
+    backgroundBlur: settings.backgroundBlur ?? current.backgroundBlur,
     updatedAtMs: Date.now(),
   };
 

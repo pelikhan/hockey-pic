@@ -1,4 +1,5 @@
 import { groupCategoryLabel } from "../lib/groupInteraction";
+import { evaluateOffBalance } from "../lib/offBalance";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
 import { isActivePanoramicPhoto } from "../lib/panoramicDetection";
 import { isConfirmedMatch } from "../lib/roster";
@@ -8,6 +9,7 @@ import type {
   FramingType,
   GroupInteractionCategory,
   HockeyPoseArchetype,
+  OffBalanceCue,
   PanoramicActionType,
   PanoramicNarrativePerspective,
   PhotoRecord,
@@ -15,6 +17,7 @@ import type {
   PoseArchetypeScores,
   RosterCoverageSummary,
   RosterPlayer,
+  ScoreboardBacktrackEventKind,
   ShotOnGoalPhase,
 } from "../types";
 
@@ -34,7 +37,7 @@ export function missingFramingText({
 
 export type PlayerFilter = string;
 
-export type GalleryTab = "selected" | "panoramic" | "all" | "favorites" | "rejected";
+export type GalleryTab = "selected" | "panoramic" | "off_balance" | "all" | "favorites" | "rejected";
 
 /** A step shows survivors; `dropped:` shows only photos that left at that step. */
 export type GalleryFilter = GalleryTab | DroppableStepId | `dropped:${DroppableStepId}`;
@@ -88,6 +91,20 @@ export const PANORAMIC_PERSPECTIVE_LABELS: Record<PanoramicNarrativePerspective,
   neutral: "Neutral",
   opponent_only: "Opponent Play",
 };
+
+export const SCOREBOARD_EVENT_LABELS: Record<ScoreboardBacktrackEventKind, string> = {
+  goal_shot: "Goal Shot",
+  goal_celebration: "Goal Celebration",
+  penalty: "Penalty",
+};
+
+export function formatScoreboardSecondsBefore(deltaMs: number): string {
+  const sec = Math.max(0, Math.round(deltaMs / 1000));
+  if (sec < 60) return `${sec}s`;
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return rem === 0 ? `${mins}m` : `${mins}m ${rem}s`;
+}
 
 export interface GalleryView {
   filter: GalleryFilter;
@@ -178,6 +195,7 @@ export interface DisplayPlayer {
   isManual: boolean;
   isPoseInferred?: boolean;
   isUnconfirmed?: boolean;
+  source?: PhotoRecord["matchedPlayers"][number]["source"];
 }
 
 /** The player shown for a photo. A manual assignment wins over detection. */
@@ -191,6 +209,7 @@ export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
       playerName: photo.manualPlayerName ?? matchedPrimary?.playerName ?? null,
       isManual: true,
       isPoseInferred: false,
+      source: "manual",
     };
   }
   const targets = photo.matchedPlayers.filter((p) => p.isTargetTeam && p.jerseyNumber);
@@ -204,6 +223,7 @@ export function resolvePhotoPlayer(photo: PhotoRecord): DisplayPlayer | null {
         isManual: false,
         isPoseInferred: match.source === "pose_inference",
         isUnconfirmed: !isConfirmedMatch(photo, match),
+        ...(match.source ? { source: match.source } : {}),
       }
     : null;
 }
@@ -306,12 +326,27 @@ export function isRejected(photo: PhotoRecord): boolean {
   );
 }
 
+const OFF_BALANCE_LABELS: Record<OffBalanceCue["kind"], string> = {
+  fall: "Fall / slide",
+  airborne: "Airborne",
+  bracing: "Bracing for a fall",
+  stumble: "Stumble",
+};
+
+export function offBalanceLabel(photo: PhotoRecord): string | null {
+  if (isRejected(photo) || photo.selectionReason === "excluded_blurry") return null;
+  const kind = evaluateOffBalance(photo);
+  return kind && kind !== "review" ? OFF_BALANCE_LABELS[kind] : null;
+}
+
 function matchesFilter(photo: PhotoRecord, filter: GalleryFilter): boolean {
   switch (filter) {
     case "selected":
       return photo.selectedForGame;
     case "panoramic":
       return isActivePanoramicPhoto(photo) && !isRejected(photo);
+    case "off_balance":
+      return offBalanceLabel(photo) !== null;
     case "favorites":
       return photo.operatorDecision === "pick";
     case "rejected":
@@ -348,6 +383,7 @@ export function countByFilter(
   const counts: Record<GalleryTab, number> = {
     selected: 0,
     panoramic: 0,
+    off_balance: 0,
     all: 0,
     favorites: 0,
     rejected: 0,
@@ -384,12 +420,14 @@ export function filterAndSortPhotos(
     const gi = photo.layer2?.groupInteraction;
     const activeGroupCount = activeGroupSubjectCount(photo);
     const groupCat = photo.manualGroupCategory ?? gi?.primaryCategory;
+    const balance = offBalanceLabel(photo);
     const haystack = [
       photo.relativePath,
       photo.fileName,
       formatPlayer(resolvePhotoPlayer(photo)),
       ...photo.matchedPlayers.map((p) => `#${p.jerseyNumber} ${p.playerName ?? ""}`),
       photo.layer2 ? FRAMING_LABELS[photo.layer2.framingType] : "",
+      balance ? `off balance ${balance}` : "",
       photo.layer2?.poseArchetype && photo.layer2.poseArchetype !== "unknown"
         ? `${photo.layer2.poseArchetype} ${POSE_ARCHETYPE_LABELS[photo.layer2.poseArchetype]}`
         : "",
@@ -404,6 +442,10 @@ export function filterAndSortPhotos(
       photo.operatorWrongTeam ? "wrong team opponent" : "",
       isActivePanoramicPhoto(photo) && photo.panoramicAction
         ? `panoramic pano ${photo.panoramicAction.type} ${PANORAMIC_TYPE_LABELS[photo.panoramicAction.type]} ${photo.panoramicAction.phase} ${PANORAMIC_PHASE_LABELS[photo.panoramicAction.phase]} ${photo.panoramicAction.perspective}`
+        : "",
+      photo.scoreboardAnchor ? "scoreboard anchor bookmark" : "",
+      photo.scoreboardBacktrack
+        ? `scoreboard event ${photo.scoreboardBacktrack.eventKind} ${SCOREBOARD_EVENT_LABELS[photo.scoreboardBacktrack.eventKind]} ${photo.scoreboardBacktrack.anchorFileName}`
         : "",
     ]
       .join(" ")

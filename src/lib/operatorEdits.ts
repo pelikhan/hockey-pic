@@ -6,6 +6,7 @@ import type {
   PanoramicOperatorOverride,
   PhotoRecord,
   RosterPlayer,
+  ScoreboardOperatorOverride,
 } from "../types";
 import { savedFileFields } from "./photoAnalysis";
 import { normalizeJerseyNumber } from "./roster";
@@ -22,6 +23,7 @@ export type OperatorFields = Pick<
   | "cropModeOverride"
   | "disableGroupAutoCrop"
   | "panoramicOverride"
+  | "scoreboardOverride"
   | "starRating"
   | "manualJerseyNumber"
   | "manualPlayerName"
@@ -102,6 +104,7 @@ export const operatorFields = (photo: OperatorFields): OperatorFields => ({
   cropModeOverride: photo.cropModeOverride,
   disableGroupAutoCrop: photo.disableGroupAutoCrop,
   panoramicOverride: photo.panoramicOverride,
+  scoreboardOverride: photo.scoreboardOverride,
   starRating: photo.starRating,
   manualJerseyNumber: photo.manualJerseyNumber,
   manualPlayerName: photo.manualPlayerName,
@@ -365,6 +368,16 @@ export function panoramicOverrideEdit(
   };
 }
 
+export function scoreboardOverrideEdit(
+  photo: PhotoRecord,
+  override: ScoreboardOperatorOverride | null,
+): OperatorEdit {
+  return {
+    photoId: photo.id,
+    patch: { scoreboardOverride: override ?? undefined },
+  };
+}
+
 /** Preserve edits and JPEG writes made since the worker received its copy. */
 export function livePhotoFields(analysis: PhotoRecord, current: PhotoRecord | OperatorFields) {
   const edits = operatorFields(current);
@@ -476,6 +489,7 @@ const isSame = (a: OperatorFields, b: OperatorFields) =>
   (a.cropModeOverride ?? undefined) === (b.cropModeOverride ?? undefined) &&
   Boolean(a.disableGroupAutoCrop) === Boolean(b.disableGroupAutoCrop) &&
   samePanoramicOverride(a.panoramicOverride, b.panoramicOverride) &&
+  a.scoreboardOverride === b.scoreboardOverride &&
   a.manualGroupCategory === b.manualGroupCategory &&
   sameIdList(a.manualExcludedSubjectIds, b.manualExcludedSubjectIds) &&
   a.manualPrimarySubjectId === b.manualPrimarySubjectId &&

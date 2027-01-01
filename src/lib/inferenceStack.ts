@@ -18,6 +18,7 @@ import {
 import type {
   BoundingBoxNormalized,
   GameJersey,
+  Keypoint2D,
   Layer2PoseAnalysis,
   Layer3SemanticAnalysis,
   PipelineConfig,
@@ -52,6 +53,7 @@ import {
   unloadVitPoseRefinementSession,
 } from "./vitposeRefinement";
 import { selectPanoramicVitPosePriorityIndices } from "./panoramicDetection";
+import { buildRectifiedJerseyDetailStripRgba } from "./jerseyRoi";
 import { applyTeamJersey } from "./teamJersey";
 import { defaultExifMetadata } from "./canonContainer";
 import { computeLayer1MetricsFromRgba } from "./imageMetrics";
@@ -82,7 +84,7 @@ export type ModelProgressCallback = (
   statusText: string,
 ) => void;
 
-export const SIGLIP_PROMPT_VERSION = 3;
+export const SIGLIP_PROMPT_VERSION = 5;
 
 export interface SiglipZeroShotScores {
   siglipActionScore: number;
@@ -166,6 +168,35 @@ const SIGLIP_MOMENT_LABELS = {
     "cinematic panoramic ice hockey breakaway or one-timer shot on goal with clear separation between shooter and net",
   panoStoryNeg1:
     "cluttered ice hockey scrum or distant spectators with no clear shot on goal",
+  scoreboardPos1:
+    "indoor ice hockey arena electronic LED scoreboard displaying scores, game clock, period, and penalty time",
+  scoreboardPos2:
+    "overhead digital hockey rink scoreboard or jumbotron with glowing red and yellow numbers on a dark display",
+  scoreboardNeg1:
+    "ice hockey players skating, shooting, or battling on the white ice rink",
+  scoreboardNeg2:
+    "close-up sports photo of a hockey player or goaltender wearing jersey and helmet",
+  penaltyPos1:
+    "ice hockey referee with raised arm calling a penalty or players colliding, tripping, and falling on the ice",
+  penaltyPos2:
+    "ice hockey roughing foul, hard board check, scrum, or player skating toward the penalty box during a stoppage",
+  penaltyNeg1:
+    "clean open-ice hockey skating, smooth passing, or calm faceoff with no collision",
+  penaltyNeg2:
+    "hockey players smiling in a portrait or hugging in a goal celebration",
+} as const;
+
+const SIGLIP_BALANCE_LABELS = {
+  slip: "an ice hockey skater slipping on open ice and catching a harmless fall with a glove",
+  airborne: "an ice hockey skater losing balance midair with skates flying up and arms flailing",
+  stumble: "a hockey player stumbling sideways, arms spread trying to regain balance during play",
+  controlled: "a balanced ice hockey player leaning into a turn, striding, shooting or reaching for the puck",
+  deliberate: "an ice hockey goalie making a diving save or a skater deliberately sliding to block a shot",
+  celebration: "an ice hockey player jumping or sliding on the knees to celebrate a goal",
+  injury: "an injured hockey player lying motionless on the ice or clutching a painful body part",
+  assistance: "a trainer or teammates kneeling beside a hurt hockey player during a stoppage",
+  trip: "an ice hockey player tripping or hooking another player with a stick or skate",
+  hit: "a dangerous hockey hit from behind into the boards, high stick to the head or cross-check",
 } as const;
 
 const SIGLIP_GROUP_LABELS = {
@@ -237,6 +268,15 @@ const ALL_SIGLIP_LABELS: string[] = [
   SIGLIP_MOMENT_LABELS.panoStoryPos1,
   SIGLIP_MOMENT_LABELS.panoStoryPos2,
   SIGLIP_MOMENT_LABELS.panoStoryNeg1,
+  ...Object.values(SIGLIP_BALANCE_LABELS),
+  SIGLIP_MOMENT_LABELS.scoreboardPos1,
+  SIGLIP_MOMENT_LABELS.scoreboardPos2,
+  SIGLIP_MOMENT_LABELS.scoreboardNeg1,
+  SIGLIP_MOMENT_LABELS.scoreboardNeg2,
+  SIGLIP_MOMENT_LABELS.penaltyPos1,
+  SIGLIP_MOMENT_LABELS.penaltyPos2,
+  SIGLIP_MOMENT_LABELS.penaltyNeg1,
+  SIGLIP_MOMENT_LABELS.penaltyNeg2,
 ];
 
 type RuntimeDevice = "webgpu" | "wasm" | "cpu";
@@ -1051,7 +1091,7 @@ export function capSiglipTokenizerLength(
 /**
  * Precomputes the normalized text embeddings and exact `logit_scale` / `logit_bias`
  * for `ALL_SIGLIP_LABELS` once per session so per-photo zero-shot scoring only runs a
- * `[1, 64]` text stub instead of re-encoding all 41 text sequences on every photo (~7.8x faster).
+ * `[1, 64]` text stub instead of re-encoding the full prompt set on every photo.
  */
 export async function buildCachedSiglipTextBank(
   classifier: ZeroShotImageClassificationPipeline,
@@ -1703,9 +1743,25 @@ export function scoreSiglipContrastAxis(
   return roundScore((0.76 * relativeContrast + 0.24 * absoluteStrength) * 100);
 }
 
-/**
- * Runs Stage 3A SigLIP2 zero-shot image aesthetic/action/cage-portrait scoring.
- */
+export function scoreSkatingBalance(scores: Map<string, number>): SiglipMomentScores["offBalance"] {
+  const labels = SIGLIP_BALANCE_LABELS;
+  // Missing hazard labels must not be interpreted as evidence of a clean play.
+  if (!Object.values(labels).every((label) => {
+    const score = scores.get(label);
+    return score !== undefined && score > 0 && score <= 1;
+  })) return undefined;
+
+  const slips = [labels.slip, labels.airborne, labels.stumble];
+  const controlled = [labels.controlled, labels.deliberate, labels.celebration];
+  const normalPlay = [...slips, ...controlled];
+  return {
+    lossOfControl: scoreSiglipContrastAxis(scores, slips, controlled),
+    injury: scoreSiglipContrastAxis(scores, [labels.injury, labels.assistance], normalPlay),
+    foul: scoreSiglipContrastAxis(scores, [labels.trip, labels.hit], normalPlay),
+  };
+}
+
+/** Runs Stage 3A SigLIP2 zero-shot image aesthetic/action/cage-portrait scoring. */
 export async function runSiglipZeroShot(
   imageBlob: Blob,
   modelId: string,
@@ -1790,6 +1846,7 @@ export async function runSiglipZeroShot(
       }
 
       const siglipMoments: SiglipMomentScores = {
+        offBalance: scoreSkatingBalance(scoreMap),
         effortScore: scoreSiglipContrastAxis(
           scoreMap,
           [SIGLIP_MOMENT_LABELS.effortPos1, SIGLIP_MOMENT_LABELS.effortPos2],
@@ -1819,6 +1876,16 @@ export async function runSiglipZeroShot(
           scoreMap,
           [SIGLIP_MOMENT_LABELS.panoStoryPos1, SIGLIP_MOMENT_LABELS.panoStoryPos2],
           SIGLIP_MOMENT_LABELS.panoStoryNeg1,
+        ),
+        scoreboardScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_MOMENT_LABELS.scoreboardPos1, SIGLIP_MOMENT_LABELS.scoreboardPos2],
+          [SIGLIP_MOMENT_LABELS.scoreboardNeg1, SIGLIP_MOMENT_LABELS.scoreboardNeg2],
+        ),
+        penaltyScore: scoreSiglipContrastAxis(
+          scoreMap,
+          [SIGLIP_MOMENT_LABELS.penaltyPos1, SIGLIP_MOMENT_LABELS.penaltyPos2],
+          [SIGLIP_MOMENT_LABELS.penaltyNeg1, SIGLIP_MOMENT_LABELS.penaltyNeg2],
         ),
       };
 
@@ -1911,6 +1978,8 @@ export async function runVlmInference(
   config: PipelineConfig,
   rosterHint: RosterPlayer[],
   onProgress?: ModelProgressCallback,
+  primaryKeypoints?: Keypoint2D[] | null,
+  primarySubjectBox?: BoundingBoxNormalized | null,
 ): Promise<
   Omit<
     Layer3SemanticAnalysis,
@@ -1942,9 +2011,38 @@ export async function runVlmInference(
 
     // Bound full image for fast prefill, while keeping jersey/helmet/sleeve crop sharp
     const fullForVlm = boundRawImageDimensions(rgbFull, 280, 616);
-    const cropForVlm = rawCrop
+    let cropForVlm = rawCrop
       ? boundRawImageDimensions(rawCrop, 336, 560)
       : null;
+
+    // When COCO-17 keypoints show a leaning/tilted skater, append upright-rectified
+    // jersey/nameplate/sleeve tiles below the player crop so rotated digits & nameplates read cleanly.
+    if (cropForVlm && primaryKeypoints && primaryKeypoints.length > 0) {
+      const rgbaFull =
+        rawImage.channels === 4
+          ? rawImage.data instanceof Uint8ClampedArray
+            ? rawImage.data
+            : new Uint8ClampedArray(rawImage.data)
+          : new Uint8ClampedArray(rawImage.clone().rgba().data);
+      const strip = buildRectifiedJerseyDetailStripRgba(
+        rgbaFull,
+        rawImage.width,
+        rawImage.height,
+        primaryKeypoints,
+        primarySubjectBox ?? jerseyCropBox,
+        cropForVlm.width,
+      );
+      if (strip) {
+        const stripRgbData = new Uint8ClampedArray(strip.width * strip.height * 3);
+        for (let i = 0, j = 0; i < strip.rgba.length; i += 4, j += 3) {
+          stripRgbData[j] = strip.rgba[i]!;
+          stripRgbData[j + 1] = strip.rgba[i + 1]!;
+          stripRgbData[j + 2] = strip.rgba[i + 2]!;
+        }
+        const stripImage = new RawImage(stripRgbData, strip.width, strip.height, 3);
+        cropForVlm = stackRgbImages(cropForVlm, stripImage, 8);
+      }
+    }
 
     const modelId = config.vlmModelId || "onnx-community/Qwen3-VL-2B-Instruct-ONNX";
 

@@ -792,6 +792,7 @@ button.platform-pill:hover {
   font-size: 0.6875rem;
 }
 
+.funnel__checked,
 .funnel__time {
   display: block;
 }
@@ -1575,6 +1576,20 @@ button.timeline__slot:focus-visible {
   color: #f59e0b;
   border-color: rgb(245 158 11 / 0.45);
   background: rgb(245 158 11 / 0.10);
+  font-weight: 600;
+}
+
+.chip--scoreboard {
+  color: #38bdf8;
+  border-color: rgb(56 189 248 / 0.45);
+  background: rgb(56 189 248 / 0.10);
+  font-weight: 600;
+}
+
+.chip--event {
+  color: #fb7185;
+  border-color: rgb(251 113 133 / 0.45);
+  background: rgb(251 113 133 / 0.10);
   font-weight: 600;
 }
 

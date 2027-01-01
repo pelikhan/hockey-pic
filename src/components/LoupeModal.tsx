@@ -32,9 +32,11 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { resolveBlurSubject } from "../lib/backgroundBlur";
 import { getPreviewEnhancementWorkerClient } from "../lib/computeWorkerClient";
 import {
   formatWhiteBalanceSummary,
+  shadowGuardEyeBox,
   type EnhancementMetrics,
 } from "../lib/enhancePicks";
 import {
@@ -58,6 +60,7 @@ import {
   playerAssignmentEdit,
   ratingEdit,
   resolvePlayerIdInput,
+  scoreboardOverrideEdit,
   VERDICT_LABELS,
   type OperatorEdit,
   type OperatorVerdict,
@@ -84,6 +87,8 @@ import {
   DEFAULT_CROP_AGGRESSIVENESS,
   GROUP_INTERACTION_CATEGORIES,
   type AutoCropResult,
+  type BackgroundBlurMode,
+  type BlurSubject,
   type BoundingBoxNormalized,
   type CropAggressiveness,
   type EnhanceCropMode,
@@ -99,6 +104,7 @@ import {
   type SecondaryPlayerBox,
 } from "../types";
 import { ActionButton } from "./ActionButton";
+import { BackgroundBlurSelect } from "./BackgroundBlurSelect";
 import { blocksButtonKey, decisionGuard } from "./decisionGuard";
 import { HistoryControls, type OperatorHistoryControls } from "./HistoryControls";
 import { ModalDialog } from "./ModalDialog";
@@ -108,7 +114,9 @@ import {
   formatAction,
   formatExif,
   formatPlayer,
+  formatScoreboardSecondsBefore,
   FRAMING_LABELS,
+  offBalanceLabel,
   PANORAMIC_PERSPECTIVE_LABELS,
   PANORAMIC_PHASE_LABELS,
   PANORAMIC_TYPE_LABELS,
@@ -117,6 +125,7 @@ import {
   POSE_ARCHETYPE_LABELS,
   POSE_SCORE_ENTRIES,
   resolvePhotoPlayer,
+  SCOREBOARD_EVENT_LABELS,
   type DisplayPlayer,
   type LoadPhotoImage,
 } from "./photoPresentation";
@@ -138,6 +147,8 @@ export interface LoupeModalProps {
   onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
   loadImage: LoadPhotoImage;
   loadOriginal: (photo: PhotoRecord) => Promise<Blob | null>;
+  backgroundBlur?: BackgroundBlurMode;
+  onBackgroundBlur?: (mode: BackgroundBlurMode) => void;
   onNavigate: (photoId: string) => void;
   /** Starts a new review queue at its first photo. */
   onReview: (photoIds: string[]) => void;
@@ -264,7 +275,7 @@ function useLoupeOriginal(
 interface EnhancedLayerState {
   photoId: string;
   fingerprint: string;
-  cropKey: string;
+  enhancementKey: string;
   source: "preview" | "original";
   bitmap: ImageBitmap;
   width: number;
@@ -282,12 +293,14 @@ function useEnhancedPreview(
   photo: PhotoRecord | undefined,
   enabled: boolean,
   cropRect: BoundingBoxNormalized | null,
+  blurSubject: BlurSubject | undefined,
   loadImage: LoadPhotoImage,
   originalBlob: Blob | null,
 ): EnhancedLayerState | null {
   const [state, setState] = useState<EnhancedLayerState | null>(null);
   const stateRef = useRef<EnhancedLayerState | null>(null);
-  const cropKey = cropRectKey(cropRect);
+  const eyeBox = shadowGuardEyeBox(photo?.layer2);
+  const enhancementKey = JSON.stringify([cropRectKey(cropRect), cropRectKey(eyeBox), blurSubject]);
   const photoId = photo?.id ?? null;
   const fingerprint = photo?.fingerprint ?? null;
 
@@ -310,14 +323,14 @@ function useEnhancedPreview(
     if (typeof createImageBitmap !== "function") return;
 
     const current = stateRef.current;
-    const samePhotoAndCrop =
+    const sameEnhancement =
       current !== null &&
       current.photoId === photoId &&
       current.fingerprint === fingerprint &&
-      current.cropKey === cropKey;
+      current.enhancementKey === enhancementKey;
 
-    if (samePhotoAndCrop && current.source === "original") return;
-    if (samePhotoAndCrop && current.source === "preview" && !originalBlob) return;
+    if (sameEnhancement && current.source === "original") return;
+    if (sameEnhancement && current.source === "preview" && !originalBlob) return;
 
     let cancelled = false;
     const commit = (next: EnhancedLayerState) => {
@@ -337,13 +350,15 @@ function useEnhancedPreview(
           const res = await getPreviewEnhancementWorkerClient().enhancePreviewLatest({
             blob: originalBlob,
             cropRect,
+            blurSubject,
+            eyeBox,
             maxDim: 2400,
           });
           if (!res) return;
           commit({
             photoId,
             fingerprint,
-            cropKey,
+            enhancementKey,
             source: "original",
             ...res,
           });
@@ -353,7 +368,7 @@ function useEnhancedPreview(
         }
       }
 
-      if (samePhotoAndCrop && current?.source === "preview") return;
+      if (sameEnhancement && current?.source === "preview") return;
 
       try {
         const previewBlob = await loadImage(photo, "preview");
@@ -361,13 +376,15 @@ function useEnhancedPreview(
         const res = await getPreviewEnhancementWorkerClient().enhancePreviewLatest({
           blob: previewBlob,
           cropRect,
+          blurSubject,
+          eyeBox,
           maxDim: 2048,
         });
         if (!res) return;
         commit({
           photoId,
           fingerprint,
-          cropKey,
+          enhancementKey,
           source: "preview",
           ...res,
         });
@@ -380,11 +397,12 @@ function useEnhancedPreview(
     return () => {
       cancelled = true;
     };
-    // Reranking and unrelated operator edits replace `photo` without changing image pixels or crop.
+    // Reranking can replace `photo` without changing the pixels, crop, or focus geometry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, photoId, fingerprint, cropKey, originalBlob, loadImage]);
+  }, [enabled, photoId, fingerprint, enhancementKey, originalBlob, loadImage]);
 
-  if (state && state.photoId === photoId && state.fingerprint === fingerprint) {
+  if (state && state.photoId === photoId && state.fingerprint === fingerprint &&
+      state.enhancementKey === enhancementKey) {
     return state;
   }
   return null;
@@ -412,17 +430,15 @@ function EnhancedCanvas({
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || bitmap.width === 0 || bitmap.height === 0) return;
+    // React can reuse the same canvas after effect cleanup (crop changes or Strict Mode).
+    if (canvas.width !== width) canvas.width = width;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.drawImage(bitmap, 0, 0, width, height);
-  }, [bitmap, width, height, crop?.applied]);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
     return () => {
-      if (canvas) canvas.width = 0;
+      canvas.width = 0;
     };
-  }, [crop?.applied]);
+  }, [bitmap, width, height, crop?.applied]);
 
   const clipPath = clipPercent > 0 ? `inset(0 0 0 ${clipPercent.toFixed(4)}%)` : undefined;
 
@@ -608,6 +624,8 @@ export function LoupeModal({
   onCropAggressiveness,
   loadImage,
   loadOriginal,
+  backgroundBlur = "auto",
+  onBackgroundBlur,
   onNavigate,
   onReview,
   isSaving,
@@ -699,16 +717,16 @@ export function LoupeModal({
   const activeCrop = isDraggingCropAdj
     ? (previewAutoCrop?.applied ? previewAutoCrop : null)
     : committedActiveCrop;
-  const activeCropKey = cropRectKey(committedActiveCrop?.rect ?? null);
+  const blurSubject = photo ? resolveBlurSubject(photo, backgroundBlur) : undefined;
   const enhanced = useEnhancedPreview(
     finished ? undefined : photo,
     enhancePreview,
     committedActiveCrop?.rect ?? null,
+    blurSubject,
     loadImage,
     original?.blob ?? null,
   );
-  const enhancedMetrics =
-    enhanced && enhanced.cropKey === activeCropKey ? enhanced.metrics : null;
+  const enhancedMetrics = enhanced?.metrics ?? null;
   const isShown =
     shownId !== null && (original != null || sizes.get(shownId) != null || enhanced != null);
   useEffect(() => {
@@ -744,6 +762,7 @@ export function LoupeModal({
 
   if (!queued || !photo) return null;
 
+  const balance = offBalanceLabel(photo);
   const { layer1, layer2, layer3 } = photo;
   const autoCrop = previewAutoCrop ?? photo.autoCrop;
   const committedCropAdjustment = photo.cropAdjustment ?? 0;
@@ -1404,7 +1423,7 @@ export function LoupeModal({
             shortcut="E"
             aria-keyshortcuts="E"
             aria-pressed={enhancePreview}
-            title="Preview export color balance and contrast enhancements"
+            title="Preview export color balance, contrast and optional background blur"
             onClick={toggleEnhancePreview}
           >
             Enhance preview
@@ -1716,6 +1735,18 @@ export function LoupeModal({
               Inferred from learned pose ({Math.round(photo.poseInference.confidence * 100)}% match,
               from {photo.poseInference.sampleCount} confirmed photos). Check or assign above.
             </p>
+          ) : player?.source === "partial_deduction" && !player.isManual ? (
+            <p className="hint hint--warn">
+              Deduced from partial jersey/nameplate cues or teammate exclusion. Check or assign above.
+            </p>
+          ) : player?.source === "burst_propagation" && !player.isManual ? (
+            <p className="hint hint--warn">
+              Propagated from another frame in the same burst. Check or assign above.
+            </p>
+          ) : player?.source === "goalie_backfill" && !player.isManual ? (
+            <p className="hint hint--warn">
+              Attributed to active roster goalie. Check or assign above.
+            </p>
           ) : (
             layer3?.needsJerseyReview &&
             !player?.isManual && (
@@ -1922,6 +1953,105 @@ export function LoupeModal({
           );
         })()}
 
+        {(photo.scoreboardAnchor ||
+          photo.scoreboardBacktrack ||
+          photo.scoreboardOverride ||
+          (photo.layer1?.scoreboardLikelihood ?? 0) >= 35 ||
+          photo.layer2?.playerCount === 0) && (
+          <section aria-labelledby={`${id}-scoreboard`}>
+            <h3 id={`${id}-scoreboard`}>Scoreboard event</h3>
+            {photo.scoreboardBacktrack && (
+              <dl className="facts">
+                <dt>Event</dt>
+                <dd>
+                  {SCOREBOARD_EVENT_LABELS[photo.scoreboardBacktrack.eventKind]} (
+                  {Math.round(photo.scoreboardBacktrack.confidence)}%)
+                </dd>
+                <dt>Timing</dt>
+                <dd>
+                  {photo.scoreboardBacktrack.secondsBeforeScoreboard !== null
+                    ? `${formatScoreboardSecondsBefore(
+                        photo.scoreboardBacktrack.secondsBeforeScoreboard * 1000,
+                      )} before `
+                    : "Before "}
+                  {photo.scoreboardBacktrack.anchorFileName}
+                </dd>
+                <dt>Rank boost</dt>
+                <dd className="num">
+                  {photo.scoreboardBacktrack.rankingBonus > 0
+                    ? `+${photo.scoreboardBacktrack.rankingBonus.toFixed(1)}`
+                    : "0 (capped)"}
+                </dd>
+                {photo.scoreboardBacktrack.reasons.length > 0 && (
+                  <>
+                    <dt>Signals</dt>
+                    <dd>{photo.scoreboardBacktrack.reasons.join(", ")}</dd>
+                  </>
+                )}
+              </dl>
+            )}
+            {photo.scoreboardAnchor && (
+              <dl className="facts">
+                <dt>Bookmark</dt>
+                <dd>
+                  Scoreboard ({photo.scoreboardAnchor.source},{" "}
+                  {Math.round(photo.scoreboardAnchor.confidence)}%)
+                </dd>
+                <dt>Backtracked</dt>
+                <dd className="num">
+                  {photo.scoreboardAnchor.linkedPhotoCount}{" "}
+                  {photo.scoreboardAnchor.linkedPhotoCount === 1 ? "frame" : "frames"}
+                </dd>
+              </dl>
+            )}
+            {(photo.scoreboardAnchor ||
+              photo.scoreboardOverride ||
+              (photo.layer1?.scoreboardLikelihood ?? 0) >= 35 ||
+              photo.layer2?.playerCount === 0) && (
+              <div className="pano-controls">
+                <div className="pano-presets" role="group" aria-label="Scoreboard classification">
+                  <button
+                    type="button"
+                    aria-pressed={!photo.scoreboardOverride}
+                    onClick={() => {
+                      onEdit(`Reset scoreboard classification on ${photo.fileName}`, [
+                        scoreboardOverrideEdit(photo, null),
+                      ]);
+                      setStatus("Scoreboard classification set to Auto");
+                    }}
+                  >
+                    Auto
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={photo.scoreboardOverride === "confirmed"}
+                    onClick={() => {
+                      onEdit(`Confirmed scoreboard bookmark on ${photo.fileName}`, [
+                        scoreboardOverrideEdit(photo, "confirmed"),
+                      ]);
+                      setStatus("Confirmed as scoreboard bookmark — backtracking stream");
+                    }}
+                  >
+                    Scoreboard
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={photo.scoreboardOverride === "rejected"}
+                    onClick={() => {
+                      onEdit(`Dismissed scoreboard bookmark on ${photo.fileName}`, [
+                        scoreboardOverrideEdit(photo, "rejected"),
+                      ]);
+                      setStatus("Marked as not a scoreboard");
+                    }}
+                  >
+                    Not scoreboard
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
         <section aria-labelledby={`${id}-enhance`}>
           <h3 id={`${id}-enhance`}>Enhancement preview</h3>
           <label className="review-advance">
@@ -1932,6 +2062,12 @@ export function LoupeModal({
             />
             Preview export enhancements <kbd aria-hidden="true">E</kbd>
           </label>
+          {onBackgroundBlur && (
+            <BackgroundBlurSelect value={backgroundBlur} disabled={isSaving} onChange={onBackgroundBlur} />
+          )}
+          {backgroundBlur !== "off" && !blurSubject && (
+            <p>No reliable player detection. Blur skipped for this photo.</p>
+          )}
           {enhancePreview && (
             <div className="loupe__compare-presets" role="group" aria-label="Before and after view">
               <button
@@ -1959,6 +2095,12 @@ export function LoupeModal({
           )}
           {enhancedMetrics && (
             <dl className="facts">
+              {backgroundBlur === "auto" && blurSubject && (
+                <>
+                  <dt>Background blur</dt>
+                  <dd>{enhancedMetrics.backgroundBlurApplied ? "Applied" : "Skipped"}</dd>
+                </>
+              )}
               <dt>White balance</dt>
               <dd className="num">{formatWhiteBalanceSummary(enhancedMetrics.whiteBalance)}</dd>
               <dt>Contrast</dt>
@@ -2548,6 +2690,10 @@ export function LoupeModal({
 
         <section aria-labelledby={`${id}-l3`}>
           <h3 id={`${id}-l3`}>Layer 3: action and jersey</h3>
+          {balance && <p>Off balance · {balance}. Check the full frame before sharing.</p>}
+          {photo.selectionReason === "excluded_review" && (
+            <p>Not auto-selected. Check the full frame for possible injury or unsafe contact.</p>
+          )}
           {layer3 ? (
             <>
               <Meter label="Hockey action" value={layer3.siglipActionScore} />

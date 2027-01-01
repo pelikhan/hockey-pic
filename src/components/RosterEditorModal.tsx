@@ -113,11 +113,13 @@ export function RosterEditorModal({
       return;
     }
     onSave(
-      rows.map(({ team, jerseyNumber, playerName, position }) => ({
+      rows.map(({ team, jerseyNumber, playerName, position, nameplate, captaincy }) => ({
         team: team.trim(),
         jerseyNumber: normalizeJerseyNumber(jerseyNumber),
         playerName: playerName.trim(),
         ...(position?.trim() ? { position: position.trim() } : {}),
+        ...(nameplate?.trim() ? { nameplate: nameplate.trim() } : {}),
+        ...(captaincy === "C" || captaincy === "A" ? { captaincy } : {}),
       })),
     );
     onClose();

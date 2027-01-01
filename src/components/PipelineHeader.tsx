@@ -16,6 +16,7 @@ import {
   CROP_AGGRESSIVENESS_LABELS,
   CROP_AGGRESSIVENESS_LEVELS,
   DEFAULT_CROP_AGGRESSIVENESS,
+  type BackgroundBlurMode,
   type CropAggressiveness,
   type EnhanceCropMode,
   type JerseyColor,
@@ -23,6 +24,7 @@ import {
 } from "../types";
 import type { PlatformGateReport } from "../lib/platformGate";
 import { ActionButton } from "./ActionButton";
+import { BackgroundBlurSelect } from "./BackgroundBlurSelect";
 import { CopyButton } from "./CopyButton";
 import { ModalDialog } from "./ModalDialog";
 import { PlatformStatusBar } from "./PlatformGateModal";
@@ -77,6 +79,8 @@ export interface PipelineHeaderProps {
   enhanceAfterRun: boolean;
   enhanceCropMode?: EnhanceCropMode;
   cropAggressiveness?: CropAggressiveness;
+  backgroundBlur?: BackgroundBlurMode;
+  onBackgroundBlur?: (mode: BackgroundBlurMode) => void;
   onChooseEnhancedFolder: () => void;
   onEnhanceAfterRun: (enabled: boolean) => void;
   onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
@@ -372,6 +376,13 @@ export function PipelineHeader(props: PipelineHeaderProps) {
                 ))}
               </select>
             </p>
+          )}
+          {props.onBackgroundBlur && (
+            <BackgroundBlurSelect
+              value={props.backgroundBlur ?? "auto"}
+              disabled={isSaving}
+              onChange={props.onBackgroundBlur}
+            />
           )}
           <p>
             <label>

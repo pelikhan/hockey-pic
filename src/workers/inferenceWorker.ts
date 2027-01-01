@@ -103,6 +103,8 @@ export async function handleInferenceWorkerRequest(
           request.config,
           request.rosterHint,
           onProgress,
+          request.primaryKeypoints,
+          request.primarySubjectBox,
         );
         emit({
           type: "layer3_vlm_result",

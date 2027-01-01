@@ -1,12 +1,13 @@
 import {
   DEFAULT_CROP_AGGRESSIVENESS,
-  type BoundingBoxNormalized,
+  type BackgroundBlurMode,
   type BurstSelectionPolicy,
   type ComputeWorkerRequest,
   type ComputeWorkerResponse,
   type CropAggressiveness,
   type DiscoveredAsset,
   type EnhanceCropMode,
+  type EnhancementPreviewOptions,
   type PhotoRecord,
   type PlayerPoseCorpus,
   type PortfolioConfig,
@@ -19,9 +20,12 @@ import {
 } from "../types";
 import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
-import type { EnhancedPreviewResult } from "./enhancePicks";
+import { resolveBlurSubject } from "./backgroundBlur";
+import { shadowGuardEyeBox, type EnhancedPreviewResult } from "./enhancePicks";
 import { selectPhotosForExportScope } from "./exporter";
 import { buildSmartCropInput } from "./smartCrop";
+
+type PreviewParams = EnhancementPreviewOptions & { blob: Blob };
 
 interface ProgressCallbacks {
   onScanProgress?: (count: number) => void;
@@ -89,11 +93,7 @@ export class ComputeWorkerClient {
   // Latest-wins coalescing for interactive Loupe enhancement previews
   private enhancePreviewInFlight = false;
   private latestQueuedEnhancePreview: {
-    params: {
-      blob: Blob;
-      cropRect?: BoundingBoxNormalized | null;
-      maxDim?: number;
-    };
+    params: PreviewParams;
     resolve: (result: EnhancedPreviewResult | null) => void;
     reject: (err: Error) => void;
   } | null = null;
@@ -345,19 +345,14 @@ export class ComputeWorkerClient {
       });
   }
 
-  async enhancePreview(params: {
-    blob: Blob;
-    cropRect?: BoundingBoxNormalized | null;
-    maxDim?: number;
-  }): Promise<EnhancedPreviewResult> {
+  async enhancePreview(params: PreviewParams): Promise<EnhancedPreviewResult> {
     const res = await this.send<
       Extract<ComputeWorkerResponse, { type: "enhance_preview_result" }>
     >((requestId) => ({
       type: "enhance_preview",
       requestId,
-      blob: params.blob,
+      ...params,
       cropRect: params.cropRect ?? null,
-      ...(params.maxDim !== undefined ? { maxDim: params.maxDim } : {}),
     }));
     return {
       bitmap: res.bitmap,
@@ -372,11 +367,7 @@ export class ComputeWorkerClient {
    * Superseded queued requests resolve immediately with `null` so only the
    * most recent photo/crop runs after the active worker job finishes.
    */
-  enhancePreviewLatest(params: {
-    blob: Blob;
-    cropRect?: BoundingBoxNormalized | null;
-    maxDim?: number;
-  }): Promise<EnhancedPreviewResult | null> {
+  enhancePreviewLatest(params: PreviewParams): Promise<EnhancedPreviewResult | null> {
     if (this.disposed) {
       return Promise.reject(new Error("ComputeWorkerClient has been terminated"));
     }
@@ -420,6 +411,7 @@ export class ComputeWorkerClient {
     destination,
     cropMode = "original",
     cropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
+    backgroundBlur = "auto",
     organizePanoramicSubfolders,
     signal,
     onProgress,
@@ -428,6 +420,7 @@ export class ComputeWorkerClient {
     destination: FileSystemDirectoryHandle;
     cropMode?: EnhanceCropMode;
     cropAggressiveness?: CropAggressiveness;
+    backgroundBlur?: BackgroundBlurMode;
     organizePanoramicSubfolders?: boolean;
   }): Promise<SaveSummary> {
     signal.throwIfAborted();
@@ -448,6 +441,7 @@ export class ComputeWorkerClient {
           const original = asset?.primaryHandle ?? asset?.primaryFile;
           if (!asset || !original) throw new Error("Original not found. Reopen the source folder.");
           const { fileSize, lastModified } = asset;
+          const blurSubject = resolveBlurSubject(photo, backgroundBlur);
           const crop =
             cropMode !== "none" && !photo.disableAutoCrop
               ? buildSmartCropInput(photo, cropMode, cropAggressiveness)
@@ -464,7 +458,9 @@ export class ComputeWorkerClient {
               fileSize,
               lastModified,
               rank: photo.selectionRank ?? photo.globalRank,
+              eyeBox: shadowGuardEyeBox(photo.layer2),
               ...(crop ? { crop } : {}),
+              ...(blurSubject ? { blurSubject } : {}),
             },
           }));
           summary.saved++;
