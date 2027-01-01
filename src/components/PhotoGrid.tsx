@@ -942,7 +942,7 @@ export const PhotoGrid = memo(function PhotoGrid({
         onKeyDown={handleKeyDown}
       >
         {visible.length === 0 ? (
-          <div className={photos.length === 0 ? "empty empty--welcome" : "empty"}>
+          <div className="empty">
             <p className="empty__title">
               {photos.length === 0
                 ? "No photos yet"
