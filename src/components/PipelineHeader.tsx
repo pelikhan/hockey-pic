@@ -425,7 +425,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           title={!saveReason && isActive ? "Save the current selection. Rankings may still change." : undefined}
           onClick={props.onSave}
         >
-          Save to Folder
+          Update EXIF
         </ActionButton>
         {typeof navigator !== "undefined" && navigator.platform?.startsWith("Mac") && (
           <>
@@ -442,7 +442,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
               <code>swift ~/Downloads/finder-tags.swift</code>
               <p>
                 Choose the same folder here and in the helper. Leave Terminal open while you
-                use Save to Folder. Press Control-C in Terminal when you’re done.
+                use Update EXIF. Press Control-C in Terminal when you’re done.
               </p>
               <p>In Finder, switch to List view and click the Tags column to sort.</p>
               <ActionButton popoverTarget={finderId} popoverTargetAction="hide">Close</ActionButton>

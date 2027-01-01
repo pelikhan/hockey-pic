@@ -63,7 +63,7 @@ export function SaveStatus({ progress, summary, error, onStop, onDismiss }: Save
     const { completed, total, currentFile, estimate } = progress;
     const percent = total > 0 ? Math.floor((completed / total) * 100) : 0;
     return (
-      <section className="save-status" aria-label={progress.enhancedFolder ? "Enhance picks" : "Save to Folder"}>
+      <section className="save-status" aria-label={progress.enhancedFolder ? "Enhance picks" : "Update EXIF"}>
         <p id={id} className="save-status__title num">
           {progress.enhancedFolder ? "Enhancing" : "Saving"} {completed.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
           {completed < total && (
@@ -98,7 +98,7 @@ export function SaveStatus({ progress, summary, error, onStop, onDismiss }: Save
   return (
     <section
       className={`save-status ${hasFailed ? "save-status--fail" : "save-status--pass"}`}
-      aria-label={summary?.enhancedFolder ? "Enhance picks" : "Save to Folder"}
+      aria-label={summary?.enhancedFolder ? "Enhance picks" : "Update EXIF"}
     >
       <div className="save-status__report">
         <p className="save-status__title">{report.title}</p>

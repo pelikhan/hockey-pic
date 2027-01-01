@@ -3866,7 +3866,7 @@ describe("Apple Photos import", () => {
   });
 });
 
-describe("Save to Folder", () => {
+describe("Update EXIF", () => {
   it("updates file details without replacing newer analysis with the gallery snapshot", async () => {
     const snapshot = makePhotoRecord({ id: "mid-run", sessionId: "saving", layer3: null });
     const checkpoint = makePhotoRecord({ id: snapshot.id, sessionId: snapshot.sessionId });
