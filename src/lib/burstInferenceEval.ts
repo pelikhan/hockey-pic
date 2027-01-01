@@ -85,6 +85,9 @@ export interface StrategyQualityMetrics {
   safetyExclusionRegressions: number;
   operatorProtectedCount: number;
   operatorProtectionRegressions: number;
+  /** Informational diagnostic only (non-gating; off-balance classifier needs further work). */
+  offBalanceReviewCount: number;
+  offBalanceDisagreements: number;
 }
 
 export interface StrategyLatencyMetrics {
@@ -433,6 +436,8 @@ interface SingleGameEvalResult {
   safetyExclusionRegressions: number;
   operatorProtectedCount: number;
   operatorProtectionRegressions: number;
+  offBalanceReviewCount: number;
+  offBalanceDisagreements: number;
   speedupVsIndividual: number;
   failures: RepresentativeFailure[];
   stratumBuckets: Record<
@@ -528,21 +533,23 @@ function evaluateSingleGame(
     if (refSelectedIds.has(id)) refKeepersRecalled += 1;
   }
 
-  // Safety exclusions & operator protections.
+  // Critical safety exclusions, operator protections, and non-gating off-balance diagnostics.
   let safetyExclusionCount = 0;
   let safetyExclusionRegressions = 0;
   let operatorProtectedCount = 0;
   let operatorProtectionRegressions = 0;
+  let offBalanceReviewCount = 0;
+  let offBalanceDisagreements = 0;
   const failures: RepresentativeFailure[] = [];
 
   for (let i = 0; i < refPhotos.length; i += 1) {
     const rp = refPhotos[i]!;
     const cp = candPhotos[i]!;
-    const refOff = evaluateOffBalance(rp);
-    const candOff = evaluateOffBalance(cp);
-    if (refOff === "review") {
+    const isCriticalSafetyExcluded =
+      rp.operatorDecision === "reject" || rp.stageStatus === "rejected_blur";
+    if (isCriticalSafetyExcluded && !refSelectedIds.has(rp.id)) {
       safetyExclusionCount += 1;
-      if (candOff !== "review") {
+      if (candSelectedIds.has(cp.id)) {
         safetyExclusionRegressions += 1;
         failures.push({
           gameId: dataset.gameId,
@@ -550,7 +557,10 @@ function evaluateSingleGame(
           category: "safety_exclusion_regression",
           burstLength: rp.burstSize,
           framing: rp.layer2?.framingType ?? "unknown",
-          actionCategory: "off_balance",
+          actionCategory: classifyActionCategoryStratum(
+            rp,
+            referenceResult.outcomesByPhotoId.get(rp.id),
+          ),
           referenceScore: frameMomentScore(referenceResult.outcomesByPhotoId.get(rp.id), rp),
           candidateScore: candidateResult.outcomesByPhotoId.get(cp.id)?.individualScores
             ? frameMomentScore(candidateResult.outcomesByPhotoId.get(cp.id), cp)
@@ -560,6 +570,14 @@ function evaluateSingleGame(
             candidateResult.outcomesByPhotoId.get(cp.id)?.refinementTrigger?.dominantTrigger ??
             null,
         });
+      }
+    }
+    const refOff = evaluateOffBalance(rp);
+    const candOff = evaluateOffBalance(cp);
+    if (refOff === "review") {
+      offBalanceReviewCount += 1;
+      if (candOff !== "review") {
+        offBalanceDisagreements += 1;
       }
     }
     if (hasOperatorPin(rp)) {
@@ -840,6 +858,8 @@ function evaluateSingleGame(
     safetyExclusionRegressions,
     operatorProtectedCount,
     operatorProtectionRegressions,
+    offBalanceReviewCount,
+    offBalanceDisagreements,
     speedupVsIndividual: refTime / candTime,
     failures,
     stratumBuckets,
@@ -1031,6 +1051,8 @@ export function evaluateBurstInferenceStrategies(
     let safetyReg = 0;
     let opTotal = 0;
     let opReg = 0;
+    let offBalTotal = 0;
+    let offBalDisagree = 0;
     const allRefScores: number[] = [];
     const allCandScores: number[] = [];
     const allFailures: RepresentativeFailure[] = [];
@@ -1065,6 +1087,8 @@ export function evaluateBurstInferenceStrategies(
       safetyReg += gr.safetyExclusionRegressions;
       opTotal += gr.operatorProtectedCount;
       opReg += gr.operatorProtectionRegressions;
+      offBalTotal += gr.offBalanceReviewCount;
+      offBalDisagree += gr.offBalanceDisagreements;
       for (const v of gr.refScores) allRefScores.push(v);
       for (const v of gr.candScores) allCandScores.push(v);
       for (const f of gr.failures) allFailures.push(f);
@@ -1130,6 +1154,8 @@ export function evaluateBurstInferenceStrategies(
       safetyExclusionRegressions: safetyReg,
       operatorProtectedCount: opTotal,
       operatorProtectionRegressions: opReg,
+      offBalanceReviewCount: offBalTotal,
+      offBalanceDisagreements: offBalDisagree,
     };
 
     // Aggregate performance across all games.
