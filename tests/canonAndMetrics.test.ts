@@ -19,6 +19,7 @@ import { handleMetricsWorkerRequest } from "../src/workers/metricsWorker.ts";
 import { saveDirectoryHandle } from "../src/lib/storage";
 import {
   discoverAssetsFromFiles,
+  resolveLoupeFullResolution,
   resolveLoupeOriginal,
   resolvePhotoDisplayBlob,
 } from "../src/pipeline/pipelineController";
@@ -1109,6 +1110,49 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
     expect(root.getDirectoryHandle).toHaveBeenCalledWith("DCIM");
     expect(dcim.getFileHandle).toHaveBeenCalledWith("A.JPG");
     expect(await resolveLoupeOriginal({ ...photo, fileSize: 22 }, new Map())).toBeNull();
+  });
+
+  it("records and checks the paired RAW identity when a Loupe session is restored", async () => {
+    const raw = new File(["sensor original"], "A.CR3", { lastModified: 1_000 });
+    const jpeg = new File([buildMinimalJpeg().slice()], "A.JPG", { lastModified: 1_000 });
+    const { initialPhotos } = await discoverAssetsFromFiles([raw, jpeg], "review");
+    const photo = initialPhotos[0]!;
+    expect(photo).toMatchObject({ rawFileName: raw.name, rawFileSize: raw.size, rawLastModified: raw.lastModified });
+    const root = mockDirHandle("card", []);
+    root.queryPermission = async () => "granted";
+    root.getFileHandle = vi.fn(async (name) => {
+      const file = name === jpeg.name ? jpeg : new File(["replaced sensor data"], raw.name, { lastModified: 1_000 });
+      return { name, getFile: async () => file } as FileSystemFileHandle;
+    });
+    await saveDirectoryHandle("source_dir", root);
+    await expect(resolveLoupeFullResolution(photo, new Map())).rejects.toThrow("Original missing or changed");
+    await expect(resolveLoupeFullResolution({ ...photo, rawFileSize: undefined }, new Map()))
+      .rejects.toThrow("RAW source metadata missing");
+    root.getFileHandle = vi.fn(async (name) => {
+      const file = name === jpeg.name ? jpeg : raw;
+      return { name, getFile: async () => file } as FileSystemFileHandle;
+    });
+    const workerRequest = vi.fn();
+    const bitmap = { close: vi.fn() };
+    vi.stubGlobal("Worker", class {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror = null;
+      terminate() {}
+      postMessage(request: { requestId: string; file: File }) {
+        workerRequest(request);
+        queueMicrotask(() => this.onmessage?.({ data: {
+          type: "decode_original_result", requestId: request.requestId, ok: true,
+          bitmap, width: 10, height: 10, previewBlob: jpeg,
+        } }));
+      }
+    });
+    try {
+      const image = await resolveLoupeFullResolution(photo, new Map());
+      expect(workerRequest).toHaveBeenCalledWith(expect.objectContaining({ file: raw }));
+      expect(image?.bitmap).toBe(bitmap);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("groups bursts within 450ms, splits on dHash distance > 14, and keeps the two sharpest players", () => {

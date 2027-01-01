@@ -159,6 +159,7 @@ export function buildInitialPhotoRecord(
     stemKey: asset.stemKey,
     fileName: asset.fileName,
     rawFileName: asset.rawFileName ?? null,
+    ...(asset.rawFile ? { rawFileSize: asset.rawFile.size, rawLastModified: asset.rawFile.lastModified } : {}),
     relativePath: asset.relativePath,
     fingerprint: `${asset.relativePath}:${asset.fileSize}:${asset.lastModified}`,
     fileSize: asset.fileSize,
@@ -230,7 +231,10 @@ export function buildDiscoveryResult(
   const initialPhotos = assets.map((asset) => {
     const prev = knownPhoto(asset);
     return prev
-      ? { ...prev, sessionId, lastModified: asset.lastModified }
+      ? {
+        ...prev, sessionId, lastModified: asset.lastModified, rawFileName: asset.rawFileName ?? null,
+        rawFileSize: asset.rawFile?.size, rawLastModified: asset.rawFile?.lastModified,
+      }
       : buildInitialPhotoRecord(asset, sessionId);
   });
   const byId = new Map(initialPhotos.map((p) => [p.id, p]));
@@ -1614,9 +1618,18 @@ async function readRestoredOriginal(photo: PhotoRecord, preferRaw = false): Prom
   for (const part of parts) dir = await dir.getDirectoryHandle(part);
   const file = await (await dir.getFileHandle(name)).getFile();
   if (!isSameFile(photo, { fileSize: file.size, lastModified: file.lastModified })) return null;
-  return preferRaw && photo.rawFileName && photo.rawFileName !== name
-    ? (await dir.getFileHandle(photo.rawFileName)).getFile()
-    : file;
+  if (!preferRaw || !photo.rawFileName || photo.rawFileName === name) return file;
+  if (photo.rawFileSize === undefined || photo.rawLastModified === undefined) {
+    throw new Error("RAW source metadata missing. Reopen the source folder.");
+  }
+  const raw = await (await dir.getFileHandle(photo.rawFileName)).getFile();
+  if (!isSameFile(
+    { fileSize: photo.rawFileSize, lastModified: photo.rawLastModified },
+    { fileSize: raw.size, lastModified: raw.lastModified },
+  )) {
+    throw new Error("Original missing or changed. Reopen the source folder.");
+  }
+  return raw;
 }
 
 /** Display-safe JPEG fallback for consumers that do not need sensor pixels. */
@@ -1642,11 +1655,22 @@ export async function resolveLoupeFullResolution(
   signal?.throwIfAborted();
   const asset = assetMap.get(photo.id);
   if (!asset && assetMap.size > 0) return null;
+  if (asset?.rawHandle && !asset.rawFile && asset.rawFileName !== asset.fileName) {
+    throw new Error("RAW source metadata missing. Reopen the source folder.");
+  }
   const file = asset
     ? asset.rawHandle ? await asset.rawHandle.getFile() : asset.rawFile ?? await resolveAssetBlob(asset)
     : await readRestoredOriginal(photo, true);
   signal?.throwIfAborted();
   if (!file) return null;
+  if (asset?.rawHandle && file instanceof File) {
+    const snapshot = asset.rawFile
+      ? { fileSize: asset.rawFile.size, lastModified: asset.rawFile.lastModified }
+      : asset;
+    if (!isSameFile(snapshot, { fileSize: file.size, lastModified: file.lastModified })) {
+      throw new Error("Original missing or changed. Reopen the source folder.");
+    }
+  }
   const fileName = file instanceof File ? file.name : asset?.rawFileName ?? photo.fileName;
   const client = new ComputeWorkerClient();
   const abort = () => client.terminate();

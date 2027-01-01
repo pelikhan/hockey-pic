@@ -74,6 +74,24 @@ function makePhoto(id: string, captureTimeMs: number, quality: number): PhotoRec
 }
 
 describe("ComputeWorkerClient off-main-thread execution", () => {
+  it("rejects a paired RAW that changed after scanning instead of displaying the wrong image", async () => {
+    const photo = makePhoto("changed", 1, 80);
+    const jpeg = new File(["jpeg"], photo.fileName);
+    const snapshot = new File(["original raw"], "changed.CR3", { lastModified: 1 });
+    const changed = new File(["changed raw data"], snapshot.name, { lastModified: 2 });
+    const asset = {
+      id: photo.id, stemKey: photo.stemKey, fileName: jpeg.name, relativePath: jpeg.name,
+      fileSize: jpeg.size, lastModified: jpeg.lastModified, primaryFile: jpeg,
+      rawFile: snapshot, rawFileName: snapshot.name,
+      rawHandle: { name: snapshot.name, getFile: async () => changed } as FileSystemFileHandle,
+    };
+    await expect(resolveLoupeFullResolution(photo, new Map([[photo.id, asset]])))
+      .rejects.toThrow("Original missing or changed");
+    const { rawFile: _rawFile, ...withoutSnapshot } = asset;
+    await expect(resolveLoupeFullResolution(photo, new Map([[photo.id, withoutSnapshot]])))
+      .rejects.toThrow("RAW source metadata missing");
+  });
+
   it("decodes the paired RAW in a disposable Loupe worker and closes late bitmaps after cancellation", async () => {
     const photo = makePhoto("loupe", 1, 80);
     const jpeg = new File(["jpeg"], photo.fileName);

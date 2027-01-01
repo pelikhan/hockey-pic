@@ -26,6 +26,8 @@ Over the Loupe photo, scroll up to zoom in and down to return to fit. Scroll lef
 
 The Loupe shows the small JPEG preview immediately, then replaces it with the full-resolution image as soon as a background worker finishes decoding. For RAW photos, including RAW+JPEG pairs, this upgrade develops the RAW sensor data rather than enlarging the embedded JPEG. The resolution status reports when it is ready. Moving to another photo or closing the Loupe cancels pending decoding and releases the full-resolution bitmap, canvas and decoder worker. Full-resolution images are not cached; an unavailable original leaves the preview visible with an explanation.
 
+For restored RAW+JPEG sessions, the Loupe checks both files against their recorded size and modification time. Older sessions without a RAW snapshot need the source folder reopened before the full-resolution RAW can be shown.
+
 **Background blur** defaults to **Off**. It only activates on single-player portrait face closeups (`portrait_closeup` with a visible face) and applies a subtle defocus while keeping detected players, bulky hockey gear, and sticks sharp. In **Export Photos** or the Loupe preview pane (separately from color balancing), choose **Auto** to soften bright rink/board backgrounds or **On** to apply it on eligible portrait face closeups. The choice is remembered for all picks, even with auto-crop off. The Loupe shows whether blur was applied or skipped.
 
 Output names include the Best rank (or overall rank for photos outside Best) and source photo name, for example `R0001_IMG_1234.jpg`. RAW+JPEG pairs use the RAW original for export, not the paired JPEG.

@@ -962,6 +962,8 @@ export interface PhotoRecord {
   stemKey: string;
   fileName: string;
   rawFileName: string | null;
+  rawFileSize?: number;
+  rawLastModified?: number;
   relativePath: string;
   fingerprint: string;
   fileSize: number;

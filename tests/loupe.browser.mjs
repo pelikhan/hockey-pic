@@ -40,6 +40,11 @@ test("JPEG previews render in a worker and survive client recreation in IndexedD
       const persisted = await db.get("analysisPreviews", key);
       const changed = await restored.renderPreview(new Blob(["not an image"]), raw.name, "sample-v2", 600);
       const uncached = await restored.renderPreview(raw, raw.name, "uncached", 600, false);
+      const binaryJpeg = new File([jpeg], "binary.JPG", { type: "application/octet-stream" });
+      const binaryPreview = await restored.renderPreview(binaryJpeg, binaryJpeg.name, "binary", 600, false);
+      const binaryBitmap = await createImageBitmap(binaryPreview);
+      const binaryDimensions = [binaryBitmap.width, binaryBitmap.height];
+      binaryBitmap.close();
       const uncachedKey = JSON.stringify(["rendered-jpeg-v1", location.pathname, "uncached", 600]);
       const skippedCache = await db.get("analysisPreviews", uncachedKey);
       const bypassed = await restored.renderPreview(new Blob(["not an image"]), raw.name, "sample-v1", 600, false);
@@ -49,7 +54,7 @@ test("JPEG previews render in a worker and survive client recreation in IndexedD
       const afterClear = await db.get("analysisPreviews", key);
       return {
         dimensions, type: first.type, persisted: persisted.size, size: second.size, changed,
-        uncachedType: uncached.type, skippedCache, bypassed, afterClear,
+        uncachedType: uncached.type, skippedCache, bypassed, afterClear, binaryDimensions,
       };
     } finally {
       client.terminate();
@@ -62,6 +67,7 @@ test("JPEG previews render in a worker and survive client recreation in IndexedD
   assert.equal(result.persisted, result.size);
   assert.equal(result.changed, null);
   assert.equal(result.uncachedType, "image/jpeg");
+  assert.deepEqual(result.binaryDimensions, [600, 400]);
   assert.equal(result.skippedCache, undefined);
   assert.equal(result.bypassed, null);
   assert.equal(result.afterClear, undefined);
