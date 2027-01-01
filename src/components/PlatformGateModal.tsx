@@ -27,7 +27,7 @@ const STATUS_TEXT: Record<PlatformCheckStatus, string> = {
 function StatusIcon({ status, size = 18 }: { status: PlatformCheckStatus; size?: number }) {
   const Icon =
     status === "pass" ? CheckCircle2 : status === "warn" ? AlertTriangle : XCircle;
-  return <Icon size={size} className={`status-icon status-icon--${status}`} />;
+  return <Icon size={size} className={`status-icon status-icon--${status}`} aria-hidden="true" />;
 }
 
 export interface PlatformGateModalProps {
@@ -35,7 +35,7 @@ export interface PlatformGateModalProps {
   report: PlatformGateReport | null;
   isChecking?: boolean;
   onRecheck: () => void;
-  /** Shows the same checklist as a dismissible sheet, opened from `PlatformStatusBar`. */
+  /** Shows the same checklist as a dismissible sheet, opened from `PlatformStatusButton`. */
   diagnosticsOpen?: boolean;
   onCloseDiagnostics?: () => void;
   storageBusy?: boolean;
@@ -186,54 +186,45 @@ function CheckRow({ check }: { check: PlatformCheckItem }) {
   );
 }
 
-export interface PlatformStatusBarProps {
+export interface PlatformStatusButtonProps {
   report: PlatformGateReport | null;
   isChecking?: boolean;
   onOpenDiagnostics: () => void;
 }
 
-export function PlatformStatusBar({
+export function PlatformStatusButton({
   report,
   isChecking = false,
   onOpenDiagnostics,
-}: PlatformStatusBarProps) {
+}: PlatformStatusButtonProps) {
   if (!report) {
     return (
-      <span className="platform-pill" role="status">
-        <LoaderCircle size={14} className="spin" /> Checking browser
+      <span className="icon-button" role="status" title="Checking browser">
+        <LoaderCircle size={16} className="spin" aria-hidden="true" />
+        <span className="sr-only">Checking browser</span>
       </span>
     );
   }
 
-  const statusOf = (id: PlatformCheckItem["id"]): PlatformCheckStatus =>
-    report.checks.find((c) => c.id === id)?.status ?? "fail";
-  const items: Array<{ label: string; status: PlatformCheckStatus }> = [
-    { label: report.isEdge ? "Edge" : "Chrome", status: statusOf("chrome") },
-    { label: "FileSystem R/W", status: statusOf("filesystem") },
-    report.canRunWebGpu
-      ? {
-          label: report.webgpu.fp16Supported ? "WebGPU fp16" : "WebGPU (no fp16)",
-          status: statusOf("webgpu-fp16"),
-        }
-      : { label: "WebGPU", status: "fail" },
-  ];
+  const status: PlatformCheckStatus = !report.allRequiredPassed
+    ? "fail"
+    : report.checks.some((check) => check.status !== "pass") ? "warn" : "pass";
+  const statusText = isChecking ? "Checking browser" : STATUS_TEXT[status];
 
   return (
     <button
       type="button"
-      className="platform-pill"
+      className="icon-button"
+      aria-label="System check"
+      aria-description={statusText}
+      title={`System check: ${statusText}`}
       aria-haspopup="dialog"
       aria-busy={isChecking || undefined}
       onClick={onOpenDiagnostics}
     >
-      <span>System check:</span>
-      {items.map(({ label, status }) => (
-        <span key={label} className="platform-pill__item">
-          <StatusIcon status={status} size={13} />
-          {label}
-          <span className="sr-only"> {STATUS_TEXT[status].toLowerCase()}. </span>
-        </span>
-      ))}
+      {isChecking
+        ? <LoaderCircle size={16} className="spin" aria-hidden="true" />
+        : <StatusIcon status={status} size={16} />}
     </button>
   );
 }

@@ -24,7 +24,7 @@ import { ActionButton } from "./ActionButton";
 import { BackgroundBlurSelect } from "./BackgroundBlurSelect";
 import { CopyButton } from "./CopyButton";
 import { ModalDialog } from "./ModalDialog";
-import { PlatformStatusBar } from "./PlatformGateModal";
+import { PlatformStatusButton } from "./PlatformGateModal";
 import { GITHUB_REPO_URL, ReportIssue } from "./ReportIssue";
 import { useLatestCallback } from "./useLatestCallback";
 
@@ -184,6 +184,11 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             <Github size={14} aria-hidden="true" />
             {shortCommit && <code>{shortCommit}</code>}
           </a>
+          <PlatformStatusButton
+            report={platformReport}
+            isChecking={props.isCheckingPlatform}
+            onOpenDiagnostics={props.onOpenDiagnostics}
+          />
         </div>
         <p className="muted">
           {props.sourceName ? (
@@ -411,12 +416,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
       </div>
 
       {props.learningControls}
-
-      <PlatformStatusBar
-        report={platformReport}
-        isChecking={props.isCheckingPlatform}
-        onOpenDiagnostics={props.onOpenDiagnostics}
-      />
     </header>
   );
 }

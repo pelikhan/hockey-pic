@@ -4,6 +4,36 @@ import test from "node:test";
 import { chromium } from "playwright-core";
 import { preview } from "vite";
 
+test("Studio opens System check from a single icon beside the title", async t => {
+  const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 850 } });
+  await page.goto(server.resolvedUrls.local[0]);
+
+  const header = page.locator("header.app-header");
+  const titleRow = header.locator(".app-header__title");
+  await titleRow.getByRole("heading", { name: "Hockey Pic Studio" }).waitFor();
+  const button = titleRow.getByRole("button", { name: "System check", exact: true });
+  await button.waitFor();
+  assert.equal(await header.getByRole("button", { name: /System check/ }).count(), 1);
+  assert.equal(await button.textContent(), "");
+  assert.equal(await button.locator("svg").count(), 1);
+  assert.match(await button.getAttribute("aria-description"), /^(Passed|Warning)$/);
+  const screenshots = process.env.DOCTOR_SCREENSHOTS_DIR;
+  if (screenshots) await header.screenshot({ path: join(screenshots, "system-check-after.png") });
+
+  await button.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "System check" });
+  await dialog.getByRole("list", { name: "Platform requirements" }).waitFor();
+  await dialog.getByRole("button", { name: "Clear all databases" }).waitFor();
+  if (screenshots) await dialog.screenshot({ path: join(screenshots, "system-check-dialog.png") });
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(await dialog.count(), 0);
+  assert.equal(await button.evaluate(el => el === document.activeElement), true);
+});
+
 test("Doctor reuses Studio's folder, explains blockers, and reports bursts", {
   timeout: 420_000,
 }, async t => {
