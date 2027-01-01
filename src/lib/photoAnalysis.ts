@@ -132,14 +132,18 @@ export const isSameFile = (a: FileIdentity, b: FileIdentity): boolean =>
 
 export function savedFileFields(
   photo: PhotoRecord,
-  file: Pick<SavedFile, "fileSize" | "lastModified">,
+  file: Pick<SavedFile, "fileSize" | "lastModified" | "captureTime">,
   cameraLastModified = photo.cameraLastModified ?? photo.lastModified,
 ) {
   return {
     cameraLastModified,
     fileSize: file.fileSize,
     lastModified: file.lastModified,
-    exif: { ...photo.exif, captureTimeMs: photo.exif.captureTimeMs ?? cameraLastModified },
+    exif: {
+      ...photo.exif,
+      captureTimeMs: file.captureTime?.timestampMs ?? photo.exif.captureTimeMs,
+      ...(file.captureTime ? { captureTime: file.captureTime } : {}),
+    },
   };
 }
 

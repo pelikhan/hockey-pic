@@ -25,6 +25,25 @@ function frame(i: number): PhotoRecord {
 }
 
 describe("cross-session learning", () => {
+  it("reconciles recorded decisions when capture burst membership changes", () => {
+    const photo = frame(5);
+    const original = new Corpus(frameEntries(photo, "team", new Corpus()));
+    const step = recordEdits(EMPTY_OPERATOR_HISTORY, () => photo, "Pick", [decisionEdit(photo, "pick")])!;
+    const [event] = captureDecisions(step, "apply", () => ({
+      photoId: photo.learningId!, gameId: "game", burstId: `game:${photo.burstId}`,
+      context: { pipelineVersion: "test", surface: "gallery", automaticallySelected: false },
+    }));
+    original.events.push(event);
+    const regrouped = { ...photo, burstId: "burst-new", burstSize: 2 };
+    const entries = frameEntries(regrouped, "team", original);
+    const updated = new Corpus(entries);
+    updated.events.push(event);
+    expect(updated.decisions()[0]).toMatchObject({ photoId: photo.learningId, burstId: "game:burst-new" });
+    const singleton = new Corpus(frameEntries({ ...photo, burstSize: 1 }, "team", updated));
+    singleton.events.push(event);
+    expect(singleton.decisions()[0]!.burstId).toBeUndefined();
+  });
+
   it("resolves pre-analysis decisions, keeps observations across reset, and replays reversal after indexing", () => {
     const photo = frame(5);
     const before = { ...clearAnalysis(photo), learningId: undefined };

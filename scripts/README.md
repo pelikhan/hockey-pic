@@ -34,6 +34,28 @@ Run the offline script tests with `node --test scripts/*.test.mjs`.
 
 See [`specs/pipeline-and-eval.md`](../specs/pipeline-and-eval.md) for the full 4-tier evaluation strategy and promotion gates. Both evaluation scripts run directly against the live TypeScript modules in `src/lib/` on Node.js 22.18+ (zero extra runner required) and print aggregate Markdown tables without exposing private filenames or paths.
 
+### Capture burst timestamps
+
+```sh
+node scripts/eval-burst-timestamps.mjs --dir /path/to/game \
+  --compare timestamp,adaptive,adaptive-ambiguity --visual-hashes \
+  --labels /private/boundaries.json --out /private/results
+```
+
+The script reads JPEG and Canon RAW headers and pairs matching RAW/JPEG stems.
+It never modifies source photos. `--visual-hashes` decodes previews for ambiguous
+boundary comparisons; without it the report explicitly records that hashes were
+not computed. The results directory must be outside the game and the report is
+never overwritten. Omit `--out` to print aggregate JSON instead.
+
+Labels are a local JSON array such as
+`[{"previous":"DCIM/IMG_0001.JPG","current":"DCIM/IMG_0002.JPG","sameBurst":true,"cameraMotion":"pan"}]`.
+Paths are relative to the game, and each annotation must identify adjacent
+ordered frames. `cameraMotion` may be `pan`, `static`, or `unknown`. Boundary
+metrics use only annotated pairs; pair and exact-burst metrics require complete
+annotations. Without labels the report describes policy agreement, not accuracy.
+Tune on separate games and reserve whole annotated games for final evaluation.
+
 ### Pose model, Stage-2 ViTPose calibration & dtype parity benchmark
 
 ```sh

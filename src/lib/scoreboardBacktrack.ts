@@ -7,6 +7,7 @@ import type {
   ScoreboardDetectionSource,
 } from "../types";
 import { isPhotoBlurry } from "./photoAnalysis";
+import { resolveCaptureTime } from "./captureTime";
 import { hasTargetTeamPanoramicAnchor, isActivePanoramicPhoto } from "./panoramicDetection";
 import { isMainPlayerOpponentByJersey } from "./teamJersey";
 
@@ -81,7 +82,7 @@ function round1(val: number): number {
 export function getPhotoStreamTimestampMs(
   photo: { exif?: Pick<PhotoRecord["exif"], "captureTimeMs"> | null; lastModified?: number },
 ): number {
-  return photo.exif?.captureTimeMs ?? photo.lastModified ?? 0;
+  return resolveCaptureTime(photo).timestampMs ?? 0;
 }
 
 function compareChronological(a: PhotoRecord, b: PhotoRecord): number {

@@ -1,4 +1,5 @@
 import type { PhotoRecord } from "../types";
+import { resolveCaptureTime } from "../lib/captureTime";
 import type { CullingDecision, HistoricalObservation, PhotoFeatures, TrainingSample } from "./contracts";
 import { applyLabels } from "./decisions";
 import {
@@ -56,8 +57,9 @@ export function frameEntries(
   const previous = existing.frames.get(id);
   const gameId = previous?.gameId ?? gameKey(p);
   const frame: Frame = {
-    ...previous, gameId, photoId: id, burstId: previous?.burstId ?? burstKey(p),
-    capturedAt: p.exif.captureTimeMs ?? p.cameraLastModified ?? p.lastModified,
+    ...previous, gameId, photoId: id,
+    burstId: p.burstSize > 1 ? `${gameId}:${p.burstId}` : undefined,
+    capturedAt: resolveCaptureTime(p).timestampMs ?? 0,
     stage: p.stageStatus, team: previous?.team ?? team, rink: rink || previous?.rink,
     baseline: previous?.baseline ?? p.personalization?.baselineScore ?? p.finalScore,
     suggested: previous?.suggested ?? (p.selectedForGame && p.operatorDecision === "auto"),
@@ -115,7 +117,7 @@ export class Corpus {
       const frame = this.frames.get(photoId);
       return {
         ...event, photoId, gameId: frame?.gameId ?? event.gameId,
-        burstId: frame?.burstId ?? event.burstId,
+        burstId: frame ? frame.burstId : event.burstId,
         preferredOver: event.preferredOver?.map(this.resolve),
       };
     });

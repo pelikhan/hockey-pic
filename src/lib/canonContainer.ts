@@ -1,8 +1,10 @@
 import type {
+  CaptureTime,
   ContainerInspection,
   ExifMetadata,
   SupportedContainerKind,
 } from "../types.ts";
+import { readXmpCaptureTime } from "./xmpCaptureTime";
 
 const CANON_CR3_EXIF_UUID_HEX = "85c0b687820f11e08111f4ce462b6a48";
 const CANON_CR3_PREVIEW_UUID_HEX = "eaf42b5e1c984b88b9fb-b7dc406e4d16".replace(/-/g, "");
@@ -129,11 +131,12 @@ export function formatShutterLabel(exposureTimeSec: number): string | null {
   return `${exposureTimeSec.toFixed(2)}s`;
 }
 
-function parseExifDateTimeMs(
+function parseExifCaptureTime(
   dateStr: string | null,
   subSecStr: string | null,
   offsetStr: string | null,
-): number | null {
+  source: "exif_original" | "exif_digitized" | "exif_datetime",
+): CaptureTime | null {
   if (!dateStr) return null;
   const m = /^(\d{4})[:-](\d{2})[:-](\d{2})\s+(\d{2}):(\d{2}):(\d{2})/.exec(
     dateStr.trim(),
@@ -159,27 +162,34 @@ function parseExifDateTimeMs(
     return null;
   }
 
-  let baseMs: number;
+  let baseMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const parsedDate = new Date(baseMs);
+  if (
+    parsedDate.getUTCFullYear() !== year ||
+    parsedDate.getUTCMonth() !== month - 1 ||
+    parsedDate.getUTCDate() !== day
+  ) return null;
   const cleanOffset = offsetStr?.trim() ?? "";
-  if (/^[+-]\d{2}:\d{2}$/.test(cleanOffset)) {
-    const iso = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}${cleanOffset}`;
-    const parsed = Date.parse(iso);
-    baseMs = Number.isFinite(parsed)
-      ? parsed
-      : Date.UTC(year, month - 1, day, hour, minute, second);
-  } else {
-    baseMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const offsetMatch = /^([+-])(\d{2}):(\d{2})$/.exec(cleanOffset);
+  let utcOffsetMinutes: number | undefined;
+  if (offsetMatch && Number(offsetMatch[2]) <= 23 && Number(offsetMatch[3]) <= 59) {
+    utcOffsetMinutes = (offsetMatch[1] === "-" ? -1 : 1) *
+      (Number(offsetMatch[2]) * 60 + Number(offsetMatch[3]));
+    baseMs -= utcOffsetMinutes * 60_000;
   }
 
-  let subSecMs = 0;
-  if (subSecStr) {
-    const digits = subSecStr.replace(/\D+/g, "");
-    if (digits.length > 0) {
-      subSecMs = Math.round(Number(`0.${digits}`) * 1000);
-    }
-  }
-
-  return baseMs + subSecMs;
+  const digits = subSecStr?.trim();
+  const subsecondValue = digits && /^\d+$/.test(digits) ? digits : undefined;
+  const subSecMs = subsecondValue ? Number((subsecondValue + "000").slice(0, 3)) : 0;
+  return {
+    timestampMs: baseMs + subSecMs,
+    source,
+    precisionMs: subsecondValue ? 10 ** (3 - subsecondValue.length) : 1000,
+    confidence: source === "exif_datetime" ? "medium" : "high",
+    originalValue: dateStr,
+    ...(subsecondValue ? { subsecondValue } : {}),
+    ...(utcOffsetMinutes !== undefined ? { utcOffsetMinutes } : {}),
+  };
 }
 
 interface ParsedTiffInternal {
@@ -302,9 +312,11 @@ function parseTiffInternal(
   let dateTimeOriginal: string | null = null;
   let dateTimeDigitized: string | null = null;
   let subSecOriginal: string | null = null;
-  let subSecFallback: string | null = null;
+  let subSecDigitized: string | null = null;
+  let subSecIfd0: string | null = null;
   let offsetOriginal: string | null = null;
-  let offsetFallback: string | null = null;
+  let offsetDigitized: string | null = null;
+  let offsetIfd0: string | null = null;
   let ifdWidth: number | null = null;
   let ifdHeight: number | null = null;
   let exifWidth: number | null = null;
@@ -441,12 +453,17 @@ function parseTiffInternal(
           }
           case 0x9010: {
             const off = readString(entryPos, type, count);
-            if (off) offsetFallback = off;
+            if (off) offsetIfd0 = off;
             break;
           }
           case 0x9011: {
             const off = readString(entryPos, type, count);
             if (off) offsetOriginal = off;
+            break;
+          }
+          case 0x9012: {
+            const off = readString(entryPos, type, count);
+            if (off) offsetDigitized = off;
             break;
           }
           case 0x920a: {
@@ -456,10 +473,14 @@ function parseTiffInternal(
             }
             break;
           }
-          case 0x9290:
+          case 0x9290: {
+            const ss = readString(entryPos, type, count);
+            if (ss) subSecIfd0 = ss;
+            break;
+          }
           case 0x9292: {
             const ss = readString(entryPos, type, count);
-            if (ss && !subSecFallback) subSecFallback = ss;
+            if (ss) subSecDigitized = ss;
             break;
           }
           case 0x9291: {
@@ -528,18 +549,13 @@ function parseTiffInternal(
     result.iso = isoShort;
   }
 
-  const chosenDate = dateTimeOriginal ?? dateTimeDigitized ?? dateTimeIfd0;
-  const chosenSubSec = dateTimeOriginal
-    ? (subSecOriginal ?? subSecFallback)
-    : (subSecFallback ?? subSecOriginal);
-  const chosenOffset = offsetOriginal ?? offsetFallback;
-  const captureTimeMs = parseExifDateTimeMs(
-    chosenDate,
-    chosenSubSec,
-    chosenOffset,
-  );
-  if (captureTimeMs !== null) {
-    result.captureTimeMs = captureTimeMs;
+  const captureTime =
+    parseExifCaptureTime(dateTimeOriginal, subSecOriginal, offsetOriginal, "exif_original") ??
+    parseExifCaptureTime(dateTimeDigitized, subSecDigitized, offsetDigitized, "exif_digitized") ??
+    parseExifCaptureTime(dateTimeIfd0, subSecIfd0, offsetIfd0, "exif_datetime");
+  if (captureTime) {
+    result.captureTime = captureTime;
+    result.captureTimeMs = captureTime.timestampMs;
   }
 
   const resolvedWidth = exifWidth ?? ifdWidth;
@@ -587,8 +603,16 @@ async function inspectJpegHeader(blob: Blob): Promise<JpegHeaderInspection> {
 
   let pos = 2;
   let parsedExif = false;
+  let xmpCapture: CaptureTime | null = null;
 
-  while (pos + 4 <= bytes.length) {
+  while (pos + 4 <= blob.size) {
+    if (pos + 4 > bytes.length) {
+      const nextLength = Math.min(blob.size, 4 * 1024 * 1024, Math.max(pos + 4, bytes.length * 2));
+      if (nextLength <= bytes.length) break;
+      buf = await blob.slice(0, nextLength).arrayBuffer();
+      bytes = new Uint8Array(buf);
+      view = new DataView(buf);
+    }
     if (bytes[pos] !== 0xff) {
       pos++;
       continue;
@@ -614,6 +638,12 @@ async function inspectJpegHeader(blob: Blob): Promise<JpegHeaderInspection> {
     const payloadStart = pos + 4;
     const segEnd = pos + 2 + segLen;
 
+    if (segEnd > bytes.length && segEnd <= Math.min(blob.size, 4 * 1024 * 1024)) {
+      buf = await blob.slice(0, segEnd).arrayBuffer();
+      bytes = new Uint8Array(buf);
+      view = new DataView(buf);
+    }
+
     if (
       marker === 0xe1 &&
       !parsedExif &&
@@ -625,15 +655,17 @@ async function inspectJpegHeader(blob: Blob): Promise<JpegHeaderInspection> {
       bytes[payloadStart + 4] === 0x00 &&
       bytes[payloadStart + 5] === 0x00
     ) {
-      if (segEnd > bytes.length && segEnd <= Math.min(blob.size, 262144)) {
-        buf = await blob.slice(0, segEnd).arrayBuffer();
-        bytes = new Uint8Array(buf);
-        view = new DataView(buf);
-      }
       const parsed = parseTiffInternal(buf, payloadStart + 6);
       out.exif = parsed.exif;
       out.hasOwnOrientation = parsed.hasExplicitOrientation;
       parsedExif = true;
+    } else if (marker === 0xe1 && segEnd <= bytes.length) {
+      const xmpHeader = "http://ns.adobe.com/xap/1.0/\0";
+      if (readAscii(bytes, payloadStart, xmpHeader.length - 1) === xmpHeader.slice(0, -1) &&
+          bytes[payloadStart + xmpHeader.length - 1] === 0) {
+        const xml = new TextDecoder().decode(bytes.subarray(payloadStart + xmpHeader.length, segEnd));
+        xmpCapture ??= readXmpCaptureTime(xml);
+      }
     } else if (
       (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) &&
       payloadStart + 5 <= bytes.length
@@ -649,6 +681,19 @@ async function inspectJpegHeader(blob: Blob): Promise<JpegHeaderInspection> {
     pos = segEnd;
   }
 
+  const exifCapture = out.exif.captureTime;
+  if (xmpCapture?.source === "xmp_original" && exifCapture?.timestampMs != null &&
+      xmpCapture.timestampMs != null &&
+      (xmpCapture.utcOffsetMinutes === undefined) === (exifCapture.utcOffsetMinutes === undefined)) {
+    const difference = Math.abs(xmpCapture.timestampMs - exifCapture.timestampMs);
+    if (difference > Math.max(xmpCapture.precisionMs ?? 1000, exifCapture.precisionMs ?? 1000)) {
+      out.exif.timestampConflictMs = difference;
+    }
+  }
+  if (xmpCapture && (!out.exif.captureTime || out.exif.captureTime.source === "exif_datetime")) {
+    out.exif.captureTime = xmpCapture;
+    out.exif.captureTimeMs = xmpCapture.timestampMs;
+  }
   return out;
 }
 

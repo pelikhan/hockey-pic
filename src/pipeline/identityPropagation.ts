@@ -10,6 +10,7 @@ import {
   teamsFuzzyMatch,
 } from "../lib/roster";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
+import { resolveCaptureTime } from "../lib/captureTime";
 import { poseConsistencyCompatible } from "../lib/poseIdentity";
 import { matchPhotoPlayers, playersByJersey } from "../lib/teamJersey";
 import {
@@ -34,7 +35,7 @@ const TEMPORAL_SIBLING_WINDOW_MS = 2_500;
 const GOALIE_SPLIT_WINDOW_MS = 15 * 60 * 1_000;
 
 function photoTimestampMs(photo: PhotoRecord): number {
-  return photo.exif.captureTimeMs ?? photo.lastModified;
+  return resolveCaptureTime(photo).timestampMs ?? 0;
 }
 
 /**

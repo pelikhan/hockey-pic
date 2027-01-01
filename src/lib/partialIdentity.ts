@@ -15,6 +15,7 @@ import {
   teamsFuzzyMatch,
 } from "./roster";
 import { poseConsistencyCompatible } from "./poseIdentity";
+import { resolveCaptureTime } from "./captureTime";
 
 // ---------------------------------------------------------------------------
 // Utility math & roster role helpers
@@ -738,7 +739,7 @@ function pairKey(a: string, b: string): string {
 }
 
 function photoTimestampMs(photo: PhotoRecord): number | null {
-  return photo.exif?.captureTimeMs ?? (Number.isFinite(photo.lastModified) ? photo.lastModified : null);
+  return resolveCaptureTime(photo).timestampMs;
 }
 
 /**

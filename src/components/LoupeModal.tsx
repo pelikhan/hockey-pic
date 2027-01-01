@@ -70,6 +70,7 @@ import {
   resolveEffectivePanoramicAction,
 } from "../lib/panoramicDetection";
 import { measuredPlayerSharpness } from "../lib/photoAnalysis";
+import { resolveCaptureTime } from "../lib/captureTime";
 import {
   computePhotoAutoCrop,
   CROP_AGGRESSIVENESS_DESCRIPTIONS,
@@ -773,6 +774,7 @@ export function LoupeModal({
   if (!queued || !photo) return null;
 
   const balance = offBalanceLabel(photo);
+  const capture = resolveCaptureTime(photo);
   const { layer1, layer2, layer3 } = photo;
   const autoCrop = previewAutoCrop ?? photo.autoCrop;
   const committedCropAdjustment = photo.cropAdjustment ?? 0;
@@ -1652,6 +1654,11 @@ export function LoupeModal({
       </div>
 
       <div className="loupe__inspector" role="region" aria-label="Photo details" tabIndex={0}>
+        <p className="hint">
+          Capture time: {capture.source.replaceAll("_", " ")} · precision{" "}
+          {capture.precisionMs === null ? "unknown" : `${capture.precisionMs} ms`} ·
+          capture burst {photo.burstIndex + 1} of {photo.burstSize}
+        </p>
         {burst.length > 1 && (
           <section aria-labelledby={`${id}-burst`}>
             <h3 id={`${id}-burst`}>

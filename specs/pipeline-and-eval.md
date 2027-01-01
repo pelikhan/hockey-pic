@@ -38,6 +38,15 @@ flowchart LR
 ```
 
 Key architectural invariants:
+Capture burst reconstruction is separate from semantic segments and distinct
+survivor selection. Precise camera timestamps use consecutive capture gaps;
+ambiguous boundaries may use filename and visual evidence. Timestamp and
+experimental adaptive modes share one implementation, and final grouping is
+reconciled after capture metadata arrives. The local timestamp evaluator reports
+agreement without labels and accuracy only against annotated boundaries; use
+held-out complete games to judge promotion. See the scripts README for its
+annotation format and limitations.
+
 1. **No Layer 1 frame-sharpness rejection:** Layer 1 prepares previews, exposure, motion, occlusion, and `dHash`, and does **not** reject frames for blur or deduplicate bursts before pose detection. Every frame up to the Layer 2 cap gets real player-focused measurement before blur gating and burst survivor selection.
 2. **Overlapped pose, player sharpness and Distinct:** `pipelineController.ts` hands each posed preview to `MetricsWorkerPool` for `measure_player_sharpness` while WebGPU runs pose on the next frame. Distinct processes ready capture-time windows of about 10 seconds, cutting only at gaps larger than `burstGapMs`. `grouping_bursts` finishes the last window and reconciles late edits or overlapping EXIF times before ranking and action scoring.
 3. **Manual decisions always win:** Operator picks (`pick`), rejections (`reject`), manual jersey/player assignments, and verified roster coverage rules are never overwritten by automatic gates, burst deduplication, or personalized learning adjustments.

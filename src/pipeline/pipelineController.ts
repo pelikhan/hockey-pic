@@ -25,12 +25,12 @@ import {
 } from "../lib/groupInteraction";
 import { livePhotoFields, type OperatorFields } from "../lib/operatorEdits";
 import { hasPreview, isPhotoBlurry, isSameFile } from "../lib/photoAnalysis";
+import { orderCapturePhotos } from "../lib/captureTime";
 import { POSE_IDENTITY_VERSION } from "../lib/poseIdentity";
 import { coverageNotice, isConfirmedMatch, normalizeJerseyNumber } from "../lib/roster";
 import {
   applyBurstSelectionToGroup,
   burstIdForIndex,
-  getEffectiveTimestampMs,
   groupBursts,
   scanFileList,
 } from "../lib/sdScanner";
@@ -185,7 +185,7 @@ export function buildInitialPhotoRecord(
     burstSize: 1,
     isBurstLeader: true,
     exif: {
-      captureTimeMs: asset.lastModified,
+      captureTimeMs: null,
       exposureTimeSec: null,
       shutterLabel: null,
       fNumber: null,
@@ -642,11 +642,7 @@ export async function runLayeredPipeline(
     syncOperatorEdits(workingPhotos);
     // Align Capture window order with FocusOutputChunker's chronological order so
     // out-of-order paths/mtimes (e.g. Canon folder rollovers) never stall Distinct streaming.
-    workingPhotos.sort(
-      (a, b) =>
-        getEffectiveTimestampMs(a) - getEffectiveTimestampMs(b) ||
-        a.relativePath.localeCompare(b.relativePath),
-    );
+    workingPhotos = orderCapturePhotos(workingPhotos);
     const applyPlayerGate = (photo: PhotoRecord) => {
       const blurry = isPhotoBlurry(photo, portfolioConfig.minSharpnessGate);
       photo.stageStatus = blurry ? "rejected_blur" : photo.layer3 ? "layer3_scored" : "layer2_scored";
@@ -1130,6 +1126,12 @@ export async function runLayeredPipeline(
       workingPhotos,
       pipelineConfig.burstGapMs,
       pipelineConfig.burstHashSplitDistance,
+      {
+        mode: pipelineConfig.burstDetectionMode,
+        cadenceMultiplier: pipelineConfig.cadenceMultiplier,
+        minimumBurstGapMs: pipelineConfig.minimumBurstGapMs,
+        maximumBurstGapMs: pipelineConfig.maximumBurstGapMs,
+      },
     );
 
     const backfilledPoseIds = new Set<string>();
@@ -1474,8 +1476,6 @@ export async function runLayeredPipeline(
     const burstPolicy = pipelineConfig.burstSelectionPolicy ?? "distinct-v1";
     const preBurstOperatorSigs = new Map<string, string>();
     const distinctGroups: PhotoRecord[][] = [];
-    let previousEnd = -Infinity;
-    let overlappingWindows = false;
     const countDistinct = (photo: PhotoRecord) => {
       if (!hasPreview(photo) || !photo.layer2 || photo.stageStatus === "rejected_blur") return;
       if (photo.stageStatus === "burst_duplicate") distinctDuplicates++;
@@ -1493,15 +1493,15 @@ export async function runLayeredPipeline(
         photos,
         burstGapMs: pipelineConfig.burstGapMs,
         burstHashSplitDistance: pipelineConfig.burstHashSplitDistance,
+        burstDetectionMode: pipelineConfig.burstDetectionMode,
+        cadenceMultiplier: pipelineConfig.cadenceMultiplier,
+        minimumBurstGapMs: pipelineConfig.minimumBurstGapMs,
+        maximumBurstGapMs: pipelineConfig.maximumBurstGapMs,
         maxSurvivorsPerSubBurst: pipelineConfig.maxSurvivorsPerSubBurst,
         burstSelectionPolicy: burstPolicy,
         minSharpnessGate: portfolioConfig.minSharpnessGate,
       });
       throwIfAborted(activeSignal);
-      if (getEffectiveTimestampMs(grouped[0]!) - previousEnd <= pipelineConfig.burstGapMs) {
-        overlappingWindows = true;
-      }
-      previousEnd = getEffectiveTimestampMs(grouped[grouped.length - 1]!);
       for (const result of grouped) {
         if (result.burstIndex === 0) distinctGroups.push([]);
         const photo = photoById.get(result.id)!;
@@ -1593,12 +1593,14 @@ export async function runLayeredPipeline(
     await coordinator.flushCheckpoints();
     throwIfAborted(signal);
 
-    // EXIF discovered during Capture can put a later window inside an earlier burst.
-    // Rebuild boundaries only then, and reselect only changed groups or late edits.
+    // Capture can discover EXIF after streaming windows were ordered.
     syncOperatorEdits(workingPhotos);
-    const groups = overlappingWindows
-      ? groupBursts(workingPhotos, pipelineConfig.burstGapMs, pipelineConfig.burstHashSplitDistance)
-      : distinctGroups;
+    const groups = groupBursts(workingPhotos, pipelineConfig.burstGapMs, pipelineConfig.burstHashSplitDistance, {
+      mode: pipelineConfig.burstDetectionMode,
+      cadenceMultiplier: pipelineConfig.cadenceMultiplier,
+      minimumBurstGapMs: pipelineConfig.minimumBurstGapMs,
+      maximumBurstGapMs: pipelineConfig.maximumBurstGapMs,
+    });
     let position = 0;
     distinctSurvivors = distinctDuplicates = 0;
     const reconciledSurvivorIds = new Set<string>();

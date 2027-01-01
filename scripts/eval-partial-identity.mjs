@@ -16,7 +16,7 @@
  * filenames, or player names to stdout or `--json` output.
  */
 
-import { closeSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   collectImageFiles,
@@ -909,7 +909,7 @@ function runSyntheticBenchmark(mods, rosterCsvPlayers, seed) {
  * Selects real contiguous multi-frame bursts (plus balanced singletons) across all game folders
  * so real pan-compensated tracklets and burst anchor selection are evaluated on authentic sequences.
  */
-async function selectBurstPreservingSample(allFiles, rootDir, limit, inspectPhotoContainer) {
+async function selectBurstPreservingSample(allFiles, rootDir, limit, inspectPhotoContainer, reconstructBursts, resolveCaptureTime) {
   const byGame = new Map();
   for (const f of allFiles) {
     const rel = path.relative(rootDir, f);
@@ -943,28 +943,17 @@ function readHeaderSlice(filePath, maxBytes = 131072) {
         new Blob([head], { type: "image/jpeg" }),
         path.basename(filePath),
       );
-      entries.push({
+      const entry = {
+        id: filePath,
+        relativePath: path.relative(rootDir, filePath),
+        fileName: path.basename(filePath),
         filePath,
         exif: info.exif,
-        ts: info.exif.captureTimeMs ?? 0,
-      });
+        lastModified: statSync(filePath).mtimeMs,
+      };
+      entries.push({ ...entry, ts: resolveCaptureTime(entry).timestampMs ?? 0 });
     }
-    entries.sort((a, b) => a.ts - b.ts);
-
-    const bursts = [];
-    let current = [];
-    for (const item of entries) {
-      if (
-        current.length === 0 ||
-        (item.ts > 0 && current[current.length - 1].ts > 0 && item.ts - current[current.length - 1].ts <= 2500)
-      ) {
-        current.push(item);
-      } else {
-        bursts.push(current);
-        current = [item];
-      }
-    }
-    if (current.length > 0) bursts.push(current);
+    const bursts = reconstructBursts(entries);
 
     totalBursts += bursts.length;
     for (const b of bursts) {
@@ -1051,6 +1040,8 @@ async function runRealPhotoEval(mods, args, roster, seed) {
       dir,
       limit,
       mods.canonContainer.inspectPhotoContainer,
+      mods.burstReconstruction.reconstructBursts,
+      mods.captureTime.resolveCaptureTime,
     );
     sampledEntries = res.selected;
     suiteStats = res.suiteStats;
@@ -1063,7 +1054,10 @@ async function runRealPhotoEval(mods, args, roster, seed) {
         new Blob([buf], { type: "image/jpeg" }),
         path.basename(filePath),
       );
-      sampledEntries.push({ filePath, exif: info.exif, ts: info.exif.captureTimeMs ?? 0 });
+      sampledEntries.push({
+        filePath, exif: info.exif,
+        ts: mods.captureTime.resolveCaptureTime({ exif: info.exif, lastModified: statSync(filePath).mtimeMs }).timestampMs ?? 0,
+      });
     }
     suiteStats = {
       folderCount: new Set(allFiles.map((f) => path.relative(dir, f).split(path.sep)[0])).size,
@@ -2050,6 +2044,8 @@ async function main() {
     poseScoring,
     sdScanner,
     jerseyOcr,
+    burstReconstruction,
+    captureTime,
   ] = await Promise.all([
     import("../src/types.ts"),
     import("../src/lib/roster.ts"),
@@ -2062,6 +2058,8 @@ async function main() {
     import("../src/lib/poseScoring.ts"),
     import("../src/lib/sdScanner.ts"),
     import("../src/lib/jerseyOcr.ts"),
+    import("../src/lib/burstReconstruction.ts"),
+    import("../src/lib/captureTime.ts"),
   ]);
 
   let rosterPlayers = [];
@@ -2087,6 +2085,8 @@ async function main() {
     poseScoring,
     sdScanner,
     jerseyOcr,
+    burstReconstruction,
+    captureTime,
   };
 
   const report = {

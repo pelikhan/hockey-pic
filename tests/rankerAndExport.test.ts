@@ -38,6 +38,7 @@ import {
 } from "../src/lib/enhancePicks";
 import { normalizedRectToPixelRect } from "../src/lib/smartCrop";
 import { inspectPhotoContainer } from "../src/lib/canonContainer";
+import { reconstructBursts } from "../src/lib/burstReconstruction";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { computePeakMomentScore, computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
 import { selectLayer3VlmCandidates } from "../src/pipeline/recoveryPlanner";
@@ -191,6 +192,7 @@ function buildMarkerSegment(marker: number, payload: Uint8Array): Uint8Array {
 
 function buildSyntheticCanonJpeg(options?: {
   exifTag?: string;
+  exifTiff?: Uint8Array;
   scanPayloadSize?: number;
   existingXmpXml?: string;
 }): {
@@ -200,7 +202,9 @@ function buildSyntheticCanonJpeg(options?: {
 } {
   const encoder = new TextEncoder();
   const exifText = options?.exifTag ?? "Canon EOS R6m2 | 1/1250s f/2.8 ISO3200";
-  const exifBody = encoder.encode(`Exif\0\0II*\0${exifText}`);
+  const exifBody = options?.exifTiff
+    ? new Uint8Array([...encoder.encode("Exif\0\0"), ...options.exifTiff])
+    : encoder.encode(`Exif\0\0II*\0${exifText}`);
   const exifSegment = buildMarkerSegment(0xe1, exifBody);
   const existingXmpSegment = options?.existingXmpXml
     ? buildMarkerSegment(
@@ -286,6 +290,8 @@ function buildSyntheticCanonJpeg(options?: {
 class MockFileHandle {
   readonly kind = "file" as const;
   private bytes: Uint8Array;
+  lastModified = 1_735_600_000_000;
+  incrementMtimeOnWrite = false;
   readonly createWritableOptionsLog: Array<
     FileSystemCreateWritableOptions | undefined
   > = [];
@@ -329,7 +335,7 @@ class MockFileHandle {
   async getFile(): Promise<File> {
     const snapshot = this.bytes.slice();
     const file = new File([snapshot], this.name, {
-      lastModified: 1_735_600_000_000,
+      lastModified: this.lastModified,
     });
     const origArrayBuffer = file.arrayBuffer.bind(file);
     file.arrayBuffer = async () => {
@@ -461,6 +467,7 @@ class MockFileHandle {
       close: async () => {
         closed = true;
         this.bytes = working;
+        if (this.incrementMtimeOnWrite) this.lastModified += 10_000;
       },
       abort: async () => {
         closed = true;
@@ -3840,8 +3847,8 @@ describe("Update EXIF", () => {
     '</xmp:Rating><crs:Exposure2012 xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/">+0.35</crs:Exposure2012>',
   );
 
-  const makeFile = (id: string, existingXmpXml = CAMERA_XMP) => {
-    const jpeg = buildSyntheticCanonJpeg({ existingXmpXml });
+  const makeFile = (id: string, existingXmpXml = CAMERA_XMP, exifTiff?: Uint8Array) => {
+    const jpeg = buildSyntheticCanonJpeg({ existingXmpXml, exifTiff });
     const handle = new MockFileHandle(`${id}.JPG`, jpeg.jpegBytes);
     const photo = makePhotoRecord({
       id,
@@ -3858,7 +3865,7 @@ describe("Update EXIF", () => {
       lastModified: FILE_TIME,
       jpegHandle: handle as unknown as FileSystemFileHandle,
     } as DiscoveredAsset;
-    return { id, handle, photo, asset, scan: jpeg.scanAndEoiBytes };
+    return { id, handle, photo, asset, scan: jpeg.scanAndEoiBytes, exifSegment: jpeg.exifSegment };
   };
   type TestFile = ReturnType<typeof makeFile>;
   const save = (files: TestFile[], options: { signal?: AbortSignal; onFile?: (id: string) => void } = {}) =>
@@ -3883,6 +3890,134 @@ describe("Update EXIF", () => {
     expect(file.handle.getRawBytes().slice(-file.scan.byteLength)).toEqual(file.scan);
 
     expect(await save([file])).toMatchObject({ saved: 0, unchanged: 1 });
+  });
+
+  it("preserves a filesystem-only time on reimport and repeated saves", async () => {
+    const file = makeFile("filesystem");
+    file.handle.incrementMtimeOnWrite = true;
+    const before = await inspectPhotoContainer(await file.handle.getFile(), file.handle.name);
+    expect(before.exif.captureTimeMs).toBeNull();
+    let updatedFile: { fileSize: number; lastModified: number } | null = null;
+    expect(await saveMetadataToOriginals({
+      photos: [file.photo],
+      assetMap: new Map([[file.id, file.asset]]),
+      onProgress: (_, saved) => { if (saved) updatedFile = saved; },
+    })).toMatchObject({ saved: 1 });
+    expect(updatedFile).toMatchObject({ lastModified: FILE_TIME + 10_000 });
+    const reopened = await inspectPhotoContainer(await file.handle.getFile(), file.handle.name);
+    expect(reopened.exif.captureTime).toMatchObject({
+      timestampMs: FILE_TIME,
+      source: "preserved_original",
+      preservedSource: "filesystem",
+      originalFileModifiedTimeMs: FILE_TIME,
+      precisionMs: null,
+    });
+    expect(file.handle.getRawBytes().slice(-file.scan.byteLength)).toEqual(file.scan);
+    file.asset.fileSize = file.handle.getRawBytes().length;
+    file.asset.lastModified = FILE_TIME + 10_000;
+    file.photo.cameraLastModified = FILE_TIME;
+    expect(await save([file])).toMatchObject({ unchanged: 1 });
+    expect((await file.handle.getFile()).lastModified).toBe(FILE_TIME + 10_000);
+    expect(file.handle.getText().match(/hp:OriginalCaptureTimeMs=/g)).toHaveLength(1);
+  });
+
+  it("retains camera XMP dates in attribute and element form when resizing the packet", async () => {
+    const cameraXmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreateDate="2026-12-31T18:42:12.08+05:30"><xmp:MetadataDate>2027-01-01T10:00:00Z</xmp:MetadataDate></rdf:Description></rdf:RDF></x:xmpmeta>`;
+    const file = makeFile("dates", cameraXmp);
+    const before = await inspectPhotoContainer(await file.handle.getFile(), file.handle.name);
+    expect(before.exif.captureTime).toMatchObject({
+      timestampMs: Date.UTC(2026, 11, 31, 13, 12, 12, 80),
+      source: "xmp_original",
+      precisionMs: 10,
+    });
+    expect(await save([file])).toMatchObject({ saved: 1 });
+    expect(file.handle.getText()).toContain('xmp:CreateDate="2026-12-31T18:42:12.08+05:30"');
+    expect(file.handle.getText()).toContain('xmp:MetadataDate="2027-01-01T10:00:00Z"');
+    const after = await inspectPhotoContainer(await file.handle.getFile(), file.handle.name);
+    expect(after.exif.captureTime).toEqual(before.exif.captureTime);
+    expect(file.handle.getRawBytes().slice(-file.scan.byteLength)).toEqual(file.scan);
+    file.asset.fileSize = file.handle.getRawBytes().byteLength;
+    expect(await save([file])).toMatchObject({ unchanged: 1 });
+  });
+
+  it("preserves camera EXIF fractions, offsets and burst order after repeated writes and copying", async () => {
+      const cameraTiff = (fraction: string) => {
+        const entries: Array<[number, string]> = [
+          [0x9003, "2026:12:31 18:42:12"], [0x9291, fraction], [0x9011, "+05:30"],
+        ];
+        const encoded = entries.map(([, value]) => new TextEncoder().encode(`${value}\0`));
+        const dataStart = 8 + 2 + entries.length * 12 + 4;
+        const bytes = new Uint8Array(dataStart + encoded.reduce((sum, value) => sum + value.length, 0));
+        const view = new DataView(bytes.buffer);
+        bytes.set([0x49, 0x49]);
+        view.setUint16(2, 42, true);
+        view.setUint32(4, 8, true);
+        view.setUint16(8, entries.length, true);
+        let dataOffset = dataStart;
+        entries.forEach(([tag], index) => {
+          const pos = 10 + index * 12, value = encoded[index]!;
+          view.setUint16(pos, tag, true);
+          view.setUint16(pos + 2, 2, true);
+          view.setUint32(pos + 4, value.length, true);
+          if (value.length <= 4) bytes.set(value, pos + 8);
+          else {
+            view.setUint32(pos + 8, dataOffset, true);
+            bytes.set(value, dataOffset);
+            dataOffset += value.length;
+          }
+        });
+        return bytes;
+      };
+      const files = ["08", "18", "28"].map((fraction, index) =>
+        makeFile(`IMG_000${index + 1}`, CAMERA_XMP, cameraTiff(fraction)));
+      const initial = await Promise.all(files.map(async (file) => ({
+        ...file.photo,
+        exif: (await inspectPhotoContainer(await file.handle.getFile(), file.handle.name)).exif,
+      })));
+      const beforeGroups = reconstructBursts(initial).map((group) => group.map((photo) => photo.id));
+      for (const file of files) {
+        file.handle.incrementMtimeOnWrite = true;
+        expect(await save([file])).toMatchObject({ saved: 1 });
+        file.asset.fileSize = file.handle.getRawBytes().length;
+        file.asset.lastModified = FILE_TIME + 10_000;
+        file.photo.cameraLastModified = FILE_TIME;
+        file.photo.selectedForGame = false;
+        file.photo.operatorDecision = "reject";
+        expect(await save([file])).toMatchObject({ saved: 1 });
+        expect(file.handle.getRawBytes().subarray(2, 2 + file.exifSegment.length)).toEqual(file.exifSegment);
+        expect(file.handle.getRawBytes().slice(-file.scan.byteLength)).toEqual(file.scan);
+      }
+      const reimported = await Promise.all(files.map(async (file) => {
+        const copy = new File([new Uint8Array(file.handle.getRawBytes())], file.handle.name, { lastModified: FILE_TIME + 86_400_000 });
+        return { ...file.photo, lastModified: copy.lastModified, exif: (await inspectPhotoContainer(copy, copy.name)).exif };
+      }));
+      expect(reimported.map((photo) => photo.exif.captureTime))
+        .toEqual(initial.map((photo) => photo.exif.captureTime));
+      expect(reconstructBursts(reimported).map((group) => group.map((photo) => photo.id))).toEqual(beforeGroups);
+  });
+
+  it("does not overwrite third-party edits added to a Hockey Pic XMP packet", async () => {
+    const file = makeFile("thirdparty", CAMERA_XMP.replace(
+      "<x:xmpmeta ", '<x:xmpmeta x:xmptk="Hockey Pic Studio 2.0" ',
+    ).replace("</rdf:Description>", '<crs:Exposure2012>+0.35</crs:Exposure2012></rdf:Description>'));
+    const before = file.handle.getRawBytes();
+    expect(await save([file])).toMatchObject({ skippedOtherEdits: 1, saved: 0 });
+    expect(file.handle.getRawBytes()).toEqual(before);
+  });
+
+  it("does not replace XMP with a conflicting namespace or structured capture date", async () => {
+    const conflicting = makeFile("namespace", CAMERA_XMP.replace(
+      'xmlns:xmp="http://ns.adobe.com/xap/1.0/"', 'xmlns:xmp="https://example.com/other/"',
+    ));
+    const structured = makeFile("structured", CAMERA_XMP.replace(
+      "<xmp:Rating>0</xmp:Rating>",
+      '<xmp:CreateDate rdf:parseType="Resource"><rdf:value>2026-12-31</rdf:value></xmp:CreateDate>',
+    ));
+    const before = [conflicting, structured].map((file) => file.handle.getRawBytes());
+    await expect(inspectPhotoContainer(await structured.handle.getFile(), structured.handle.name)).resolves.toBeDefined();
+    const result = await save([conflicting, structured]);
+    expect(result).toMatchObject({ saved: 0, skippedOtherEdits: 1, failedFiles: ["structured.JPG"] });
+    expect([conflicting, structured].map((file) => file.handle.getRawBytes())).toEqual(before);
   });
 
   it("skips photos without a JPEG and photos edited in another app", async () => {

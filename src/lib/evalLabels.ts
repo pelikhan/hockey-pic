@@ -1,3 +1,7 @@
+import { inspectPhotoContainer } from "./canonContainer";
+import { injectXmpIntoJpeg, inspectJpegHeaderFromBlob } from "./exporter";
+import { HOCKEY_PIC_XMP_NAMESPACE, hasPreservedCaptureProperties, xmpCaptureAttributes } from "./xmpCaptureTime";
+
 export const EVAL_LABEL_SCHEMA = "hockey-pic-eval-label/v1" as const;
 
 export type EvalVerdict = "good" | "bad" | "maybe";
@@ -1337,7 +1341,7 @@ export async function writeEvalLabelToFileHandle(
 ): Promise<ExifLabelFileWriteResult> {
   const file = await handle.getFile();
   const fullBytes = new Uint8Array(await file.arrayBuffer());
-  const result = writeEvalLabelToJpegBytes(fullBytes, label);
+  let result = writeEvalLabelToJpegBytes(fullBytes, label);
   if (result.strategy === "unsupported") {
     throw new Error("Could not write EXIF label into this JPEG file.");
   }
@@ -1348,6 +1352,41 @@ export async function writeEvalLabelToFileHandle(
       fileSize: file.size,
       lastModified: file.lastModified,
     };
+  }
+
+  const inspection = await inspectPhotoContainer(file, file.name);
+  if (!inspection.exif.captureTime || inspection.exif.captureTime.source === "exif_datetime") {
+    const header = await inspectJpegHeaderFromBlob(file);
+    if (!header.ok || header.layout.existingXmpSegments.length > 1) {
+      throw new Error("Cannot safely preserve the original file time in XMP.");
+    }
+    const segment = header.layout.existingXmpSegments[0];
+    let packet = segment
+      ? new TextDecoder().decode(header.headerBytes.subarray(segment.xmlOffset, segment.segEnd))
+      : `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""/></rdf:RDF></x:xmpmeta>`;
+    const hpNamespace = /\bxmlns:hp\s*=\s*(["'])(.*?)\1/.exec(packet);
+    if (hpNamespace && hpNamespace[2] !== HOCKEY_PIC_XMP_NAMESPACE) {
+      throw new Error("Cannot safely preserve the original file time in XMP.");
+    }
+    if (hasPreservedCaptureProperties(packet)) {
+      throw new Error("Invalid preserved capture time in XMP.");
+    }
+    const time = inspection.exif.captureTime ?? {
+      timestampMs: file.lastModified,
+      source: "filesystem" as const,
+      precisionMs: null,
+      confidence: "low" as const,
+    };
+    const attributes = xmpCaptureAttributes(time, file.lastModified);
+    if (!/<rdf:Description(?=[\s/>])/.test(packet)) {
+      throw new Error("Cannot safely preserve the original file time in XMP.");
+    }
+    packet = packet.replace(/<rdf:Description(?=[\s/>])/, `<rdf:Description ${attributes}`);
+    const withXmp = injectXmpIntoJpeg(result.bytes, packet);
+    if (withXmp === result.bytes) {
+      throw new Error("Cannot safely preserve the original file time in XMP.");
+    }
+    result = { bytes: withXmp, modified: true, strategy: "header_splice" };
   }
 
   if (

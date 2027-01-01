@@ -168,10 +168,7 @@ async function main() {
       fileBlob,
       path.basename(filePath),
     );
-    const exif = {
-      ...container.exif,
-      captureTimeMs: container.exif.captureTimeMs ?? decoded.mtimeMs,
-    };
+    const exif = container.exif;
 
     const tL1 = performance.now();
     const layer1 = imageMetrics.computeLayer1MetricsFromRgba(

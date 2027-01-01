@@ -8,6 +8,7 @@ import type {
 import { inspectPhotoContainer } from "./canonContainer";
 import { measuredPlayerSharpness } from "./photoAnalysis";
 import { normalizeJerseyNumber } from "./roster";
+import { prepareMetadataPacket } from "./prepareMetadata";
 
 const XMP_APP1_HEADER_ASCII = "http://ns.adobe.com/xap/1.0/\0";
 const EXIF_APP1_HEADER_ASCII = "Exif\0\0";
@@ -1360,6 +1361,7 @@ async function writeOrPatchJpegInDirectory(
   fileName: string,
   sourceBlob: Blob,
   xmpPacketXml: string | null,
+  photo: PhotoRecord,
 ): Promise<{ modifiedMetadata: boolean }> {
   if (!xmpPacketXml) {
     await writeChunksToNewFile(dirHandle, fileName, [sourceBlob]);
@@ -1371,6 +1373,10 @@ async function writeOrPatchJpegInDirectory(
     await writeChunksToNewFile(dirHandle, fileName, [sourceBlob]);
     return { modifiedMetadata: false };
   }
+  const prepared = await prepareMetadataPacket(photo, sourceBlob, xmpPacketXml,
+    inspected.layout.existingXmpSegments.map(({ xmlOffset, segEnd }) =>
+      new TextDecoder().decode(inspected.headerBytes.subarray(xmlOffset, segEnd))));
+  if (!prepared) throw new Error("Cannot replace metadata edited by another application.");
 
   // If destination file already exists with identical scan data, update only its XMP metadata in place
   let existingDestHandle: FileSystemFileHandle | null;
@@ -1390,14 +1396,21 @@ async function writeOrPatchJpegInDirectory(
       inspected.layout.sosOffset,
     ))
   ) {
+    const destination = await existingDestHandle.getFile();
+    const destHeader = await inspectJpegHeaderFromBlob(destination);
+    if (!destHeader.ok) throw new Error("Cannot inspect destination JPEG metadata.");
+    const destPrepared = await prepareMetadataPacket(photo, destination, xmpPacketXml,
+      destHeader.layout.existingXmpSegments.map(({ xmlOffset, segEnd }) =>
+        new TextDecoder().decode(destHeader.headerBytes.subarray(xmlOffset, segEnd))));
+    if (!destPrepared) throw new Error("Cannot replace metadata edited by another application.");
     const updated = await updateJpegMetadataInPlace(
       existingDestHandle,
-      xmpPacketXml,
+      destPrepared.packet,
     );
     return { modifiedMetadata: updated.modified };
   }
 
-  const xmlBytes = encodeXmpXmlForNewSegment(xmpPacketXml);
+  const xmlBytes = encodeXmpXmlForNewSegment(prepared.packet);
   if (!xmlBytes) {
     await writeChunksToNewFile(dirHandle, fileName, [sourceBlob]);
     return { modifiedMetadata: false };
@@ -1947,10 +1960,18 @@ export async function exportPhotosToFinder(
         if (inPlaceJpeg) {
           let activeHandle = inPlaceJpeg.handle;
           if (xmpPacketForPhoto) {
+            const file = await activeHandle.getFile();
+            const header = await inspectJpegHeaderFromBlob(file);
+            if (!header.ok) throw new Error("Cannot inspect JPEG metadata.");
+            const prepared = await prepareMetadataPacket(photo, file, xmpPacketForPhoto,
+              header.layout.existingXmpSegments.map(({ xmlOffset, segEnd }) =>
+                new TextDecoder().decode(header.headerBytes.subarray(xmlOffset, segEnd))));
+            if (!prepared) throw new Error("Cannot replace metadata edited by another application.");
             const updateRes = await updateJpegMetadataInPlace(
               activeHandle,
-              xmpPacketForPhoto,
+              prepared.packet,
             );
+            if (updateRes.strategy === "unsupported") throw new Error("Cannot write JPEG metadata.");
             if (updateRes.modified) {
               summary.modifiedJpegs += 1;
             }
@@ -1999,6 +2020,7 @@ export async function exportPhotosToFinder(
               targetJpegName,
               resolvedJpeg.sourceBlob,
               xmpPacketForPhoto,
+              photo,
             );
             if (modifiedMetadata) {
               summary.modifiedJpegs += 1;
@@ -2028,6 +2050,7 @@ export async function exportPhotosToFinder(
             targetJpegName,
             resolvedJpeg.sourceBlob,
             xmpPacketForPhoto,
+            photo,
           );
           if (modifiedMetadata) {
             summary.modifiedJpegs += 1;
@@ -2157,6 +2180,7 @@ export async function exportPhotosToFinder(
           byPlayerFileName,
           streamableJpegBlobForByPlayer,
           xmpPacketForPhoto,
+          photo,
         );
         summary.byPlayerFilesWritten += 1;
       }
