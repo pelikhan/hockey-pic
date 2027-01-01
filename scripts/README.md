@@ -34,6 +34,32 @@ Run the offline script tests with `node --test scripts/*.test.mjs`.
 
 See [`specs/pipeline-and-eval.md`](../specs/pipeline-and-eval.md) for the full 4-tier evaluation strategy and promotion gates. Both evaluation scripts run directly against the live TypeScript modules in `src/lib/` on Node.js 22.18+ (zero extra runner required) and print aggregate Markdown tables without exposing private filenames or paths.
 
+### Action burst inference strategy evaluation
+
+```sh
+# Fast deterministic synthetic multi-game regression evaluation
+node scripts/eval-burst-inference.mjs --synthetic --out /tmp/burst-eval-synth
+
+# Real Chrome WebGPU hardware benchmark (cold + warm runs)
+node scripts/eval-burst-inference.mjs --webgpu-bench --bench-frames 24 --out /tmp/burst-eval-webgpu
+
+# Paired evaluation over complete local game bursts (with evidence caching)
+node scripts/eval-burst-inference.mjs \
+  --dir /path/to/local/game-photos \
+  --max-files 90 \
+  --cache /tmp/burst-eval-cache \
+  --out /tmp/burst-eval-report
+```
+
+Evaluates interchangeable SigLIP-2 Action burst inference strategies (`individual`,
+`batched-2/4/8`, `player-crop`, `mosaic-2x2`, `mosaic-player-2x2`,
+`mosaic-player-3x3`, `mosaic-overlap`, and `mosaic-adaptive-10/20/30/50`) using
+production burst reconstruction, pose detections, SigLIP-2 prompts, and
+portfolio ranking. Outputs privacy-safe JSON and Markdown reports (anonymized
+game/burst IDs only, never file paths or player details) with stratified
+metrics, paired game-level bootstrap 95% confidence intervals, Pareto frontier,
+representative failure analysis, and promotion-gate verdicts.
+
 ### Capture burst timestamps
 
 ```sh
