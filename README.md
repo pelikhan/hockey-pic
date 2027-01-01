@@ -14,6 +14,8 @@ The [social preview PNG](public/rinkrank-social.png) is sized for GitHub's repos
 
 On a card with multiple games, use **Games** to uncheck games you want to ignore. Select them again to include them; the selection lasts while the card is open.
 
+Before capture, the empty gallery shows up to four source previews from the selected game or games. These are samples, not ranked results.
+
 Open **Scoring controls** with the chevron to adjust scoring weights, the blur gate, auto-crop aggressiveness, or portfolio quotas. The pane starts collapsed, and closing it keeps your settings.
 
 Toggle **List view** for compact previews. Choose a **Sort** field and click **Ascending** or **Descending** to reverse the order. Check individual rows or **Select all** matching photos, including those offscreen, then apply a decision or star rating. **Undo** reverses the whole batch. Click a preview to open the Loupe.

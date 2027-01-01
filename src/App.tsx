@@ -57,6 +57,7 @@ import { useLatestCallback } from "./components/useLatestCallback";
 import { LearningWorkspace, LearningDetails } from "./components/LearningWorkspace";
 import { ModalDialog } from "./components/ModalDialog";
 import { JerseySetup } from "./components/JerseySetup";
+import { SourcePhotoPreviews } from "./components/SourcePhotoPreviews";
 import { LearningSession } from "./learning/session";
 import { shortcutAction, useShortcuts } from "./lib/shortcuts";
 import type { ReviewPosition } from "./lib/review";
@@ -1265,7 +1266,7 @@ export function App() {
     (photo: PhotoRecord, signal: AbortSignal) => resolveLoupeFullResolution(photo, assetMap, signal),
     [assetMap],
   );
-  const handleLoadJerseyPreview = useCallback(async (photo: PhotoRecord) => {
+  const handleLoadSourcePreview = useCallback(async (photo: PhotoRecord) => {
     const blob = await handleLoadImage(photo, "thumbnail")
       ?? (assetMap.size === 0 ? await resolveLoupeOriginal(photo, assetMap) : null);
     if (!blob) throw new Error("Source preview unavailable.");
@@ -1421,6 +1422,8 @@ export function App() {
 
   const isSaving = saveProgress !== null;
   const pipelineStopped = ["idle", "complete", "error"].includes(progress.phase);
+  const showJerseySetup = needsJersey && pipelineStopped && !runInFlight && jerseySetupPhotos.length > 0;
+  const hasCapturedPhotos = activeGamePhotos.some((photo) => photo.layer1);
   const isSaveBusy = isSaving;
   const captureResumeBlocked =
     progress.phase === "scanning" ? "Wait for the current scan to finish." :
@@ -1629,12 +1632,12 @@ export function App() {
         }}
       />
 
-      {needsJersey && pipelineStopped && !runInFlight && jerseySetupPhotos.length > 0 && (
+      {showJerseySetup && (
         <JerseySetup
           key={`${sessionId}:${assetMap.size > 0}`}
           photos={jerseySetupPhotos}
           gameLabel={jerseySetupGame ? `Game ${jerseySetupGame.index}` : undefined}
-          loadImage={handleLoadJerseyPreview}
+          loadImage={handleLoadSourcePreview}
           sourceConnected={assetMap.size > 0}
           isSaving={isSaveBusy}
           onSelect={(jersey) => {
@@ -1732,6 +1735,13 @@ export function App() {
           history={historyControls}
           reveal={reveal}
           hasRanking={rankedOutput.photos.some((photo) => photo.layer1)}
+          sourcePreviews={!hasCapturedPhotos && !showJerseySetup && activeGamePhotos.length > 0 ? (
+            <SourcePhotoPreviews
+              key={`${sessionId}:${assetMap.size > 0}`}
+              photos={activeGamePhotos}
+              loadImage={handleLoadSourcePreview}
+            />
+          ) : undefined}
           needsJersey={needsJersey}
           enhanceCropMode={enhanceCropMode}
           onEnhanceCropMode={handleEnhanceCropModeChange}
