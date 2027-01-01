@@ -100,6 +100,7 @@ export interface PhotoGridProps {
   /** Shown when no photos are loaded. */
   /** False until the first photos are scored, when there is nothing to filter yet. */
   hasRanking: boolean;
+  needsJersey?: boolean;
   /** Current global auto-crop framing mode. */
   enhanceCropMode?: EnhanceCropMode;
   onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
@@ -274,6 +275,7 @@ export function PhotoGrid({
   history,
   reveal,
   hasRanking,
+  needsJersey,
   enhanceCropMode,
   onEnhanceCropMode,
   cropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
@@ -826,7 +828,9 @@ export function PhotoGrid({
               {photos.length === 0
                 ? "Insert your Canon card. It appears in Finder as EOS_DIGITAL. Then choose Open SD Card / Folder."
                 : !hasRanking
-                  ? "Press Run. The best photos appear here while the filters work, and you can start choosing at once."
+                  ? needsJersey
+                    ? "Choose our jersey color above to start filtering."
+                    : "Press Run. The best photos appear here while the filters work, and you can start choosing at once."
                   : filter === "favorites" && counts.favorites === 0 && !time
                   ? "Press F or click the heart on a photo. Favorites always count as Best."
                   : filter === "off_balance" && counts.off_balance === 0 && !time

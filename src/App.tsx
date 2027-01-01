@@ -56,6 +56,7 @@ import { useGalleryLink } from "./components/useGalleryLink";
 import { useLatestCallback } from "./components/useLatestCallback";
 import { LearningWorkspace, LearningDetails } from "./components/LearningWorkspace";
 import { ModalDialog } from "./components/ModalDialog";
+import { JerseySetup } from "./components/JerseySetup";
 import { LearningSession } from "./learning/session";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
 import { computePhotoAutoCrop } from "./lib/smartCrop";
@@ -82,7 +83,7 @@ import {
   withLatestAnalysis,
 } from "./lib/photoAnalysis";
 import { syncMatchedPlayers, withTeamJersey } from "./lib/portfolioRanker";
-import { sharedTeamJersey } from "./lib/teamJersey";
+import { missingTeamJersey, sharedTeamJersey } from "./lib/teamJersey";
 import {
   loadDirectoryHandle,
   loadLatestSessionMeta,
@@ -511,6 +512,23 @@ export function App() {
       };
     });
   }, [allPhotos, detectedGames]);
+  const needsJersey = activeGamePhotos.some(missingTeamJersey);
+  const jerseyRunBlocked = needsJersey
+    ? !selectedGame && detectedGames.length > 1
+      ? "Choose our jersey color for each game before running."
+      : "Choose our jersey color before running."
+    : null;
+  const jerseySetupGame = useMemo(() => {
+    if (!needsJersey || selectedGame || detectedGames.length < 2) return selectedGame;
+    const unsetIds = new Set(activeGamePhotos.filter(missingTeamJersey).map((photo) => photo.id));
+    return detectedGames.find((game) => [...game.photoIds].some((id) => unsetIds.has(id)));
+  }, [activeGamePhotos, detectedGames, needsJersey, selectedGame]);
+  const jerseySetupPhotos = useMemo(
+    () => !needsJersey ? [] : jerseySetupGame
+      ? activeGamePhotos.filter((photo) => jerseySetupGame.photoIds.has(photo.id))
+      : activeGamePhotos,
+    [activeGamePhotos, jerseySetupGame, needsJersey],
+  );
 
   // Export Photos writes exactly the photos that the gallery shows.
   const galleryPhotos = useMemo(
@@ -603,7 +621,7 @@ export function App() {
           (reused > 0 ? `Kept the results of ${reused.toLocaleString()} photos. ` : "") +
           (discovered.games.length > 1
             ? `Found ${discovered.initialPhotos.length.toLocaleString()} photos across ${discovered.games.length} games on "${dirHandle.name}". Choose a game or run all.`
-            : `Found ${discovered.initialPhotos.length.toLocaleString()} photos in "${dirHandle.name}".${isFinished ? "" : " Press Run to rank them."}`),
+            : `Found ${discovered.initialPhotos.length.toLocaleString()} photos in "${dirHandle.name}".${isFinished || discovered.initialPhotos.some(missingTeamJersey) ? "" : " Press Run to rank them."}`),
       });
       setPoliteAnnouncement(
         `Opened ${dirHandle.name} with ${discovered.initialPhotos.length} photos.`,
@@ -691,6 +709,11 @@ export function App() {
   const handleRunPipeline = useCallback(async () => {
     const gamePhotos = getActiveGamePhotos();
     if (gamePhotos.length === 0) return;
+    if (gamePhotos.some(missingTeamJersey)) {
+      setCaptureResumeQueued(false);
+      setAssertiveAnnouncement("Choose our jersey color before running.");
+      return;
+    }
     abortRef.current?.abort();
 
     setCaptureResumeQueued(false);
@@ -1191,6 +1214,12 @@ export function App() {
     (photo: PhotoRecord) => resolveLoupeOriginal(photo, assetMap),
     [assetMap],
   );
+  const handleLoadJerseyPreview = useCallback(async (photo: PhotoRecord) => {
+    const blob = await handleLoadImage(photo, "thumbnail")
+      ?? (assetMap.size === 0 ? await handleLoadOriginal(photo) : null);
+    if (!blob) throw new Error("Source preview unavailable.");
+    return blob;
+  }, [assetMap, handleLoadImage, handleLoadOriginal]);
 
   const handleEnhanceCropModeChange = useCallback(
     (nextMode: EnhanceCropMode) => {
@@ -1346,7 +1375,7 @@ export function App() {
     progress.phase === "scanning" ? "Wait for the current scan to finish." :
     pipelineStopped && isSaveBusy ? "Wait for saving to finish." :
     pipelineStopped && runInFlight ? "Wait for the current run to finish." :
-    activeGamePhotos.length === 0 ? "Open a card or folder first." : null;
+    activeGamePhotos.length === 0 ? "Open a card or folder first." : jerseyRunBlocked;
   const handleResumeCapture = () => {
     if (captureResumeBlocked || captureResumeQueued) return;
     if (pipelineStopped) {
@@ -1478,6 +1507,21 @@ export function App() {
         }}
       />
 
+      {needsJersey && pipelineStopped && !runInFlight && jerseySetupPhotos.length > 0 && (
+        <JerseySetup
+          key={`${sessionId}:${assetMap.size > 0}`}
+          photos={jerseySetupPhotos}
+          gameLabel={jerseySetupGame ? `Game ${jerseySetupGame.index}` : undefined}
+          loadImage={handleLoadJerseyPreview}
+          sourceConnected={assetMap.size > 0}
+          isSaving={isSaveBusy}
+          onSelect={(jersey) => {
+            if (jerseySetupGame) handleSelectGameTeamJersey(jerseySetupGame.id, jersey);
+            else handleSelectTeamJersey(jersey);
+          }}
+        />
+      )}
+
       <FunnelTelemetry
         progress={progress}
         actions={
@@ -1486,6 +1530,7 @@ export function App() {
             phase={progress.phase}
             isSaving={isSaveBusy}
             photoCount={activeGamePhotos.length}
+            runBlocked={jerseyRunBlocked}
             exportCount={galleryPhotos.length}
             exportGameCount={exportGameCount}
             onRun={() => {
@@ -1566,6 +1611,7 @@ export function App() {
           history={historyControls}
           reveal={reveal}
           hasRanking={rankedOutput.photos.some((photo) => photo.layer1)}
+          needsJersey={needsJersey}
           enhanceCropMode={enhanceCropMode}
           onEnhanceCropMode={handleEnhanceCropModeChange}
           cropAggressiveness={cropAggressiveness}

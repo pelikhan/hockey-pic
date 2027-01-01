@@ -207,6 +207,7 @@ function DoctorContent({ studio, platform: { report, isChecking, recheck } }: { 
       let runCounts: PhaseCounts = {};
       setProgress({ ...createInitialProgress(initialPhotos.length), message: `Starting analysis of ${initialPhotos.length} photos…` });
       const ranked = await runLayeredPipeline({
+        diagnostic: true,
         sessionId,
         sourceName: folder.name,
         photos: initialPhotos,

@@ -27,6 +27,7 @@ import { hasPreview, isPhotoBlurry, isSameFile } from "../lib/photoAnalysis";
 import { syncMatchedPlayers } from "../lib/portfolioRanker";
 import { orderCapturePhotos } from "../lib/captureTime";
 import { coverageNotice } from "../lib/roster";
+import { missingTeamJersey } from "../lib/teamJersey";
 import {
   applyBurstSelectionToGroup,
   burstIdForIndex,
@@ -303,6 +304,8 @@ export function createCancelledProgress(prev: PipelineProgress): PipelineProgres
 
 export interface RunPipelineParams {
   collectIdentity?: boolean;
+  /** Pipeline Doctor checks the models on a temporary batch, not a team cull. */
+  diagnostic?: boolean;
   sessionId: string;
   sourceName: string;
   photos: PhotoRecord[];
@@ -353,6 +356,9 @@ function throwIfAborted(signal: AbortSignal): void {
 export async function runLayeredPipeline(
   params: RunPipelineParams,
 ): Promise<RankedGameOutput> {
+  if (!params.diagnostic && params.photos.some(missingTeamJersey)) {
+    throw new Error("Choose our jersey color before running.");
+  }
   const {
     sessionId,
     sourceName,

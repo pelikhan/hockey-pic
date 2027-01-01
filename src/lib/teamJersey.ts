@@ -292,6 +292,10 @@ export function matchPhotoPlayers(
   );
 }
 
+export function missingTeamJersey(photo: Pick<PhotoRecord, "teamJersey">): boolean {
+  return photo.teamJersey !== "white" && photo.teamJersey !== "color";
+}
+
 /** The setting shared by all photos, "mixed" when games differ, or null when it is not set. */
 export function sharedTeamJersey(
   photos: readonly PhotoRecord[],
