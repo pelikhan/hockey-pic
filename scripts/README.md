@@ -229,7 +229,7 @@ node scripts/eval-panoramic-action.mjs --synthetic
 
 ### Studio Burst Player Identification phase
 
-Runs the experimental Studio phase, **Read jerseys in bursts** (always on in Studio), on a real photo folder on the GPU. It uses the same RTMO pose, burst grouping, tracklets, read selection, jersey reader and game-roster learning as Studio. Pose runs without ViTPose refinement because ViTPose needs a browser WebGPU adapter.
+Runs the Studio phase **Read jerseys in bursts** (always on in Studio) on a real photo folder on the GPU. It uses the same RTMO pose, burst grouping, tracklets, read selection, jersey reader and game-roster learning as Studio. Pose runs without ViTPose refinement because ViTPose needs a browser WebGPU adapter.
 
 ```sh
 node scripts/eval-burst-identity-phase.mjs --dir tests/fixtures/ai-card --cache /tmp/bpi-cache

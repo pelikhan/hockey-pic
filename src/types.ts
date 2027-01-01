@@ -1333,7 +1333,7 @@ export interface PipelineProgress {
   activeModelLabel: string | null;
   modelFailures?: Partial<Record<"siglip", string>>;
   modelLoads?: Partial<Record<ModelLoadDiagnostic["stage"], ModelLoadDiagnostic>>;
-  /** Result of the experimental Burst Player Identification phase, when it ran. */
+  /** Result of the Burst Player Identification phase, when it ran. */
   burstIdentity?: BurstIdentitySummary;
   startedAtMs: number | null;
   elapsedMs: number;
