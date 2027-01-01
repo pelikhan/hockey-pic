@@ -16,6 +16,7 @@ import type {
   AutoCropResult,
   BoundingBoxNormalized,
   CandidatePlayerPose,
+  CropAggressiveness,
   EnhanceCropMode,
   GroupInteractionCategory,
   GroupSubjectRecord,
@@ -28,6 +29,7 @@ import type {
   SecondaryPlayerBox,
   SmartCropInput,
 } from "../types";
+import { DEFAULT_CROP_AGGRESSIVENESS } from "../types";
 import {
   isActivePanoramicPhoto,
   PANORAMIC_ASPECT_PRESETS,
@@ -112,10 +114,94 @@ const INSTAGRAM_PORTRAIT_ASPECT = 0.8; // 4:5 portrait
 const KP_CONF = 0.30;
 const FULL_FRAME: BoundingBoxNormalized = { x1: 0, y1: 0, x2: 1, y2: 1 };
 
-function resolutionFloorForAspect(aspect: number): { shortEdge: number; longEdge: number } {
-  return aspect < 0.95
-    ? { shortEdge: MIN_PORTRAIT_SHORT_EDGE_PX, longEdge: MIN_PORTRAIT_LONG_EDGE_PX }
-    : { shortEdge: MIN_SHORT_EDGE_PX, longEdge: MIN_LONG_EDGE_PX };
+function resolutionFloorForAspect(
+  aspect: number,
+  cropAdjustment = 0,
+): { shortEdge: number; longEdge: number } {
+  const base =
+    aspect < 0.95
+      ? { shortEdge: MIN_PORTRAIT_SHORT_EDGE_PX, longEdge: MIN_PORTRAIT_LONG_EDGE_PX }
+      : { shortEdge: MIN_SHORT_EDGE_PX, longEdge: MIN_LONG_EDGE_PX };
+  if (cropAdjustment <= 0) return base;
+  // Explicit operator "crop more" relaxes the pixel floor smoothly down to 60%
+  // so tighter crops remain available on mid-resolution photos without changing auto defaults.
+  const relax = clamp(1 - (cropAdjustment / 100) * 0.40, 0.60, 1);
+  return {
+    shortEdge: Math.round(base.shortEdge * relax),
+    longEdge: Math.round(base.longEdge * relax),
+  };
+}
+
+const AGGRESSIVENESS_OFFSET: Record<CropAggressiveness, number> = {
+  conservative: -0.35,
+  balanced: 0,
+  aggressive: 0.35,
+  very_aggressive: 0.70,
+};
+
+export const CROP_AGGRESSIVENESS_DESCRIPTIONS: Record<CropAggressiveness, string> = {
+  conservative: "Keeps extra rink context and skips minor trims.",
+  balanced: "Default hockey framing with safe helmet, skate, and stick room.",
+  aggressive: "Crops tighter onto players with smaller margins and higher zoom.",
+  very_aggressive: "Maximum close-up framing with minimal surrounding ice.",
+};
+
+/**
+ * Clamp a raw per-photo crop adjustment into the canonical integer range `[-100, +100]`.
+ */
+export function normalizeCropAdjustment(value: number | null | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  return clamp(Math.round(value), -100, 100);
+}
+
+/**
+ * Compose global cropping aggressiveness and per-photo operator adjustment into a single
+ * strictly monotonic tightness scalar `t ∈ [-1.0, +1.35]` (`0` = balanced auto default).
+ */
+export function resolveEffectiveTightness(
+  aggressiveness: CropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
+  cropAdjustment = 0,
+): number {
+  const aggOffset = AGGRESSIVENESS_OFFSET[aggressiveness] ?? 0;
+  const op = normalizeCropAdjustment(cropAdjustment) / 100;
+  if (op === 0) return aggOffset;
+  if (op > 0) {
+    return aggOffset + op * (1.35 - aggOffset);
+  }
+  return aggOffset + op * (aggOffset + 1.0);
+}
+
+function adjustTargetsForTightness(targets: ProfileTargets, tightness: number): ProfileTargets {
+  if (tightness === 0) return targets;
+  if (tightness > 0) {
+    const targetFillH = clamp(targets.targetFillH + tightness * 0.16, 0.25, 0.94);
+    const minFillH = clamp(targets.minFillH + tightness * 0.14, 0.15, Math.max(0.15, targetFillH - 0.04));
+    const maxFillH = clamp(targets.maxFillH + tightness * 0.12, Math.min(0.98, targetFillH + 0.04), 0.98);
+    const marginScale = clamp(1 - tightness * 0.45, 0.25, 1);
+    return {
+      ...targets,
+      targetFillH,
+      minFillH,
+      maxFillH,
+      headroomRatio: targets.headroomRatio * marginScale,
+      footroomRatio: targets.footroomRatio * marginScale,
+      minTrailingRatio: targets.minTrailingRatio * marginScale,
+    };
+  }
+  const loose = -tightness;
+  const targetFillH = clamp(targets.targetFillH * (1 - loose * 0.50), 0.18, targets.targetFillH);
+  const minFillH = clamp(targets.minFillH * (1 - loose * 0.55), 0.10, targetFillH);
+  const maxFillH = clamp(targets.maxFillH * (1 - loose * 0.35), Math.min(0.95, targetFillH + 0.06), 0.95);
+  const marginScale = 1 + loose * 0.85;
+  return {
+    ...targets,
+    targetFillH,
+    minFillH,
+    maxFillH,
+    headroomRatio: Math.min(0.28, targets.headroomRatio * marginScale),
+    footroomRatio: Math.min(0.24, targets.footroomRatio * marginScale),
+    minTrailingRatio: Math.min(0.22, targets.minTrailingRatio * marginScale),
+  };
 }
 
 interface ForbiddenBand {
@@ -601,10 +687,13 @@ function buildSafetyGeometry(
   imageAspect: number,
   foregroundObstructionRatio?: number,
   groupSubjects: GroupSubjectRecord[] = [],
+  tightness = 0,
+  cropAdjustment = 0,
 ): SafetyGeometry {
   const pBox = layer2.primarySubjectBox!;
   const boxW = boxWidth(pBox);
   const boxH = boxHeight(pBox);
+  const padTrim = tightness > 0 ? clamp(1 - tightness * 0.45, 0.35, 1) : 1;
 
   const nose = visKp(kps, KP_NOSE, 0.30);
   const lEye = visKp(kps, KP_LEFT_EYE, 0.30);
@@ -649,9 +738,10 @@ function buildSafetyGeometry(
       : Math.max(boxH * 0.32, headUnitY * 2.2);
 
   // 1. Helmet crown protection
-  let helmetTopY = Math.min(pBox.y1 - 0.02 * boxH, eyeAnchorY - 1.35 * headUnitY);
+  const helmetUnitFactor = tightness > 0 ? 1.35 - 0.15 * clamp(tightness, 0, 1) : 1.35;
+  let helmetTopY = Math.min(pBox.y1 - 0.02 * padTrim * boxH, eyeAnchorY - helmetUnitFactor * headUnitY);
   if (layer2.eyeFocusBox) {
-    helmetTopY = Math.min(helmetTopY, layer2.eyeFocusBox.y1 - 0.015 * boxH);
+    helmetTopY = Math.min(helmetTopY, layer2.eyeFocusBox.y1 - 0.015 * padTrim * boxH);
   }
   helmetTopY = clamp01(helmetTopY);
 
@@ -667,7 +757,33 @@ function buildSafetyGeometry(
     if (lAnkle && lKnee) shinSamples.push(Math.abs(lAnkle.y - lKnee.y));
     if (rAnkle && rKnee) shinSamples.push(Math.abs(rAnkle.y - rKnee.y));
     const shinLen = shinSamples.length > 0 ? Math.max(...shinSamples) : 0.22 * boxH;
-    bladeBottomY = clamp01(Math.max(pBox.y2 + 0.03 * boxH, maxAnkleY + 0.38 * shinLen));
+    const shinFactor = tightness > 0 ? 0.38 * clamp(1 - tightness * 0.35, 0.55, 1) : 0.38;
+    bladeBottomY = clamp01(Math.max(pBox.y2 + 0.03 * padTrim * boxH, maxAnkleY + shinFactor * shinLen));
+  }
+
+  // Explicit operator punch-in (`cropAdjustment > 40`) on a large solo full-body subject:
+  // allow gradually lifting the bottom safety boundary from skates toward mid-thigh / waist
+  // while keeping head, eyes, shoulders, and jersey protected (and still avoiding joint cuts).
+  const allowOperatorUpperPunch =
+    cropAdjustment > 40 &&
+    groupSubjects.length < 2 &&
+    interactingPeers.length === 0 &&
+    boxH >= 0.45 &&
+    profile !== "goalie_save";
+
+  let relaxedBottomY: number | null = null;
+  if (allowOperatorUpperPunch) {
+    const midThighY =
+      hipMid && kneeMid && kneeMid.y > hipMid.y + 0.03
+        ? clamp01(hipMid.y + 0.50 * (kneeMid.y - hipMid.y))
+        : clamp01(pBox.y1 + 0.68 * boxH);
+    const hipPlaneY = hipMid
+      ? clamp01(hipMid.y + 0.08 * torsoLenY)
+      : clamp01(pBox.y1 + 0.56 * boxH);
+    const targetFloorY = cropAdjustment >= 75 ? hipPlaneY : midThighY;
+    const punchT = clamp((cropAdjustment - 40) / 60, 0, 1);
+    const fullBottom = bladeBottomY ?? pBox.y2;
+    relaxedBottomY = clamp01(fullBottom - punchT * Math.max(0, fullBottom - targetFloorY));
   }
 
   // Start hull with primary subject box + helmet crown
@@ -675,7 +791,12 @@ function buildSafetyGeometry(
     x1: pBox.x1,
     y1: Math.min(pBox.y1, helmetTopY),
     x2: pBox.x2,
-    y2: bladeBottomY !== null ? Math.max(pBox.y2, bladeBottomY) : pBox.y2,
+    y2:
+      relaxedBottomY !== null
+        ? relaxedBottomY
+        : bladeBottomY !== null
+          ? Math.max(pBox.y2, bladeBottomY)
+          : pBox.y2,
   };
 
   if (layer2.eyeFocusBox) {
@@ -685,19 +806,20 @@ function buildSafetyGeometry(
     hull = unionBox(hull, layer2.jerseyCropBox);
   }
 
-  // Ensure all visible keypoints stay strictly inside hull
+  // Ensure all visible keypoints stay strictly inside hull (skip lower-leg keypoints only during explicit operator upper punch-in)
   if (kps) {
-    for (const kp of kps) {
-      if (kp.score >= KP_CONF) {
-        hull = expandToPoint(hull, kp.x, kp.y);
-      }
+    for (let idx = 0; idx < kps.length; idx++) {
+      const kp = kps[idx]!;
+      if (kp.score < KP_CONF) continue;
+      if (relaxedBottomY !== null && idx >= KP_LEFT_KNEE && kp.y > relaxedBottomY) continue;
+      hull = expandToPoint(hull, kp.x, kp.y);
     }
   }
 
   // 3. Shoulder pad lateral thickness
   const shSpanX =
     lSh && rSh ? Math.max(Math.abs(lSh.x - rSh.x), boxW * 0.22) : boxW * 0.35;
-  const padExpand = (profile === "goalie_save" ? 0.55 : 0.38) * shSpanX;
+  const padExpand = (profile === "goalie_save" ? 0.55 : 0.38) * shSpanX * padTrim;
   if (lSh) {
     hull.x1 = clamp01(Math.min(hull.x1, lSh.x - padExpand));
     hull.x2 = clamp01(Math.max(hull.x2, lSh.x + padExpand));
@@ -727,13 +849,13 @@ function buildSafetyGeometry(
 
   // 5. Profile-specific equipment & action safety expansions
   if (profile === "goalie_save") {
-    const goaliePadX = 0.20 * boxW;
+    const goaliePadX = 0.20 * padTrim * boxW;
     hull.x1 = clamp01(hull.x1 - goaliePadX);
     hull.x2 = clamp01(hull.x2 + goaliePadX);
-    hull.y2 = clamp01(hull.y2 + 0.06 * boxH);
+    hull.y2 = clamp01(hull.y2 + 0.06 * padTrim * boxH);
   } else if (profile === "shooting") {
     // Stick-blade & release zone bias
-    const stickBiasX = (0.22 * torsoLenY) / Math.max(imageAspect, 0.5);
+    const stickBiasX = (0.22 * padTrim * torsoLenY) / Math.max(imageAspect, 0.5);
     if (leadDirection > 0.15) {
       hull.x2 = clamp01(hull.x2 + stickBiasX);
     } else if (leadDirection < -0.15) {
@@ -749,17 +871,21 @@ function buildSafetyGeometry(
     );
     if (raisedWrists.length > 0) {
       const topWristY = Math.min(...raisedWrists.map((w) => w.y));
-      hull.y1 = clamp01(Math.min(hull.y1, topWristY - 0.14 * torsoLenY));
+      hull.y1 = clamp01(Math.min(hull.y1, topWristY - 0.14 * padTrim * torsoLenY));
     }
   }
 
   // Flying / falling ice-plane preservation
-  if (layer2.poseArchetype === "flying" || layer2.poseArchetype === "falling") {
-    hull.y2 = clamp01(Math.max(hull.y2, pBox.y2 + 0.10 * boxH));
+  if (
+    relaxedBottomY === null &&
+    (layer2.poseArchetype === "flying" || layer2.poseArchetype === "falling")
+  ) {
+    hull.y2 = clamp01(Math.max(hull.y2, pBox.y2 + 0.10 * padTrim * boxH));
   }
 
   // Boards / foreground occlusion at bottom border: keep anchored to bottom frame edge
   if (
+    relaxedBottomY === null &&
     !hasUnclippedAnkle &&
     (pBox.y2 >= 0.96 || (foregroundObstructionRatio ?? 0) >= 0.25)
   ) {
@@ -769,7 +895,7 @@ function buildSafetyGeometry(
   // 6. Multi-player battle / celebration / group interaction participant union
   const clusterBoxes: BoundingBoxNormalized[] = [pBox];
   const clusterSet = new Set<SecondaryPlayerBox>();
-  let anyParticipantUnclippedAnkle = hasUnclippedAnkle;
+  let anyParticipantUnclippedAnkle = relaxedBottomY !== null ? false : hasUnclippedAnkle;
 
   if (groupSubjects.length >= 2) {
     for (const subj of groupSubjects) {
@@ -994,6 +1120,8 @@ function computeMaxZoom(
   iso: number | null | undefined,
   layer2: Layer2PoseAnalysis,
   missingMultiBoxes: boolean,
+  tightness = 0,
+  cropAdjustment = 0,
 ): number {
   let cap = 2.0;
   if (iso !== null && iso !== undefined && Number.isFinite(iso)) {
@@ -1010,7 +1138,13 @@ function computeMaxZoom(
   if (missingMultiBoxes) {
     cap = Math.max(1.20, cap - 0.25);
   }
-  return cap;
+  if (tightness === 0) return cap;
+  if (tightness > 0) {
+    const upperLimit = cropAdjustment > 0 ? 4.0 : 3.2;
+    return Math.min(upperLimit, cap * (1 + tightness * 0.70));
+  }
+  const loose = -tightness;
+  return 1 + (cap - 1) * clamp(1 - loose * 0.85, 0.10, 1);
 }
 
 function getAllowedAspectRatios(
@@ -1260,6 +1394,7 @@ function scoreCandidate(
   aspect: number,
   maxZoom: number,
   mode: SmartCropInput["mode"],
+  tightness = 0,
 ): number {
   const cw = boxWidth(rect);
   const ch = boxHeight(rect);
@@ -1283,9 +1418,15 @@ function scoreCandidate(
   if (mode === "adaptive") {
     const fillW = hullW / cw;
     const needsWideLead = Math.abs(leadDirection) >= 0.45 || targets.preferLandscape;
-    const targetFillW = needsWideLead ? 0.50 : 0.58;
-    const minFillW = needsWideLead ? 0.34 : 0.36;
-    const maxFillW = needsWideLead ? 0.80 : 0.86;
+    const baseTargetFillW = needsWideLead ? 0.50 : 0.58;
+    const baseMinFillW = needsWideLead ? 0.34 : 0.36;
+    const baseMaxFillW = needsWideLead ? 0.80 : 0.86;
+    const targetFillW =
+      tightness === 0 ? baseTargetFillW : clamp(baseTargetFillW + tightness * 0.12, 0.24, 0.90);
+    const minFillW =
+      tightness === 0 ? baseMinFillW : clamp(baseMinFillW + tightness * 0.10, 0.14, targetFillW);
+    const maxFillW =
+      tightness === 0 ? baseMaxFillW : clamp(baseMaxFillW + tightness * 0.08, targetFillW + 0.06, 0.96);
     const fillWBandPenalty =
       fillW < minFillW
         ? (minFillW - fillW) * 1.8
@@ -1349,12 +1490,15 @@ function scoreCandidate(
   const resScore = clamp01(1 - Math.max(0, zoom - 1) / Math.max(maxZoom, 1));
   const aspectSwitchTieBreaker = Math.abs(aspect - nativeAspect) > 0.05 ? -0.01 : 0;
 
+  const resWeight = tightness > 0 ? Math.max(0.01, 0.05 - tightness * 0.03) : 0.05;
+  const fillWeight = 0.35 + (0.05 - resWeight);
+
   return (
-    0.35 * fillScore +
+    fillWeight * fillScore +
     0.25 * compositionScore +
     0.20 * safetyScore +
     0.15 * edgeScore +
-    0.05 * resScore +
+    resWeight * resScore +
     aspectSwitchTieBreaker
   );
 }
@@ -1574,6 +1718,8 @@ function computePanoramicCropDecision(
   iso: number | null | undefined,
   imageWidth: number,
   imageHeight: number,
+  tightness = 0,
+  cropAdjustment = 0,
 ): CropDecision {
   const nativeAspect = imageWidth / imageHeight;
   const leadDirection = pano.corridor?.playDirection ?? 1;
@@ -1605,11 +1751,20 @@ function computePanoramicCropDecision(
     return skipDecision("below_resolution_floor", imageWidth, imageHeight, "panoramic_action", hull, leadDirection);
   }
 
-  const maxHorizZoom = computePanoramicMaxHorizontalZoom(iso);
+  const baseMaxHorizZoom = computePanoramicMaxHorizontalZoom(iso);
+  const maxHorizZoom =
+    tightness === 0
+      ? baseMaxHorizZoom
+      : tightness > 0
+        ? Math.min(2.2, baseMaxHorizZoom * (1 + tightness * 0.30))
+        : 1 + (baseMaxHorizZoom - 1) * clamp(1 + tightness * 0.85, 0.10, 1);
   const hullW = boxWidth(hull);
   const hullH = boxHeight(hull);
-  const minHeadroomFrac = 0.09;
-  const minFootroomFrac = 0.09;
+  const minHeadroomFrac = tightness === 0 ? 0.09 : clamp(0.09 - tightness * 0.04, 0.03, 0.18);
+  const minFootroomFrac = tightness === 0 ? 0.09 : clamp(0.09 - tightness * 0.04, 0.03, 0.18);
+  const targetMarginFrac = tightness === 0 ? 0.12 : clamp(0.12 - tightness * 0.05, 0.04, 0.24);
+  const vertFillMin = tightness === 0 ? 0.62 : clamp(0.62 + tightness * 0.12, 0.34, 0.84);
+  const vertFillMax = tightness === 0 ? 0.78 : clamp(0.78 + tightness * 0.10, vertFillMin + 0.10, 0.94);
 
   const operatorAspect =
     typeof override?.preferredAspect === "number" &&
@@ -1618,7 +1773,11 @@ function computePanoramicCropDecision(
       ? clamp(override.preferredAspect, PANORAMIC_MIN_ASPECT, PANORAMIC_PREFERRED_MAX_ASPECT)
       : null;
 
-  const widthCandidates = [1.0, 0.96, 0.92, 0.88, 0.84, 0.78].filter(
+  const rawWidthCandidates =
+    tightness > 0
+      ? [1.0, 0.96, 0.92, 0.88, 0.84, 0.78, 0.72, 0.66]
+      : [1.0, 0.96, 0.92, 0.88, 0.84, 0.78];
+  const widthCandidates = rawWidthCandidates.filter(
     (w) => w >= hullW && 1 / w <= maxHorizZoom + 1e-4 && w * imageWidth >= minWidthPx - 0.5,
   );
   if (widthCandidates.length === 0) {
@@ -1685,21 +1844,23 @@ function computePanoramicCropDecision(
 
         const headMargin = (hull.y1 - rect.y1) / h;
         const footMargin = (rect.y2 - hull.y2) / h;
-        const headScore = clamp01(1 - Math.abs(headMargin - 0.12) / 0.18);
-        const footScore = clamp01(1 - Math.abs(footMargin - 0.12) / 0.18);
+        const headScore = clamp01(1 - Math.abs(headMargin - targetMarginFrac) / 0.18);
+        const footScore = clamp01(1 - Math.abs(footMargin - targetMarginFrac) / 0.18);
         const coverageScore = 0.50 * headScore + 0.50 * footScore;
 
         const vertTrim = 1 - h;
         const emptyReductionScore = clamp01(vertTrim / 0.68);
 
-        const horizKeepScore = clamp01(1 - (1 - w) * 3.0);
+        const horizKeepScore = clamp01(1 - (1 - w) * (tightness > 0 ? 1.8 : 3.0));
         const spanFill = hullW / w;
+        const spanMin = tightness === 0 ? 0.58 : clamp(0.58 + tightness * 0.12, 0.38, 0.82);
+        const spanMax = tightness === 0 ? 0.88 : clamp(0.88 + tightness * 0.06, spanMin + 0.10, 0.96);
         const spanScore =
-          spanFill >= 0.58 && spanFill <= 0.88
+          spanFill >= spanMin && spanFill <= spanMax
             ? 1.0
-            : spanFill < 0.58
-              ? clamp01(spanFill / 0.58)
-              : clamp01(1 - (spanFill - 0.88) / 0.18);
+            : spanFill < spanMin
+              ? clamp01(spanFill / spanMin)
+              : clamp01(1 - (spanFill - spanMax) / 0.18);
         const horizUtilScore = 0.60 * horizKeepScore + 0.40 * spanScore;
 
         let aspectScore: number;
@@ -1723,11 +1884,11 @@ function computePanoramicCropDecision(
 
         const vertFill = hullH / h;
         const vertCompScore =
-          vertFill >= 0.62 && vertFill <= 0.78
+          vertFill >= vertFillMin && vertFill <= vertFillMax
             ? 1.0
-            : vertFill < 0.62
-              ? clamp01(vertFill / 0.62)
-              : clamp01(1 - (vertFill - 0.78) / 0.28);
+            : vertFill < vertFillMin
+              ? clamp01(vertFill / vertFillMin)
+              : clamp01(1 - (vertFill - vertFillMax) / 0.28);
 
         let edgePenalty = 0;
         for (const b of bystanders) {
@@ -1787,13 +1948,19 @@ function computePanoramicCropDecision(
 
   let finalRect = bestRect;
   let finalAspect = bestAspect;
-  if (override && (override.verticalOffset || (override.heightScale && override.heightScale !== 1))) {
+  const effectiveHeightScale =
+    override?.heightScale && override.heightScale !== 1
+      ? override.heightScale
+      : cropAdjustment !== 0
+        ? clamp(1 - (cropAdjustment / 100) * 0.22, 0.75, 1.35)
+        : 1;
+  if ((override && override.verticalOffset) || effectiveHeightScale !== 1) {
     const curW = boxWidth(finalRect);
     const curH = boxHeight(finalRect);
     const curCy = (finalRect.y1 + finalRect.y2) * 0.5;
-    const scale = clamp(override.heightScale ?? 1, 0.70, 1.60);
+    const scale = clamp(effectiveHeightScale, 0.70, 1.60);
     const nextH = clamp(curH * scale, Math.max(0.10, minHeightPx / imageHeight), 1.0);
-    const nextCy = curCy + (override.verticalOffset ?? 0);
+    const nextCy = curCy + (override?.verticalOffset ?? 0);
     const nextY1 = clamp(nextCy - nextH * 0.5, 0, 1 - nextH);
     finalRect = {
       x1: finalRect.x1,
@@ -1848,6 +2015,10 @@ export function computeSmartCrop(
     return skipDecision("team_or_wide_group", imageWidth, imageHeight);
   }
 
+  const aggressiveness: CropAggressiveness = input.aggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS;
+  const cropAdjustment = normalizeCropAdjustment(input.cropAdjustment);
+  const tightness = resolveEffectiveTightness(aggressiveness, cropAdjustment);
+
   // Dispatch active Panoramic Action photos BEFORE the `team_or_wide_group` skip guard
   // and BEFORE standard 1200px short-edge / 4:5 Instagram constraints.
   if (
@@ -1873,15 +2044,17 @@ export function computeSmartCrop(
         input.iso,
         imageWidth,
         imageHeight,
+        tightness,
+        cropAdjustment,
       );
     }
   }
 
   // Resolution floor check on actual decoded pixels
-  const sourceFloor =
-    input.mode === "adaptive"
-      ? { shortEdge: MIN_PORTRAIT_SHORT_EDGE_PX, longEdge: MIN_PORTRAIT_LONG_EDGE_PX }
-      : { shortEdge: MIN_SHORT_EDGE_PX, longEdge: MIN_LONG_EDGE_PX };
+  const sourceFloor = resolutionFloorForAspect(
+    input.mode === "adaptive" ? INSTAGRAM_PORTRAIT_ASPECT : 1.5,
+    cropAdjustment,
+  );
   if (
     !Number.isFinite(imageWidth) ||
     !Number.isFinite(imageHeight) ||
@@ -1964,14 +2137,19 @@ export function computeSmartCrop(
     nativeAspect,
     input.foregroundObstructionRatio,
     groupSubjects,
+    tightness,
+    cropAdjustment,
   );
-  const targets = getProfileTargets(profile, geom.hasUnclippedAnkle);
+  const targets = adjustTargetsForTightness(
+    getProfileTargets(profile, geom.hasUnclippedAnkle),
+    tightness,
+  );
   const missingMultiBoxes =
     profile === "multi_player" &&
     interactingPeers.length === 0 &&
     layer2.playerCount >= 2 &&
     (!layer2.otherPlayerBoxes || layer2.otherPlayerBoxes.length === 0);
-  const maxZoom = computeMaxZoom(input.iso, layer2, missingMultiBoxes);
+  const maxZoom = computeMaxZoom(input.iso, layer2, missingMultiBoxes, tightness, cropAdjustment);
   const allowedAspects = getAllowedAspectRatios(
     input.mode,
     nativeAspect,
@@ -1984,13 +2162,17 @@ export function computeSmartCrop(
 
   const anchorBottomToFrame =
     !geom.hasUnclippedAnkle &&
+    !(cropAdjustment > 40 && groupSubjects.length < 2 && interactingPeers.length === 0) &&
     (pBox.y2 >= 0.96 || (input.foregroundObstructionRatio ?? 0) >= 0.25);
 
   const hullW = boxWidth(geom.hull);
   const hullH = boxHeight(geom.hull);
 
   // Generate and evaluate candidate rectangles across allowed aspects, scales, and small nudges
-  const scaleFactors = [0.94, 1.0, 1.08, 1.16, 1.26, 1.38];
+  const scaleFactors =
+    tightness === 0
+      ? [0.94, 1.0, 1.08, 1.16, 1.26, 1.38]
+      : [0.84, 0.90, 0.95, 1.0, 1.06, 1.14, 1.24, 1.38, 1.54, 1.75];
   const nudges: Array<[number, number]> = [
     [0, 0],
     [-0.03, 0],
@@ -2006,7 +2188,7 @@ export function computeSmartCrop(
   for (const aspect of allowedAspects) {
     const wRatio = aspect / nativeAspect; // w = h * wRatio
     const maxH = Math.min(1, 1 / wRatio);
-    const { shortEdge, longEdge } = resolutionFloorForAspect(aspect);
+    const { shortEdge, longEdge } = resolutionFloorForAspect(aspect, cropAdjustment);
 
     // Minimum normalized height satisfying hull, headroom/footroom, resolution floor, and max zoom
     const minHForHull = Math.max(hullH, hullW / wRatio);
@@ -2095,6 +2277,7 @@ export function computeSmartCrop(
           aspect,
           maxZoom,
           input.mode,
+          tightness,
         );
         if (score > bestScore) {
           bestScore = score;
@@ -2119,21 +2302,58 @@ export function computeSmartCrop(
     nativeAspect,
     maxZoom,
     input.mode,
+    tightness,
   );
 
-  // Already well-framed / do-no-harm gate
-  const alreadyIdealFraming =
-    (layer2.framingType === "whole_body" || layer2.framingType === "portrait_closeup") &&
-    layer2.framingScore >= 86 &&
-    boxHeight(pBox) >= 0.58 &&
-    boxHeight(pBox) <= 0.88 &&
-    areaTrim < 0.15;
+  // Already well-framed / do-no-harm gate (modulated by global aggressiveness and explicit per-photo adjustment)
+  let skipAsWellFramed: boolean;
+  if (cropAdjustment > 0) {
+    // Explicit operator "crop more": honor even subtle tightenings unless virtually full frame.
+    skipAsWellFramed = areaTrim < 0.015;
+  } else if (cropAdjustment < 0) {
+    // Explicit operator "crop less": keep looser crop steps visible until essentially full frame.
+    skipAsWellFramed = areaTrim < 0.04 || (cropAdjustment <= -95 && areaTrim < 0.12);
+  } else if (aggressiveness === "conservative") {
+    const alreadyIdealFraming =
+      (layer2.framingType === "whole_body" || layer2.framingType === "portrait_closeup") &&
+      layer2.framingScore >= 80 &&
+      boxHeight(pBox) >= 0.50 &&
+      boxHeight(pBox) <= 0.90 &&
+      areaTrim < 0.24;
+    const trivialCrop = areaTrim < 0.14;
+    const marginalCrop = areaTrim < 0.24 && bestScore - fullScore < 0.12;
+    const noImprovement = bestScore <= fullScore + 0.05;
+    skipAsWellFramed = alreadyIdealFraming || trivialCrop || marginalCrop || noImprovement;
+  } else if (aggressiveness === "aggressive") {
+    const alreadyIdealFraming =
+      (layer2.framingType === "whole_body" || layer2.framingType === "portrait_closeup") &&
+      layer2.framingScore >= 92 &&
+      boxHeight(pBox) >= 0.72 &&
+      boxHeight(pBox) <= 0.90 &&
+      areaTrim < 0.08;
+    const trivialCrop = areaTrim < 0.04;
+    const marginalCrop = areaTrim < 0.08 && bestScore - fullScore < 0.03;
+    const noImprovement = bestScore <= fullScore + 0.005;
+    skipAsWellFramed = alreadyIdealFraming || trivialCrop || marginalCrop || noImprovement;
+  } else if (aggressiveness === "very_aggressive") {
+    const trivialCrop = areaTrim < 0.02;
+    const noImprovement = bestScore <= fullScore - 0.03;
+    skipAsWellFramed = trivialCrop || noImprovement;
+  } else {
+    // Balanced (default): exact original do-no-harm thresholds.
+    const alreadyIdealFraming =
+      (layer2.framingType === "whole_body" || layer2.framingType === "portrait_closeup") &&
+      layer2.framingScore >= 86 &&
+      boxHeight(pBox) >= 0.58 &&
+      boxHeight(pBox) <= 0.88 &&
+      areaTrim < 0.15;
+    const trivialCrop = areaTrim < 0.08;
+    const marginalCrop = areaTrim < 0.15 && bestScore - fullScore < 0.08;
+    const noImprovement = bestScore <= fullScore + 0.025;
+    skipAsWellFramed = alreadyIdealFraming || trivialCrop || marginalCrop || noImprovement;
+  }
 
-  const trivialCrop = areaTrim < 0.08;
-  const marginalCrop = areaTrim < 0.15 && bestScore - fullScore < 0.08;
-  const noImprovement = bestScore <= fullScore + 0.025;
-
-  if (alreadyIdealFraming || trivialCrop || marginalCrop || noImprovement) {
+  if (skipAsWellFramed) {
     return skipDecision(
       "already_well_framed",
       imageWidth,
@@ -2232,7 +2452,8 @@ export function resolveOrientedFullDimensions(
 
 /**
  * Build a complete `SmartCropInput` from a `PhotoRecord` so pipeline previews and
- * full-resolution Enhanced Picks exports honor identical group and panoramic overrides.
+ * full-resolution Enhanced Picks exports honor identical group, panoramic,
+ * aggressiveness, and per-photo crop overrides.
  */
 export function buildSmartCropInput(
   photo: Pick<
@@ -2241,6 +2462,8 @@ export function buildSmartCropInput(
     | "layer1"
     | "layer2"
     | "layer3"
+    | "cropAdjustment"
+    | "cropModeOverride"
     | "disableGroupAutoCrop"
     | "manualGroupCategory"
     | "manualExcludedSubjectIds"
@@ -2248,9 +2471,14 @@ export function buildSmartCropInput(
     | "panoramicOverride"
   >,
   mode: EnhanceCropMode = "original",
+  aggressiveness: CropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
 ): SmartCropInput {
+  const effectiveMode: EnhanceCropMode =
+    mode === "none" ? "none" : (photo.cropModeOverride ?? mode);
   return {
-    mode,
+    mode: effectiveMode,
+    aggressiveness,
+    cropAdjustment: normalizeCropAdjustment(photo.cropAdjustment),
     layer2: photo.layer2,
     actions: photo.layer3?.actions,
     iso: photo.exif.iso,
@@ -2275,6 +2503,8 @@ export function computePhotoAutoCrop(
     | "layer1"
     | "layer2"
     | "layer3"
+    | "cropAdjustment"
+    | "cropModeOverride"
     | "disableGroupAutoCrop"
     | "manualGroupCategory"
     | "manualExcludedSubjectIds"
@@ -2282,13 +2512,12 @@ export function computePhotoAutoCrop(
     | "panoramicOverride"
   >,
   mode: EnhanceCropMode = "original",
+  aggressiveness: CropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
 ): AutoCropResult {
   const { width, height } = resolveOrientedFullDimensions(photo.exif, photo.layer1);
-  const decision = computeSmartCrop(
-    buildSmartCropInput(photo, mode),
-    width,
-    height,
-  );
+  const input = buildSmartCropInput(photo, mode, aggressiveness);
+  const decision = computeSmartCrop(input, width, height);
+  const cropAdjustment = normalizeCropAdjustment(photo.cropAdjustment);
   return {
     applied: decision.applied,
     reason: decision.reason,
@@ -2297,7 +2526,9 @@ export function computePhotoAutoCrop(
     leadDirection: decision.leadDirection,
     zoomFactor: decision.zoomFactor,
     aspectRatio: decision.aspectRatio,
-    mode,
+    mode: input.mode,
+    aggressiveness,
+    cropAdjustment: cropAdjustment !== 0 ? cropAdjustment : undefined,
   };
 }
 

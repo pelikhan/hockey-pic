@@ -118,6 +118,28 @@ export interface DiscoveredAsset {
 
 export type EnhanceCropMode = "original" | "adaptive" | "none";
 
+export type CropAggressiveness =
+  | "conservative"
+  | "balanced"
+  | "aggressive"
+  | "very_aggressive";
+
+export const DEFAULT_CROP_AGGRESSIVENESS: CropAggressiveness = "balanced";
+
+export const CROP_AGGRESSIVENESS_LEVELS: readonly CropAggressiveness[] = [
+  "conservative",
+  "balanced",
+  "aggressive",
+  "very_aggressive",
+] as const;
+
+export const CROP_AGGRESSIVENESS_LABELS: Record<CropAggressiveness, string> = {
+  conservative: "Conservative",
+  balanced: "Balanced",
+  aggressive: "Aggressive",
+  very_aggressive: "Very aggressive",
+};
+
 export interface SecondaryPlayerBox {
   box: BoundingBoxNormalized;
   score: number;
@@ -126,6 +148,10 @@ export interface SecondaryPlayerBox {
 
 export interface SmartCropInput {
   mode: EnhanceCropMode;
+  /** Global cropping aggressiveness preset (defaults to "balanced"). */
+  aggressiveness?: CropAggressiveness;
+  /** Per-photo operator tightness adjustment in [-100, +100] (negative = looser, positive = tighter). */
+  cropAdjustment?: number;
   layer2: Layer2PoseAnalysis | null;
   actions?: HockeyAction[];
   iso?: number | null;
@@ -149,6 +175,8 @@ export interface AutoCropResult {
   zoomFactor: number;
   aspectRatio: number;
   mode: EnhanceCropMode;
+  aggressiveness?: CropAggressiveness;
+  cropAdjustment?: number;
 }
 
 export interface EnhancementSource {
@@ -838,6 +866,10 @@ export interface PhotoRecord {
   operatorWrongTeam?: boolean;
   /** Operator opt-out: keep full frame in previews and Enhance export for this photo. */
   disableAutoCrop?: boolean;
+  /** Per-photo operator tightness adjustment in [-100, +100] (negative = looser, positive = tighter). */
+  cropAdjustment?: number;
+  /** Optional per-photo aspect mode override ("original" or "adaptive"); undefined follows global mode. */
+  cropModeOverride?: Exclude<EnhanceCropMode, "none">;
   /** Operator opt-out: keep single-subject auto-crop instead of group-aware crop. */
   disableGroupAutoCrop?: boolean;
   /** Operator group category override (null = no override; "incidental_group" = not a meaningful group). */

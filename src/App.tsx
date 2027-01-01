@@ -8,9 +8,11 @@ import {
 } from "react";
 import "./styles/studio.css";
 import {
+  DEFAULT_CROP_AGGRESSIVENESS,
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
+  type CropAggressiveness,
   type DiscoveredAsset,
   type EnhanceCropMode,
   type JerseyColor,
@@ -261,6 +263,9 @@ export function App() {
   const [enhancedFolder, setEnhancedFolder] = useState<FileSystemDirectoryHandle | null>(null);
   const [enhanceAfterRun, setEnhanceAfterRun] = useState(false);
   const [enhanceCropMode, setEnhanceCropMode] = useState<EnhanceCropMode>("original");
+  const [cropAggressiveness, setCropAggressiveness] = useState<CropAggressiveness>(
+    DEFAULT_CROP_AGGRESSIVENESS,
+  );
   const [pendingEnhancement, setPendingEnhancement] = useState<FileSystemDirectoryHandle | null>(null);
   const saveAbortRef = useRef<AbortController | null>(null);
   const [politeAnnouncement, setPoliteAnnouncement] = useState("");
@@ -298,11 +303,14 @@ export function App() {
     let active = true;
     void (async () => {
       let restoredCropMode: EnhanceCropMode = "original";
+      let restoredCropAggressiveness: CropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS;
       try {
         const settings = await loadUserSettings();
         if (!active) return;
         restoredCropMode = settings.enhanceCropMode ?? "original";
+        restoredCropAggressiveness = settings.cropAggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS;
         setEnhanceCropMode(restoredCropMode);
+        setCropAggressiveness(restoredCropAggressiveness);
         setWeights(settings.scoringWeights);
         setPortfolioConfig(settings.portfolioConfig);
         setPipelineConfig({
@@ -319,11 +327,20 @@ export function App() {
         if (!active || !latestMeta) return;
         const cachedPhotos = await loadSessionPhotos(latestMeta.id);
         if (!active || cachedPhotos.length === 0) return;
-        const hydratedPhotos = cachedPhotos.map((photo) =>
-          photo.layer2 && (!photo.autoCrop || photo.autoCrop.mode !== restoredCropMode)
-            ? { ...photo, autoCrop: computePhotoAutoCrop(photo, restoredCropMode) }
-            : photo,
-        );
+        const hydratedPhotos = cachedPhotos.map((photo) => {
+          const expectedMode =
+            restoredCropMode === "none" ? "none" : (photo.cropModeOverride ?? restoredCropMode);
+          return photo.layer2 &&
+            (!photo.autoCrop ||
+              photo.autoCrop.mode !== expectedMode ||
+              (photo.autoCrop.aggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS) !==
+                restoredCropAggressiveness)
+            ? {
+                ...photo,
+                autoCrop: computePhotoAutoCrop(photo, restoredCropMode, restoredCropAggressiveness),
+              }
+            : photo;
+        });
         setSessionId(latestMeta.id);
         setSourceName(latestMeta.sourceFolderName || latestMeta.name);
         setPoseCorpusMeta({
@@ -864,6 +881,7 @@ export function App() {
         scoringWeights: weights,
         portfolioConfig,
         enhanceCropMode,
+        cropAggressiveness,
         signal: abortController.signal,
         pauseController: pauseCtrl.controller,
         onProgress: (nextProgress, pps) => {
@@ -960,6 +978,7 @@ export function App() {
   }, [
     assetMap,
     connectSource,
+    cropAggressiveness,
     enhanceAfterRun,
     enhanceCropMode,
     enhancedFolder,
@@ -1027,15 +1046,36 @@ export function App() {
     void saveUserSettings({ portfolioConfig: next }).catch(() => {});
   }, []);
 
+  const recomputePhotoAutoCrops = useCallback(
+    (nextMode: EnhanceCropMode, nextAggressiveness: CropAggressiveness) => {
+      const changed: PhotoRecord[] = [];
+      const nextPhotos = allPhotosRef.current.map((photo) => {
+        if (!photo.layer2) return photo;
+        const autoCrop = computePhotoAutoCrop(photo, nextMode, nextAggressiveness);
+        const updated = { ...photo, autoCrop };
+        changed.push(updated);
+        return updated;
+      });
+      if (changed.length > 0) {
+        updatePhotos(nextPhotos);
+        void savePhotosBatch(changed).catch(() => {});
+      }
+    },
+    [updatePhotos],
+  );
+
   const handleResetControls = useCallback(() => {
     setWeights(DEFAULT_SCORING_WEIGHTS);
     setPortfolioConfig(DEFAULT_PORTFOLIO_CONFIG);
+    setCropAggressiveness(DEFAULT_CROP_AGGRESSIVENESS);
     void saveUserSettings({
       scoringWeights: DEFAULT_SCORING_WEIGHTS,
       portfolioConfig: DEFAULT_PORTFOLIO_CONFIG,
+      cropAggressiveness: DEFAULT_CROP_AGGRESSIVENESS,
     }).catch(() => {});
-    setPoliteAnnouncement("Scoring weights and player quotas reset to defaults.");
-  }, []);
+    recomputePhotoAutoCrops(enhanceCropMode, DEFAULT_CROP_AGGRESSIVENESS);
+    setPoliteAnnouncement("Scoring weights, player quotas, and crop aggressiveness reset to defaults.");
+  }, [enhanceCropMode, recomputePhotoAutoCrops]);
 
   const handleResetProcessing = useCallback(
     async ({ useDefaultScoring }: { useDefaultScoring: boolean }) => {
@@ -1191,7 +1231,7 @@ export function App() {
         const nextPhoto: PhotoRecord = { ...photo, panoramicAction };
         return {
           ...nextPhoto,
-          autoCrop: computePhotoAutoCrop(nextPhoto, enhanceCropMode),
+          autoCrop: computePhotoAutoCrop(nextPhoto, enhanceCropMode, cropAggressiveness),
         };
       });
       updatePhotos(photos);
@@ -1200,6 +1240,7 @@ export function App() {
       });
     },
     [
+      cropAggressiveness,
       enhanceCropMode,
       learning,
       photoByIdMap,
@@ -1276,20 +1317,18 @@ export function App() {
     (nextMode: EnhanceCropMode) => {
       setEnhanceCropMode(nextMode);
       void saveUserSettings({ enhanceCropMode: nextMode }).catch(() => {});
-      const changed: PhotoRecord[] = [];
-      const nextPhotos = allPhotosRef.current.map((photo) => {
-        if (!photo.layer2) return photo;
-        const autoCrop = computePhotoAutoCrop(photo, nextMode);
-        const updated = { ...photo, autoCrop };
-        changed.push(updated);
-        return updated;
-      });
-      if (changed.length > 0) {
-        updatePhotos(nextPhotos);
-        void savePhotosBatch(changed).catch(() => {});
-      }
+      recomputePhotoAutoCrops(nextMode, cropAggressiveness);
     },
-    [updatePhotos],
+    [cropAggressiveness, recomputePhotoAutoCrops],
+  );
+
+  const handleCropAggressivenessChange = useCallback(
+    (nextAggressiveness: CropAggressiveness) => {
+      setCropAggressiveness(nextAggressiveness);
+      void saveUserSettings({ cropAggressiveness: nextAggressiveness }).catch(() => {});
+      recomputePhotoAutoCrops(enhanceCropMode, nextAggressiveness);
+    },
+    [enhanceCropMode, recomputePhotoAutoCrops],
   );
 
   const chooseEnhancedFolder = async () => {
@@ -1376,6 +1415,7 @@ export function App() {
             assetMap: files,
             destination: enhance.destination,
             cropMode: enhanceCropMode,
+          cropAggressiveness,
           })
         : await client.saveMetadata({
             ...options, assets: photos.flatMap((p) => files.get(p.id) ?? []), sourceDir: dirHandle ?? undefined,
@@ -1552,9 +1592,11 @@ export function App() {
         enhancedFolder={enhancedFolder?.name ?? null}
         enhanceAfterRun={enhanceAfterRun}
         enhanceCropMode={enhanceCropMode}
+        cropAggressiveness={cropAggressiveness}
         onChooseEnhancedFolder={() => void chooseEnhancedFolder()}
         onEnhanceAfterRun={setEnhanceAfterRun}
         onEnhanceCropMode={handleEnhanceCropModeChange}
+        onCropAggressiveness={handleCropAggressivenessChange}
         onEnhanceNow={() => {
           if (enhancedFolder) void handleSave({ photos: rankedOutput.selectedPhotos, destination: enhancedFolder });
         }}
@@ -1655,8 +1697,11 @@ export function App() {
         <WeightControls
           weights={weights}
           portfolio={portfolioConfig}
+          enhanceCropMode={enhanceCropMode}
+          cropAggressiveness={cropAggressiveness}
           onWeightsChange={handleWeightsChange}
           onPortfolioChange={handlePortfolioChange}
+          onCropAggressivenessChange={handleCropAggressivenessChange}
           onReset={handleResetControls}
         />
 
@@ -1676,6 +1721,8 @@ export function App() {
           hasRanking={rankedOutput.photos.some((photo) => photo.layer1)}
           enhanceCropMode={enhanceCropMode}
           onEnhanceCropMode={handleEnhanceCropModeChange}
+          cropAggressiveness={cropAggressiveness}
+          onCropAggressiveness={handleCropAggressivenessChange}
         />
       </div>
 
@@ -1690,6 +1737,9 @@ export function App() {
           roster={roster}
           coverage={rankedOutput.rosterCoverage}
           history={historyControls}
+          enhanceCropMode={enhanceCropMode}
+          cropAggressiveness={cropAggressiveness}
+          onCropAggressiveness={handleCropAggressivenessChange}
           loadImage={(photo, kind) =>
             resolvePhotoDisplayBlob(photo, kind, null, memoryBlobsRef.current)
           }

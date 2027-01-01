@@ -11,6 +11,11 @@ import {
   type DroppableStepId,
 } from "../src/components/filterFunnel";
 import { LoupeModal, computeEnhanceClipPercent } from "../src/components/LoupeModal";
+import { WeightControls } from "../src/components/WeightControls";
+import {
+  DEFAULT_PORTFOLIO_CONFIG,
+  DEFAULT_SCORING_WEIGHTS,
+} from "../src/types";
 import {
   countByFilter,
   DEFAULT_GALLERY_VIEW,
@@ -21,6 +26,8 @@ import {
 import {
   applyEdits,
   autoCropEdit,
+  cropAdjustmentEdit,
+  cropModeOverrideEdit,
   decisionEdit,
   EMPTY_OPERATOR_HISTORY,
   livePhotoFields,
@@ -692,6 +699,129 @@ describe("stored filter results", () => {
       left: "-50.0000%",
       top: "-40.0000%",
     });
+  });
+
+  it("supports undoable per-photo crop tightness and ratio overrides, and renders crop controls", () => {
+    let photos = [
+      photo("a", {
+        finalScore: 78,
+        faceEyeSubScore: 80,
+        movementSubScore: 70,
+        framingSubScore: 75,
+        editorialSubScore: 72,
+        layer1: { ...sharp, opticalMotionScore: 60 } as PhotoRecord["layer1"],
+        disableAutoCrop: true,
+        layer2: {
+          playerCount: 1,
+          primarySubjectBox: { x1: 0.35, y1: 0.3, x2: 0.65, y2: 0.78 },
+          jerseyCropBox: null,
+          eyeFocusBox: { x1: 0.45, y1: 0.34, x2: 0.55, y2: 0.42 },
+          primaryKeypoints: [],
+          otherPlayerBoxes: [],
+          faceEyeScore: 80,
+          eyesVisible: true,
+          faceOrientation: "frontal",
+          poseMovementScore: 70,
+          framingType: "whole_body",
+          framingScore: 75,
+          poseArchetype: "skating_stride",
+          playerSharpnessScore: 82,
+        },
+        autoCrop: {
+          applied: true,
+          reason: "applied",
+          profile: "full_body",
+          rect: { x1: 0.2, y1: 0.2, x2: 0.8, y2: 0.8 },
+          leadDirection: 0,
+          zoomFactor: 1.67,
+          aspectRatio: 1.5,
+          mode: "original",
+          aggressiveness: "balanced",
+        },
+      }),
+    ];
+    let history = EMPTY_OPERATOR_HISTORY;
+    const findById = (id: string) => photos.find((p) => p.id === id);
+    const keepPlayers = (p: PhotoRecord) => p.matchedPlayers;
+
+    // Adjusting tightness re-enables auto-crop on a previously disabled photo.
+    const step1 = recordEdits(history, findById, "Cropped tighter (+40%) on a.JPG", [
+      cropAdjustmentEdit(photos[0]!, 40),
+    ])!;
+    history = step1.history;
+    photos = applyEdits(photos, step1.edits, keepPlayers);
+    expect(photos[0]!.cropAdjustment).toBe(40);
+    expect(photos[0]!.disableAutoCrop).toBeUndefined();
+
+    // Ratio override persists across livePhotoFields and clearAnalysis.
+    const step2 = recordEdits(history, findById, "Allowed 4:5 portrait crop on a.JPG", [
+      cropModeOverrideEdit(photos[0]!, "adaptive"),
+    ])!;
+    history = step2.history;
+    photos = applyEdits(photos, step2.edits, keepPlayers);
+    expect(photos[0]!.cropModeOverride).toBe("adaptive");
+    expect(livePhotoFields(photo("a"), photos[0]!)).toMatchObject({
+      cropAdjustment: 40,
+      cropModeOverride: "adaptive",
+    });
+    expect(clearAnalysis(photos[0]!)).toMatchObject({
+      cropAdjustment: 40,
+      cropModeOverride: "adaptive",
+    });
+
+    // Undo restores previous state step-by-step.
+    const undo2 = undoEdits(history)!;
+    history = undo2.history;
+    photos = applyEdits(photos, undo2.edits, keepPlayers);
+    expect(photos[0]!.cropModeOverride).toBeUndefined();
+
+    const undo1 = undoEdits(history)!;
+    photos = applyEdits(photos, undo1.edits, keepPlayers);
+    expect(photos[0]!.cropAdjustment).toBeUndefined();
+    expect(photos[0]!.disableAutoCrop).toBe(true);
+
+    // LoupeModal renders per-photo crop controls and general aggressiveness selector.
+    const loupeHtml = renderToStaticMarkup(
+      createElement(LoupeModal, {
+        photos,
+        allPhotos: photos,
+        photoId: "a",
+        roster: [],
+        coverage: [],
+        history: { undoLabel: null, redoLabel: null, onUndo: () => {}, onRedo: () => {} },
+        enhanceCropMode: "original",
+        cropAggressiveness: "aggressive",
+        onCropAggressiveness: () => {},
+        loadImage: async () => null,
+        loadOriginal: async () => null,
+        onNavigate: () => {},
+        onReview: () => {},
+        isSaving: false,
+        onSave: () => {},
+        onClose: () => {},
+        onEdit: () => {},
+      }),
+    );
+    expect(loupeHtml).toContain("Crop less");
+    expect(loupeHtml).toContain("Crop more");
+    expect(loupeHtml).toContain("Crop tightness");
+    expect(loupeHtml).toContain("Framing ratio (this photo)");
+    expect(loupeHtml).toContain("General aggressiveness");
+
+    // WeightControls renders global crop aggressiveness slider.
+    const controlsHtml = renderToStaticMarkup(
+      createElement(WeightControls, {
+        weights: DEFAULT_SCORING_WEIGHTS,
+        portfolio: DEFAULT_PORTFOLIO_CONFIG,
+        enhanceCropMode: "original",
+        cropAggressiveness: "very_aggressive",
+        onWeightsChange: () => {},
+        onPortfolioChange: () => {},
+        onCropAggressivenessChange: () => {},
+      }),
+    );
+    expect(controlsHtml).toContain("Crop aggressiveness");
+    expect(controlsHtml).toContain("Very aggressive");
   });
 });
 

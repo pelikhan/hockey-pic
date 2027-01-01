@@ -1,18 +1,21 @@
-import type {
-  BoundingBoxNormalized,
-  BurstSelectionPolicy,
-  ComputeWorkerRequest,
-  ComputeWorkerResponse,
-  DiscoveredAsset,
-  PhotoRecord,
-  PlayerPoseCorpus,
-  PortfolioConfig,
-  RankedGameOutput,
-  RosterPlayer,
-  SavedFile,
-  SaveProgress,
-  SaveSummary,
-  ScoringWeights,
+import {
+  DEFAULT_CROP_AGGRESSIVENESS,
+  type BoundingBoxNormalized,
+  type BurstSelectionPolicy,
+  type ComputeWorkerRequest,
+  type ComputeWorkerResponse,
+  type CropAggressiveness,
+  type DiscoveredAsset,
+  type EnhanceCropMode,
+  type PhotoRecord,
+  type PlayerPoseCorpus,
+  type PortfolioConfig,
+  type RankedGameOutput,
+  type RosterPlayer,
+  type SavedFile,
+  type SaveProgress,
+  type SaveSummary,
+  type ScoringWeights,
 } from "../types";
 import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
@@ -416,13 +419,15 @@ export class ComputeWorkerClient {
     assetMap,
     destination,
     cropMode = "original",
+    cropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
     organizePanoramicSubfolders,
     signal,
     onProgress,
   }: SaveOptions & {
     assetMap: ReadonlyMap<string, DiscoveredAsset>;
     destination: FileSystemDirectoryHandle;
-    cropMode?: import("../types").EnhanceCropMode;
+    cropMode?: EnhanceCropMode;
+    cropAggressiveness?: CropAggressiveness;
     organizePanoramicSubfolders?: boolean;
   }): Promise<SaveSummary> {
     signal.throwIfAborted();
@@ -445,7 +450,7 @@ export class ComputeWorkerClient {
           const { fileSize, lastModified } = asset;
           const crop =
             cropMode !== "none" && !photo.disableAutoCrop
-              ? buildSmartCropInput(photo, cropMode)
+              ? buildSmartCropInput(photo, cropMode, cropAggressiveness)
               : undefined;
           const res = await client.send<
             Extract<ComputeWorkerResponse, { type: "enhance_pick_result" }>

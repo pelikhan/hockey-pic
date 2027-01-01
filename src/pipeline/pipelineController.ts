@@ -1,16 +1,18 @@
-import type {
-  DiscoveredAsset,
-  EnhanceCropMode,
-  Layer2PoseAnalysis,
-  Layer3SemanticAnalysis,
-  MetricsWorkerAnalyzeSuccess,
-  PhotoRecord,
-  PipelineConfig,
-  PipelineProgress,
-  PortfolioConfig,
-  RankedGameOutput,
-  RosterPlayer,
-  ScoringWeights,
+import {
+  DEFAULT_CROP_AGGRESSIVENESS,
+  type CropAggressiveness,
+  type DiscoveredAsset,
+  type EnhanceCropMode,
+  type Layer2PoseAnalysis,
+  type Layer3SemanticAnalysis,
+  type MetricsWorkerAnalyzeSuccess,
+  type PhotoRecord,
+  type PipelineConfig,
+  type PipelineProgress,
+  type PortfolioConfig,
+  type RankedGameOutput,
+  type RosterPlayer,
+  type ScoringWeights,
 } from "../types";
 import { layer2Limit, MAX_RECOVERY_PHOTOS, SpeedMeter } from "../lib/timeForecast";
 import {
@@ -333,6 +335,7 @@ export interface RunPipelineParams {
   scoringWeights: ScoringWeights;
   portfolioConfig: PortfolioConfig;
   enhanceCropMode?: EnhanceCropMode;
+  cropAggressiveness?: CropAggressiveness;
   signal: AbortSignal;
   pauseController: PauseController;
   onProgress: (progress: PipelineProgress, photosPerSecond?: number) => void;
@@ -380,6 +383,7 @@ export async function runLayeredPipeline(
     scoringWeights,
     portfolioConfig,
     enhanceCropMode = "original",
+    cropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
     signal,
     pauseController,
     onProgress,
@@ -774,7 +778,7 @@ export async function runLayeredPipeline(
     ) => {
       photo.layer2 = analysis;
       photo.panoramicAction = evaluatePanoramicAction(photo);
-      photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
+      photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode, cropAggressiveness);
       if (photo.stageStatus !== "layer3_scored") {
         photo.stageStatus = "layer2_scored";
       }
@@ -846,7 +850,7 @@ export async function runLayeredPipeline(
         photo.layer2 = { ...l2, playerSharpnessChecked: true };
       }
 
-      photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
+      photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode, cropAggressiveness);
     };
 
     const emptyLayer3: Layer3SemanticAnalysis = {
@@ -947,7 +951,7 @@ export async function runLayeredPipeline(
       }
       if (photo.layer2) {
         photo.panoramicAction = evaluatePanoramicAction(photo);
-        photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
+        photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode, cropAggressiveness);
       }
       photo.stageStatus = "layer3_scored";
       unflushedById.set(photo.id, photo);
@@ -1769,7 +1773,7 @@ export async function runLayeredPipeline(
           };
           photo.panoramicAction = evaluatePanoramicAction(photo);
           if (photo.layer2) {
-            photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
+            photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode, cropAggressiveness);
           }
           verifyBatch.push(photo);
           unflushedById.set(photo.id, photo);
@@ -1923,8 +1927,14 @@ export async function runLayeredPipeline(
     // -------------------------------------------------------------------------
     throwIfAborted(signal);
     for (const photo of workingPhotos) {
-      if (photo.layer2 && (!photo.autoCrop || photo.autoCrop.mode !== enhanceCropMode)) {
-        photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode);
+      const expectedMode = enhanceCropMode === "none" ? "none" : (photo.cropModeOverride ?? enhanceCropMode);
+      if (
+        photo.layer2 &&
+        (!photo.autoCrop ||
+          photo.autoCrop.mode !== expectedMode ||
+          (photo.autoCrop.aggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS) !== cropAggressiveness)
+      ) {
+        photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode, cropAggressiveness);
       }
     }
     emitProgress({
