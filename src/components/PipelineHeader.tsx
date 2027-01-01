@@ -90,6 +90,8 @@ export interface PipelineHeaderProps {
   onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
   onEnhanceNow: () => void;
   onOpenDiagnostics: () => void;
+  onOpenDoctor?: () => void;
+  doctorBlocked?: string | null;
 }
 
 export function PipelineHeader(props: PipelineHeaderProps) {
@@ -201,9 +203,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           )}
         </p>
         <nav className="app-header__links" aria-label="About">
-          <a href="?view=doctor" target="_blank" rel="noopener noreferrer" aria-label="Doctor (opens in a new tab)">
-            Doctor
-          </a>
+          {props.onOpenDoctor && <ActionButton disabledReason={props.doctorBlocked} onClick={props.onOpenDoctor}>Doctor</ActionButton>}
           <button type="button" aria-haspopup="dialog" onClick={() => setShowGear(true)}>
             Photographic gear
           </button>

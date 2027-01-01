@@ -961,6 +961,26 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
     expect(rollover.fileSize).toBe(6_700);
   });
 
+  it("only opens the first requested photo groups, in filename order with RAW pairs", async () => {
+    const tracks = (name: string) => {
+      const file = mockFileHandle(name, 100, 1000);
+      return { ...file, getFile: vi.fn(file.getFile) };
+    };
+    const ignored = tracks("IMG_10.JPG");
+    const jpg = tracks("IMG_2.JPG");
+    const raw = tracks("IMG_2.CR3");
+    const first = tracks("IMG_1.JPG");
+    const root = mockDirHandle("Test card", [ignored, jpg, raw, first]);
+    const signal = new AbortController().signal;
+
+    const assets = await scanDirectoryHandle(root, undefined, { maxPhotos: 2, signal });
+
+    expect(assets.map(asset => asset.fileName)).toEqual(["IMG_1.JPG", "IMG_2.JPG"]);
+    expect(assets[1]?.rawFileName).toBe("IMG_2.CR3");
+    expect(raw.getFile).toHaveBeenCalledOnce();
+    expect(ignored.getFile).not.toHaveBeenCalled();
+  });
+
   it("pairs RAW+JPG and filters AppleDouble entries in scanFileList", async () => {
     const makeRelFile = (relPath: string, size: number) => {
       const name = relPath.split("/").pop()!;

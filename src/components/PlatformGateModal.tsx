@@ -92,11 +92,7 @@ export function PlatformGateModal({
       }
     >
       {isBlocking && <p className="gate__summary">{summary}</p>}
-      <ul className="checklist" role="list" aria-label="Platform requirements">
-        {report.checks.map((check) => (
-          <CheckRow key={check.id} check={check} />
-        ))}
-      </ul>
+      <PlatformChecklist checks={report.checks} />
     </ModalDialog>
   );
 }
@@ -149,6 +145,14 @@ function ClearDatabasesButton({ busy }: { busy: boolean }) {
         </ModalDialog>
       )}
     </>
+  );
+}
+
+export function PlatformChecklist({ checks }: { checks: readonly PlatformCheckItem[] }) {
+  return (
+    <ul className="checklist" role="list" aria-label="Platform requirements">
+      {checks.map((check) => <CheckRow key={check.id} check={check} />)}
+    </ul>
   );
 }
 

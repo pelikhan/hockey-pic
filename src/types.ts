@@ -751,6 +751,8 @@ export type PlayerMatchSource =
 export interface JerseyOcrInferenceResult {
   /** True when lightweight OCR resolved the player cleanly, skipping Qwen3-VL-2B. */
   resolved: boolean;
+  /** True when OCR generation ran, even if the reads did not resolve a player. */
+  inferenceRan?: boolean;
   semantic: Omit<
     Layer3SemanticAnalysis,
     "siglipActionScore" | "siglipPortraitScore" | "siglipFramingScore"

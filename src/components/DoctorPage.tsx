@@ -1,24 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { orderCapturePhotos, resolveCaptureTime } from "../lib/captureTime";
 import { ComputeWorkerClient } from "../lib/computeWorkerClient";
+import { comparePhotoPaths, scanDirectoryHandle } from "../lib/sdScanner";
+import { loadDirectoryHandle, loadUserSettings, type UserSettingsRecord } from "../lib/storage";
+import { findTeamRoster, playersForTeam } from "../lib/teamRosters";
+import { runDoctorChecks, type DoctorCheck } from "../pipeline/doctorChecks";
 import {
+  buildDiscoveryResult,
   createInitialProgress,
   createPauseController,
-  discoverAssetsFromFiles,
   runLayeredPipeline,
 } from "../pipeline/pipelineController";
-import {
-  DEFAULT_PIPELINE_CONFIG,
-  DEFAULT_PORTFOLIO_CONFIG,
-  DEFAULT_SCORING_WEIGHTS,
-  type PhotoRecord,
-  type PipelineProgress,
-  type RankedGameOutput,
-} from "../types";
-import { parseRosterCsv } from "./rosterCsv";
+import type { DiscoveredAsset, PhotoRecord, PipelineProgress, RankedGameOutput, RosterPlayer } from "../types";
+import { ActionButton } from "./ActionButton";
+import { PlatformChecklist } from "./PlatformGateModal";
+import { usePlatformGate, type PlatformGateState } from "./usePlatformGate";
 import "./doctor.css";
 
-const MAX_FILES = 24;
+const MAX_PHOTOS = 24;
+const MAX_MODEL_CANDIDATES = 4;
 const PHASES = [
   ["capture", "Capture"],
   ["pose", "Pose & Eyes"],
@@ -32,6 +32,24 @@ const PHASES = [
   ["ranking", "Portfolio ranking"],
 ] as const;
 type PhaseCounts = Partial<Record<(typeof PHASES)[number][0], number>>;
+type StudioSource = { handle: FileSystemDirectoryHandle | null; error?: string };
+type DoctorSettings = Pick<UserSettingsRecord, "pipelineConfig" | "scoringWeights" | "portfolioConfig" | "enhanceCropMode" | "cropAggressiveness"> & { roster: RosterPlayer[] };
+interface DoctorStudio {
+  handle: FileSystemDirectoryHandle | null;
+  assets: ReadonlyMap<string, DiscoveredAsset>;
+  settings: DoctorSettings;
+  platform: PlatformGateState;
+}
+
+async function loadDoctorSettings(): Promise<DoctorSettings> {
+  const stored = await loadUserSettings();
+  const team = findTeamRoster(stored.pipelineConfig.targetTeamName);
+  return {
+    ...stored,
+    pipelineConfig: { ...stored.pipelineConfig, targetTeamName: team.teamName },
+    roster: playersForTeam(team, stored.rosterEdits),
+  };
+}
 
 function phaseCounts(previous: PhaseCounts, progress: PipelineProgress): PhaseCounts {
   const next = {
@@ -96,17 +114,73 @@ function BurstResults({ result }: { result: RankedGameOutput }) {
   );
 }
 
-export default function DoctorPage() {
-  const [files, setFiles] = useState<File[]>([]);
-  const [rosterFile, setRosterFile] = useState<File | null>(null);
+function StandaloneDoctor() {
+  const platform = usePlatformGate();
+  return <DoctorContent platform={platform} />;
+}
+
+export default function DoctorPage({ studio }: { studio?: DoctorStudio }) {
+  if (!studio) return <StandaloneDoctor />;
+  return <DoctorContent studio={studio} platform={studio.platform} />;
+}
+
+function DoctorContent({ studio, platform: { report, isChecking, recheck } }: { studio?: DoctorStudio; platform: PlatformGateState }) {
+  const checks = report?.checks.map(check => check.id === "filesystem" ? {
+    ...check,
+    required: false,
+    status: check.status === "fail" ? "warn" as const : check.status,
+    detail: `${check.detail} Doctor only uses read access to Studio's existing folder.`,
+  } : check);
+  const preflightBlocked = checks?.some(check => check.required && check.status === "fail");
+  const preflightMessage = isChecking ? "Checking this browser…"
+    : preflightBlocked ? "Required checks failed. Apply the fixes below, then recheck."
+    : "All required checks passed.";
+  const noFolderReason = !report?.canReadWriteFilesystem
+    ? "No Studio folder is available here. Open Studio in Chrome or Edge and choose your folder there."
+    : studio ? "Close Doctor and open a photo folder in Studio." : "Open a photo folder in Studio on this site, then return here.";
+  const [source, setSource] = useState<StudioSource | null>(null);
+  const [sourceRevision, setSourceRevision] = useState(0);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
   const [cancelled, setCancelled] = useState(false);
   const [progress, setProgress] = useState<PipelineProgress | null>(null);
   const [counts, setCounts] = useState<PhaseCounts>({});
   const [result, setResult] = useState<RankedGameOutput | null>(null);
+  const [workerChecks, setWorkerChecks] = useState<Record<string, DoctorCheck>>({});
+  const [workerMessage, setWorkerMessage] = useState("");
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
+  const connectedFolder = studio?.handle;
+  useEffect(() => {
+    if (connectedFolder) return;
+    let latest = 0;
+    const refresh = async () => {
+      const request = ++latest;
+      try {
+        const handle = await loadDirectoryHandle("source_dir");
+        if (latest === request) setSource({ handle });
+      } catch {
+        if (latest === request) {
+          setSource({ handle: null, error: "Could not read Studio's saved folder. Reopen it in Studio and try again." });
+        }
+      }
+    };
+    const onFocus = () => { void refresh(); };
+    onFocus();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      latest += 1;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [connectedFolder, sourceRevision]);
+
+  const folder = connectedFolder ?? source?.handle;
+  const runBlocked = running ? "A pipeline run is in progress."
+    : isChecking || !report ? "Checking browser prerequisites."
+    : preflightBlocked ? "A required browser check failed. See Prerequisite checks below."
+    : folder ? null
+    : !source ? "Looking up Studio's photo folder."
+    : source.error ?? noFolderReason;
 
   const resetResults = () => {
     setError("");
@@ -114,10 +188,12 @@ export default function DoctorPage() {
     setProgress(null);
     setCounts({});
     setResult(null);
+    setWorkerChecks({});
+    setWorkerMessage("");
   };
 
   const run = async () => {
-    if (active.current || !files.length || files.length > MAX_FILES) return;
+    if (active.current || runBlocked || !folder) return;
     const controller = new AbortController();
     active.current = controller;
     const computeClient = new ComputeWorkerClient();
@@ -125,43 +201,63 @@ export default function DoctorPage() {
     resetResults();
     setRunning(true);
     try {
-      const config = { ...DEFAULT_PIPELINE_CONFIG };
-      const parsed = rosterFile ? parseRosterCsv(await rosterFile.text(), config.targetTeamName) : null;
-      if (parsed?.errors.length) throw new Error(parsed.errors.join(" "));
-      const roster = parsed?.players ?? [];
-      const rosterTeam = roster[0]?.team;
-      if (roster.some(player => player.team.toLowerCase() !== rosterTeam?.toLowerCase())) {
-        throw new Error("Choose a roster CSV for a single team.");
+      const connectedAssets = studio?.handle === folder && studio.assets.size
+        ? [...studio.assets.values()].sort((a, b) => comparePhotoPaths(a.relativePath, b.relativePath)).slice(0, MAX_PHOTOS)
+        : null;
+      if (!connectedAssets && folder.requestPermission && await folder.requestPermission({ mode: "read" }) !== "granted") {
+        throw new Error("Folder read access was not granted. Reopen the folder in Studio and try again.");
       }
-      if (rosterTeam && rosterTeam !== config.targetTeamName) {
-        config.targetTeamName = rosterTeam;
-        config.teamDescriptions = [];
-      }
-      const sessionId = `doctor-${crypto.randomUUID()}`;
-      const { initialPhotos, assetMap } = await discoverAssetsFromFiles(files, sessionId);
       controller.signal.throwIfAborted();
-      if (!initialPhotos.length) throw new Error("No supported photos were found in the selected files.");
+      const assets = connectedAssets ?? await scanDirectoryHandle(folder, undefined, { maxPhotos: MAX_PHOTOS, signal: controller.signal });
+      controller.signal.throwIfAborted();
+      if (!assets.some(asset => asset.primaryFile || asset.rawFile)) {
+        throw new Error("No readable photos were found in the Studio folder. Check that the folder is still connected and contains supported photos.");
+      }
+      const settings = studio ? studio.settings : await loadDoctorSettings();
+      controller.signal.throwIfAborted();
+      const sessionId = `doctor-${crypto.randomUUID()}`;
+      const { initialPhotos, assetMap } = buildDiscoveryResult(assets, sessionId);
+      const memoryBlobs = { thumbnails: new Map<string, Blob>(), previews: new Map<string, Blob>() };
+      const roster = settings.roster;
+      const config = {
+        ...settings.pipelineConfig,
+        maxVlmCandidates: Math.min(settings.pipelineConfig.maxVlmCandidates, MAX_MODEL_CANDIDATES),
+      };
+      let runCounts: PhaseCounts = {};
       setProgress({ ...createInitialProgress(initialPhotos.length), message: `Starting analysis of ${initialPhotos.length} photos…` });
       const ranked = await runLayeredPipeline({
         sessionId,
-        sourceName: "Doctor",
+        sourceName: folder.name,
         photos: initialPhotos,
         assetMap,
         roster,
         pipelineConfig: config,
-        scoringWeights: DEFAULT_SCORING_WEIGHTS,
-        portfolioConfig: DEFAULT_PORTFOLIO_CONFIG,
+        scoringWeights: settings.scoringWeights,
+        portfolioConfig: settings.portfolioConfig,
+        enhanceCropMode: settings.enhanceCropMode,
+        cropAggressiveness: settings.cropAggressiveness,
         signal: controller.signal,
         pauseController: createPauseController().controller,
         onProgress: (next) => {
           setProgress(next);
-          setCounts(previous => phaseCounts(previous, next));
+          runCounts = phaseCounts(runCounts, next);
+          setCounts(runCounts);
         },
         onRankedSnapshot: () => {},
         onCancelPhotos: () => {},
-        hooks: { computeClient, persistToIndexedDb: false },
+        hooks: { computeClient, memoryBlobs, persistToIndexedDb: false },
       });
       setResult(ranked);
+      setWorkerMessage("Checking remaining phases on one preview…");
+      await runDoctorChecks({
+        result: ranked, previews: memoryBlobs.previews, config, portfolio: settings.portfolioConfig, roster, phases: runCounts, signal: controller.signal,
+        onCheck: check => setWorkerChecks(current => ({ ...current, [check.id]: check })),
+        onProgress: (model, percent, message, load) => {
+          setWorkerMessage(`${model} (${message}) · ${Math.round(percent)}%`);
+          if (load) setProgress(current => current && { ...current, modelLoads: { ...current.modelLoads, [load.stage]: load } });
+        },
+      });
+      setWorkerMessage("Diagnostics finished. See the result under each phase.");
     } catch (cause) {
       if (controller.signal.aborted) setCancelled(true);
       else setError(cause instanceof Error ? cause.message : String(cause));
@@ -173,63 +269,58 @@ export default function DoctorPage() {
   };
 
   return (
-    <main className="doctor">
-      <header>
+    <div className={studio ? "doctor doctor--embedded" : "doctor"}>
+      {!studio && <header>
         <a href="./">Hockey Pic Studio</a>
         <h1>Pipeline Doctor</h1>
-        <p>Run the studio pipeline on a small batch without saving a game, changing your studio session, or writing to your photos. Model downloads may be cached.</p>
-      </header>
+      </header>}
+      <p>Run the studio pipeline on a small batch without saving a game or modifying your photos. The first run may need to download models.</p>
       <section className="doctor__panel" aria-labelledby="doctor-inputs">
         <h2 id="doctor-inputs">Test batch</h2>
-        <div className="field">
-          <label htmlFor="doctor-photos">Photos (up to {MAX_FILES} files)</label>
-          <input id="doctor-photos" type="file" multiple disabled={running}
-            accept=".cr2,.cr3,.jpg,.jpeg,.png,.webp,.heic,.heif"
-            aria-describedby="doctor-photo-hint"
-            onChange={event => {
-              const selected = Array.from(event.currentTarget.files ?? []);
-              setFiles(selected);
-              resetResults();
-              if (selected.length > MAX_FILES) setError(`Choose at most ${MAX_FILES} files.`);
-            }}
-          />
-          <p id="doctor-photo-hint" className="muted">For burst detection, choose 6–12 consecutive originals spanning two or more bursts, with camera timestamps intact. RAW + JPEG pairs count as one photo.</p>
-        </div>
-        <div className="field">
-          <label htmlFor="doctor-roster">Roster CSV (optional)</label>
-          <input id="doctor-roster" type="file" accept=".csv,text/csv" disabled={running}
-            aria-describedby="doctor-roster-hint"
-            onChange={event => {
-              setRosterFile(event.currentTarget.files?.[0] ?? null);
-              if (files.length <= MAX_FILES) resetResults();
-            }}
-          />
-          <p id="doctor-roster-hint" className="muted">Use a single-team roster with <code>team,jersey_number,player_name</code> to exercise roster-dependent jersey phases.</p>
-        </div>
+        <p>Studio folder: {folder?.name || (folder ? "Connected folder" : "None")}</p>
+        <p className="muted">Doctor uses up to {MAX_PHOTOS} photos in filename order and limits model-heavy phases to {MAX_MODEL_CANDIDATES} candidates. RAW + JPEG pairs count as one photo.</p>
         <div className="button-row">
-          <button className="button button--primary" type="button" onClick={() => void run()}
-            disabled={running || !files.length || files.length > MAX_FILES}>Run pipeline</button>
-          {running && <button className="button" type="button" onClick={() => active.current?.abort()}>Cancel run</button>}
+          <ActionButton variant="primary" disabledReason={runBlocked} onClick={() => void run()}>Run pipeline</ActionButton>
+          {running && <ActionButton onClick={() => active.current?.abort()}>Cancel run</ActionButton>}
         </div>
+        {runBlocked && <p className="muted" role="status">{runBlocked}</p>}
+        {error && <p role="alert">{error}</p>}
       </section>
-      {error && <p role="alert">{error}</p>}
+      <section className="doctor__panel" aria-labelledby="doctor-preflight">
+        <div className="doctor__panel-heading">
+          <h2 id="doctor-preflight">Prerequisite checks</h2>
+          <ActionButton className="button--small"
+            disabledReason={isChecking ? "The checks are running." : running ? "Wait for the pipeline run to finish." : null}
+            onClick={() => { recheck(); setSourceRevision(revision => revision + 1); }}>
+            Recheck prerequisites
+          </ActionButton>
+        </div>
+        <p role="status">{preflightMessage}</p>
+        {!isChecking && checks && <PlatformChecklist checks={checks} />}
+      </section>
       <section className="doctor__panel" aria-labelledby="doctor-phases">
         <h2 id="doctor-phases">Pipeline phases</h2>
-        <p role="status">{cancelled ? "Run cancelled." : progress?.message ?? "Choose photos to start."}</p>
+        <p role="status">{cancelled ? "Run cancelled."
+          : running ? workerMessage || progress?.message || "Reading the Studio folder…"
+          : workerMessage || progress?.message || "No run yet."}</p>
         {running && progress?.activeModelLabel && <p>{progress.activeModelLabel} · {progress.modelDownloadPercent}%</p>}
         <ol className="doctor__phases">
           {PHASES.map(([id, label]) => (
-            <li key={id}><span>{label}</span><span>{counts[id]
-              ? `${counts[id]} processed`
-              : result ? "No photos processed" : "—"}</span></li>
+            <li key={id}>
+              <span>{label}</span>
+              <span>{counts[id] ? `${counts[id]} processed` : result ? "No photos processed" : "—"}</span>
+              {workerChecks[id] && (
+                <p><strong className={`status-text--${workerChecks[id].state === "passed" ? "pass" : workerChecks[id].state === "failed" ? "fail" : "warn"}`}>{workerChecks[id].state}</strong>{workerChecks[id].detail ? ` · ${workerChecks[id].detail}` : ""}</p>
+              )}
+            </li>
           ))}
         </ol>
-        <p className="muted">Counts include attempts. The normal pipeline skips phases when no photos qualify; a completed run does not mean every model ran.</p>
+        <p className="muted">Counts show the normal pipeline, including attempts. Checks below each count say whether the pipeline or a separate worker probe exercised that phase.</p>
         {Object.values(progress?.modelLoads ?? {}).map(load => (
           <p key={load.stage}>{load.stage === "jersey_ocr" ? "Florence-2" : "SigLIP"}: {load.state} · {load.precision} · {load.filesLoaded}/{load.filesStarted} files · {(load.elapsedMs / 1000).toFixed(1)} s</p>
         ))}
       </section>
       {result && <BurstResults result={result} />}
-    </main>
+    </div>
   );
 }

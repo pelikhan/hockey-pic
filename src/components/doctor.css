@@ -8,12 +8,32 @@
   margin-block: 0.5rem;
 }
 
+.sheet--doctor {
+  inline-size: min(58rem, 96vw);
+}
+
+.doctor--embedded {
+  padding: 0;
+}
+
 .doctor__panel {
   margin-block: 1rem;
   padding: 1rem;
   border: 1px solid var(--line);
   border-radius: 0.75rem;
   background: var(--surface-1);
+}
+
+.doctor__panel-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.doctor .checklist {
+  padding-inline-start: 0;
 }
 
 .doctor__phases {
@@ -33,6 +53,10 @@
 
 .doctor__phases li span:last-child {
   color: var(--text-2);
+}
+
+.doctor__phases li p {
+  overflow-wrap: anywhere;
 }
 
 .doctor__table {
