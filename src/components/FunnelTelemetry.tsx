@@ -35,6 +35,7 @@ import {
 
 export interface FunnelTelemetryProps {
   progress: PipelineProgress;
+  actions?: ReactNode;
   onPauseCapture: () => void;
   onResumeCapture: () => void;
   captureResumeQueued: boolean;
@@ -113,6 +114,7 @@ function stepSeconds(step: FunnelStep, forecast: TimeForecast | null): number {
 
 export function FunnelTelemetry({
   progress: p,
+  actions,
   onPauseCapture,
   onResumeCapture,
   captureResumeQueued,
@@ -169,6 +171,7 @@ export function FunnelTelemetry({
         <p className="muted funnel__message">
           {p.phase === "error" && p.errorDetail ? p.errorDetail : p.message}
         </p>
+        {actions}
         {(p.startedAtMs !== null || forecast) && (
           <dl className="funnel__stats num">
             {forecast && (

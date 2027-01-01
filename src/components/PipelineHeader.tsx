@@ -60,10 +60,6 @@ export interface PipelineHeaderProps {
   /** Name of the opened folder or card, for example "EOS_DIGITAL". */
   sourceName?: string | null;
   photoCount: number;
-  /** Photos that the gallery shows with its current filter; Export Photos writes these. */
-  exportCount: number;
-  /** Games with at least one photo in `exportCount`. */
-  exportGameCount?: number;
   organization: { name: string; url: string };
   /** Games found on the opened card. The picker appears when there are two or more. */
   detectedGames?: DetectedGame[];
@@ -77,6 +73,16 @@ export interface PipelineHeaderProps {
   onSelectTeamJersey: (jersey: JerseyColor | null) => void;
   onOpenFolder: () => void;
   onOpenLabelling?: () => void;
+  onOpenDiagnostics: () => void;
+  onOpenDoctor?: () => void;
+  doctorBlocked?: string | null;
+}
+
+export interface PipelineActionsProps extends Pick<PipelineHeaderProps, "platformReport" | "phase" | "isSaving" | "photoCount"> {
+  /** Photos that the gallery shows with its current filter; Export Photos writes these. */
+  exportCount: number;
+  /** Games with at least one photo in `exportCount`. */
+  exportGameCount?: number;
   onRun: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -93,24 +99,31 @@ export interface PipelineHeaderProps {
   onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
   onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
   onEnhanceNow: () => void;
-  onOpenDiagnostics: () => void;
-  onOpenDoctor?: () => void;
-  doctorBlocked?: string | null;
   learningControls?: ReactNode;
+}
+
+function pipelineAvailability({ platformReport, phase, isSaving }: Pick<PipelineHeaderProps, "platformReport" | "phase" | "isSaving">) {
+  const isActive = phase !== "idle" && phase !== "complete" && phase !== "error";
+  const fsBlocked = !platformReport
+    ? "Checking this browser."
+    : !platformReport.canReadWriteFilesystem
+      ? "Needs the File System Access API. Open this page in Google Chrome or Microsoft Edge."
+      : !platformReport.allRequiredPassed
+        ? "A required system check failed. Open the system check for details."
+        : null;
+  const saving = isSaving ? "Wait for saving to finish." : null;
+  const busy = isActive ? "Cancel the current run first." : saving;
+  return { isActive, saving, busy, folderBlocked: fsBlocked ?? busy };
 }
 
 export function PipelineHeader(props: PipelineHeaderProps) {
   const {
     platformReport,
     phase,
-    isSaving,
     photoCount,
-    exportCount,
     detectedGames = [],
     gameJerseys = [],
   } = props;
-  const exportGameCount = props.exportGameCount ?? 1;
-  const exportPhotos = `${exportCount.toLocaleString("en-US")} ${exportCount === 1 ? "photo" : "photos"}`;
   const publishedCommit = import.meta.env.VITE_PUBLISHED_COMMIT_SHA;
   const shortCommit = publishedCommit?.slice(0, 7);
   const githubLabel = publishedCommit
@@ -121,9 +134,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const gameSelectId = useId();
   const jerseySelectId = useId();
   const jerseysPopoverId = useId();
-  const enhanceId = useId();
-  const enhanceCropId = useId();
-  const enhanceCropAggId = useId();
 
   const selectedGameJersey = gameJerseys.find((game) => game.id === props.selectedGameId);
   const showPerGameJerseys =
@@ -132,37 +142,12 @@ export function PipelineHeader(props: PipelineHeaderProps) {
     ? summarizeGameJerseys(gameJerseys.map((game) => game.teamJersey))
     : null;
 
-  const isPaused = phase === "paused";
-  const isStopped = phase === "idle" || phase === "complete" || phase === "error";
-  const isActive = !isStopped;
-
-  const fsBlocked = !platformReport
-    ? "Checking this browser."
-    : !platformReport.canReadWriteFilesystem
-      ? "Needs the File System Access API. Open this page in Google Chrome or Microsoft Edge."
-      : !platformReport.allRequiredPassed
-        ? "A required system check failed. Open the system check for details."
-        : null;
-  const saving = isSaving ? "Wait for saving to finish." : null;
-  const busy = isActive ? "Cancel the current run first." : saving;
-  const openReason = fsBlocked ?? busy;
-  const enhanceReason = openReason ?? (!props.enhancedFolder ? "Choose an output folder first." : null);
-  const runReason = isStopped
-    ? saving ?? (photoCount === 0 ? "Open a card or folder first." : null)
-    : null;
-  const exportReason =
-    fsBlocked ??
-    saving ??
-    (phase === "scanning"
-      ? "Wait for the folder to open."
-      : exportCount === 0
-        ? "The gallery shows no photos. Change the filter first."
-        : null);
+  const { isActive, busy, folderBlocked } = pipelineAvailability(props);
 
   const handleShortcut = useLatestCallback((event: globalThis.KeyboardEvent) => {
     if (!event.metaKey || event.shiftKey || event.altKey || event.ctrlKey) return;
     const actions: Record<string, [string | null, () => void]> = {
-      o: [openReason, props.onOpenFolder],
+      o: [folderBlocked, props.onOpenFolder],
     };
     const action = actions[event.key.toLowerCase()];
     if (!action) return;
@@ -176,12 +161,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
   }, [handleShortcut]);
-
-  const primary = isStopped
-    ? { label: "Run", icon: <Play size={16} />, action: props.onRun }
-    : isPaused
-      ? { label: "Resume", icon: <Play size={16} />, action: props.onResume }
-      : { label: "Pause", icon: <Pause size={16} />, action: props.onPause };
 
   return (
     <header className="app-header">
@@ -408,7 +387,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           icon={<HardDrive size={16} />}
           shortcut="⌘O"
           aria-keyshortcuts="Meta+O"
-          disabledReason={openReason}
+          disabledReason={folderBlocked}
           onClick={props.onOpenFolder}
           variant={photoCount === 0 ? "primary" : "default"}
         >
@@ -417,7 +396,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         {props.onOpenLabelling && (
           <ActionButton
             icon={<Tag size={16} />}
-            disabledReason={openReason}
+            disabledReason={folderBlocked}
             title="Select an eval photo suite folder to label good/bad photos directly in EXIF"
             onClick={props.onOpenLabelling}
           >
@@ -425,8 +404,30 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           </ActionButton>
         )}
       </div>
+    </header>
+  );
+}
 
-      <div className="app-header__actions" role="group" aria-label="Pipeline">
+export function PipelineActions(props: PipelineActionsProps) {
+  const { phase, isSaving, photoCount, exportCount, exportGameCount = 1 } = props;
+  const { isActive, busy, saving, folderBlocked } = pipelineAvailability(props);
+  const exportPhotos = `${exportCount.toLocaleString("en-US")} ${exportCount === 1 ? "photo" : "photos"}`;
+  const enhanceId = useId();
+  const enhanceCropId = useId();
+  const enhanceCropAggId = useId();
+  const runReason = isActive ? null : saving ?? (photoCount === 0 ? "Open a card or folder first." : null);
+  const exportReason = folderBlocked ??
+    (!props.enhancedFolder ? "Choose an output folder first." :
+      exportCount === 0 ? "The gallery shows no photos. Change the filter first." : null);
+  const primary = !isActive
+    ? { label: "Run", icon: <Play size={16} />, action: props.onRun }
+    : phase === "paused"
+      ? { label: "Resume", icon: <Play size={16} />, action: props.onResume }
+      : { label: "Pause", icon: <Pause size={16} />, action: props.onPause };
+
+  return (
+    <div className="funnel__actions">
+      <div className="button-row" role="group" aria-label="Pipeline">
         <ActionButton
           variant={photoCount > 0 ? "primary" : "default"}
           icon={primary.icon}
@@ -452,11 +453,11 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         </ActionButton>
       </div>
 
-      <div className="app-header__actions" role="group" aria-label="Save">
+      <div className="button-row" role="group" aria-label="Save">
         <ActionButton
           icon={<ImagePlus size={16} />}
           popoverTarget={enhanceId}
-          disabledReason={openReason}
+          disabledReason={folderBlocked}
         >
           Export Photos
         </ActionButton>
@@ -471,7 +472,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           <p className="field">
             <span className="field__label">Output folder</span>
             <span>
-              <ActionButton onClick={props.onChooseEnhancedFolder} disabledReason={openReason}>
+              <ActionButton onClick={props.onChooseEnhancedFolder} disabledReason={folderBlocked}>
                 {props.enhancedFolder ? "Change folder" : "Choose output folder"}
               </ActionButton>{" "}
               <strong>{props.enhancedFolder ?? "None chosen"}</strong>
@@ -528,7 +529,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             />
           )}
           <p>
-            <ActionButton variant="primary" disabledReason={enhanceReason ?? exportReason}
+            <ActionButton variant="primary" disabledReason={exportReason}
               onClick={props.onEnhanceNow} popoverTarget={enhanceId} popoverTargetAction="hide">
               Export now ({exportPhotos}
               {exportGameCount > 1 ? `, ${exportGameCount} games` : ""})
@@ -539,6 +540,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
       </div>
 
       {props.learningControls}
-    </header>
+    </div>
   );
 }
