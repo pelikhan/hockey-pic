@@ -37,7 +37,7 @@ export function missingFramingText({
 
 export type PlayerFilter = string;
 
-export type GalleryTab = "selected" | "panoramic" | "off_balance" | "all" | "favorites" | "rejected";
+export type GalleryTab = "selected" | "panoramic" | "off_balance" | "all" | "assigned" | "favorites" | "rejected";
 
 /** A step shows survivors; `dropped:` shows only photos that left at that step. */
 export type GalleryFilter = GalleryTab | DroppableStepId | `dropped:${DroppableStepId}`;
@@ -347,6 +347,8 @@ function matchesFilter(photo: PhotoRecord, filter: GalleryFilter): boolean {
       return isActivePanoramicPhoto(photo) && !isRejected(photo);
     case "off_balance":
       return offBalanceLabel(photo) !== null;
+    case "assigned":
+      return resolvePhotoPlayer(photo) !== null;
     case "favorites":
       return photo.operatorDecision === "pick";
     case "rejected":
@@ -385,6 +387,7 @@ export function countByFilter(
     panoramic: 0,
     off_balance: 0,
     all: 0,
+    assigned: 0,
     favorites: 0,
     rejected: 0,
   };
