@@ -2733,7 +2733,7 @@ export function LoupeModal({
           <h3 id={`${id}-l3`}>Layer 3: Action</h3>
           {balance && <p>Off balance · {balance}. Check the full frame before sharing.</p>}
           {photo.selectionReason === "excluded_review" && (
-            <p>Not auto-selected. Check the full frame for possible injury or unsafe contact.</p>
+            <p>Not automatically in Best. Check the full frame for possible injury or unsafe contact.</p>
           )}
           {layer3 ? (
             <>

@@ -54,6 +54,10 @@ export interface PipelineHeaderProps {
   sourceName?: string | null;
   photoCount: number;
   selectedCount: number;
+  /** Photos that the gallery shows with its current filter; Export Photos writes these. */
+  exportCount?: number;
+  /** Games with at least one photo in `exportCount`. */
+  exportGameCount?: number;
   teams: ReadonlyArray<{ id: string; label?: string; teamName: string }>;
   selectedTeamId: string;
   onSelectTeam: (teamId: string) => void;
@@ -94,6 +98,9 @@ export interface PipelineHeaderProps {
 
 export function PipelineHeader(props: PipelineHeaderProps) {
   const { platformReport, phase, isSaving, photoCount, selectedCount, detectedGames = [] } = props;
+  const exportCount = props.exportCount ?? selectedCount;
+  const exportGameCount = props.exportGameCount ?? 1;
+  const exportPhotos = `${exportCount.toLocaleString("en-US")} ${exportCount === 1 ? "photo" : "photos"}`;
   const publishedCommit = import.meta.env.VITE_PUBLISHED_COMMIT_SHA;
   const shortCommit = publishedCommit?.slice(0, 7);
   const githubLabel = publishedCommit
@@ -132,7 +139,15 @@ export function PipelineHeader(props: PipelineHeaderProps) {
     (phase === "scanning"
       ? "Wait for the folder to open."
       : selectedCount === 0
-        ? "No photos are selected yet."
+        ? "No best photos yet."
+        : null);
+  const exportReason =
+    fsBlocked ??
+    saving ??
+    (phase === "scanning"
+      ? "Wait for the folder to open."
+      : exportCount === 0
+        ? "The gallery shows no photos. Change the filter first."
         : null);
 
   const handleShortcut = useLatestCallback((event: globalThis.KeyboardEvent) => {
@@ -361,15 +376,26 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         <section id={enhanceId} popover="auto" className="finder-help" aria-label="Export Photos">
           <h2>Export Photos</h2>
           <p>
-            Auto-crop around the player, then balance rink colors and contrast on selected photos
-            only. Full-size processing can take several minutes. Originals stay unchanged.
+            Saves edited copies of the {exportPhotos} shown in the gallery
+            {exportGameCount > 1 ? ` from ${exportGameCount} games` : ""}: cropped around the player,
+            with rink colors and contrast balanced. Change the gallery filter to export other photos.
+            Originals stay unchanged. Full-size processing can take several minutes.
           </p>
-          <p>Choose a folder outside the source. RAW-only picks use the camera’s embedded JPEG.</p>
+          <p className="field">
+            <span className="field__label">Output folder</span>
+            <span>
+              <ActionButton onClick={props.onChooseEnhancedFolder} disabledReason={openReason}>
+                {props.enhancedFolder ? "Change folder" : "Choose output folder"}
+              </ActionButton>{" "}
+              <strong>{props.enhancedFolder ?? "None chosen"}</strong>
+            </span>
+          </p>
           <p>
-            <ActionButton onClick={props.onChooseEnhancedFolder} disabledReason={openReason}>
-              {props.enhancedFolder ? "Change folder" : "Choose output folder"}
-            </ActionButton>{" "}
-            <strong>{props.enhancedFolder}</strong>
+            Choose a folder outside the source.{" "}
+            {exportGameCount > 1
+              ? "Each game's picks go into their own subfolder, named by the game's start time (for example 2026-01-17_18-30-00). "
+              : ""}
+            RAW-only picks use the camera’s embedded JPEG.
           </p>
           {props.onEnhanceCropMode && (
             <p className="field">
@@ -422,9 +448,10 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             </label>
           </p>
           <p>
-            <ActionButton variant="primary" disabledReason={enhanceReason ?? saveReason}
+            <ActionButton variant="primary" disabledReason={enhanceReason ?? exportReason}
               onClick={props.onEnhanceNow} popoverTarget={enhanceId} popoverTargetAction="hide">
-              Export now ({selectedCount.toLocaleString("en-US")} selected)
+              Export now ({exportPhotos}
+              {exportGameCount > 1 ? `, ${exportGameCount} games` : ""})
             </ActionButton>{" "}
             <ActionButton popoverTarget={enhanceId} popoverTargetAction="hide">Close</ActionButton>
           </p>

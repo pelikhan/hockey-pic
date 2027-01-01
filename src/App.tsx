@@ -495,6 +495,13 @@ export function App() {
     });
   }, [activeGamePhotos, learningSettings, progress.capturePaused, results]);
 
+  // "All games" ranks each game on its own, so the target applies per game.
+  const rankGameGroups = useMemo(() => {
+    if (missingGame || selectedGame || detectedGames.length < 2) return undefined;
+    return detectedGames.map((game) => [...game.photoIds]);
+  }, [detectedGames, missingGame, selectedGame]);
+  const rankedGameCount = rankGameGroups?.length ?? 1;
+
   const headerDetectedGames: DetectedGame[] = useMemo(() => {
     if (detectedGames.length <= 1) return [];
     return [
@@ -510,6 +517,21 @@ export function App() {
       })),
     ];
   }, [detectedGames, allPhotos.length]);
+
+  // Export Photos writes exactly the photos that the gallery shows.
+  const galleryPhotos = useMemo(
+    () => filterAndSortPhotos(rankedOutput.photos, galleryView),
+    [rankedOutput.photos, galleryView],
+  );
+  const galleryViewRef = useRef(galleryView);
+  useEffect(() => {
+    galleryViewRef.current = galleryView;
+  }, [galleryView]);
+  const exportGameCount = useMemo(() => {
+    if (detectedGames.length < 2) return 1;
+    const ids = new Set(galleryPhotos.map((photo) => photo.id));
+    return detectedGames.filter((game) => [...game.photoIds].some((id) => ids.has(id))).length;
+  }, [detectedGames, galleryPhotos]);
 
   const loupePhotos = useMemo(() => {
     if (!loupeState) return [];
@@ -1355,17 +1377,19 @@ export function App() {
         roster: [],
         portfolioConfig,
         targetTeamName: pipelineConfig.targetTeamName,
+        gameGroups: rankGameGroups,
       })
       .then((result) => {
         if (!cancelled && seq === rankRequestSeqRef.current) {
           setRankedOutput(result);
           if (pendingEnhancement) {
             setPendingEnhancement(null);
-            if (result.selectedPhotos.length) {
-              void handleSave({ photos: result.selectedPhotos, destination: pendingEnhancement });
+            const shown = filterAndSortPhotos(result.photos, galleryViewRef.current);
+            if (shown.length) {
+              void handleSave({ photos: shown, destination: pendingEnhancement });
             } else {
               setSaveSummary(null);
-              setSaveError("No photos were selected for enhanced export.");
+              setSaveError("The gallery shows no photos to export. Change the filter and export again.");
             }
           }
         }
@@ -1381,6 +1405,7 @@ export function App() {
     };
   }, [
     rankInputs,
+    rankGameGroups,
     gameStart,
     weights,
     portfolioConfig,
@@ -1478,6 +1503,8 @@ export function App() {
         photoCount={activeGamePhotos.length}
         runBlocked={captureLimitError}
         selectedCount={rankedOutput.selectedPhotos.length}
+        exportCount={galleryPhotos.length}
+        exportGameCount={exportGameCount}
         teams={SNOKING_TEAM_PRESETS}
         selectedTeamId={team.id}
         onSelectTeam={handleSelectTeam}
@@ -1518,7 +1545,7 @@ export function App() {
         onEnhanceCropMode={handleEnhanceCropModeChange}
         onCropAggressiveness={handleCropAggressivenessChange}
         onEnhanceNow={() => {
-          if (enhancedFolder) void handleSave({ photos: rankedOutput.selectedPhotos, destination: enhancedFolder });
+          if (enhancedFolder) void handleSave({ photos: galleryPhotos, destination: enhancedFolder });
         }}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
         onOpenDoctor={() => setDoctorOpen(true)}
@@ -1586,7 +1613,8 @@ export function App() {
         captureLimitError={captureLimitError}
         captureLimitDisabled={!pipelineStopped || isSaveBusy || runInFlight}
         onCaptureLimitChange={setCaptureLimitInput}
-        targetCount={portfolioConfig.targetCount}
+        targetCount={portfolioConfig.targetCount * rankedGameCount}
+        gameCount={rankedGameCount}
         photosPerSecond={photosPerSecond}
         forecast={forecast}
         photos={rankedOutput.photos}
@@ -1627,7 +1655,8 @@ export function App() {
           photos={rankedOutput.photos}
           view={galleryView}
           onViewChange={setGalleryView}
-          targetCount={portfolioConfig.targetCount}
+          targetCount={portfolioConfig.targetCount * rankedGameCount}
+          gameCount={rankedGameCount}
           loadImage={handleLoadImage}
           onOpenPhoto={(photoId, orderedIds) => {
             setLinkedFingerprint(null);

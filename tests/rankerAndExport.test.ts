@@ -41,7 +41,7 @@ import { normalizedRectToPixelRect } from "../src/lib/smartCrop";
 import { inspectPhotoContainer } from "../src/lib/canonContainer";
 import { reconstructBursts } from "../src/lib/burstReconstruction";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
-import { computePeakMomentScore, computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
+import { computePeakMomentScore, computePhotoScores, scoreAndRankAllPhotos, scoreAndRankGames } from "../src/lib/portfolioRanker";
 import { detectGameSessions } from "../src/pipeline/gameSessions";
 import { selectLayer3VlmCandidates } from "../src/pipeline/recoveryPlanner";
 import {
@@ -754,7 +754,7 @@ describe("Enhanced picks", () => {
     expect(enhanceFramePixels(scene(95, true), 160, 100, null, null, auto).backgroundBlurApplied).toBe(false);
   });
 
-  it("exports only picks in order, keeps existing files and stops between photos", async () => {
+  it("exports the given photos in order, keeps existing files and stops between photos", async () => {
     const destination = new MockDirectoryHandle("Prints");
     const photo = makePhotoRecord({ id: "first", selectedForGame: true, selectionRank: 1 });
     const name = "R0001_IMG_0001.jpg";
@@ -775,9 +775,8 @@ describe("Enhanced picks", () => {
     try {
       const result = await new ComputeWorkerClient().enhancePicks({
         photos: [
-          makePhotoRecord({ id: "unselected" }),
-          makePhotoRecord({ id: "second", selectedForGame: true, selectionRank: 2 }),
           photo,
+          makePhotoRecord({ id: "outside-best" }),
         ],
         assetMap: new Map([[photo.id, {
           id: photo.id, fileName: photo.fileName, stemKey: photo.stemKey, relativePath: photo.relativePath,
@@ -842,7 +841,7 @@ describe("Enhanced picks", () => {
     const options = { games, assetMap, signal: new AbortController().signal, onProgress: vi.fn() };
     try {
       const destination = new MockDirectoryHandle("Prints");
-      const result = await client.enhancePicks({ ...options, photos, destination: destination.asHandle() });
+      const result = await client.enhancePicks({ ...options, photos: photos.slice(0, 2), destination: destination.asHandle() });
       expect(result).toMatchObject({ saved: 2, failedFiles: [] });
       expect(destination.files.size).toBe(0);
       expect([...destination.dirs.keys()].sort()).toEqual(["2026-01-17_08-30-00", "2026-01-17_18-30-00"]);
@@ -851,7 +850,7 @@ describe("Enhanced picks", () => {
 
       const single = new MockDirectoryHandle("Single");
       const singleResult = await client.enhancePicks({
-        ...options, photos: photos.slice(1), destination: single.asHandle(),
+        ...options, photos: photos.slice(1, 2), destination: single.asHandle(),
       });
       expect(singleResult).toMatchObject({ saved: 1, failedFiles: [] });
       expect(single.dirs.size).toBe(0);
@@ -1370,6 +1369,27 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     shadow.operatorDecision = "pick";
     expect(selectLayer3VlmCandidates(photos, 1)).toEqual([shadow]);
     expect(rank().selectedPhotos.map(p => p.id)).toEqual(["shadow"]);
+  });
+
+  it("selects the target from each game when ranking all games", () => {
+    const clear = makePhotoRecord({ id: "g1-clear" });
+    const obstructed = (id: string) => makePhotoRecord({
+      id,
+      layer1: { ...clear.layer1!, foregroundObstructionRatio: 0.33 },
+    });
+    const photos = [clear, obstructed("g1-blocked"), obstructed("g2-blocked"), makePhotoRecord({ id: "loose" })];
+    const out = scoreAndRankGames(
+      photos,
+      [["g1-clear", "g1-blocked"], ["g2-blocked"]],
+      DEFAULT_SCORING_WEIGHTS,
+      [],
+      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
+      "",
+    );
+    expect(out.selectedPhotos.map((p) => [p.id, p.selectionRank])).toEqual([
+      ["g1-clear", 1], ["g2-blocked", 1], ["loose", 1],
+    ]);
+    expect(out.photos.find((p) => p.id === "g1-blocked")?.globalRank).toBe(2);
   });
 
   it("ranks clear frames ahead of obstructed ones without changing focus or overriding picks", () => {

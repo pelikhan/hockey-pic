@@ -43,7 +43,10 @@ export interface FunnelTelemetryProps {
   captureLimitError: string | null;
   captureLimitDisabled: boolean;
   onCaptureLimitChange: (value: string) => void;
+  /** Total target across the games in scope. */
   targetCount: number;
+  /** Games ranked separately, each with its own portfolio. */
+  gameCount?: number;
   /** Measured rate of the current layer. */
   photosPerSecond?: number | null;
   /** Time that the rest of the run needs. */
@@ -125,6 +128,7 @@ export function FunnelTelemetry({
   captureLimitDisabled,
   onCaptureLimitChange,
   targetCount,
+  gameCount = 1,
   photosPerSecond,
   forecast,
   photos,
@@ -238,6 +242,7 @@ export function FunnelTelemetry({
             secondsLeft={stepSeconds(step, forecast)}
             captured={steps[0]!.kept ?? 0}
             targetCount={targetCount}
+            gameCount={gameCount}
             isRunning={isRunning}
             isPaused={isPaused}
             isError={p.phase === "error"}
@@ -332,6 +337,7 @@ function Step({
   captureAction,
   captureLimitControl,
   targetCount,
+  gameCount,
   isRunning,
   isPaused,
   isError,
@@ -345,6 +351,7 @@ function Step({
   captureAction: ReactNode;
   captureLimitControl: ReactNode;
   targetCount: number;
+  gameCount: number;
   isRunning: boolean;
   isPaused: boolean;
   isError: boolean;
@@ -400,7 +407,7 @@ function Step({
       </button>
       <span className="funnel__note num">
         {id === "captured" ? (
-          remaining > 0 ? `Paused · ${fmt(remaining)} left` : !showsWork && "in this game"
+          remaining > 0 ? `Paused · ${fmt(remaining)} left` : !showsWork && (gameCount > 1 ? `in ${gameCount} games` : "in this game")
         ) : step.dropped !== null && step.dropped > 0 && step.status === "done" ? (
           <button
             type="button"
@@ -415,7 +422,9 @@ function Step({
         ) : step.dropped !== null && step.dropped > 0 ? (
           `${fmt(step.dropped)} ${DROPPED_TEXT[id]}`
         ) : showsWork ? null : step.id === "selected" ? (
-          `target ${fmt(targetCount)}`
+          gameCount > 1
+            ? `target ${fmt(targetCount)} (${gameCount} games)`
+            : `target ${fmt(targetCount)}`
         ) : (
           " "
         )}
@@ -615,7 +624,7 @@ function Timeline({
         <h3>Game timeline</h3>
         <span className="timeline__key timeline__key--captured">Captured</span>
         <span className="timeline__key timeline__key--sharp">Player sharp</span>
-        <span className="timeline__key timeline__key--selected">Selected (own scale)</span>
+        <span className="timeline__key timeline__key--selected">Best (own scale)</span>
         {maxBursts > 0 && (
           <span
             className="timeline__key timeline__key--bursts"
@@ -673,7 +682,7 @@ function Timeline({
           if (b.captured === 0) {
             return [gap, <span key={i} className="timeline__slot">{bars}</span>];
           }
-          const label = `${formatTimeRange(b)}: ${fmt(b.captured)} captured, ${fmt(b.sharp)} with sharp players, ${fmt(b.selected)} selected${maxBursts > 0 ? `, ${fmt(b.bursts)} ${b.bursts === 1 ? "burst" : "bursts"}` : ""}`;
+          const label = `${formatTimeRange(b)}: ${fmt(b.captured)} captured, ${fmt(b.sharp)} with sharp players, ${fmt(b.selected)} best${maxBursts > 0 ? `, ${fmt(b.bursts)} ${b.bursts === 1 ? "burst" : "bursts"}` : ""}`;
           const chosen = isChosen(b);
           return [gap, (
             <button

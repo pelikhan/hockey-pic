@@ -262,10 +262,10 @@ describe("Save and import actions", () => {
     expect(last).toContain('aria-valuenow="99"');
   });
 
-  const header = (platformReport: PlatformGateReport, phase: PipelineHeaderProps["phase"], selectedCount = 2, isSaving = false, enhancedFolder: string | null = null) => {
+  const header = (platformReport: PlatformGateReport, phase: PipelineHeaderProps["phase"], selectedCount = 2, isSaving = false, enhancedFolder: string | null = null, exportGameCount = 1) => {
     const noop = vi.fn();
     return renderToStaticMarkup(createElement(PipelineHeader, {
-      platformReport, phase, selectedCount, isSaving, photoCount: 10,
+      platformReport, phase, selectedCount, exportCount: selectedCount, exportGameCount, isSaving, photoCount: 10,
       teams: SNOKING_TEAM_PRESETS, selectedTeamId: SNOKING_TEAM_PRESETS[0].id, teamJersey: null, canReset: true,
       onSelectTeam: noop, onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
       onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
@@ -321,6 +321,11 @@ describe("Save and import actions", () => {
     expect(exportButton(markup)).toContain('aria-disabled="true"');
     expect(exportButton(configured)).not.toContain('aria-disabled="true"');
     expect(exportButton(header(report, "complete", 0, false, "Prints"))).toContain('aria-disabled="true"');
+    expect(configured).not.toContain("own subfolder");
+    const multiGame = header(report, "complete", 600, false, "Prints", 3);
+    expect(multiGame).toMatch(/600 photos shown in the gallery\s*from 3 games/);
+    expect(multiGame).toContain("Each game&#x27;s picks go into their own subfolder");
+    expect(multiGame).toMatch(/Export now \(600 photos, 3 games\)/);
   });
 
   it("allows saving a selection during analysis or pause, but not during a folder switch or another save", async () => {

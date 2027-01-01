@@ -62,7 +62,7 @@ export function ReviewSummary({
           <dd>{undecided}</dd>
         </div>
         <div>
-          <dt>Selected in the game</dt>
+          <dt>Best in the game</dt>
           <dd>{selectedCount}</dd>
         </div>
       </dl>
@@ -102,7 +102,7 @@ export function ReviewSummary({
             isSaving
               ? "Wait for saving to finish."
               : selectedCount === 0
-                ? "No photos are selected."
+                ? "No best photos yet."
                 : null
           }
           onClick={onSave}

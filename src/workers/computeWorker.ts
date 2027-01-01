@@ -1,6 +1,6 @@
 import type { ComputeWorkerRequest, ComputeWorkerResponse } from "../types";
 import { assignBursts, scanDirectoryHandle } from "../lib/sdScanner";
-import { scoreAndRankAllPhotos } from "../lib/portfolioRanker";
+import { scoreAndRankAllPhotos, scoreAndRankGames } from "../lib/portfolioRanker";
 import { saveMetadataToOriginals } from "../lib/metadataSave";
 import { createEnhancedPreview, enhancePick } from "../lib/enhancePicks";
 import { isSameFile } from "../lib/photoAnalysis";
@@ -81,13 +81,22 @@ export async function handleComputeWorkerRequest(
       }
 
       case "score_and_rank": {
-        const ranked = scoreAndRankAllPhotos(
-          request.photos,
-          request.weights,
-          request.roster,
-          request.portfolioConfig,
-          request.targetTeamName,
-        );
+        const ranked = request.gameGroups && request.gameGroups.length > 1
+          ? scoreAndRankGames(
+            request.photos,
+            request.gameGroups,
+            request.weights,
+            request.roster,
+            request.portfolioConfig,
+            request.targetTeamName,
+          )
+          : scoreAndRankAllPhotos(
+            request.photos,
+            request.weights,
+            request.roster,
+            request.portfolioConfig,
+            request.targetTeamName,
+          );
         emit({
           type: "score_and_rank_result",
           requestId: request.requestId,

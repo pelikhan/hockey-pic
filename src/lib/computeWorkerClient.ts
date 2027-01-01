@@ -22,7 +22,6 @@ import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
 import { resolveBlurSubject } from "./backgroundBlur";
 import { shadowGuardEyeBox, type EnhancedPreviewResult } from "./enhancePicks";
-import { selectPhotosForExportScope } from "./exporter";
 import { buildSmartCropInput } from "./smartCrop";
 
 type PreviewParams = EnhancementPreviewOptions & { blob: Blob };
@@ -276,6 +275,7 @@ export class ComputeWorkerClient {
     roster: RosterPlayer[];
     portfolioConfig: PortfolioConfig;
     targetTeamName: string;
+    gameGroups?: string[][];
   }): Promise<RankedGameOutput> {
     const res = await this.send<
       Extract<ComputeWorkerResponse, { type: "score_and_rank_result" }>
@@ -298,6 +298,7 @@ export class ComputeWorkerClient {
     roster: RosterPlayer[];
     portfolioConfig: PortfolioConfig;
     targetTeamName: string;
+    gameGroups?: string[][];
   }): Promise<RankedGameOutput> {
     if (!this.rankInFlight) {
       this.rankInFlight = true;
@@ -426,7 +427,7 @@ export class ComputeWorkerClient {
     organizePanoramicSubfolders?: boolean;
   }): Promise<SaveSummary> {
     signal.throwIfAborted();
-    const picks = selectPhotosForExportScope(photos, "selected_only");
+    const picks = photos;
     const folders = gameExportFolders(picks, games);
     const directories = new Map<string, Promise<FileSystemDirectoryHandle>>();
     const getGameDirectory = (name: string) => {

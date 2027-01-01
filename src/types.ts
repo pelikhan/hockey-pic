@@ -1608,6 +1608,8 @@ export type ComputeWorkerRequest =
       roster: RosterPlayer[];
       portfolioConfig: PortfolioConfig;
       targetTeamName: string;
+      /** Photo IDs per game; each game gets its own portfolio. */
+      gameGroups?: string[][];
     }
   | {
       type: "enhance_pick";
