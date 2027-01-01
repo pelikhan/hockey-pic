@@ -58,7 +58,7 @@ export async function handleComputeWorkerRequest(
           for (const asset of assets) {
             const previous = request.verifyCached.get(asset.id);
             if (!previous?.learningId || !isSameFile(previous, asset)) continue;
-            const file = asset.primaryFile ?? await asset.primaryHandle?.getFile();
+            const file = asset.primaryFile ?? await asset.primaryHandle?.getFile().catch(() => null);
             if (!file || await photoIdentity(file, asset.fileName) !== previous.learningId) {
               asset.cachedIdentityMismatch = true;
             }

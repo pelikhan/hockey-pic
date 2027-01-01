@@ -192,7 +192,7 @@ function DoctorContent({ studio, platform: { report, isChecking, recheck } }: { 
       controller.signal.throwIfAborted();
       const assets = connectedAssets ?? await scanDirectoryHandle(folder, undefined, { maxPhotos: MAX_PHOTOS, signal: controller.signal });
       controller.signal.throwIfAborted();
-      if (!assets.some(asset => asset.primaryFile || asset.rawFile)) {
+      if (!assets.some(asset => asset.primaryFile || (asset.primaryHandle && !asset.primaryReadFailed) || asset.rawFile)) {
         throw new Error("No readable photos were found in the Studio folder. Check that the folder is still connected and contains supported photos.");
       }
       const settings = studio ? studio.settings : await loadUserSettings();

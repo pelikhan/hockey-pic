@@ -118,14 +118,12 @@ export function comparePhotoPaths(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 }
 
-async function resolveHandleFileSafe(
-  handle: FileSystemFileHandle | undefined,
-): Promise<File | undefined> {
-  if (!handle || typeof handle.getFile !== "function") {
-    return undefined;
-  }
+async function entryMetadata(
+  entry: PendingPairEntry["raw"] | PendingPairEntry["raster"],
+): Promise<{ size: number; lastModified: number } | undefined> {
   try {
-    return await handle.getFile();
+    const file = entry?.file ?? await entry?.handle?.getFile();
+    return file && { size: file.size, lastModified: file.lastModified };
   } catch {
     return undefined;
   }
@@ -146,13 +144,11 @@ async function finalizePairedEntries(
       const idx = cursor++;
       const item = entries[idx]!;
 
-      const rasterFile =
-        item.raster?.file ?? (await resolveHandleFileSafe(item.raster?.handle));
-      const rawFile =
-        item.raw?.file ?? (await resolveHandleFileSafe(item.raw?.handle));
+      const rasterMetadata = await entryMetadata(item.raster);
+      const rawMetadata = await entryMetadata(item.raw);
 
       const preferRaster = Boolean(item.raster);
-      const primaryFile = preferRaster ? rasterFile : rawFile;
+      const primaryMetadata = preferRaster ? rasterMetadata : rawMetadata;
       const primaryHandle = preferRaster
         ? item.raster?.handle
         : item.raw?.handle;
@@ -168,21 +164,28 @@ async function finalizePairedEntries(
         stemKey: item.stemKey,
         fileName,
         relativePath,
-        fileSize: primaryFile?.size ?? rawFile?.size ?? 0,
-        lastModified: primaryFile?.lastModified ?? rawFile?.lastModified ?? 0,
+        fileSize: primaryMetadata?.size ?? rawMetadata?.size ?? 0,
+        lastModified: primaryMetadata?.lastModified ?? rawMetadata?.lastModified ?? 0,
       };
 
-      if (primaryFile) asset.primaryFile = primaryFile;
+      // Folder sources only retain handles; getFile() snapshots are opened on demand.
+      const selectedFile = preferRaster ? item.raster?.file : item.raw?.file;
+      if (selectedFile) asset.primaryFile = selectedFile;
       if (primaryHandle) asset.primaryHandle = primaryHandle;
+      if (!primaryMetadata) asset.primaryReadFailed = true;
 
       if (item.raw) {
         asset.rawFileName = item.raw.fileName;
-        if (rawFile) asset.rawFile = rawFile;
+        if (item.raw.file) asset.rawFile = item.raw.file;
+        if (rawMetadata) {
+          asset.rawFileSize = rawMetadata.size;
+          asset.rawLastModified = rawMetadata.lastModified;
+        }
         if (item.raw.handle) asset.rawHandle = item.raw.handle;
       }
 
       if (item.raster?.isJpeg) {
-        if (rasterFile) asset.jpegFile = rasterFile;
+        if (item.raster.file) asset.jpegFile = item.raster.file;
         if (item.raster.handle) asset.jpegHandle = item.raster.handle;
       }
 

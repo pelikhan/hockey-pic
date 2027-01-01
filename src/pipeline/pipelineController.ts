@@ -23,7 +23,7 @@ import {
   fuseGroupSemanticsAndTeam,
 } from "../lib/groupInteraction";
 import { livePhotoFields, type OperatorFields } from "../lib/operatorEdits";
-import { hasPreview, isPhotoBlurry, isSameFile } from "../lib/photoAnalysis";
+import { hasPreview, isPhotoBlurry, isSameFile, rawFileIdentity } from "../lib/photoAnalysis";
 import { syncMatchedPlayers } from "../lib/portfolioRanker";
 import { orderCapturePhotos } from "../lib/captureTime";
 import { coverageNotice } from "../lib/roster";
@@ -158,13 +158,15 @@ export function buildInitialPhotoRecord(
   asset: DiscoveredAsset,
   sessionId: string,
 ): PhotoRecord {
+  const raw = rawFileIdentity(asset);
   return {
     id: asset.id,
     sessionId,
     stemKey: asset.stemKey,
     fileName: asset.fileName,
     rawFileName: asset.rawFileName ?? null,
-    ...(asset.rawFile ? { rawFileSize: asset.rawFile.size, rawLastModified: asset.rawFile.lastModified } : {}),
+    rawFileSize: raw?.fileSize,
+    rawLastModified: raw?.lastModified,
     relativePath: asset.relativePath,
     fingerprint: `${asset.relativePath}:${asset.fileSize}:${asset.lastModified}`,
     fileSize: asset.fileSize,
@@ -236,10 +238,11 @@ export function buildDiscoveryResult(
 
   const initialPhotos = assets.map((asset) => {
     const prev = knownPhoto(asset);
+    const raw = rawFileIdentity(asset);
     return prev
       ? {
         ...prev, sessionId, lastModified: asset.lastModified, rawFileName: asset.rawFileName ?? null,
-        rawFileSize: asset.rawFile?.size, rawLastModified: asset.rawFile?.lastModified,
+        rawFileSize: raw?.fileSize, rawLastModified: raw?.lastModified,
       }
       : buildInitialPhotoRecord(asset, sessionId);
   });
@@ -950,11 +953,12 @@ export async function runLayeredPipeline(
         await ctx.waitToDispatch();
         let previewBlob: Blob | null = null;
         const asset = assetMap.get(photo.id);
-        const fileBlob = asset ? await resolveAssetBlob(asset) : null;
-        throwIfAborted(ctx.signal);
-        if (asset && fileBlob) {
-          await ctx.waitToDispatch();
+        if (asset) {
           try {
+            const fileBlob = await resolveAssetBlob(asset);
+            throwIfAborted(ctx.signal);
+            if (!fileBlob) throw new Error("Original photo is unavailable.");
+            await ctx.waitToDispatch();
             const res: MetricsWorkerAnalyzeSuccess = await metricsPool.analyzeFile({
               collectIdentity: params.collectIdentity,
               file: fileBlob,
@@ -1754,7 +1758,8 @@ export async function resolveLoupeFullResolution(
   signal?.throwIfAborted();
   const asset = assetMap.get(photo.id);
   if (!asset && assetMap.size > 0) return null;
-  if (asset?.rawHandle && !asset.rawFile && asset.rawFileName !== asset.fileName) {
+  const rawIdentity = asset?.rawHandle ? rawFileIdentity(asset) : undefined;
+  if (asset?.rawHandle && !rawIdentity) {
     throw new Error("RAW source metadata missing. Reopen the source folder.");
   }
   const file = asset
@@ -1762,13 +1767,9 @@ export async function resolveLoupeFullResolution(
     : await readRestoredOriginal(photo, true);
   signal?.throwIfAborted();
   if (!file) return null;
-  if (asset?.rawHandle && file instanceof File) {
-    const snapshot = asset.rawFile
-      ? { fileSize: asset.rawFile.size, lastModified: asset.rawFile.lastModified }
-      : asset;
-    if (!isSameFile(snapshot, { fileSize: file.size, lastModified: file.lastModified })) {
-      throw new Error("Original missing or changed. Reopen the source folder.");
-    }
+  if (rawIdentity && file instanceof File &&
+      !isSameFile(rawIdentity, { fileSize: file.size, lastModified: file.lastModified })) {
+    throw new Error("Original missing or changed. Reopen the source folder.");
   }
   const fileName = file instanceof File ? file.name : asset?.rawFileName ?? photo.fileName;
   const client = new ComputeWorkerClient();

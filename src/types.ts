@@ -135,9 +135,12 @@ export interface DiscoveredAsset {
   relativePath: string;
   primaryFile?: File;
   primaryHandle?: FileSystemFileHandle;
+  primaryReadFailed?: boolean;
   rawFile?: File;
   rawHandle?: FileSystemFileHandle;
   rawFileName?: string;
+  rawFileSize?: number;
+  rawLastModified?: number;
   jpegFile?: File;
   jpegHandle?: FileSystemFileHandle;
   fileSize: number;

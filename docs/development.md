@@ -61,6 +61,11 @@ originals, and their motion scores run higher than those of real photos.
 
 ## Synthetic pipeline benchmark
 
+Folder scans keep file handles and size/time metadata, not original `File`
+snapshots. Capture opens originals in bounded worker lanes; previews from
+windows far ahead of a slow read are reloaded from the preview cache when
+needed rather than held until that read completes.
+
 To measure scheduling without a card or model downloads:
 
 ```bash

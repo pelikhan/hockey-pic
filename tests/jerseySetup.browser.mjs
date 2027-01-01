@@ -78,8 +78,7 @@ test("Studio previews unprocessed photos and requires a jersey for each game in 
             for (const asset of event.data.assets) {
               const index = Number(/^sample-(\d+)\.jpg$/.exec(asset.fileName)?.[1]) - 1;
               const lastModified = Date.UTC(2026, 0, 1, index < 6 ? 10 : 12, index < 6 ? index : index - 6);
-              const file = new File([asset.primaryFile], asset.fileName, { type: "image/jpeg", lastModified });
-              Object.assign(asset, { lastModified, primaryFile: file, jpegFile: file });
+              asset.cameraLastModified = lastModified;
             }
           }
           handler?.(event);

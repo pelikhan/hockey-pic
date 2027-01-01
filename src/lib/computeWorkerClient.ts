@@ -25,6 +25,7 @@ import { resolveBlurSubject } from "./backgroundBlur";
 import { shadowGuardEyeBox, type EnhancedPreviewResult } from "./enhancePicks";
 import { buildSmartCropInput, computePhotoAutoCrop } from "./smartCrop";
 import { isRawFileName } from "./rawFormats";
+import { rawFileIdentity } from "./photoAnalysis";
 
 type PreviewParams = EnhancementPreviewOptions & { blob: Blob };
 
@@ -489,11 +490,10 @@ export class ComputeWorkerClient {
           if (!asset || !original) throw new Error("Original not found. Reopen the source folder.");
           const folder = gameFolderOf?.(photo) ?? (folders && (folders.get(photo.id) ?? "Unknown game"));
           const target = folder ? await getGameDirectory(folder) : destination;
-          if (rawOriginal && !asset.rawFile && !isRawFileName(asset.fileName)) {
+          const identity = rawOriginal ? rawFileIdentity(asset) : asset;
+          if (!identity) {
             throw new Error("RAW source metadata missing. Reopen the source folder.");
           }
-          const fileSize = rawOriginal && asset.rawFile ? asset.rawFile.size : asset.fileSize;
-          const lastModified = rawOriginal && asset.rawFile ? asset.rawFile.lastModified : asset.lastModified;
           const blurSubject = resolveBlurSubject(photo, backgroundBlur);
           const crop =
             cropMode !== "none" && !photo.disableAutoCrop
@@ -511,8 +511,8 @@ export class ComputeWorkerClient {
             ...(organizePanoramicSubfolders !== undefined ? { organizePanoramicSubfolders } : {}),
             source: {
               original,
-              fileSize,
-              lastModified,
+              fileSize: identity.fileSize,
+              lastModified: identity.lastModified,
               rank: photo.selectionRank ?? photo.globalRank,
               eyeBox: shadowGuardEyeBox(photo.layer2),
               ...(crop ? { crop } : {}),

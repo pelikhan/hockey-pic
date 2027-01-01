@@ -505,7 +505,12 @@ export class CaptureOutputChunker {
     syncOperatorEdits?: (photos: PhotoRecord[]) => void,
   ): CaptureWindowGroupingResult[] {
     if (this.windowClosed[windowIndex]) return [];
-    this.windowSlots[windowIndex]!.set(photo.id, { photo, previewBlob });
+    // A slow read in the first window can otherwise pin previews for the rest of the
+    // card outside the bounded Pose queue. Farther windows reload from the preview store.
+    this.windowSlots[windowIndex]!.set(photo.id, {
+      photo,
+      previewBlob: windowIndex - this.nextWindowToFinalize < 2 ? previewBlob : null,
+    });
     this.windowRemaining[windowIndex] = Math.max(0, this.windowRemaining[windowIndex]! - 1);
     return this.drainReadyWindows(syncOperatorEdits);
   }
