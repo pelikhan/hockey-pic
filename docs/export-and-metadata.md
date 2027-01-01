@@ -1,6 +1,6 @@
 # Exporting photos
 
-Hockey Pic never changes the original photos. **Export Photos** writes edited copies to a folder that you choose.
+RinkRank never changes the original photos. **Export Photos** writes edited copies to a folder that you choose.
 
 ## Export Photos
 

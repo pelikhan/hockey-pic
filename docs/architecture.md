@@ -1,6 +1,6 @@
 # Architecture and ranking pipeline
 
-Hockey Pic Studio is a local, browser-only culling pipeline. It uses dedicated web workers for decoding and metadata work and a serialized WebGPU worker for pose and vision models. The interactive UI stays responsive while games are analyzed.
+RinkRank is a local, browser-only culling pipeline. It uses dedicated web workers for decoding and metadata work and a serialized WebGPU worker for pose and vision models. The interactive UI stays responsive while games are analyzed.
 
 ## Why a layered pipeline
 

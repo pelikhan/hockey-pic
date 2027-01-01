@@ -252,7 +252,7 @@ function DoctorContent({ studio, platform: { report, isChecking, recheck } }: { 
   return (
     <div className={studio ? "doctor doctor--embedded" : "doctor"}>
       {!studio && <header>
-        <a href="./">Hockey Pic Studio</a>
+        <a href="./">RinkRank</a>
         <h1>Pipeline Doctor</h1>
       </header>}
       <p>Run the studio pipeline on a small batch without saving a game or modifying your photos. The first run may need to download models.</p>

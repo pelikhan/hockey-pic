@@ -67,7 +67,7 @@ function initial(): State {
 }
 
 function verify(condition: unknown): asserts condition {
-  if (!condition) throw new Error("Invalid or damaged Hockey Pic learning library");
+  if (!condition) throw new Error("Invalid or damaged RinkRank learning library");
 }
 
 // Group names never become paths. Split the largest collections into stable

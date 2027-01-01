@@ -1,6 +1,8 @@
-# Hockey Pic Studio
+# RinkRank
 
-Hockey Pic Studio is a browser-based culling and ranking tool for youth hockey photography. It runs **WebGPU and File System Access** workloads locally in Chrome or Edge, so photos and player labels do not get uploaded.
+RinkRank is a browser-based culling and ranking tool for youth hockey photography. It runs **WebGPU and File System Access** workloads locally in Chrome or Edge, so photos and player labels do not get uploaded.
+
+The [social preview PNG](public/rinkrank-social.png) is sized for GitHub's repository social preview. Its editable source is [the banner SVG](assets/rinkrank-social.svg).
 
 ## Quick start
 

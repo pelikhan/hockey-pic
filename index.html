@@ -3,21 +3,27 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Hockey Pic Studio: hockey photo culling</title>
+    <title>RinkRank: hockey photo culling</title>
     <meta
       name="description"
       content="Rank thousands of Canon hockey photos and pick about 200 per game. Runs locally in Google Chrome or Microsoft Edge with WebGPU and File System Access."
     />
     <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#0b0d10" />
+    <meta name="theme-color" content="#09131e" />
     <meta name="referrer" content="no-referrer" />
     <meta name="format-detection" content="telephone=no" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="RinkRank | Hockey photo culling" />
+    <meta property="og:description" content="Find the best frames from every game. Your photos stay on your device." />
+    <meta property="og:image" content="https://pelikhan.github.io/hockey-pic/rinkrank-social.png" />
+    <meta property="og:image:alt" content="RinkRank wordmark and a gold puck in an ice-blue camera viewfinder." />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <style>
       /* Painted before the bundle loads, and used by the no-JavaScript message. */
       html {
         color-scheme: dark;
-        background: #0b0d10;
+        background: #09131e;
         color: #f2f5f8;
         font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
       }
@@ -35,13 +41,78 @@
         font-size: 1.5rem;
         line-height: 1.25;
       }
+      .boot-loader {
+        display: grid;
+        min-block-size: 100dvh;
+        place-items: center;
+        padding: 1.5rem;
+        box-sizing: border-box;
+        text-align: center;
+        background: radial-gradient(ellipse at 50% 30%, #17394f, transparent 65%), #09131e;
+      }
+      .boot-card {
+        display: grid;
+        justify-items: center;
+        gap: 0.875rem;
+      }
+      .boot-mark {
+        display: block;
+      }
+      .boot-name {
+        font-size: clamp(2rem, 6vw, 3.5rem);
+        line-height: 1;
+        font-weight: 750;
+        letter-spacing: -0.045em;
+      }
+      .boot-status {
+        margin: 0;
+        color: #b4c6d8;
+      }
+      .boot-status a {
+        color: #7dd3fc;
+      }
+      .boot-progress {
+        inline-size: 7rem;
+        block-size: 0.25rem;
+        overflow: hidden;
+        border-radius: 1rem;
+        background: #273f53;
+      }
+      .boot-progress::after {
+        content: "";
+        display: block;
+        inline-size: 40%;
+        block-size: 100%;
+        border-radius: inherit;
+        background: #ffc45d;
+        animation: boot-glide 1.1s ease-in-out infinite alternate;
+      }
+      .boot-loader[data-failed] .boot-progress {
+        display: none;
+      }
+      @keyframes boot-glide {
+        to { transform: translateX(150%); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-progress::after { animation: none; }
+      }
     </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot-loader">
+        <div class="boot-card">
+          <img class="boot-mark" src="./favicon.svg" width="72" height="72" alt="" />
+          <strong class="boot-name">RinkRank</strong>
+          <p class="boot-status" role="status">Opening the studio&hellip;</p>
+          <div class="boot-progress" aria-hidden="true"></div>
+        </div>
+      </div>
+    </div>
     <noscript>
+      <style>#root { display: none; }</style>
       <main id="photo-gallery-main" class="boot" tabindex="-1">
-        <h1>Hockey Pic Studio needs JavaScript</h1>
+        <h1>RinkRank needs JavaScript</h1>
         <p>
           The studio reads photos from your SD card and ranks them on your Mac. Photos are
           not uploaded. To use it, you need:
@@ -57,6 +128,18 @@
         <p>Turn on JavaScript for this site in the browser settings, then reload the page.</p>
       </main>
     </noscript>
+    <script>
+      window.addEventListener("error", (event) => {
+        if (!(event.target instanceof HTMLScriptElement) || event.target.type !== "module") return;
+        const loader = document.querySelector(".boot-loader");
+        if (!loader) return;
+        loader.setAttribute("data-failed", "");
+        const retry = document.createElement("a");
+        retry.href = window.location.href;
+        retry.textContent = "Reload the page";
+        loader.querySelector(".boot-status").replaceChildren("The studio couldn't load. ", retry, ".");
+      }, true);
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

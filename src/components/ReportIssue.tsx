@@ -44,7 +44,7 @@ export function issueDiagnostics({ report, phase, modelFailures, modelLoads }: R
 export function ReportIssue(context: ReportContext) {
   const [diagnostics, setDiagnostics] = useState("");
   const query = new URLSearchParams({
-    title: "Hockey Pic Studio: ",
+    title: "RinkRank: ",
     body: `## What happened?\n\n\n## Steps to reproduce\n\n\n## Expected result\n\n\n## Diagnostics\n\`\`\`\n${diagnostics}\n\`\`\``,
   });
   return (
