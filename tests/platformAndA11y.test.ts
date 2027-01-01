@@ -202,8 +202,6 @@ describe("Funnel telemetry", () => {
     progress: { ...createInitialProgress(48), layer1Completed: 12, ...progress },
     onPauseCapture: vi.fn(), onResumeCapture: vi.fn(),
     captureResumeQueued: false, captureResumeBlocked: null,
-    captureLimit: "48", captureLimitMin: 1, captureLimitMax: 48, captureLimitError: null,
-    captureLimitDisabled: false, onCaptureLimitChange: vi.fn(),
     targetCount: 8, forecast: null, photos: [], recentPhotos: [],
     loadImage: vi.fn(), onOpenRecent: vi.fn(),
     filter: "all", onFilterChange: vi.fn(), timeRange: null, onTimeRangeChange: vi.fn(),
@@ -237,11 +235,10 @@ describe("Funnel telemetry", () => {
       .toMatch(/<button[^>]*disabled="" title="Wait for saving to finish\.">Resume capture<\/button>/);
   });
 
-  it("shows a labeled capture limit outside the gallery filter button", () => {
+  it("does not show a manual capture limit", () => {
     const markup = render({ phase: "idle" });
-    expect(markup).toMatch(/<label for="[^"]+">Process up to<\/label>/);
-    expect(markup).toMatch(/type="number" min="1" max="48" step="1"[^>]*value="48"/);
-    expect(markup.indexOf("Process up to")).toBeGreaterThan(markup.indexOf("</button>"));
+    expect(markup).not.toContain("Process up to");
+    expect(markup).not.toContain('type="number"');
     expect(markup).toContain('class="funnel__stages" role="list">');
   });
 
