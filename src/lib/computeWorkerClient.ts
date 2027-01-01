@@ -8,6 +8,7 @@ import {
   type DiscoveredAsset,
   type EnhanceCropMode,
   type EnhancementPreviewOptions,
+  type FullResolutionImage,
   type PhotoRecord,
   type PortfolioConfig,
   type RankedGameOutput,
@@ -134,7 +135,10 @@ export class ComputeWorkerClient {
       const msg = event.data as ComputeWorkerResponse | undefined;
       if (!msg || !("requestId" in msg)) return;
       const entry = this.pending.get(msg.requestId);
-      if (!entry) return;
+      if (!entry) {
+        if ("bitmap" in msg) msg.bitmap.close();
+        return;
+      }
 
       if (msg.type === "scan_progress") {
         entry.onScanProgress?.(msg.count);
@@ -195,8 +199,8 @@ export class ComputeWorkerClient {
     const request = buildRequest(requestId);
     const worker = this.ensureWorker();
     if (!worker) {
-      if (request.type === "render_preview" && typeof document !== "undefined") {
-        throw new Error("JPEG preview rendering requires a Web Worker.");
+      if ((request.type === "render_preview" || request.type === "decode_original") && typeof document !== "undefined") {
+        throw new Error("Image preview decoding requires a Web Worker.");
       }
       return this.runDirect<T>(request, callbacks);
     }
@@ -215,6 +219,7 @@ export class ComputeWorkerClient {
         if (
           err instanceof Error &&
           request.type !== "render_preview" &&
+          request.type !== "decode_original" &&
           (err.name === "DataCloneError" || /could not be cloned/i.test(err.message))
         ) {
           void this.runDirect<T>(request, callbacks).then(resolve, reject);
@@ -232,6 +237,13 @@ export class ComputeWorkerClient {
       (requestId) => ({ type: "render_preview", requestId, file, fileName, cacheKey, pathname, maxDim, persistToIdb }),
     );
     return result.blob;
+  }
+
+  async decodeOriginal(file: Blob, fileName: string): Promise<FullResolutionImage> {
+    const { bitmap, width, height, previewBlob } = await this.send<
+      Extract<ComputeWorkerResponse, { type: "decode_original_result" }>
+    >((requestId) => ({ type: "decode_original", requestId, file, fileName }));
+    return { bitmap, width, height, previewBlob };
   }
 
   async scanDirectory(

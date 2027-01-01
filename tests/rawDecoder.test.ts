@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decodeRawForExport } from "../src/lib/rawDecoder";
+import { decodeRawToSurface } from "../src/lib/rawDecoder";
 
 const flashraw = vi.hoisted(() => ({ init: vi.fn(), open: vi.fn() }));
 vi.mock("flashraw", () => ({ FlashRaw: flashraw }));
@@ -30,7 +30,7 @@ describe("RAW sensor export", () => {
   it("copies full-resolution sensor pixels and frees decoder allocations", async () => {
     const { frame, raw, ctx } = setup();
     const file = new File(["raw"], "camera.CR3");
-    const { canvas } = await decodeRawForExport(file);
+    const { canvas } = await decodeRawToSurface(file);
     expect([canvas.width, canvas.height]).toEqual([6000, 4000]);
     expect(flashraw.init).toHaveBeenCalledWith({ threads: false });
     expect(flashraw.open).toHaveBeenCalledWith(file);
@@ -46,7 +46,7 @@ describe("RAW sensor export", () => {
     "rejects a non-exportable frame %j without falling back",
     async (overrides) => {
       const { frame, raw } = setup(overrides);
-      await expect(decodeRawForExport(new File(["raw"], "camera.CR2")))
+      await expect(decodeRawToSurface(new File(["raw"], "camera.CR2")))
         .rejects.toThrow("complete, oriented sensor pixels");
       expect(frame.toImageData).not.toHaveBeenCalled();
       expect(frame.free).toHaveBeenCalledOnce();
@@ -57,14 +57,14 @@ describe("RAW sensor export", () => {
   it("closes the RAW file when decoding fails", async () => {
     const { raw } = setup();
     raw.decode.mockRejectedValueOnce(new Error("Corrupt sensor data"));
-    await expect(decodeRawForExport(new File(["raw"], "camera.CR3")))
+    await expect(decodeRawToSurface(new File(["raw"], "camera.CR3")))
       .rejects.toThrow("Corrupt sensor data");
     expect(raw.close).toHaveBeenCalledOnce();
   });
 
   it("does not decode sensor data on the browser main thread", async () => {
     vi.stubGlobal("window", {});
-    await expect(decodeRawForExport(new File(["raw"], "camera.CR3")))
+    await expect(decodeRawToSurface(new File(["raw"], "camera.CR3")))
       .rejects.toThrow("requires a background worker");
     expect(flashraw.open).not.toHaveBeenCalled();
   });

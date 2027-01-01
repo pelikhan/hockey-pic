@@ -30,9 +30,15 @@ and recheck their checksums. These browser tests verify native 6720×4480 JPEG
 extraction, resized worker rendering, and IndexedDB persistence. Export checks remove the
 full-size embedded JPEG and pair the RAW with a tiny synthetic JPEG, proving that exports
 develop the original sensor data. They also verify that preview-selected crops map onto
-full-resolution output dimensions.
+full-resolution output dimensions. The same sensor-only files are decoded for the Loupe,
+with native bitmap dimensions, a bounded enhancement JPEG, and bitmap release checked.
 They run separately from the fast suite to avoid downloading camera files in
 ordinary unit-test runs. RAW files are never committed.
+
+`node --test tests/loupe.browser.mjs` verifies progressive worker-decoded image swaps,
+navigation/close cancellation, disposal of stale bitmaps and canvas backing stores, and
+the Loupe's zoom/comparison controls. Set `LOUPE_SCREENSHOTS_DIR` to an existing directory
+to capture synthetic loading and full-resolution views without photographing real players.
 
 ## Synthetic pipeline benchmark
 

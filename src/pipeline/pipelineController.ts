@@ -16,7 +16,7 @@ import {
 } from "../types";
 import {
   getSharedComputeWorkerClient,
-  type ComputeWorkerClient,
+  ComputeWorkerClient,
 } from "../lib/computeWorkerClient";
 import {
   applyGroupSubjectSharpness,
@@ -1598,7 +1598,7 @@ export async function resolvePhotoDisplayBlob(
 }
 
 /** On reload, try only this file, without prompting for access or rescanning the card. */
-async function readRestoredOriginal(photo: PhotoRecord): Promise<File | null> {
+async function readRestoredOriginal(photo: PhotoRecord, preferRaw = false): Promise<File | null> {
   let dir = await loadDirectoryHandle("source_dir");
   if (!dir || (await dir.queryPermission?.({ mode: "read" })) !== "granted") return null;
   const parts = photo.relativePath.split("/");
@@ -1606,10 +1606,13 @@ async function readRestoredOriginal(photo: PhotoRecord): Promise<File | null> {
   if (!name) return null;
   for (const part of parts) dir = await dir.getDirectoryHandle(part);
   const file = await (await dir.getFileHandle(name)).getFile();
-  return isSameFile(photo, { fileSize: file.size, lastModified: file.lastModified }) ? file : null;
+  if (!isSameFile(photo, { fileSize: file.size, lastModified: file.lastModified })) return null;
+  return preferRaw && photo.rawFileName && photo.rawFileName !== name
+    ? (await dir.getFileHandle(photo.rawFileName)).getFile()
+    : file;
 }
 
-/** Only the active Loupe photo reads from the card. Never cache it as an analysis preview. */
+/** Display-safe JPEG fallback for consumers that do not need sensor pixels. */
 export async function resolveLoupeOriginal(
   photo: PhotoRecord,
   assetMap: ReadonlyMap<string, DiscoveredAsset>,
@@ -1621,4 +1624,35 @@ export async function resolveLoupeOriginal(
   return extractDisplaySafeBlob(file, photo.fileName, JSON.stringify([
     photo.relativePath, file.size, file instanceof File ? file.lastModified : photo.lastModified, photo.fingerprint,
   ]));
+}
+
+/** Owns one transient worker; cancellation also releases its decoder's WASM memory. */
+export async function resolveLoupeFullResolution(
+  photo: PhotoRecord,
+  assetMap: ReadonlyMap<string, DiscoveredAsset>,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
+  const asset = assetMap.get(photo.id);
+  if (!asset && assetMap.size > 0) return null;
+  const file = asset
+    ? asset.rawHandle ? await asset.rawHandle.getFile() : asset.rawFile ?? await resolveAssetBlob(asset)
+    : await readRestoredOriginal(photo, true);
+  signal?.throwIfAborted();
+  if (!file) return null;
+  const fileName = file instanceof File ? file.name : asset?.rawFileName ?? photo.fileName;
+  const client = new ComputeWorkerClient();
+  const abort = () => client.terminate();
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    const image = await client.decodeOriginal(file, fileName);
+    if (signal?.aborted) {
+      image.bitmap.close();
+      signal.throwIfAborted();
+    }
+    return image;
+  } finally {
+    signal?.removeEventListener("abort", abort);
+    client.terminate();
+  }
 }

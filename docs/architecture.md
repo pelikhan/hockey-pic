@@ -52,6 +52,8 @@ The compute worker handles SD-card scanning, burst grouping, live ranking, metad
 
 RAW exports use a dedicated compute worker with a lazily loaded FlashRaw WASM decoder, without nested decoder threads. It develops full-resolution sensor pixels, applies the preview-selected normalized crop in that oriented pixel space, and writes JPEGs. Batches containing RAW files export serially; terminating their dedicated worker releases WASM memory. Embedded and paired JPEGs remain review/analysis sources only, never RAW export substitutes.
 
+The Loupe first shows the cached JPEG preview, then swaps in a worker-decoded, full-resolution bitmap for the active photo. RAW pairs use the sensor original for this upgrade too. Each request owns a disposable compute worker, terminated on completion or cancellation to release decoder memory. Navigation and close abort pending work, close transferred bitmaps and clear canvas backing stores; late results are closed rather than displayed. Only a 2400 px JPEG is retained alongside the active bitmap for enhancement controls. Full-resolution images are never put into the preview caches.
+
 ## Pipeline layers
 
 1. **Layer 0 — scan and pairing**

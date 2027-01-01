@@ -67,6 +67,121 @@ test("JPEG previews render in a worker and survive client recreation in IndexedD
   assert.equal(result.afterClear, undefined);
 });
 
+test("Loupe swaps worker-decoded originals and releases active and late images on navigation and close", async (t) => {
+  const server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
+  await server.listen();
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const url = server.resolvedUrls.local[0];
+  await page.route(`${url}full-resolution-test`, (route) => route.fulfill({
+    contentType: "text/html",
+    body: `<div id="root"></div><script type="module">
+      import "/@vite/client";
+      import RefreshRuntime from "/@react-refresh";
+      RefreshRuntime.injectIntoGlobalHook(window);
+      window.$RefreshReg$ = () => {};
+      window.$RefreshSig$ = () => type => type;
+      window.__vite_plugin_react_preamble_installed__ = true;
+      import "/src/styles/studio.css";
+      const { default: { createElement, useState, StrictMode } } = await import("/node_modules/.vite/deps/react.js");
+      const { default: { createRoot } } = await import("/node_modules/.vite/deps/react-dom_client.js");
+      const { LoupeModal } = await import("/src/components/LoupeModal.tsx");
+      const { resolveLoupeFullResolution } = await import("/src/pipeline/pipelineController.ts");
+      const canvas = document.createElement("canvas");
+      canvas.width = 1920;
+      canvas.height = 1280;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#23394c";
+      ctx.fillRect(0, 0, 1920, 1280);
+      ctx.fillStyle = "#d5e6ee";
+      ctx.fillRect(0, 380, 1920, 900);
+      ctx.strokeStyle = "#c15a67";
+      ctx.lineWidth = 12;
+      ctx.beginPath();
+      ctx.arc(960, 880, 240, 0, Math.PI * 2);
+      ctx.moveTo(960, 380);
+      ctx.lineTo(960, 1280);
+      ctx.stroke();
+      ctx.fillStyle = "#276795";
+      ctx.fillRect(850, 580, 150, 210);
+      ctx.fillStyle = "#172637";
+      ctx.fillRect(875, 510, 100, 75);
+      ctx.fillRect(865, 790, 45, 150);
+      ctx.fillRect(945, 790, 45, 150);
+      ctx.fillRect(840, 935, 90, 12);
+      ctx.fillRect(935, 935, 90, 12);
+      ctx.fillStyle = "white";
+      ctx.font = "bold 64px sans-serif";
+      ctx.fillText("42", 884, 690);
+      const original = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.98));
+      const small = document.createElement("canvas");
+      small.width = 384;
+      small.height = 256;
+      small.getContext("2d").drawImage(canvas, 0, 0, 384, 256);
+      const preview = await new Promise(resolve => small.toBlob(resolve, "image/jpeg", 0.7));
+      const photos = ["sample-rink", "next-sample"].map((id, index) => ({
+        id, fileName: id + ".JPG", fingerprint: id, exif: {},
+        globalRank: index + 1, burstIndex: 0, burstSize: 1,
+        finalScore: 0, sharpnessSubScore: 0, faceEyeSubScore: 0,
+        movementSubScore: 0, framingSubScore: 0, editorialSubScore: 0,
+        layer1: null, layer2: null, layer3: null, matchedPlayers: [],
+        manualJerseyNumber: null, manualPlayerName: null, operatorDecision: "auto",
+      }));
+      const assets = new Map(photos.map(photo => [photo.id, {
+        id: photo.id, fileName: photo.fileName, primaryFile: new File([original], photo.fileName),
+      }]));
+      window.fullFrames = [];
+      window.releaseFull = {};
+      window.abortedPhotos = [];
+      window.mainDecodes = 0;
+      window.createImageBitmap = () => { window.mainDecodes++; throw new Error("Main-thread decode"); };
+      const loadImage = async () => preview;
+      const loadFull = async (photo, signal) => {
+        signal.addEventListener("abort", () => window.abortedPhotos.push(photo.id), { once: true });
+        const image = await resolveLoupeFullResolution(photo, assets, signal);
+        window.fullFrames.push({ id: photo.id, image });
+        await new Promise(resolve => { window.releaseFull[photo.id] = resolve; });
+        return image;
+      };
+      const noOp = () => {};
+      function App() {
+        const [photoId, onNavigate] = useState(photos[0].id);
+        const [open, setOpen] = useState(true);
+        return open ? createElement(LoupeModal, {
+          photos, allPhotos: photos, photoId, onNavigate, roster: [], coverage: [],
+          history: { undoLabel: null, redoLabel: null, onUndo: noOp, onRedo: noOp },
+          loadImage, loadOriginal: loadFull, onReview: noOp,
+          onClose: () => setOpen(false), onEdit: noOp,
+        }) : createElement("p", null, "Viewer closed");
+      }
+      createRoot(document.getElementById("root")).render(createElement(StrictMode, null, createElement(App)));
+    </script>`,
+  }));
+  await page.goto(`${url}full-resolution-test`);
+  await page.waitForFunction(() => window.fullFrames?.length === 1);
+  assert.equal(await page.locator("[data-full-resolution]").count(), 0);
+  assert.match(await page.locator("[data-resolution-status]").innerText(), /Loading full resolution/);
+  const screenshots = process.env.LOUPE_SCREENSHOTS_DIR;
+  if (screenshots) await page.getByRole("dialog").screenshot({ path: join(screenshots, "loupe-preview-loading.png") });
+  await page.evaluate(() => window.releaseFull["sample-rink"]());
+  await page.waitForFunction(() => document.querySelector("[data-full-resolution] canvas")?.width === 1920);
+  assert.match(await page.locator("[data-resolution-status]").innerText(), /Full resolution: 1920 x 1280/);
+  if (screenshots) await page.getByRole("dialog").screenshot({ path: join(screenshots, "loupe-full-resolution.png") });
+  await page.evaluate(() => { window.firstFullCanvas = document.querySelector("[data-full-resolution] canvas"); });
+  await page.locator(".loupe__stage").press("ArrowRight");
+  await page.waitForFunction(() => window.fullFrames[0].image.bitmap.width === 0);
+  assert.equal(await page.evaluate(() => window.firstFullCanvas.width), 0);
+  await page.waitForFunction(() => window.fullFrames.length === 2);
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByText("Viewer closed").waitFor();
+  await page.evaluate(() => window.releaseFull["next-sample"]());
+  await page.waitForFunction(() => window.fullFrames.every(({ image }) => image.bitmap.width === 0));
+  assert.deepEqual(await page.evaluate(() => window.abortedPhotos), ["sample-rink", "next-sample"]);
+  assert.equal(await page.evaluate(() => window.mainDecodes), 0);
+});
+
 test("Loupe wheel zoom and horizontal comparison work independently", async (t) => {
   const server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
   await server.listen();
@@ -91,6 +206,7 @@ test("Loupe wheel zoom and horizontal comparison work independently", async (t) 
       const { default: { createElement, useState } } = await import("/node_modules/.vite/deps/react.js");
       const { default: { createRoot } } = await import("/node_modules/.vite/deps/react-dom_client.js");
       const { LoupeModal } = await import("/src/components/LoupeModal.tsx");
+      const { resolveLoupeFullResolution } = await import("/src/pipeline/pipelineController.ts");
       const canvas = document.createElement("canvas");
       canvas.width = 800;
       canvas.height = 600;
@@ -113,17 +229,24 @@ test("Loupe wheel zoom and horizontal comparison work independently", async (t) 
       const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg"));
       const noOp = () => {};
       const load = async () => blob;
-      const photos = ["sample-rink", "next-sample"].map(id => ({
+      const photos = ["sample-rink", "next-sample"].map((id, index) => ({
         id, fileName: id + ".JPG", fingerprint: id, exif: {},
+        globalRank: index + 1, burstIndex: 0, burstSize: 1,
+        finalScore: 0, sharpnessSubScore: 0, faceEyeSubScore: 0,
+        movementSubScore: 0, framingSubScore: 0, editorialSubScore: 0,
         layer1: null, layer2: null, layer3: null, matchedPlayers: [],
         manualJerseyNumber: null, manualPlayerName: null, operatorDecision: "auto",
       }));
+      const assets = new Map(photos.map(photo => [photo.id, {
+        id: photo.id, fileName: photo.fileName, primaryFile: new File([blob], photo.fileName),
+      }]));
+      const loadFull = (photo, signal) => resolveLoupeFullResolution(photo, assets, signal);
       function App() {
         const [photoId, onNavigate] = useState(photos[0].id);
         return createElement(LoupeModal, {
           photos, allPhotos: photos, photoId, onNavigate, roster: [], coverage: [],
           history: { undoLabel: null, redoLabel: null, onUndo: noOp, onRedo: noOp },
-          loadImage: load, loadOriginal: load, onReview: noOp,
+          loadImage: load, loadOriginal: loadFull, onReview: noOp,
           onClose: noOp, onEdit: noOp,
         });
       }

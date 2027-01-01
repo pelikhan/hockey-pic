@@ -10,7 +10,7 @@ import type {
 import { blurBackground, hasDetailedRinkBackground } from "./backgroundBlur";
 import { inspectPhotoContainer } from "./canonContainer";
 import { isRawFileName } from "./rawFormats";
-import { decodeRawForExport } from "./rawDecoder";
+import { decodeRawToSurface } from "./rawDecoder";
 import { stripFinderPrefix, writeChunksToNewFile } from "./exporter";
 import {
   createCanvasSurface,
@@ -497,7 +497,7 @@ async function enhancedJpeg(
     throw new Error("Original missing or changed. Reopen the source folder.");
   }
   const surface = isRawFileName(file.name)
-    ? await decodeRawForExport(file)
+    ? await decodeRawToSurface(file)
     : await inspectPhotoContainer(file, file.name).then(({ previewBlob, previewHasOwnOrientation, exif }) =>
       drawOrientedImage(previewBlob, previewHasOwnOrientation ? 1 : exif.orientation));
   const { canvas, ctx } = surface;

@@ -241,6 +241,13 @@ export interface EnhancementPreviewOptions {
   maxDim?: number;
 }
 
+export interface FullResolutionImage {
+  bitmap: ImageBitmap;
+  width: number;
+  height: number;
+  previewBlob: Blob;
+}
+
 export interface Layer1Metrics {
   width: number;
   height: number;
@@ -1559,6 +1566,12 @@ export interface EnhancementMetrics {
 
 export type ComputeWorkerRequest =
   | {
+      type: "decode_original";
+      requestId: string;
+      file: Blob;
+      fileName: string;
+    }
+  | {
       type: "render_preview";
       requestId: string;
       file: Blob;
@@ -1613,6 +1626,11 @@ export type ComputeWorkerRequest =
     } & EnhancementPreviewOptions);
 
 export type ComputeWorkerResponse =
+  | ({
+      type: "decode_original_result";
+      requestId: string;
+      ok: true;
+    } & FullResolutionImage)
   | {
       type: "render_preview_result";
       requestId: string;

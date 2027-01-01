@@ -63,6 +63,7 @@ for (const fixture of fixtures) {
       const { ComputeWorkerClient } = await import("/src/lib/computeWorkerClient.ts");
       const { getStudioDb } = await import("/src/lib/storage.ts");
       const { computePhotoAutoCrop, normalizedRectToPixelRect } = await import("/src/lib/smartCrop.ts");
+      const { resolveLoupeFullResolution } = await import("/src/pipeline/pipelineController.ts");
       const blob = await (await fetch("/camera-original")).blob();
       const file = new File([blob], fixture.name, { lastModified: 1 });
       const assets = await scanFileList([file]);
@@ -117,6 +118,15 @@ for (const fixture of fixtures) {
           signal: new AbortController().signal,
           onProgress() {},
         };
+        const keysBeforeFullImage = await db.getAllKeys("analysisPreviews");
+        const fullImage = await resolveLoupeFullResolution(photo, options.assetMap, new AbortController().signal);
+        const fullImageCacheUnchanged = JSON.stringify(await db.getAllKeys("analysisPreviews")) === JSON.stringify(keysBeforeFullImage);
+        const fullImageDimensions = [fullImage.bitmap.width, fullImage.bitmap.height];
+        fullImage.bitmap.close();
+        const releasedBitmapWidth = fullImage.bitmap.width;
+        const enhancementPreview = await createImageBitmap(fullImage.previewBlob);
+        const enhancementPreviewDimensions = [enhancementPreview.width, enhancementPreview.height];
+        enhancementPreview.close();
         const exported = await client.enhancePicks({ ...options, cropMode: "none" });
         if (exported.error) throw new Error(exported.error);
         const outputName = `R0001_${file.name.replace(/\.[^.]+$/, "")}.jpg`;
@@ -143,6 +153,7 @@ for (const fixture of fixtures) {
           outputExif: outputInspection.exif,
           pairedPrimary: pairedAssets[0].fileName, cropped: cropped.cropped,
           croppedDimensions, expectedCropDimensions: [pixels.sw, pixels.sh],
+          fullImageDimensions, releasedBitmapWidth, enhancementPreviewDimensions, fullImageCacheUnchanged,
         };
       } finally {
         client.terminate();
@@ -166,5 +177,9 @@ for (const fixture of fixtures) {
     assert.deepEqual(result.croppedDimensions, result.expectedCropDimensions);
     assert.ok(result.croppedDimensions[0] < result.outputDimensions[0]);
     assert.ok(result.croppedDimensions[0] > result.previewDimensions[0]);
+    assert.deepEqual(result.fullImageDimensions, [6720, 4480]);
+    assert.equal(result.releasedBitmapWidth, 0);
+    assert.deepEqual(result.enhancementPreviewDimensions, [2400, 1600]);
+    assert.equal(result.fullImageCacheUnchanged, true);
   });
 }

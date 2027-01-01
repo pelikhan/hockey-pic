@@ -1,8 +1,8 @@
 import { createCanvasSurface } from "./imageMetrics";
 
-export async function decodeRawForExport(file: File) {
+export async function decodeRawToSurface(file: File) {
   if (typeof window !== "undefined") {
-    throw new Error("RAW sensor export requires a background worker.");
+    throw new Error("RAW sensor decoding requires a background worker.");
   }
   const { FlashRaw } = await import("flashraw");
   await FlashRaw.init({ threads: false });
@@ -20,7 +20,7 @@ export async function decodeRawForExport(file: File) {
     });
     try {
       if (frame.source !== "sensor" || frame.incomplete || frame.orientation !== 1) {
-        throw new Error("RAW export requires complete, oriented sensor pixels.");
+        throw new Error("RAW decoding requires complete, oriented sensor pixels.");
       }
       const surface = createCanvasSurface(frame.width, frame.height);
       try {

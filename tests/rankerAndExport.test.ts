@@ -587,7 +587,7 @@ describe("Enhanced picks", () => {
       }
       convertToBlob() { return new Blob([jpeg], { type: "image/jpeg" }); }
     });
-    const rawDecode = vi.spyOn(rawDecoder, "decodeRawForExport").mockImplementation(async () => {
+    const rawDecode = vi.spyOn(rawDecoder, "decodeRawToSurface").mockImplementation(async () => {
       const canvas = new OffscreenCanvas(6000, 4000);
       return { canvas, ctx: canvas.getContext("2d")! };
     });

@@ -112,6 +112,7 @@ import {
   createPauseController,
   discoverAssetsFromDirectory,
   resolveLoupeOriginal,
+  resolveLoupeFullResolution,
   resolvePhotoDisplayBlob,
   runLayeredPipeline,
 } from "./pipeline/pipelineController";
@@ -1213,15 +1214,15 @@ export function App() {
     [assetMap],
   );
   const handleLoadOriginal = useCallback(
-    (photo: PhotoRecord) => resolveLoupeOriginal(photo, assetMap),
+    (photo: PhotoRecord, signal: AbortSignal) => resolveLoupeFullResolution(photo, assetMap, signal),
     [assetMap],
   );
   const handleLoadJerseyPreview = useCallback(async (photo: PhotoRecord) => {
     const blob = await handleLoadImage(photo, "thumbnail")
-      ?? (assetMap.size === 0 ? await handleLoadOriginal(photo) : null);
+      ?? (assetMap.size === 0 ? await resolveLoupeOriginal(photo, assetMap) : null);
     if (!blob) throw new Error("Source preview unavailable.");
     return blob;
-  }, [assetMap, handleLoadImage, handleLoadOriginal]);
+  }, [assetMap, handleLoadImage]);
 
   const handleEnhanceCropModeChange = useCallback(
     (nextMode: EnhanceCropMode) => {
