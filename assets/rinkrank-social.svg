@@ -16,7 +16,7 @@
     <circle cx="1040" cy="447" r="68"/>
   </g>
   <path transform="translate(655 136) scale(.99 1.15)" fill="#7dd3fc" opacity=".1"
-        d="M24 46l156 35 84 56 19-33 38-15 35 9 20 22-39 4-15 33 133-63 161-48-69 81-84 28 47 2-64 44-88 13 26 26-65 34-65-34 26-26-88-13-64-44 47-2-84-28z"/>
+        d="M20 44c94 4 183 39 265 101l15-33 26-15 27 7 19 20-31 4-12 25C418 88 512 51 620 44l-71 78-68 25 36 1-61 44-77 19-36 17 24 22-47 30-47-30 24-22-36-17-77-19-61-44 36-1-68-25Z"/>
   <g font-family="system-ui, sans-serif">
     <text x="116" y="238" fill="#7dd3fc" font-size="22" font-weight="700" letter-spacing="5">HOCKEY PHOTO CULLING</text>
     <text x="108" y="362" fill="#f2f5f8" font-size="128" font-weight="750" letter-spacing="-7">RinkRank</text>
@@ -25,9 +25,12 @@
   </g>
   <g transform="translate(812 160) scale(5)">
     <rect width="64" height="64" rx="14" fill="#09131e" stroke="#335267" stroke-width=".5"/>
-    <path d="M12 23V12h11m18 0h11v11m0 18v11H41m-18 0H12V41"
-          fill="none" stroke="#7dd3fc" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M18 29v7c0 4.5 6.3 8 14 8s14-3.5 14-8v-7Z" fill="#d68118"/>
-    <ellipse cx="32" cy="29" rx="14" ry="7" fill="#ffc45d"/>
+    <path d="M12 22v-6a4 4 0 0 1 4-4h6m20 0h6a4 4 0 0 1 4 4v6m0 20v6a4 4 0 0 1-4 4h-6m-20 0h-6a4 4 0 0 1-4-4v-6"
+          fill="none" stroke="#7dd3fc" stroke-width="5" stroke-linecap="round"/>
+    <g transform="rotate(-12 32 32)">
+      <path d="M14 29v8c0 4.4 8 8 18 8s18-3.6 18-8v-8Z" fill="#b96d17"/>
+      <ellipse cx="32" cy="29" rx="18" ry="8" fill="#ffc45d"/>
+      <path d="M20 29c1.6-2.3 6.4-4 12-4" fill="none" stroke="#ffe5a8" stroke-width="2" stroke-linecap="round"/>
+    </g>
   </g>
 </svg>
