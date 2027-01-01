@@ -324,6 +324,8 @@ export interface RunPipelineParams {
   sessionId: string;
   sourceName: string;
   photos: PhotoRecord[];
+  /** Maximum total captured photos, including previously captured results. */
+  captureLimit?: number;
   assetMap: Map<string, DiscoveredAsset>;
   roster: RosterPlayer[];
   pipelineConfig: PipelineConfig;
@@ -393,6 +395,12 @@ export async function runLayeredPipeline(
   const persistToIdb = hooks?.persistToIndexedDb !== false;
   const startedAtMs = Date.now();
   let workingPhotos = params.photos.map((p) => ({ ...p }));
+  const cachedCaptureCount = workingPhotos.filter((p) => p.layer1 !== null).length;
+  const captureLimit = params.captureLimit ?? workingPhotos.length;
+  if (!Number.isInteger(captureLimit) || captureLimit < cachedCaptureCount ||
+      captureLimit < (workingPhotos.length > 0 ? 1 : 0) || captureLimit > workingPhotos.length) {
+    throw new RangeError("Capture limit must include saved captures and fit within the photo count.");
+  }
   const photoById = new Map<string, PhotoRecord>();
   for (const p of workingPhotos) {
     photoById.set(p.id, p);
@@ -1162,6 +1170,7 @@ export async function runLayeredPipeline(
         captureJobs.push({ windowIndex: plan.windowIndex, photo });
       }
     }
+    const scheduledCaptureJobs = captureJobs.slice(0, captureLimit - cachedCaptureCount);
     const startedCaptureJobIds = new Set<string>();
 
     // Stage 1: Capture — reads files in bounded parallel lanes and groups each completed
@@ -1171,9 +1180,9 @@ export async function runLayeredPipeline(
       PhotoChunkItem
     > = {
       id: "capture",
-      source: partitionIntoChunks(captureJobs, 1),
+      source: partitionIntoChunks(scheduledCaptureJobs, 1),
       output: captureToPose,
-      lanes: Math.max(1, Math.min(metricsPool.size * 2, captureJobs.length)),
+      lanes: Math.max(1, Math.min(metricsPool.size * 2, scheduledCaptureJobs.length)),
       shouldStop: () => pauseController.isCapturePaused(),
       onBeforeStart: () => {
         // Emit any already-captured leading windows immediately so Pose starts on resume.

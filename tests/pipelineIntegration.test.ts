@@ -1390,6 +1390,39 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect((await loadSessionMeta(sessionId))?.capturePaused).toBeFalsy();
   });
 
+  it("limits total captures exactly, keeps cached photos and resumes the remainder", async () => {
+    const params = await syntheticRun(18);
+    const cached = await runLayeredPipeline({ ...params, photos: [params.photos[17]!] });
+    const photos = params.photos.map((photo) => photo.id === cached.photos[0]!.id
+      ? cached.photos[0]! : photo);
+    const reads: string[] = [];
+    const hooks = {
+      ...params.hooks,
+      createMetricsWorker: () => intercept(createFakeMetricsWorker(), (req, send) => {
+        if (req.type === "analyze_file") reads.push(req.fileName);
+        send();
+      }),
+    };
+    const progress: PipelineProgress[] = [];
+    const limited = await runLayeredPipeline({
+      ...params, photos, hooks, captureLimit: 5, onProgress: (p) => progress.push(p),
+    });
+    expect(reads).toHaveLength(4);
+    expect(limited.photos).toHaveLength(5);
+    expect(limited.photos.map((p) => p.id)).toContain(cached.photos[0]!.id);
+    expect(progress.at(-1)).toMatchObject({
+      phase: "complete", capturePaused: true, totalDiscovered: 18, layer1Completed: 5,
+    });
+    const byId = new Map(limited.photos.map((photo) => [photo.id, photo]));
+    const resumed = await runLayeredPipeline({
+      ...params, hooks, photos: photos.map((photo) => byId.get(photo.id) ?? photo),
+    });
+    expect(resumed.photos).toHaveLength(18);
+    expect(reads).toHaveLength(17);
+    await expect(runLayeredPipeline({ ...params, photos, captureLimit: 0 }))
+      .rejects.toThrow(RangeError);
+  });
+
   it("keeps later cached previews in a capture subset and drains them through focus", async () => {
     const params = await syntheticRun(36);
     const last = params.photos.at(-1)!;
