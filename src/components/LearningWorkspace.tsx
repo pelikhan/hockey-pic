@@ -89,10 +89,10 @@ export function LearningWorkspace(props: Props) {
   }, [setup]);
 
   return <>
-    <div className="learning-bar">
-      <button className="button" onClick={() => open("Setup")}>Learning</button>
+    <div className="learning-controls" role="group" aria-label="Photo learning">
+      <button type="button" className="button" aria-haspopup="dialog" onClick={() => open("Setup")}>Learning</button>
       <span>{settings.collect ? `Recording · Ranking ${settings.mode}` : "Off"}</span>
-      {settings.collect && <button className="button" onClick={() => open("Review")}>Worth another look</button>}
+      {settings.collect && <button type="button" className="button" aria-haspopup="dialog" onClick={() => open("Review")}>Worth another look</button>}
       {!view && (error || progress || writing > 0 || pending > 0) &&
         <span className={error ? "text-fail" : "muted"} role="status">{error || progress || writing ? activity : syncStatus}</span>}
     </div>

@@ -1,4 +1,4 @@
-.learning-bar,
+.learning-controls,
 .learning-row {
   display: flex;
   align-items: center;
@@ -6,16 +6,8 @@
   flex-wrap: wrap;
 }
 
-.learning-bar {
-  flex: none;
-  padding: 4px 16px;
-  border-block-end: 1px solid var(--line);
-  background: var(--surface-1);
-}
-
-.learning-bar .button {
-  min-block-size: 26px;
-  padding: 2px 9px;
+.learning-controls {
+  overflow-wrap: anywhere;
 }
 
 .sheet.sheet--learning {

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   FileDown,
   Github,
@@ -92,6 +92,7 @@ export interface PipelineHeaderProps {
   onOpenDiagnostics: () => void;
   onOpenDoctor?: () => void;
   doctorBlocked?: string | null;
+  learningControls?: ReactNode;
 }
 
 export function PipelineHeader(props: PipelineHeaderProps) {
@@ -442,6 +443,8 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           </p>
         </section>
       </div>
+
+      {props.learningControls}
 
       <PlatformStatusBar
         report={platformReport}
