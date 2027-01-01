@@ -12,6 +12,8 @@
     "test": "vitest run",
     "test:fast": "HOCKEY_PIC_FAST_TESTS=1 vitest run --config vitest.fast.config.ts",
     "test:full": "vitest run",
+    "tla:check": "node scripts/run-tlc.mjs",
+    "tla:gen-tests": "node scripts/generate-tlc-tests.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

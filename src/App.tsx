@@ -59,6 +59,7 @@ import { ModalDialog } from "./components/ModalDialog";
 import { JerseySetup } from "./components/JerseySetup";
 import { LearningSession } from "./learning/session";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
+import { getSharedBackgroundClient } from "./background/backgroundClient";
 import { computePhotoAutoCrop } from "./lib/smartCrop";
 import { evaluatePanoramicAction } from "./lib/panoramicDetection";
 import {
@@ -576,6 +577,9 @@ export function App() {
         mode: "read",
       });
       await saveDirectoryHandle("source_dir", dirHandle).catch(() => {});
+      void getSharedBackgroundClient()
+        .notifyMediaReinserted(sessionId, dirHandle, "source_dir")
+        .catch(() => {});
 
       const known = allPhotosRef.current;
       const restoring = keepLinkedView.current || missingGame || !!linkedFingerprint;
@@ -699,6 +703,9 @@ export function App() {
         );
       }
       await saveDirectoryHandle("source_dir", dirHandle).catch(() => {});
+      void getSharedBackgroundClient()
+        .notifyMediaReinserted(sessionId, dirHandle, "source_dir")
+        .catch(() => {});
       setSourceDirHandle(dirHandle);
       setAssetMap(files);
       return { files, dirHandle };
@@ -915,8 +922,9 @@ export function App() {
 
   const handlePause = useCallback(() => {
     pauseRef.current?.pause();
+    void getSharedBackgroundClient().pauseSessionJobs(sessionId).catch(() => {});
     setPoliteAnnouncement("Pausing pipeline after active frame.");
-  }, []);
+  }, [sessionId]);
 
   const handlePauseCapture = useCallback(() => {
     pauseRef.current?.pauseCapture();
@@ -925,8 +933,9 @@ export function App() {
 
   const handleResume = useCallback(() => {
     pauseRef.current?.resume();
+    void getSharedBackgroundClient().resumeSessionJobs(sessionId).catch(() => {});
     setPoliteAnnouncement("Resumed pipeline.");
-  }, []);
+  }, [sessionId]);
 
   const handleCancel = useCallback(() => {
     const controller = abortRef.current;
@@ -938,6 +947,7 @@ export function App() {
 
     // Abort terminates workers synchronously and flushes completed frames via onCancelPhotos.
     controller.abort();
+    void getSharedBackgroundClient().cancelSessionJobs(sessionId).catch(() => {});
 
     setRunInFlight(false);
     setCaptureResumeQueued(false);
@@ -945,7 +955,7 @@ export function App() {
     setActivePhase("idle");
     setPhotosPerSecond(undefined);
     setPoliteAnnouncement("Pipeline cancelled.");
-  }, []);
+  }, [sessionId]);
 
   const handleWeightsChange = useCallback((next: ScoringWeights) => {
     setWeights(next);

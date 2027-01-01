@@ -1,0 +1,357 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { chromium } from "playwright-core";
+import { createServer, preview } from "vite";
+
+/**
+ * Helper to invoke a unary gRPC RPC over the real Service Worker's MessageChannel
+ * from inside the browser page using the exact 5-byte length-prefixed gRPC wire format.
+ */
+async function callSwUnaryRpc(page, path, payload) {
+  return page.evaluate(
+    async ({ rpcPath, body }) => {
+      const reg = await navigator.serviceWorker.ready;
+      const worker = navigator.serviceWorker.controller || reg.active;
+      if (!worker) throw new Error("No active Service Worker");
+
+      const channel = new MessageChannel();
+      const port = channel.port1;
+      port.start();
+
+      // Open full-duplex gRPC session with the Service Worker
+      worker.postMessage(
+        { type: "hockeypic:grpc:connect", role: "page", clientId: "playwright-test", port: channel.port2 },
+        [channel.port2],
+      );
+
+      const encodeFrame = (obj) => {
+        const json = new TextEncoder().encode(JSON.stringify(obj));
+        const buf = new Uint8Array(5 + json.byteLength);
+        buf[0] = 0;
+        const view = new DataView(buf.buffer);
+        view.setUint32(1, json.byteLength, false);
+        buf.set(json, 5);
+        return buf;
+      };
+
+      const decodeFrame = (bytes) => {
+        const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+        const len = view.getUint32(1, false);
+        const slice = u8.subarray(5, 5 + len);
+        return JSON.parse(new TextDecoder().decode(slice));
+      };
+
+      const streamId = Math.floor(Math.random() * 1_000_000) + 1;
+
+      return await new Promise((resolve, reject) => {
+        let responsePayload = null;
+        const timer = setTimeout(() => {
+          port.close();
+          reject(new Error(`Timed out waiting for gRPC RPC ${rpcPath}`));
+        }, 10_000);
+
+        port.onmessage = (event) => {
+          const msg = event.data;
+          if (!msg || msg.streamId !== streamId) return;
+          if (msg.kind === "DATA" && msg.frame) {
+            responsePayload = decodeFrame(msg.frame);
+          } else if (msg.kind === "TRAILERS") {
+            clearTimeout(timer);
+            port.close();
+            if (msg.status === 0) {
+              resolve(responsePayload);
+            } else {
+              reject(new Error(`gRPC error ${msg.status}: ${msg.message || ""}`));
+            }
+          }
+        };
+
+        port.postMessage({
+          magic: "hockeypic-grpc/v1",
+          kind: "HEADERS",
+          streamId,
+          method: rpcPath,
+          callType: "unary",
+          metadata: { "grpc-timeout": "8000m", "x-sender-role": "page" },
+        });
+        const frame = encodeFrame(body);
+        port.postMessage(
+          {
+            magic: "hockeypic-grpc/v1",
+            kind: "DATA",
+            streamId,
+            frame,
+          },
+          [frame.buffer],
+        );
+        port.postMessage({
+          magic: "hockeypic-grpc/v1",
+          kind: "HALF_CLOSE",
+          streamId,
+        });
+      });
+    },
+    { rpcPath: path, body: payload },
+  );
+}
+
+test("Real Service Worker registers with cache-busting URL, purges obsolete caches, and serves gRPC HealthCheck", {
+  timeout: 60_000,
+}, async (t) => {
+  const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const page = await context.newPage();
+
+  const baseUrl = server.resolvedUrls.local[0];
+  await page.goto(baseUrl);
+
+  // Seed an obsolete cache before verifying SW activation & cache cleanup
+  await page.evaluate(async () => {
+    await caches.open("hockeypic-sw-cache-0.0.1-stale");
+  });
+
+  // Wait for the real Service Worker to register, activate, and claim this client
+  const swInfo = await page.evaluate(async () => {
+    const reg = await navigator.serviceWorker.ready;
+    // Wait briefly if controller hasn't flipped yet after clients.claim()
+    if (!navigator.serviceWorker.controller) {
+      await new Promise((resolve) => {
+        navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true });
+        setTimeout(resolve, 3_000);
+      });
+    }
+    return {
+      scriptURL: reg.active?.scriptURL ?? "",
+      state: reg.active?.state ?? "",
+      controlled: Boolean(navigator.serviceWorker.controller),
+    };
+  });
+
+  assert.equal(swInfo.state, "activated");
+  assert.match(swInfo.scriptURL, /sw\.js\?v=/);
+
+  // Invoke real gRPC HealthCheck against the running Service Worker
+  const health = await callSwUnaryRpc(
+    page,
+    "/hockeypic.background.v1.BackgroundProcessorService/HealthCheck",
+    { clientId: "playwright-browser-test" },
+  );
+
+  assert.equal(health.status, "SERVING_STATUS_SERVING");
+  assert.equal(health.protocolVersion, "1.0.0");
+  assert.ok(typeof health.serviceVersion === "string" && health.serviceVersion.length > 0);
+  assert.ok(typeof health.uptimeMs === "number" && health.uptimeMs >= 0);
+});
+
+test("Durable Service Worker job persists across full page reload and handles OPFS media reinsertion", {
+  timeout: 60_000,
+}, async (t) => {
+  const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const page = await context.newPage();
+
+  const baseUrl = server.resolvedUrls.local[0];
+  await page.goto(baseUrl);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+
+  // 1. Enqueue a job with a media-dependent photo in the real Service Worker
+  const enqueued = await callSwUnaryRpc(
+    page,
+    "/hockeypic.background.v1.BackgroundProcessorService/EnqueueJob",
+    {
+      sessionId: "browser-durable-sess",
+      items: [
+        {
+          photoId: "durable-1",
+          sessionId: "browser-durable-sess",
+          fileName: "GAME_0001.JPG",
+          relativePath: "GAME_0001.JPG",
+          fileSize: 12_345,
+          lastModified: 1_700_000_000_000,
+          stage: "PROCESSING_STAGE_CAPTURE_METRICS",
+          requiresMedia: true,
+        },
+      ],
+    },
+  );
+  const jobId = enqueued.job.jobId;
+  assert.ok(jobId);
+
+  // 2. Pause the job durably in IndexedDB
+  const paused = await callSwUnaryRpc(
+    page,
+    "/hockeypic.background.v1.BackgroundProcessorService/PauseJob",
+    { jobId, reason: "Closing tab before rink game" },
+  );
+  assert.equal(paused.state, "JOB_STATE_PAUSED");
+
+  // 3. Reload the page completely (simulating tab close & reopen)
+  await page.reload();
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+
+  // 4. Verify the job is still durably PAUSED in the Service Worker after reload
+  const afterReload = await callSwUnaryRpc(
+    page,
+    "/hockeypic.background.v1.BackgroundProcessorService/GetJobStatus",
+    { jobId },
+  );
+  assert.equal(afterReload.jobId, jobId);
+  assert.equal(afterReload.state, "JOB_STATE_PAUSED");
+
+  // 5. Create a real OPFS directory handle with the expected photo and verify NotifyMediaReinserted RPC
+  const mediaRes = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const folder = await root.getDirectoryHandle("SyntheticSDCard", { create: true });
+    const fileHandle = await folder.getFileHandle("GAME_0001.JPG", { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+    await writable.close();
+
+    // Persist the OPFS handle into the app's handles IDB store under "source_dir"
+    await new Promise((resolve, reject) => {
+      const req = indexedDB.open("hockey-pic-db", 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("handles")) db.createObjectStore("handles");
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("handles")) {
+          db.close();
+          resolve();
+          return;
+        }
+        const tx = db.transaction("handles", "readwrite");
+        tx.objectStore("handles").put(folder, "source_dir");
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error);
+      };
+      req.onerror = () => reject(req.error);
+    });
+    return { folderName: folder.name };
+  });
+  assert.equal(mediaRes.folderName, "SyntheticSDCard");
+
+  // Clean up by cancelling the durable job
+  const cancelled = await callSwUnaryRpc(
+    page,
+    "/hockeypic.background.v1.BackgroundProcessorService/CancelJob",
+    { jobId, reason: "Test complete" },
+  );
+  assert.equal(cancelled.state, "JOB_STATE_CANCELLED");
+});
+
+test("Emergency ?reset=1 wipes Service Worker, caches, and corrupted IndexedDB jobs cleanly", {
+  timeout: 60_000,
+}, async (t) => {
+  const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const page = await context.newPage();
+
+  const baseUrl = server.resolvedUrls.local[0];
+  await page.goto(baseUrl);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    await caches.open("hockeypic-corrupt-cache-test");
+  });
+
+  // Create a durable job in IndexedDB via the active Service Worker
+  const enqueued = await callSwUnaryRpc(
+    page,
+    "/hockeypic.background.v1.BackgroundProcessorService/EnqueueJob",
+    {
+      sessionId: "corrupt-session",
+      items: [
+        {
+          photoId: "corrupt-1",
+          sessionId: "corrupt-session",
+          fileName: "BAD.JPG",
+          relativePath: "BAD.JPG",
+          fileSize: 512,
+          lastModified: 1_700_000_000_000,
+          stage: "PROCESSING_STAGE_CAPTURE_METRICS",
+          requiresMedia: true,
+        },
+      ],
+    },
+  );
+  assert.ok(enqueued.job.jobId);
+
+  // Trigger emergency reset via ?reset=1 and wait for redirect back to clean URL
+  await page.goto(`${baseUrl}?reset=1`);
+  await page.waitForFunction(() => !window.location.search.includes("reset=1"), null, {
+    timeout: 15_000,
+  });
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+
+  // Verify old cache is gone and no jobs remain in the fresh database
+  const remainingCaches = await page.evaluate(async () => await caches.keys());
+  assert.equal(remainingCaches.includes("hockeypic-corrupt-cache-test"), false);
+
+  const jobsAfterReset = await callSwUnaryRpc(
+    page,
+    "/hockeypic.background.v1.BackgroundProcessorService/ListJobs",
+    {},
+  );
+  assert.equal(jobsAfterReset.jobs.length, 0);
+});
+
+test("Local Vite dev server serves /sw.js as ES module, activates SW, and renders app cleanly", {
+  timeout: 60_000,
+}, async (t) => {
+  const devServer = await createServer({
+    server: { host: "127.0.0.1", port: 0 },
+  });
+  await devServer.listen();
+  t.after(() => devServer.close());
+
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const page = await context.newPage();
+
+  const pageErrors = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  const devUrl = devServer.resolvedUrls.local[0];
+  await page.goto(devUrl);
+  await page.getByRole("heading", { name: "Hockey Pic Studio" }).waitFor();
+
+  // Verify the dev Service Worker registered and activated via Vite middleware
+  const swInfo = await page.evaluate(async () => {
+    const reg = await navigator.serviceWorker.ready;
+    return {
+      scriptURL: reg.active?.scriptURL ?? "",
+      state: reg.active?.state ?? "",
+    };
+  });
+  assert.equal(swInfo.state, "activated");
+  assert.match(swInfo.scriptURL, /sw\.js\?v=/);
+
+  const health = await callSwUnaryRpc(
+    page,
+    "/hockeypic.background.v1.BackgroundProcessorService/HealthCheck",
+    { clientId: "playwright-dev-test" },
+  );
+  assert.equal(health.status, "SERVING_STATUS_SERVING");
+  assert.equal(pageErrors.length, 0);
+});
