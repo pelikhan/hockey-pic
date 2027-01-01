@@ -869,6 +869,10 @@ const PhotoCard = memo(function PhotoCard({
   const isPanoramic = isActivePanoramicPhoto(photo);
   const effectivePano = isPanoramic ? resolveEffectivePanoramicAction(photo) : null;
   const canToggleAutoCrop = Boolean(photo.autoCrop?.applied || photo.disableAutoCrop);
+  const burstPosition = `${Math.max(
+    0,
+    Math.min(100, (photo.burstIndex / (photo.burstSize - 1)) * 100),
+  )}%`;
   // Only the active card is in the tab order; arrow keys move between cards.
   const tabIndex = isActive ? 0 : -1;
 
@@ -1018,10 +1022,19 @@ const PhotoCard = memo(function PhotoCard({
           <span className="card__exif num">
             <span>{exif || photo.fileName}</span>
             {photo.burstSize > 1 && (
-              <span className="card__burst">
+              <span
+                className="card__burst"
+                data-leader={photo.isBurstLeader || undefined}
+                title={`Capture burst · frame ${photo.burstIndex + 1} of ${photo.burstSize}${photo.isBurstLeader ? " · lead frame" : ""}`}
+              >
                 <Layers size={12} />
-                <span className="sr-only">Burst photo </span>
+                <span className="sr-only">Burst frame </span>
                 {photo.burstIndex + 1}/{photo.burstSize}
+                <span
+                  className="card__burst-track"
+                  aria-hidden="true"
+                  style={{ "--burst-position": burstPosition } as CSSProperties}
+                />
               </span>
             )}
           </span>

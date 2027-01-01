@@ -1643,6 +1643,37 @@ button.timeline__slot:focus-visible {
   position: relative;
 }
 
+.card__burst-track {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  inline-size: 32px;
+  block-size: 5px;
+  border-radius: 999px;
+  background: repeating-linear-gradient(
+    to right,
+    var(--line-specular) 0 2px,
+    transparent 2px 4px
+  );
+}
+
+.card__burst-track::after {
+  position: absolute;
+  inset-block-start: -2px;
+  inset-inline-start: var(--burst-position, 0%);
+  inline-size: 7px;
+  block-size: 7px;
+  border: 1px solid var(--surface-2);
+  border-radius: 50%;
+  background: var(--accent);
+  content: "";
+  transform: translateX(-50%);
+}
+
+.card__burst[data-leader="true"] .card__burst-track::after {
+  background: var(--pass);
+}
+
 .card__actions {
   position: absolute;
   inset-block-start: 6px;
