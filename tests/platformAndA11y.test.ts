@@ -13,12 +13,9 @@ import { PlatformGateModal } from "../src/components/PlatformGateModal";
 import { issueDiagnostics } from "../src/components/ReportIssue";
 import { PipelineHeader, type PipelineHeaderProps } from "../src/components/PipelineHeader";
 import { FunnelTelemetry, type FunnelTelemetryProps } from "../src/components/FunnelTelemetry";
-import { RosterCoverageBar } from "../src/components/RosterCoverageBar";
 import { SaveStatus } from "../src/components/SaveStatus";
 import { filterAndSortPhotos, DEFAULT_GALLERY_VIEW } from "../src/components/photoPresentation";
-import { normalizeJerseyNumber, parseRosterCsv } from "../src/components/rosterCsv";
-import { updatePortfolio } from "../src/components/WeightControls";
-import { DEFAULT_PORTFOLIO_CONFIG, type PhotoRecord, type PipelineProgress } from "../src/types";
+import { SNOKING_TEAM_PRESETS, type PhotoRecord, type PipelineProgress } from "../src/types";
 import { createInitialProgress } from "../src/pipeline/pipelineController";
 
 const MAC_UA =
@@ -247,25 +244,6 @@ describe("Funnel telemetry", () => {
   });
 });
 
-describe("Roster coverage bar", () => {
-  it("shows a player's jersey number and photo count without their name", () => {
-    const markup = renderToStaticMarkup(createElement(RosterCoverageBar, {
-      coverage: [{
-        player: { team: "Sample team", jerseyNumber: "21", playerName: "Sample player" },
-        selectedCount: 2, candidateCount: 2, missingPortraits: 0, missingBody: 0,
-        bestScore: null, bestPhotoId: null, status: "met",
-      }],
-      totalCount: 2, unassignedCount: 0, preferredMinPerPlayer: 2,
-      activeFilter: "all", hasRoster: true, onFilterChange: vi.fn(),
-    }));
-
-    expect(markup).toContain('<span class="num">#21</span>');
-    expect(markup).toContain('<span class="pill__count num" aria-hidden="true">2</span>');
-    expect(markup).toContain('<span class="sr-only">, 2 photos');
-    expect(markup).not.toContain("Sample player");
-  });
-});
-
 describe("Save and import actions", () => {
   it("labels the progress bar with the local finish time once export speed is known", () => {
     const render = (completed: number, estimate?: { secondsLeft: number; finishAtMs: number }) =>
@@ -287,15 +265,23 @@ describe("Save and import actions", () => {
   const header = (platformReport: PlatformGateReport, phase: PipelineHeaderProps["phase"], selectedCount = 2, isSaving = false, enhancedFolder: string | null = null) => {
     const noop = vi.fn();
     return renderToStaticMarkup(createElement(PipelineHeader, {
-      platformReport, phase, selectedCount, isSaving, photoCount: 10, rosterCount: 0,
-      teams: [], selectedTeamId: "", teamJersey: null, canReset: true,
+      platformReport, phase, selectedCount, isSaving, photoCount: 10,
+      teams: SNOKING_TEAM_PRESETS, selectedTeamId: SNOKING_TEAM_PRESETS[0].id, teamJersey: null, canReset: true,
       onSelectTeam: noop, onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
       onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
-      onOpenRoster: noop, onSave: noop, onOpenDiagnostics: noop,
+      onSave: noop, onOpenDiagnostics: noop,
       enhancedFolder, enhanceAfterRun: false, onChooseEnhancedFolder: noop,
       onEnhanceAfterRun: noop, onEnhanceNow: noop, onBackgroundBlur: noop,
     }));
   };
+
+  it("keeps team and jersey color selectors without a roster action", async () => {
+    const markup = header(await runPlatformPreflight(chromeScope()), "idle");
+    expect(markup).toContain(">14UAA Girls</option>");
+    expect(markup).toContain(">18C Szabo</option>");
+    expect(markup).toContain(">Our jerseys</label>");
+    expect(markup).not.toMatch(/Roster|Meta\+R/);
+  });
 
   it("links to the GitHub repository and the privacy page", async () => {
     vi.stubEnv("VITE_PUBLISHED_COMMIT_SHA", undefined);
@@ -344,7 +330,7 @@ describe("Save and import actions", () => {
     expect(saveButton("layer2_pose")).not.toContain('aria-disabled="true"');
     expect(saveButton("paused")).not.toContain('aria-disabled="true"');
     expect(saveButton("grouping_bursts", 0)).toContain('aria-disabled="true"');
-    expect(saveButton("layer3_vlm", 2, true)).toContain('aria-disabled="true"');
+    expect(saveButton("layer3_siglip", 2, true)).toContain('aria-disabled="true"');
     expect(saveButton("scanning")).toContain('aria-disabled="true"');
   });
 
@@ -372,18 +358,16 @@ describe("PlatformGateModal", () => {
       report,
       phase: "complete",
       modelLoads: {
-        jersey_ocr: {
-          stage: "jersey_ocr", state: "failed", precision: "fp16",
+        siglip: {
+          stage: "siglip", state: "failed", precision: "fp16",
           attempt: 2, elapsedMs: 3120, filesStarted: 9, filesLoaded: 6,
         },
       },
       modelFailures: {
-        jersey_ocr: "Failed to fetch huggingface.co/config.json?secret=private",
         siglip: "WebGPU buffer allocation failed for /private/photo.jpg",
       },
     });
-    expect(diagnostics).toContain("Jersey OCR: Hugging Face download failed");
-    expect(diagnostics).toContain("Jersey OCR load: failed, fp16, attempt 2, 6/9 files, 3120 ms");
+    expect(diagnostics).toContain("Action load: failed, fp16, attempt 2, 6/9 files, 3120 ms");
     expect(diagnostics).toContain("Action: Memory allocation failed");
     expect(diagnostics).toContain("shader-f16: true");
     expect(diagnostics).not.toMatch(/private|metal-3|photo\.jpg|secret/);
@@ -418,34 +402,7 @@ describe("PlatformGateModal", () => {
 });
 
 describe("studio input rules", () => {
-  it("parses quoted roster CSV and reports bad rows by line", () => {
-    const result = parseRosterCsv(
-      '\uFEFFteam,jersey_number,player_name\r\nStars,07,"Chen, Maya"\r\nStars,7,Ava\r\nStars,x,Zoe\r\n',
-    );
-    expect(result.players).toEqual([
-      { team: "Stars", jerseyNumber: "7", playerName: "Chen, Maya" },
-    ]);
-    expect(result.errors).toHaveLength(2);
-    expect(result.errors[0]).toMatch(/^Line 3:/);
-    expect(result.errors[1]).toMatch(/^Line 4:/);
-    expect(normalizeJerseyNumber("#00")).toBe("00");
-  });
-
-  it("keeps per-player quotas in order", () => {
-    expect(updatePortfolio(DEFAULT_PORTFOLIO_CONFIG, "minBodyPerPlayer", 5)).toMatchObject({
-      minPortraitsPerPlayer: 1,
-      minBodyPerPlayer: 5,
-      preferredMinPerPlayer: 6,
-    });
-    expect(updatePortfolio(DEFAULT_PORTFOLIO_CONFIG, "softMaxPerPlayer", 1)).toMatchObject({
-      softMaxPerPlayer: 1,
-      preferredMinPerPlayer: 1,
-      minPortraitsPerPlayer: 1,
-      minBodyPerPlayer: 0,
-    });
-  });
-
-  it("lets a manual assignment override the detected player", () => {
+  it("lets a manual assignment be found by jersey or name", () => {
     const photo = {
       id: "a",
       fileName: "0Q2A0001.JPG",
@@ -457,10 +414,9 @@ describe("studio input rules", () => {
       manualJerseyNumber: "14",
       manualPlayerName: "Claire",
     } as unknown as PhotoRecord;
-    const find = (player: string) =>
-      filterAndSortPhotos([photo], { ...DEFAULT_GALLERY_VIEW, filter: "all", player });
-    expect(find("stars::14")).toHaveLength(1);
-    expect(find("stars::7")).toHaveLength(0);
-    expect(find("unassigned")).toHaveLength(0);
+    const find = (query: string) =>
+      filterAndSortPhotos([photo], { ...DEFAULT_GALLERY_VIEW, filter: "assigned", query });
+    expect(find("#14 Claire")).toHaveLength(1);
+    expect(find("#29")).toHaveLength(0);
   });
 });

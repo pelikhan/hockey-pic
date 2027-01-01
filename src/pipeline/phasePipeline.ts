@@ -25,10 +25,7 @@ export type PhaseId =
   | "player_sharp"
   | "distinct"
   | "action"
-  | "panoramic_verify"
-  | "jersey_ocr"
-  | "jersey_finalists"
-  | "jersey_recovery";
+  | "panoramic_verify";
 
 export interface MemoryBlobCache {
   thumbnails: Map<string, Blob>;

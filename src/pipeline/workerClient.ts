@@ -1,22 +1,17 @@
 import type {
   BoundingBoxNormalized,
   FramingType,
-  GameJersey,
   GroupSubjectSharpnessInput,
   InferenceWorkerRequest,
   InferenceWorkerResponse,
-  JerseyOcrInferenceResult,
   Keypoint2D,
   Layer2PoseAnalysis,
-  Layer3SemanticAnalysis,
   MetricsWorkerAnalyzeSuccess,
   MetricsWorkerPanoramicFocusSuccess,
   MetricsWorkerPlayerSharpSuccess,
   MetricsWorkerRequest,
   MetricsWorkerResponse,
   ModelLoadDiagnostic,
-  PipelineConfig,
-  RosterPlayer,
   SiglipEmbeddingRequest,
   SiglipEmbeddingResult,
   SiglipGroupScores,
@@ -372,7 +367,7 @@ interface QueuedInferenceJob {
 
 /**
  * Dedicated single-worker WebGPU inference client for Layer 2 (YOLOv8n-pose)
- * and Layer 3 (SigLIP-2 + Qwen3-VL-2B in-browser WebGPU VLM), ensuring serialized
+ * and Layer 3 (SigLIP-2 action scoring), ensuring serialized
  * GPU command queue access within the M5 24 GB unified memory budget.
  */
 export class InferenceWorkerClient {
@@ -449,10 +444,10 @@ export class InferenceWorkerClient {
   }
 
   private nextJobIndex(): number {
-    // Keep upstream Pose & Eyes moving ahead of streamed Jersey OCR / Action when both are
+    // Keep upstream Pose & Eyes moving ahead of Action when both are
     // waiting on the single WebGPU worker, while preserving FIFO order for all other work.
     const headType = this.queue[0]?.request.type;
-    if (headType === "run_layer3_siglip" || headType === "run_layer3_jersey_ocr") {
+    if (headType === "run_layer3_siglip") {
       const poseIdx = this.queue.findIndex((job) => job.request.type === "run_layer2_pose");
       if (poseIdx > 0) return poseIdx;
     }
@@ -631,63 +626,6 @@ export class InferenceWorkerClient {
         : {}),
       siglipFallbackReason: res.siglipFallbackReason ?? null,
     };
-  }
-
-  async runLayer3JerseyOcr(
-    params: {
-      photoId: string;
-      imageBlob: Blob;
-      jerseyCropBox: BoundingBoxNormalized | null;
-      primaryKeypoints?: Keypoint2D[] | null;
-      primarySubjectBox?: BoundingBoxNormalized | null;
-      gameJersey: GameJersey | null;
-      config: PipelineConfig;
-      rosterHint: RosterPlayer[];
-    },
-    signal?: AbortSignal,
-  ): Promise<JerseyOcrInferenceResult> {
-    const res = await this.send<
-      Extract<InferenceWorkerResponse, { type: "layer3_jersey_ocr_result" }>
-    >(
-      (requestId) => ({
-        type: "run_layer3_jersey_ocr",
-        requestId,
-        ...params,
-      }),
-      signal,
-    );
-    return res.result;
-  }
-
-  async runLayer3Vlm(
-    params: {
-      photoId: string;
-      imageBlob: Blob;
-      jerseyCropBox: BoundingBoxNormalized | null;
-      primaryKeypoints?: Keypoint2D[] | null;
-      primarySubjectBox?: BoundingBoxNormalized | null;
-      gameJersey: GameJersey | null;
-      config: PipelineConfig;
-      rosterHint: RosterPlayer[];
-    },
-    signal?: AbortSignal,
-  ): Promise<
-    Omit<
-      Layer3SemanticAnalysis,
-      "siglipActionScore" | "siglipPortraitScore" | "siglipFramingScore"
-    >
-  > {
-    const res = await this.send<
-      Extract<InferenceWorkerResponse, { type: "layer3_vlm_result" }>
-    >(
-      (requestId) => ({
-        type: "run_layer3_vlm",
-        requestId,
-        ...params,
-      }),
-      signal,
-    );
-    return res.semantic;
   }
 
   async unloadModels(signal?: AbortSignal): Promise<void> {

@@ -1,17 +1,12 @@
 import {
   AutoModel,
   AutoProcessor,
-  AutoTokenizer,
-  AutoModelForImageTextToText,
-  Florence2ForConditionalGeneration,
   RawImage,
   SiglipVisionModel,
   Tensor,
   env,
   pipeline,
-  type ImageToTextPipeline,
   type PreTrainedModel,
-  type PreTrainedTokenizer,
   type Processor,
   type ProgressCallback,
   type ProgressInfo,
@@ -21,15 +16,9 @@ import {
 
 import type {
   BoundingBoxNormalized,
-  GameJersey,
-  JerseyOcrInferenceResult,
-  Keypoint2D,
   Layer2PoseAnalysis,
-  Layer3SemanticAnalysis,
   ModelLoadDiagnostic,
-  PipelineConfig,
   PoseDetection,
-  RosterPlayer,
   SiglipEmbeddingRequest,
   SiglipEmbeddingResult,
   SiglipGroupScores,
@@ -37,15 +26,6 @@ import type {
   WebGpuCapabilityReport,
 } from "../types";
 import { selectVitPoseMaxDetections } from "./groupInteraction";
-import {
-  applyHockeyIdentityHeuristics,
-  buildHockeyVlmPrompt,
-  detectOpponentTorsoFromRgb,
-  isGoaliePosition,
-  isSnoKingTargetTeam,
-  parseVlmJsonWithMeta,
-  type VlmSemanticPayload,
-} from "./vlmPrompt";
 import {
   evaluatePoseAndFraming,
   postProcessRtmoPoseOutput,
@@ -59,16 +39,6 @@ import {
   unloadVitPoseRefinementSession,
 } from "./vitposeRefinement";
 import { selectPanoramicVitPosePriorityIndices } from "./panoramicDetection";
-import { buildRectifiedJerseyDetailStripRgba, warpRectifiedCropRgba } from "./jerseyRoi";
-import {
-  DEFAULT_JERSEY_OCR_MODEL_ID,
-  computePrimaryPlayerOcrCropBox,
-  interpretJerseyOcrReads,
-  mapFlorenceOcrRegionsToReads,
-  planJerseyOcrRois,
-  type JerseyOcrRawRead,
-} from "./jerseyOcr";
-import { applyTeamJersey } from "./teamJersey";
 import { defaultExifMetadata } from "./canonContainer";
 import { computeLayer1MetricsFromRgba } from "./imageMetrics";
 import { createModelCache } from "./modelCache";
@@ -334,107 +304,13 @@ interface SiglipModelSession {
   fastTextBank?: CachedSiglipTextBank | null;
 }
 
-type JerseyOcrModelSession =
-  | {
-      kind: "florence2";
-      modelId: string;
-      model: PreTrainedModel;
-      processor: Processor;
-      tokenizer: PreTrainedTokenizer;
-    }
-  | {
-      kind: "image_to_text";
-      modelId: string;
-      recognizer: ImageToTextPipeline;
-    };
-
-interface VlmModelSession {
-  modelId: string;
-  device: RuntimeDevice;
-  model: PreTrainedModel;
-  processor: Processor;
-}
-
 type VisionStage = "pose" | "encoder";
-type ModelStage = VisionStage | "siglip" | "jersey_ocr" | "vlm";
+type ModelStage = VisionStage | "siglip";
 
 let cachedCapabilities: WebGpuCapabilityReport | null = null;
 const visionSessions: Partial<Record<VisionStage, VisionModelSession>> = {};
 let siglipSession: SiglipModelSession | null = null;
-let jerseyOcrSession: JerseyOcrModelSession | null = null;
-let vlmSession: VlmModelSession | null = null;
 const failedModelLoads = new Map<string, string>();
-// Tracks a confirmed active target-team goalie number seen during the current game session
-// so subsequent front-facing goalie frames (where back numbers are never visible) inherit it.
-const inferredActiveGoalieByTeam = new Map<string, string>();
-
-function normalizeGoalieTeamKey(teamName: string): string {
-  return teamName
-    .toLowerCase()
-    .split(":")[0]
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-function getKnownActiveGoalie(config: PipelineConfig): string | null {
-  const key = normalizeGoalieTeamKey(config.targetTeamName);
-  if (!key) {
-    return null;
-  }
-  return inferredActiveGoalieByTeam.get(key) ?? null;
-}
-
-function recordConfirmedActiveGoalie(
-  payload: VlmSemanticPayload,
-  config: PipelineConfig,
-  rosterHint: RosterPlayer[],
-): void {
-  const targetKey = normalizeGoalieTeamKey(config.targetTeamName);
-  if (!targetKey || rosterHint.length === 0) {
-    return;
-  }
-  const targetGoalieNumbers = new Set(
-    rosterHint
-      .filter((r) => {
-        if (!isGoaliePosition(r.position)) {
-          return false;
-        }
-        const rKey = normalizeGoalieTeamKey(r.team);
-        return (
-          !rKey ||
-          rKey === targetKey ||
-          rKey.includes(targetKey) ||
-          targetKey.includes(rKey)
-        );
-      })
-      .map((r) => r.jerseyNumber.trim()),
-  );
-  if (targetGoalieNumbers.size === 0) {
-    return;
-  }
-  for (const player of payload.detectedPlayers) {
-    if (!player.jerseyNumber || player.confidence < 0.7) {
-      continue;
-    }
-    const num = player.jerseyNumber.trim();
-    if (!targetGoalieNumbers.has(num)) {
-      continue;
-    }
-    if (player.team) {
-      const pKey = normalizeGoalieTeamKey(player.team);
-      if (
-        pKey &&
-        pKey !== targetKey &&
-        !pKey.includes(targetKey) &&
-        !targetKey.includes(pKey)
-      ) {
-        continue;
-      }
-    }
-    inferredActiveGoalieByTeam.set(targetKey, num);
-    return;
-  }
-}
 
 function modelFailureKey(stage: ModelStage, modelId: string): string {
   return `${stage}:${modelId}`;
@@ -444,9 +320,7 @@ function hasOtherResidentSessions(stage: ModelStage): boolean {
   return Boolean(
     (stage !== "encoder" && visionSessions.encoder) ||
     (stage !== "pose" && (visionSessions.pose || hasActiveVitPoseRefinementSession())) ||
-    (stage !== "siglip" && siglipSession) ||
-    (stage !== "jersey_ocr" && jerseyOcrSession) ||
-    (stage !== "vlm" && vlmSession),
+    (stage !== "siglip" && siglipSession),
   );
 }
 
@@ -464,8 +338,6 @@ async function unloadOtherSessions(stage: ModelStage): Promise<void> {
     await unloadVitPoseRefinementSession();
   }
   if (stage !== "siglip") await unloadSiglipSession();
-  if (stage !== "jersey_ocr") await unloadJerseyOcrSession();
-  if (stage !== "vlm") await unloadVlmSession();
 }
 
 // Serializes model residency transitions and GPU session execution
@@ -595,50 +467,17 @@ async function unloadSiglipSession(): Promise<void> {
   }
 }
 
-async function unloadJerseyOcrSession(): Promise<void> {
-  if (!jerseyOcrSession) {
-    return;
-  }
-  const current = jerseyOcrSession;
-  jerseyOcrSession = null;
-  try {
-    if (current.kind === "florence2") {
-      await current.model.dispose();
-    } else {
-      await current.recognizer.dispose();
-    }
-  } catch {
-    // Ignore session disposal errors
-  }
-}
-
-async function unloadVlmSession(): Promise<void> {
-  if (!vlmSession) {
-    return;
-  }
-  const current = vlmSession;
-  vlmSession = null;
-  try {
-    await current.model.dispose();
-  } catch {
-    // Ignore session disposal errors
-  }
-}
-
 /**
  * Releases all resident WebGPU / WASM ONNX inference sessions to free unified memory.
  */
 export async function unloadAllModels(): Promise<void> {
   await serializeInference(async () => {
     failedModelLoads.clear();
-    inferredActiveGoalieByTeam.clear();
     await Promise.all([
       unloadVisionSession("pose"),
       unloadVitPoseRefinementSession(),
       unloadVisionSession("encoder"),
       unloadSiglipSession(),
-      unloadJerseyOcrSession(),
-      unloadVlmSession(),
     ]);
   });
 }
@@ -1324,7 +1163,7 @@ async function loadWebGpuModel<T>(
   const priorError = failedModelLoads.get(key);
   if (priorError !== undefined) throw new Error(priorError);
 
-  const label = stage === "siglip" ? "Action" : "Jersey OCR";
+  const label = "Action";
   const caps = await getCapabilities();
   const precision: ModelLoadDiagnostic["precision"] = caps.fp16Supported ? "fp16" : "fp32";
   const context = { modelId, precision, ...caps, transformers: env.version, runtime: env.backends.onnx.versions };
@@ -1356,8 +1195,6 @@ async function loadWebGpuModel<T>(
         }
         forward?.(info);
       },
-      // ORT assigns some shape operations to the host even in a WebGPU session.
-      // Banning those nodes prevents Florence from initializing at all.
       session_options: { executionProviders: ["webgpu"] },
     }, precision);
     const ready = diagnostic("ready");
@@ -1401,103 +1238,6 @@ async function ensureSiglipSession(
     return { modelId, device: options.device, classifier, fastTextBank };
   });
   return siglipSession;
-}
-
-async function ensureJerseyOcrSession(
-  modelId: string,
-  onProgress?: ModelProgressCallback,
-): Promise<JerseyOcrModelSession> {
-  if (jerseyOcrSession && jerseyOcrSession.modelId === modelId) {
-    return jerseyOcrSession;
-  }
-  await unloadJerseyOcrSession();
-  jerseyOcrSession = await loadWebGpuModel<JerseyOcrModelSession>(
-    "jersey_ocr", modelId, onProgress, async (options, dtype) => {
-      if (!modelId.toLowerCase().includes("florence-2")) {
-        const recognizer = await pipeline("image-to-text", modelId, { ...options, dtype });
-        return { kind: "image_to_text", modelId, recognizer };
-      }
-      const { progress_callback } = options;
-      const [processor, tokenizer] = await Promise.all([
-        AutoProcessor.from_pretrained(modelId, { progress_callback }),
-        AutoTokenizer.from_pretrained(modelId, { progress_callback }),
-      ]);
-      const model = await Florence2ForConditionalGeneration.from_pretrained(modelId, {
-        ...options,
-        dtype: {
-          embed_tokens: dtype,
-          vision_encoder: dtype,
-          encoder_model: "q4",
-          decoder_model_merged: "q4",
-        },
-      });
-      return { kind: "florence2", modelId, model, processor, tokenizer };
-    },
-  );
-  return jerseyOcrSession;
-}
-
-async function loadVlmSessionOnce(
-  modelId: string,
-  onProgress?: ModelProgressCallback,
-): Promise<VlmModelSession> {
-  const caps = await getCapabilities();
-  const progress_callback = createProgressBridge(modelId, onProgress);
-
-  const processor = await AutoProcessor.from_pretrained(modelId, {
-    progress_callback,
-  });
-
-  // There is no CPU fallback: a 2B model would need minutes per photo there.
-  if (!caps.webgpuAvailable) throw new Error("The jersey model needs WebGPU.");
-  const model = await AutoModelForImageTextToText.from_pretrained(modelId, {
-    device: "webgpu",
-    dtype: caps.fp16Supported ? "q4f16" : "q4",
-    progress_callback,
-  });
-  return { modelId, device: "webgpu", model, processor };
-}
-
-async function ensureVlmSession(
-  modelId: string,
-  onProgress?: ModelProgressCallback,
-): Promise<VlmModelSession> {
-  if (vlmSession && vlmSession.modelId === modelId) {
-    return vlmSession;
-  }
-
-  const failKey = modelFailureKey("vlm", modelId);
-  const priorError = failedModelLoads.get(failKey);
-  if (priorError !== undefined) {
-    throw new Error(priorError);
-  }
-
-  await unloadVlmSession();
-
-  try {
-    vlmSession = await loadVlmSessionOnce(modelId, onProgress);
-    return vlmSession;
-  } catch (err) {
-    if (
-      hasOtherResidentSessions("vlm") &&
-      !isLikelyNetworkOrNotFoundError(err)
-    ) {
-      await unloadOtherSessions("vlm");
-      try {
-        vlmSession = await loadVlmSessionOnce(modelId, onProgress);
-        return vlmSession;
-      } catch (retryErr) {
-        const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
-        failedModelLoads.set(failKey, msg);
-        onProgress?.(modelId, 100, "Unavailable — using fallback");
-        throw retryErr;
-      }
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    failedModelLoads.set(failKey, msg);
-    onProgress?.(modelId, 100, "Unavailable — using fallback");
-    throw err;
-  }
 }
 
 /**
@@ -2303,505 +2043,6 @@ export async function runSiglipZeroShot(
         ...computeDeterministicSiglipFallback(rawImage),
         siglipFallbackReason: describeFallback("SigLIP", err),
       };
-    }
-  });
-}
-
-/**
- * Places the jersey crop below the full frame on one canvas. One image keeps the prompt
- * short, and some exported vision models accept only one image per prompt.
- */
-export function stackRgbImages(top: RawImage, bottom: RawImage, gap = 12): RawImage {
-  const width = Math.max(top.width, bottom.width);
-  const height = top.height + gap + bottom.height;
-  const data = new Uint8ClampedArray(width * height * 3);
-  let row = 0;
-  for (const image of [top, bottom]) {
-    const stride = image.width * 3;
-    for (let y = 0; y < image.height; y += 1) {
-      data.set(image.data.subarray(y * stride, (y + 1) * stride), (row + y) * width * 3);
-    }
-    row += image.height + gap;
-  }
-  return new RawImage(data, width, height, 3);
-}
-
-function rgbaToRawImageRgb(
-  rgba: Uint8ClampedArray,
-  width: number,
-  height: number,
-): RawImage {
-  const rgb = new Uint8ClampedArray(width * height * 3);
-  for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
-    rgb[j] = rgba[i]!;
-    rgb[j + 1] = rgba[i + 1]!;
-    rgb[j + 2] = rgba[i + 2]!;
-  }
-  return new RawImage(rgb, width, height, 3);
-}
-
-function extractImageToTextString(output: unknown): string {
-  if (Array.isArray(output)) {
-    const first = output[0] as { generated_text?: unknown } | undefined;
-    return typeof first?.generated_text === "string" ? first.generated_text : "";
-  }
-  if (output && typeof output === "object" && "generated_text" in output) {
-    const text = (output as { generated_text?: unknown }).generated_text;
-    return typeof text === "string" ? text : "";
-  }
-  return "";
-}
-
-/**
- * Runs the lightweight Stage 3B-1 jersey OCR front-end (e.g. `onnx-community/Florence-2-base-ft`)
- * on primary-player crops so `Qwen3-VL-2B` only handles ambiguous frames.
- */
-export async function runJerseyOcrInference(
-  imageBlob: Blob,
-  jerseyCropBox: BoundingBoxNormalized | null,
-  gameJersey: GameJersey | null,
-  config: PipelineConfig,
-  rosterHint: RosterPlayer[],
-  onProgress?: ModelProgressCallback,
-  primaryKeypoints?: Keypoint2D[] | null,
-  primarySubjectBox?: BoundingBoxNormalized | null,
-): Promise<JerseyOcrInferenceResult> {
-  configureTransformersEnv();
-
-  const modelId = config.jerseyOcrModelId?.trim() || DEFAULT_JERSEY_OCR_MODEL_ID;
-
-  return serializeInference(async () => {
-    const rawImage = await decodeImageSafely(imageBlob);
-    if (!rawImage) {
-      return interpretJerseyOcrReads({
-        reads: [],
-        roster: rosterHint,
-        targetTeamName: config.targetTeamName,
-        gameJersey,
-        modelId,
-        primarySubjectBox,
-      });
-    }
-
-    const rgbFull = rawImage.rgb();
-    const rawCrop = jerseyCropBox
-      ? cropRawImageNormalized(rgbFull, jerseyCropBox)
-      : null;
-
-    const isOpponentTorso = Boolean(
-      rawCrop &&
-        isSnoKingTargetTeam(config.targetTeamName) &&
-        detectOpponentTorsoFromRgb(
-          new Uint8ClampedArray(rawCrop.data),
-          rawCrop.width,
-          rawCrop.height,
-        ),
-    );
-    if (isOpponentTorso || (gameJersey?.mainPlayer && gameJersey.mainPlayer !== gameJersey.team)) {
-      return interpretJerseyOcrReads({
-        reads: [],
-        roster: rosterHint,
-        targetTeamName: config.targetTeamName,
-        gameJersey,
-        isOpponentTorso,
-        modelId,
-        primarySubjectBox,
-      });
-    }
-
-    const session = await ensureJerseyOcrSession(modelId, onProgress);
-
-    if (session.kind === "florence2") {
-      const playerCropBox = computePrimaryPlayerOcrCropBox(
-        primarySubjectBox,
-        jerseyCropBox,
-      );
-      if (!playerCropBox) {
-        return interpretJerseyOcrReads({
-          reads: [],
-          roster: rosterHint,
-          targetTeamName: config.targetTeamName,
-          gameJersey,
-          isOpponentTorso,
-          modelId,
-          primarySubjectBox,
-        });
-      }
-
-      const cropImg = cropRawImageNormalized(rgbFull, playerCropBox);
-      if (!cropImg) {
-        return interpretJerseyOcrReads({
-          reads: [],
-          roster: rosterHint,
-          targetTeamName: config.targetTeamName,
-          gameJersey,
-          isOpponentTorso,
-          modelId,
-          primarySubjectBox,
-        });
-      }
-      const task = "<OCR_WITH_REGION>";
-      const flProc = session.processor as Processor & {
-        construct_prompts: (t: string) => string[];
-        post_process_generation: (
-          text: string,
-          t: string,
-          size: [number, number],
-        ) => Record<string, { labels?: string[]; quad_boxes?: number[][] }>;
-      };
-      const prompts = flProc.construct_prompts(task);
-      let textInputs: Record<string, unknown> | null = null;
-      let visionInputs: Record<string, unknown> | null = null;
-      let generatedIds: unknown = null;
-      let generatedText: string;
-      try {
-        textInputs = session.tokenizer(prompts) as unknown as Record<string, unknown>;
-        visionInputs = (await session.processor(cropImg)) as Record<string, unknown>;
-        generatedIds = await session.model.generate({
-          ...textInputs,
-          ...visionInputs,
-          max_new_tokens: 64,
-        });
-        generatedText =
-          session.tokenizer.batch_decode(generatedIds as Tensor, {
-            skip_special_tokens: false,
-          })[0] ?? "";
-      } finally {
-        disposeTensors(textInputs);
-        disposeTensors(visionInputs);
-        disposeTensors(generatedIds);
-      }
-      const parsed = flProc.post_process_generation(
-        generatedText,
-        task,
-        cropImg.size as [number, number],
-      );
-      const ocrRegion = parsed[task] ?? {};
-      const reads = mapFlorenceOcrRegionsToReads(
-        ocrRegion.labels ?? [],
-        ocrRegion.quad_boxes ?? [],
-        cropImg.width,
-        cropImg.height,
-      );
-
-      const decision = interpretJerseyOcrReads({
-        reads,
-        roster: rosterHint,
-        targetTeamName: config.targetTeamName,
-        gameJersey,
-        isOpponentTorso,
-        modelId,
-        primarySubjectBox,
-      });
-      if (decision.resolved) {
-        recordConfirmedActiveGoalie(decision.semantic, config, rosterHint);
-      }
-      return { ...decision, inferenceRan: true };
-    }
-
-    const plans = planJerseyOcrRois(
-      primaryKeypoints,
-      primarySubjectBox,
-      jerseyCropBox,
-      rawImage.width,
-      rawImage.height,
-    );
-    if (plans.length === 0) {
-      return interpretJerseyOcrReads({
-        reads: [],
-        roster: rosterHint,
-        targetTeamName: config.targetTeamName,
-        gameJersey,
-        modelId,
-        primarySubjectBox,
-      });
-    }
-
-    const rgbaFull =
-      rawImage.channels === 4
-        ? rawImage.data instanceof Uint8ClampedArray
-          ? rawImage.data
-          : new Uint8ClampedArray(rawImage.data)
-        : new Uint8ClampedArray(rawImage.clone().rgba().data);
-
-    const reads: JerseyOcrRawRead[] = [];
-
-    for (const plan of plans) {
-      const warpedRgba = warpRectifiedCropRgba(
-        rgbaFull,
-        rawImage.width,
-        rawImage.height,
-        plan.roi,
-        plan.outWidth,
-        plan.outHeight,
-      );
-      const cropImage = rgbaToRawImageRgb(warpedRgba, plan.outWidth, plan.outHeight);
-      const rawOut = await session.recognizer(cropImage, {
-        max_new_tokens: plan.kind === "nameplate" ? 16 : 8,
-      });
-      const text = extractImageToTextString(rawOut).trim();
-      reads.push({
-        kind: plan.kind,
-        text,
-        roiConfidence: plan.roi.confidence,
-        box: plan.roi.box,
-      });
-
-      // Early exit after `back_number` when it alone yields an unambiguous roster match.
-      if (plan.kind === "back_number" && text.length > 0) {
-        const earlyDecision = interpretJerseyOcrReads({
-          reads,
-          roster: rosterHint,
-          targetTeamName: config.targetTeamName,
-          gameJersey,
-          isOpponentTorso,
-          modelId,
-          primarySubjectBox,
-        });
-        if (earlyDecision.resolved) {
-          recordConfirmedActiveGoalie(earlyDecision.semantic, config, rosterHint);
-          return { ...earlyDecision, inferenceRan: true };
-        }
-      }
-    }
-
-    const decision = interpretJerseyOcrReads({
-      reads,
-      roster: rosterHint,
-      targetTeamName: config.targetTeamName,
-      gameJersey,
-      isOpponentTorso,
-      modelId,
-      primarySubjectBox,
-    });
-    if (decision.resolved) {
-      recordConfirmedActiveGoalie(decision.semantic, config, rosterHint);
-    }
-    return { ...decision, inferenceRan: true };
-  });
-}
-
-/**
- * Runs Stage 3B in-browser WebGPU Generative VLM (`Qwen3-VL-2B-Instruct-ONNX`)
- * for jersey/helmet/sleeve number reading & hockey action semantics.
- */
-export async function runVlmInference(
-  imageBlob: Blob,
-  jerseyCropBox: BoundingBoxNormalized | null,
-  gameJersey: GameJersey | null,
-  config: PipelineConfig,
-  rosterHint: RosterPlayer[],
-  onProgress?: ModelProgressCallback,
-  primaryKeypoints?: Keypoint2D[] | null,
-  primarySubjectBox?: BoundingBoxNormalized | null,
-): Promise<
-  Omit<
-    Layer3SemanticAnalysis,
-    "siglipActionScore" | "siglipPortraitScore" | "siglipFramingScore"
-  >
-> {
-  configureTransformersEnv();
-
-  // Qwen3-VL-2B-Instruct with high-res helmet/sleeve/chest crop
-  return serializeInference(async () => {
-    const rawImage = await decodeImageSafely(imageBlob);
-    if (!rawImage) {
-      return {
-        vlmAnalyzed: false,
-        detectedPlayers: [],
-        actions: ["unknown"],
-        caption: "",
-        vlmCoolnessScore: null,
-        vlmFaceEyesVisible: null,
-        needsJerseyReview: true,
-        modelUsed: null,
-      };
-    }
-
-    const rgbFull = rawImage.rgb();
-    const rawCrop = jerseyCropBox
-      ? cropRawImageNormalized(rgbFull, jerseyCropBox)
-      : null;
-
-    // Bound full image for fast prefill, while keeping jersey/helmet/sleeve crop sharp
-    const fullForVlm = boundRawImageDimensions(rgbFull, 280, 616);
-    let cropForVlm = rawCrop
-      ? boundRawImageDimensions(rawCrop, 336, 560)
-      : null;
-
-    // When COCO-17 keypoints show a leaning/tilted skater, append upright-rectified
-    // jersey/nameplate/sleeve tiles below the player crop so rotated digits & nameplates read cleanly.
-    if (cropForVlm && primaryKeypoints && primaryKeypoints.length > 0) {
-      const rgbaFull =
-        rawImage.channels === 4
-          ? rawImage.data instanceof Uint8ClampedArray
-            ? rawImage.data
-            : new Uint8ClampedArray(rawImage.data)
-          : new Uint8ClampedArray(rawImage.clone().rgba().data);
-      const strip = buildRectifiedJerseyDetailStripRgba(
-        rgbaFull,
-        rawImage.width,
-        rawImage.height,
-        primaryKeypoints,
-        primarySubjectBox ?? jerseyCropBox,
-        cropForVlm.width,
-      );
-      if (strip) {
-        const stripRgbData = new Uint8ClampedArray(strip.width * strip.height * 3);
-        for (let i = 0, j = 0; i < strip.rgba.length; i += 4, j += 3) {
-          stripRgbData[j] = strip.rgba[i]!;
-          stripRgbData[j + 1] = strip.rgba[i + 1]!;
-          stripRgbData[j + 2] = strip.rgba[i + 2]!;
-        }
-        const stripImage = new RawImage(stripRgbData, strip.width, strip.height, 3);
-        cropForVlm = stackRgbImages(cropForVlm, stripImage, 8);
-      }
-    }
-
-    const modelId = config.vlmModelId || "onnx-community/Qwen3-VL-2B-Instruct-ONNX";
-
-    const session = await ensureVlmSession(modelId, onProgress);
-    const prompt = buildHockeyVlmPrompt(
-      config,
-      rosterHint,
-      cropForVlm !== null,
-      true,
-      gameJersey?.team,
-    );
-
-    const vlmImage = cropForVlm ? stackRgbImages(fullForVlm, cropForVlm) : fullForVlm;
-    const userContent = [{ type: "image" }, { type: "text", text: prompt }];
-
-    const chatPrompt = session.processor.apply_chat_template(
-      [
-        {
-          role: "user",
-          // Cast satisfies tokenizer Message content union while the Qwen template reads {type: 'image'|'text'}
-          content: userContent as unknown as string,
-        },
-      ],
-      {
-        tokenize: false,
-        add_generation_prompt: true,
-      },
-    ) as string;
-
-    let inputs: Record<string, unknown> | null = null;
-    let generatedIds: unknown = null;
-
-    try {
-      inputs = await (
-        session.processor as unknown as (
-          text: string,
-          image: RawImage,
-        ) => Promise<Record<string, unknown>>
-      )(chatPrompt, vlmImage);
-
-      generatedIds = await (
-        session.model as unknown as {
-          generate: (args: Record<string, unknown>) => Promise<{
-            slice: (
-              batchSlice: number[] | null,
-              seqSlice: number[],
-            ) => unknown;
-            dims: number[];
-          }>;
-        }
-      ).generate({
-        ...inputs,
-        max_new_tokens: 256,
-        do_sample: false,
-      });
-
-      const inputIdsTensor = inputs.input_ids as { dims: number[] };
-      const promptLen = inputIdsTensor?.dims?.[1] ?? 0;
-      const genTensor = generatedIds as {
-        dims: number[];
-        slice: (
-          b: number[] | null,
-          s: [number, number],
-        ) => Parameters<Processor["batch_decode"]>[0];
-      };
-      const totalSeqLen = genTensor.dims?.[1] ?? promptLen;
-      const newTokens =
-        totalSeqLen > promptLen
-          ? genTensor.slice(null, [promptLen, totalSeqLen])
-          : (generatedIds as Parameters<Processor["batch_decode"]>[0]);
-
-      const decoded = session.processor.batch_decode(newTokens, {
-        skip_special_tokens: true,
-        clean_up_tokenization_spaces: false,
-      });
-
-      const responseText = Array.isArray(decoded) ? decoded[0] ?? "" : String(decoded);
-      const parsedWithMeta = parseVlmJsonWithMeta(
-        responseText,
-        modelId,
-        config.targetTeamName,
-      );
-      let payload = parsedWithMeta.payload;
-
-      // Deterministic pixel check on the primary player's torso crop prevents the 2B VLM
-      // from mislabeling contrasting opponent jerseys (red/orange/gold/purple/teal) as Sno-King.
-      // Run BEFORE goalie/skater identity heuristics so opponent goalies are never attributed to Sno-King.
-      if (
-        rawCrop &&
-        isSnoKingTargetTeam(config.targetTeamName) &&
-        detectOpponentTorsoFromRgb(
-          new Uint8ClampedArray(rawCrop.data),
-          rawCrop.width,
-          rawCrop.height,
-        )
-      ) {
-        let reclassified = false;
-        const correctedPlayers = payload.detectedPlayers.map((player) => {
-          if (player.isPrimary && isSnoKingTargetTeam(player.team)) {
-            reclassified = true;
-            return { ...player, team: "Opponent" };
-          }
-          return player;
-        });
-        if (reclassified) {
-          payload = {
-            ...payload,
-            detectedPlayers: correctedPlayers,
-            needsJerseyReview: true,
-          };
-        }
-      }
-
-      // The operator knows what the team wears, so the measured jersey overrules the model.
-      // Other players are corrected when the result is read, so the setting can still change.
-      if (gameJersey?.mainPlayer) {
-        payload = {
-          ...payload,
-          detectedPlayers: payload.detectedPlayers.flatMap((player) =>
-            player.isPrimary
-              ? applyTeamJersey(
-                  [player],
-                  gameJersey.team,
-                  gameJersey.mainPlayer,
-                  config.targetTeamName,
-                )
-              : [player],
-          ),
-        };
-      }
-
-      const enriched = applyHockeyIdentityHeuristics(
-        payload,
-        config,
-        rosterHint,
-        {
-          primaryIsGoalie: parsedWithMeta.primaryIsGoalie,
-          knownActiveGoalieNumber: getKnownActiveGoalie(config),
-        },
-      );
-      recordConfirmedActiveGoalie(enriched, config, rosterHint);
-      return enriched;
-    } finally {
-      disposeTensors(inputs);
-      disposeTensors(generatedIds);
     }
   });
 }

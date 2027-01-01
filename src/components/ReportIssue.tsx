@@ -36,8 +36,7 @@ export function issueDiagnostics({ report, phase, modelFailures, modelLoads }: R
     `Checks: ${report?.checks.map(({ id, status }) => `${id}=${status}`).join(", ") ?? "pending"}`,
     `WebGPU: ${gpu?.webgpuAvailable ?? "unknown"}, shader-f16: ${gpu?.fp16Supported ?? "unknown"}, max buffer: ${gpu?.maxBufferSizeMb ?? "unknown"} MB`,
     ...Object.values(modelLoads ?? {}).map(load =>
-      `${load.stage === "jersey_ocr" ? "Jersey OCR" : "Action"} load: ${load.state}, ${load.precision}, attempt ${load.attempt}, ${load.filesLoaded}/${load.filesStarted} files, ${load.elapsedMs} ms`),
-    modelFailures?.jersey_ocr && `Jersey OCR: ${failureCategory(modelFailures.jersey_ocr)}`,
+      `Action load: ${load.state}, ${load.precision}, attempt ${load.attempt}, ${load.filesLoaded}/${load.filesStarted} files, ${load.elapsedMs} ms`),
     modelFailures?.siglip && `Action: ${failureCategory(modelFailures.siglip)}`,
   ].filter(Boolean).join("\n");
 }

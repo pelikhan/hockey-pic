@@ -4,7 +4,7 @@
  *
  * Runs live Layer 2 pose detection -> rectified multi-ROI planning -> upright
  * warping -> lightweight OCR inference (`Xenova/trocr-small-printed` by default)
- * -> closed-roster ambiguity gating on local hockey photos (`--dir /Users/peli/pics`).
+ * -> closed-roster ambiguity gating on local hockey photos.
  *
  * Privacy: prints aggregate metrics and anonymized jersey numbers only — never
  * logs local paths, filenames, or player names.
@@ -26,13 +26,20 @@ import {
 
 async function main() {
   const args = parseCliArgs(process.argv.slice(2));
-  const dir = String(args.dir || "/Users/peli/pics");
-  const rosterPath = String(args.roster || "rosters/14UAA.csv");
+  if (args.help) {
+    console.log("Usage: node scripts/eval-jersey-ocr.mjs --dir <photo-dir> --roster <local-csv>");
+    return;
+  }
+  if (typeof args.dir !== "string" || typeof args.roster !== "string") {
+    throw new Error("Pass --dir <photo-dir> and --roster <local-csv>.");
+  }
+  const dir = args.dir;
+  const rosterPath = args.roster;
   const limit = Math.max(1, Number(args.limit) || 40);
   const maxDim = Math.max(256, Number(args["max-dim"]) || 768);
   const poseModelId = String(args["pose-model"] || "onnx-community/yolo26n-pose-ONNX");
-  const ocrModelId = String(args["ocr-model"] || "onnx-community/Florence-2-base-ft");
-  const ocrDtype = String(args["ocr-dtype"] || "q4");
+  const ocrModelId = String(args["ocr-model"] || "Xenova/trocr-small-printed");
+  const ocrDtype = String(args["ocr-dtype"] || (ocrModelId === "Xenova/trocr-small-printed" ? "q8" : "q4"));
   const poseDtype = String(args["pose-dtype"] || "fp16");
 
   registerSrcTsHooks();
@@ -59,13 +66,12 @@ async function main() {
   const {
     AutoModel,
     AutoProcessor,
-    AutoTokenizer,
-    Florence2ForConditionalGeneration,
     RawImage,
     pipeline,
   } = transformers;
   const csvText = readFileSync(path.resolve(rosterPath), "utf8");
   const roster = rosterMod.parseRosterCsv(csvText);
+  if (!roster.length) throw new Error("The roster CSV contains no players.");
   const targetTeam = roster[0]?.team ?? typesMod.DEFAULT_PIPELINE_CONFIG.targetTeamName;
   const allFiles = collectImageFiles(dir);
   const sampled = stratifiedSample(allFiles, limit, dir);
@@ -80,28 +86,11 @@ async function main() {
   const poseLoadMs = performance.now() - tPoseLoad0;
 
   const tOcrLoad0 = performance.now();
-  const isFlorence = ocrModelId.toLowerCase().includes("florence-2");
   const isMgpStr = ocrModelId.toLowerCase().includes("mgp-str");
   let ocrPipe = null;
-  let flProcessor = null;
-  let flTokenizer = null;
-  let flModel = null;
   let mgpProcessor = null;
   let mgpModel = null;
-  if (isFlorence) {
-    [flProcessor, flTokenizer] = await Promise.all([
-      AutoProcessor.from_pretrained(ocrModelId),
-      AutoTokenizer.from_pretrained(ocrModelId),
-    ]);
-    flModel = await Florence2ForConditionalGeneration.from_pretrained(ocrModelId, {
-      dtype: {
-        embed_tokens: "fp16",
-        vision_encoder: "fp16",
-        encoder_model: ocrDtype,
-        decoder_model_merged: ocrDtype,
-      },
-    });
-  } else if (isMgpStr) {
+  if (isMgpStr) {
     mgpProcessor = await AutoProcessor.from_pretrained(ocrModelId);
     mgpModel = await AutoModel.from_pretrained(ocrModelId, { dtype: ocrDtype });
   } else {
@@ -242,60 +231,88 @@ async function main() {
     let finalInterp = null;
     let frameOcrCalls = 0;
 
-    if (isFlorence) {
-      const cropBox = jerseyOcrMod.computePrimaryPlayerOcrCropBox(
-        primary.box,
-        layer2.jerseyCropBox,
+    const plans = jerseyOcrMod.planJerseyOcrRois(
+      primary.keypoints,
+      primary.box,
+      layer2.jerseyCropBox,
+      width,
+      height,
+    );
+    if (plans.length === 0) {
+      escalationCounts.set("no_rois", (escalationCounts.get("no_rois") ?? 0) + 1);
+      ocrLatencies.push(performance.now() - tOcr0);
+      continue;
+    }
+    framesWithRois++;
+
+    for (let i = 0; i < plans.length; i++) {
+      const plan = plans[i];
+      const warped = partialMod.warpRectifiedCropRgba(
+        rgba,
+        width,
+        height,
+        plan.roi,
+        plan.outWidth,
+        plan.outHeight,
       );
-      if (!cropBox) {
-        escalationCounts.set("no_rois", (escalationCounts.get("no_rois") ?? 0) + 1);
-        ocrLatencies.push(performance.now() - tOcr0);
-        continue;
+      const rgb = new Uint8ClampedArray(plan.outWidth * plan.outHeight * 3);
+      for (let p = 0, q = 0; p < warped.length; p += 4, q += 3) {
+        rgb[q] = warped[p];
+        rgb[q + 1] = warped[p + 1];
+        rgb[q + 2] = warped[p + 2];
       }
-      framesWithRois++;
-      const x1 = Math.max(0, Math.floor(cropBox.x1 * width));
-      const y1 = Math.max(0, Math.floor(cropBox.y1 * height));
-      const x2 = Math.min(width, Math.ceil(cropBox.x2 * width));
-      const y2 = Math.min(height, Math.ceil(cropBox.y2 * height));
-      const cw = Math.max(1, x2 - x1);
-      const ch = Math.max(1, y2 - y1);
-      const rgb = new Uint8ClampedArray(cw * ch * 3);
-      for (let y = 0; y < ch; y++) {
-        for (let x = 0; x < cw; x++) {
-          const so = ((y1 + y) * width + (x1 + x)) * 4;
-          const doff = (y * cw + x) * 3;
-          rgb[doff] = rgba[so];
-          rgb[doff + 1] = rgba[so + 1];
-          rgb[doff + 2] = rgba[so + 2];
-        }
-      }
-      const cropImg = new RawImage(rgb, cw, ch, 3);
-      const task = "<OCR_WITH_REGION>";
-      const prompts = flProcessor.construct_prompts(task);
-      const textInputs = flTokenizer(prompts);
-      const visionInputs = await flProcessor(cropImg);
-      const genIds = await flModel.generate({ ...textInputs, ...visionInputs, max_new_tokens: 64 });
-      const genText = flTokenizer.batch_decode(genIds, { skip_special_tokens: false })[0] ?? "";
-      for (const bag of [textInputs, visionInputs, { genIds }]) {
-        for (const v of Object.values(bag)) {
+      const roiImage = new RawImage(rgb, plan.outWidth, plan.outHeight, 3);
+      let text = "";
+      let charConf = 1;
+      if (isMgpStr) {
+        const inp = await mgpProcessor(roiImage);
+        const out = await mgpModel(inp);
+        const dec = decodeMgpCharLogits(out.char_logits);
+        for (const v of Object.values(out)) {
           if (v && typeof v === "object" && typeof v.dispose === "function") v.dispose();
         }
+        text = dec.text;
+        charConf = dec.confidence;
+      } else {
+        const out = await ocrPipe(roiImage, {
+          max_new_tokens: plan.kind === "nameplate" ? 16 : 8,
+        });
+        text = (
+          Array.isArray(out) && out[0] && typeof out[0].generated_text === "string"
+            ? out[0].generated_text
+            : ""
+        ).trim();
       }
-      const parsed = flProcessor.post_process_generation(genText, task, cropImg.size);
-      const ocrRegion = parsed[task] ?? {};
-      const mapped = jerseyOcrMod.mapFlorenceOcrRegionsToReads(
-        ocrRegion.labels ?? [],
-        ocrRegion.quad_boxes ?? [],
-        cw,
-        ch,
-      );
       totalRoiCalls++;
-      frameOcrCalls = 1;
-      for (const r of mapped) {
-        reads.push(r);
-        const cleanTok = r.text.slice(0, 24) || "<empty>";
-        rawTokenCounts.set(cleanTok, (rawTokenCounts.get(cleanTok) ?? 0) + 1);
+      frameOcrCalls++;
+      reads.push({
+        kind: plan.kind,
+        text,
+        roiConfidence: plan.roi.confidence * charConf,
+        box: plan.roi.box,
+      });
+
+      const cleanTok = `${text.slice(0, 24) || "<empty>"} (${formatNumber(charConf, 2)})`;
+      rawTokenCounts.set(cleanTok, (rawTokenCounts.get(cleanTok) ?? 0) + 1);
+
+      if (plan.kind === "back_number" && i === 0 && text.length > 0) {
+        const early = jerseyOcrMod.interpretJerseyOcrReads({
+          reads,
+          targetTeamName: targetTeam,
+          roster,
+          gameJersey: null,
+          modelId: ocrModelId,
+          primarySubjectBox: primary.box,
+        });
+        if (early.resolved) {
+          finalInterp = early;
+          resolvedEarly = true;
+          break;
+        }
       }
+    }
+
+    if (!finalInterp) {
       finalInterp = jerseyOcrMod.interpretJerseyOcrReads({
         reads,
         targetTeamName: targetTeam,
@@ -304,99 +321,6 @@ async function main() {
         modelId: ocrModelId,
         primarySubjectBox: primary.box,
       });
-      if (finalInterp.resolved) resolvedEarly = true;
-    } else {
-      const plans = jerseyOcrMod.planJerseyOcrRois(
-        primary.keypoints,
-        primary.box,
-        layer2.jerseyCropBox,
-        width,
-        height,
-      );
-      if (plans.length === 0) {
-        escalationCounts.set("no_rois", (escalationCounts.get("no_rois") ?? 0) + 1);
-        ocrLatencies.push(performance.now() - tOcr0);
-        continue;
-      }
-      framesWithRois++;
-
-      for (let i = 0; i < plans.length; i++) {
-        const plan = plans[i];
-        const warped = partialMod.warpRectifiedCropRgba(
-          rgba,
-          width,
-          height,
-          plan.roi,
-          plan.outWidth,
-          plan.outHeight,
-        );
-        const rgb = new Uint8ClampedArray(plan.outWidth * plan.outHeight * 3);
-        for (let p = 0, q = 0; p < warped.length; p += 4, q += 3) {
-          rgb[q] = warped[p];
-          rgb[q + 1] = warped[p + 1];
-          rgb[q + 2] = warped[p + 2];
-        }
-        const roiImage = new RawImage(rgb, plan.outWidth, plan.outHeight, 3);
-        let text = "";
-        let charConf = 1;
-        if (isMgpStr) {
-          const inp = await mgpProcessor(roiImage);
-          const out = await mgpModel(inp);
-          const dec = decodeMgpCharLogits(out.char_logits);
-          for (const v of Object.values(out)) {
-            if (v && typeof v === "object" && typeof v.dispose === "function") v.dispose();
-          }
-          text = dec.text;
-          charConf = dec.confidence;
-        } else {
-          const out = await ocrPipe(roiImage, {
-            max_new_tokens: plan.kind === "nameplate" ? 16 : 8,
-          });
-          text = (
-            Array.isArray(out) && out[0] && typeof out[0].generated_text === "string"
-              ? out[0].generated_text
-              : ""
-          ).trim();
-        }
-        totalRoiCalls++;
-        frameOcrCalls++;
-        reads.push({
-          kind: plan.kind,
-          text,
-          roiConfidence: plan.roi.confidence * charConf,
-          box: plan.roi.box,
-        });
-
-        const cleanTok = `${text.slice(0, 24) || "<empty>"} (${formatNumber(charConf, 2)})`;
-        rawTokenCounts.set(cleanTok, (rawTokenCounts.get(cleanTok) ?? 0) + 1);
-
-        if (plan.kind === "back_number" && i === 0 && text.length > 0) {
-          const early = jerseyOcrMod.interpretJerseyOcrReads({
-            reads,
-            targetTeamName: targetTeam,
-            roster,
-            gameJersey: null,
-            modelId: ocrModelId,
-            primarySubjectBox: primary.box,
-          });
-          if (early.resolved) {
-            finalInterp = early;
-            resolvedEarly = true;
-            break;
-          }
-        }
-      }
-
-      if (!finalInterp) {
-        finalInterp = jerseyOcrMod.interpretJerseyOcrReads({
-          reads,
-          targetTeamName: targetTeam,
-          roster,
-          gameJersey: null,
-          modelId: ocrModelId,
-          primarySubjectBox: primary.box,
-        });
-      }
     }
 
     ocrLatencies.push(performance.now() - tOcr0);

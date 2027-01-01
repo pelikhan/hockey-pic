@@ -14,6 +14,7 @@ import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
+  SNOKING_TEAM_PRESETS,
   type BackgroundBlurMode,
   type CropAggressiveness,
   type DiscoveredAsset,
@@ -24,7 +25,6 @@ import {
   type PipelineProgress,
   type PortfolioConfig,
   type RankedGameOutput,
-  type RosterPlayer,
   type SavedFile,
   type SaveProgress,
   type SaveSummary,
@@ -40,19 +40,15 @@ import {
   PhotoGrid,
   PipelineHeader,
   PlatformGateModal,
-  RosterCoverageBar,
   ResetModal,
-  RosterEditorModal,
   SaveStatus,
   describeSave,
   isTextEntry,
-  resolvePhotoPlayer,
   useKeyboardGuard,
   usePlatformGate,
   WeightControls,
   type DetectedGame,
   type GalleryView,
-  type PlayerFilter,
 } from "./components";
 import { linkedPhoto } from "./components/galleryLink";
 import { useGalleryLink } from "./components/useGalleryLink";
@@ -63,7 +59,6 @@ import { LearningSession } from "./learning/session";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
 import { computePhotoAutoCrop } from "./lib/smartCrop";
 import { evaluatePanoramicAction } from "./lib/panoramicDetection";
-import { propagateCrossFrameHockeyIdentities } from "./pipeline/identityPropagation";
 import { photosToSave } from "./lib/metadataSave";
 import {
   applyEdits,
@@ -88,20 +83,9 @@ import {
   withLatestAnalysis,
   withSavedFile,
 } from "./lib/photoAnalysis";
-import {
-  needsPoseLearningAndInference,
-  POSE_IDENTITY_VERSION,
-} from "./lib/poseIdentity";
-import { withTeamJersey } from "./lib/portfolioRanker";
-import { coverageNotice } from "./lib/roster";
-import { matchPhotoPlayers, sharedTeamJersey } from "./lib/teamJersey";
-import {
-  findTeamRoster,
-  playersForTeam,
-  TEAM_ROSTERS,
-  withRosterEdit,
-  type RosterEdits,
-} from "./lib/teamRosters";
+import { syncMatchedPlayers, withTeamJersey } from "./lib/portfolioRanker";
+import { sharedTeamJersey } from "./lib/teamJersey";
+import { findTeamPreset, teamPresetById } from "./lib/teamPresets";
 import {
   loadDirectoryHandle,
   loadLatestSessionMeta,
@@ -264,9 +248,7 @@ export function App() {
   const [pipelineConfig, setPipelineConfig] = useState<PipelineConfig>(
     DEFAULT_PIPELINE_CONFIG,
   );
-  const [rosterEdits, setRosterEdits] = useState<RosterEdits>({});
-  const team = findTeamRoster(pipelineConfig.targetTeamName);
-  const roster = useMemo(() => playersForTeam(team, rosterEdits), [team, rosterEdits]);
+  const team = findTeamPreset(pipelineConfig.targetTeamName);
   const [weights, setWeights] = useState<ScoringWeights>(DEFAULT_SCORING_WEIGHTS);
   const [portfolioConfig, setPortfolioConfig] = useState<PortfolioConfig>(
     DEFAULT_PORTFOLIO_CONFIG,
@@ -314,7 +296,6 @@ export function App() {
     (photoId: string) => setReveal((prev) => ({ photoId, count: (prev?.count ?? 0) + 1 })),
     [],
   );
-  const [rosterModalOpen, setRosterModalOpen] = useState(false);
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [labellingDirHandle, setLabellingDirHandle] =
     useState<FileSystemDirectoryHandle | null>(null);
@@ -341,21 +322,10 @@ export function App() {
     previews: new Map<string, Blob>(),
   });
   const [settingsReady, setSettingsReady] = useState(false);
-  const [poseCorpusMeta, setPoseCorpusMeta] = useState<{
-    poseCorpusVersion?: number;
-    learnedPosePlayers?: number;
-    poseInferredCount?: number;
-  }>({});
-  const poseRefilterInFlightRef = useRef(false);
-  const poseRefilterCancelRef = useRef<(() => void) | null>(null);
-  const suppressAutoPoseRefilterRef = useRef(false);
-  /** What the last jersey choice did, shown together with the result of the pose pass. */
-  const jerseyMessageRef = useRef("");
 
   useEffect(() => () => {
     abortRef.current?.abort();
     saveAbortRef.current?.abort();
-    poseRefilterCancelRef.current?.();
   }, []);
 
   useKeyboardGuard();
@@ -378,9 +348,8 @@ export function App() {
         setPortfolioConfig(settings.portfolioConfig);
         setPipelineConfig({
           ...settings.pipelineConfig,
-          targetTeamName: findTeamRoster(settings.pipelineConfig.targetTeamName).teamName,
+          targetTeamName: findTeamPreset(settings.pipelineConfig.targetTeamName).teamName,
         });
-        setRosterEdits(settings.rosterEdits);
       } catch {
         // Ignore IndexedDB unavailability in restricted environments
       }
@@ -406,11 +375,6 @@ export function App() {
         });
         setSessionId(latestMeta.id);
         setSourceName(latestMeta.sourceFolderName || latestMeta.name);
-        setPoseCorpusMeta({
-          poseCorpusVersion: latestMeta.poseCorpusVersion,
-          learnedPosePlayers: latestMeta.learnedPosePlayers,
-          poseInferredCount: latestMeta.poseInferredCount,
-        });
         loadPhotos(hydratedPhotos);
         setDetectedGames(detectPhotoGames(hydratedPhotos));
         setProgress({
@@ -453,7 +417,7 @@ export function App() {
   };
   const busy =
     !["idle", "complete", "error"].includes(progress.phase) ||
-    !!saveProgress || rosterModalOpen || resetModalOpen;
+    !!saveProgress || resetModalOpen;
   useGalleryLink(
     {
       team: team.id,
@@ -465,13 +429,11 @@ export function App() {
     settingsReady,
     busy,
     (link) => {
-      // Restoring a view must not save preferences or start pose learning.
-      suppressAutoPoseRefilterRef.current = true;
+      // Restoring a view must not save preferences.
       keepLinkedView.current = allPhotos.length === 0;
       if (link.team !== team.id) {
-        const targetTeamName = TEAM_ROSTERS.find((t) => t.id === link.team)!.teamName;
-        setPipelineConfig((prev) => ({ ...prev, targetTeamName }));
-        setPoseCorpusMeta({});
+        const next = teamPresetById(link.team);
+        if (next) setPipelineConfig((prev) => ({ ...prev, targetTeamName: next.teamName }));
       }
       if (link.game && !detectedGames.length && allPhotos.length) {
         setDetectedGames(detectPhotoGames(allPhotos));
@@ -533,127 +495,6 @@ export function App() {
     });
   }, [activeGamePhotos, learningSettings, progress.capturePaused, results]);
 
-  // Automatic off-main-thread pose learning & re-filtering when a session ran
-  // without learned player poses (e.g. restored from cache, reopened folder, or
-  // team switch / newly tagged players).
-  useEffect(() => {
-    if (
-      !settingsReady ||
-      activeGamePhotos.length === 0 ||
-      poseRefilterInFlightRef.current ||
-      suppressAutoPoseRefilterRef.current
-    ) {
-      return;
-    }
-    const isPipelineIdle = progress.phase === "idle" || progress.phase === "complete";
-    if (!isPipelineIdle) {
-      return;
-    }
-    if (
-      !needsPoseLearningAndInference(
-        activeGamePhotos,
-        poseCorpusMeta,
-        pipelineConfig.targetTeamName,
-        roster,
-      )
-    ) {
-      jerseyMessageRef.current = "";
-      return;
-    }
-
-    // No effect cleanup cancels this pass: it changes the phase itself, which runs this effect again.
-    // Cancellation only happens via explicit handleCancel() or component unmount.
-    let cancelled = false;
-    poseRefilterInFlightRef.current = true;
-    poseRefilterCancelRef.current = () => {
-      cancelled = true;
-      poseRefilterInFlightRef.current = false;
-      poseRefilterCancelRef.current = null;
-    };
-    const previousPhase = progress.phase;
-    setProgress((prev) => ({
-      ...prev,
-      phase: "layer4_ranking",
-      message: "Learning player poses and re-filtering unnumbered photos...",
-    }));
-
-    void getSharedComputeWorkerClient()
-      .learnAndInferPoses({
-        photos: activeGamePhotos,
-        targetTeamName: pipelineConfig.targetTeamName,
-        roster,
-      })
-      .then(async (result) => {
-        if (cancelled) return;
-        const learnedPlayers = result.corpus.prototypes.length;
-        const inferredCount = result.inferredCount;
-        const nextPoseMeta = {
-          poseCorpusVersion: POSE_IDENTITY_VERSION,
-          learnedPosePlayers: learnedPlayers,
-          poseInferredCount: inferredCount,
-        };
-        setPoseCorpusMeta(nextPoseMeta);
-
-        const updatedById = new Map(result.photos.map((p) => [p.id, p]));
-        const merged = allPhotosRef.current.map((photo) => {
-          const updated = updatedById.get(photo.id);
-          return updated ? { ...updated, ...livePhotoFields(updated, photo) } : photo;
-        });
-        updatePhotos(merged);
-
-        const updatedIdSet = new Set(result.updatedPhotoIds);
-        const changedBatch = merged.filter((p) => updatedIdSet.has(p.id));
-        if (changedBatch.length > 0) {
-          await savePhotosBatch(changedBatch).catch(() => {});
-        }
-        const existingMeta = await loadSessionMeta(sessionId).catch(() => null);
-        if (existingMeta) {
-          await saveSessionMeta({
-            ...existingMeta,
-            ...nextPoseMeta,
-            updatedAtMs: Date.now(),
-          }).catch(() => {});
-        }
-
-        if (cancelled) return;
-        const refilterMessage =
-          inferredCount > 0
-            ? `Re-filtered ${activeGamePhotos.length.toLocaleString()} photos · Learned poses for ${learnedPlayers} players and inferred ${inferredCount} unnumbered photos`
-            : `Re-filtered ${activeGamePhotos.length.toLocaleString()} photos · Learned poses for ${learnedPlayers} players`;
-        const summaryMessage = [jerseyMessageRef.current, refilterMessage]
-          .filter(Boolean)
-          .join(" ");
-        jerseyMessageRef.current = "";
-        poseRefilterInFlightRef.current = false;
-        poseRefilterCancelRef.current = null;
-        setProgress((prev) => ({
-          ...prev,
-          phase: previousPhase,
-          message: summaryMessage,
-        }));
-        setPoliteAnnouncement(summaryMessage);
-      })
-      .catch(() => {
-        poseRefilterCancelRef.current = null;
-        if (cancelled) return;
-        // The pass stays marked as in flight, so that a failure does not repeat forever.
-        setProgress((prev) => ({
-          ...prev,
-          phase: previousPhase,
-          message: "Could not learn player poses. Press Run to try again.",
-        }));
-      });
-  }, [
-    activeGamePhotos,
-    pipelineConfig.targetTeamName,
-    poseCorpusMeta,
-    progress.phase,
-    roster,
-    sessionId,
-    settingsReady,
-    updatePhotos,
-  ]);
-
   const headerDetectedGames: DetectedGame[] = useMemo(() => {
     if (detectedGames.length <= 1) return [];
     return [
@@ -669,11 +510,6 @@ export function App() {
       })),
     ];
   }, [detectedGames, allPhotos.length]);
-
-  const unassignedSelectedCount = useMemo(
-    () => rankedOutput.selectedPhotos.filter((p) => !resolvePhotoPlayer(p)).length,
-    [rankedOutput.selectedPhotos],
-  );
 
   const loupePhotos = useMemo(() => {
     if (!loupeState) return [];
@@ -705,7 +541,6 @@ export function App() {
 
       const known = allPhotosRef.current;
       const restoring = keepLinkedView.current || missingGame || !!linkedFingerprint;
-      suppressAutoPoseRefilterRef.current = restoring;
       setSourceDirHandle(dirHandle);
       setSourceName(dirHandle.name);
       setProgress({
@@ -732,22 +567,13 @@ export function App() {
       if (isNewSession) {
         const nextSessionId = `card_${dirHandle.name}_${Date.now()}`;
         setSessionId(nextSessionId);
-        setPoseCorpusMeta({});
         memoryBlobsRef.current.thumbnails.clear();
         memoryBlobsRef.current.previews.clear();
         for (const photo of discovered.initialPhotos) photo.sessionId = nextSessionId;
       }
       const reused = discovered.initialPhotos.filter(isProcessed).length;
-      const effectivePoseMeta = isNewSession ? {} : poseCorpusMeta;
       const isFinished =
-        progress.phase === "complete" &&
-        reused === discovered.initialPhotos.length &&
-        !needsPoseLearningAndInference(
-          discovered.initialPhotos,
-          effectivePoseMeta,
-          pipelineConfig.targetTeamName,
-          roster,
-        );
+        progress.phase === "complete" && reused === discovered.initialPhotos.length;
 
       setAssetMap(discovered.assetMap);
       setCaptureLimitInput(null);
@@ -789,11 +615,8 @@ export function App() {
     linkedFingerprint,
     loadPhotos,
     missingGame,
-    pipelineConfig.targetTeamName,
     platformReport,
-    poseCorpusMeta,
     progress.phase,
-    roster,
     sessionId,
     sourceDirHandle,
   ]);
@@ -875,7 +698,6 @@ export function App() {
     abortRef.current = abortController;
     pauseRef.current = pauseCtrl;
     setRunInFlight(true);
-    suppressAutoPoseRefilterRef.current = false;
     const isCurrentRun = () => !abortController.signal.aborted && runIdRef.current === runId;
     const clearRun = () => {
       abortRef.current = null;
@@ -943,7 +765,7 @@ export function App() {
         photos: gamePhotos,
         captureLimit: resumeCapture ? undefined : captureLimit,
         assetMap: files,
-        roster,
+        roster: [],
         pipelineConfig,
         scoringWeights: weights,
         portfolioConfig,
@@ -1005,15 +827,8 @@ export function App() {
         void learning.prepare(ranked.photos, pipelineConfig.targetTeamName, portfolioConfig.minSharpnessGate,
           (p) => resolvePhotoDisplayBlob(p, "preview", null, memoryBlobsRef.current), learningSettings.autoVisual);
       }
-      const updatedMeta = await loadSessionMeta(sessionId).catch(() => null);
-      if (!isCurrentRun()) return;
-      setPoseCorpusMeta({
-        poseCorpusVersion: updatedMeta?.poseCorpusVersion ?? POSE_IDENTITY_VERSION,
-        learnedPosePlayers: updatedMeta?.learnedPosePlayers,
-        poseInferredCount: updatedMeta?.poseInferredCount,
-      });
       setPoliteAnnouncement(
-        `Ranking complete. Selected ${ranked.selectedPhotos.length} of ${ranked.photos.length} photos. ${coverageNotice(ranked.rosterCoverage)}`,
+        `Ranking complete. Selected ${ranked.selectedPhotos.length} of ${ranked.photos.length} photos.`,
       );
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
@@ -1059,7 +874,6 @@ export function App() {
     portfolioConfig,
     progress,
     reportSourceProblem,
-    roster,
     sessionId,
     sourceName,
     updatePhotos,
@@ -1083,19 +897,14 @@ export function App() {
 
   const handleCancel = useCallback(() => {
     const controller = abortRef.current;
-    const cancelPoseRefilter = poseRefilterCancelRef.current;
-    if (!controller && !cancelPoseRefilter) return;
+    if (!controller) return;
 
     runIdRef.current += 1;
     abortRef.current = null;
     pauseRef.current = null;
-    suppressAutoPoseRefilterRef.current = true;
-
-    cancelPoseRefilter?.();
-    poseRefilterCancelRef.current = null;
 
     // Abort terminates workers synchronously and flushes completed frames via onCancelPhotos.
-    controller?.abort();
+    controller.abort();
 
     setRunInFlight(false);
     setCaptureResumeQueued(false);
@@ -1143,7 +952,7 @@ export function App() {
       cropAggressiveness: DEFAULT_CROP_AGGRESSIVENESS,
     }).catch(() => {});
     recomputePhotoAutoCrops(enhanceCropMode, DEFAULT_CROP_AGGRESSIVENESS);
-    setPoliteAnnouncement("Scoring weights, player quotas, and crop aggressiveness reset to defaults.");
+    setPoliteAnnouncement("Scoring weights, portfolio limits, and crop aggressiveness reset to defaults.");
   }, [enhanceCropMode, recomputePhotoAutoCrops]);
 
   const handleResetProcessing = useCallback(
@@ -1173,7 +982,6 @@ export function App() {
       const photos = allPhotosRef.current.map((p) => (ids.has(p.id) ? clearAnalysis(p) : p));
       updatePhotos(photos);
       updateHistory(EMPTY_OPERATOR_HISTORY);
-      setPoseCorpusMeta({});
       setRecentPhotos([]);
       setGalleryView(DEFAULT_GALLERY_VIEW);
       const missing = activeGamePhotos.length - ids.size;
@@ -1216,96 +1024,35 @@ export function App() {
     ],
   );
 
-  const repropagateActiveGameIdentities = useCallback(
-    (
-      sourcePhotos: PhotoRecord[],
-      activeIds: ReadonlySet<string>,
-      configForPass: PipelineConfig,
-      rosterForPass: RosterPlayer[],
-    ): { photos: PhotoRecord[]; propagatedIds: Set<string> } => {
-      const subset = sourcePhotos
-        .filter((p) => activeIds.has(p.id))
-        .map((p) => ({
-          ...p,
-          matchedPlayers: matchPhotoPlayers(p, rosterForPass, configForPass.targetTeamName),
-        }));
-      const changed = propagateCrossFrameHockeyIdentities(subset, configForPass, rosterForPass);
-      const propagatedIds = new Set(changed.map((p) => p.id));
-      const byId = new Map(subset.map((p) => [p.id, p]));
-      return {
-        photos: sourcePhotos.map((p) => byId.get(p.id) ?? p),
-        propagatedIds,
-      };
-    },
-    [],
-  );
-
-  const handleSaveRoster = useCallback(
-    (nextRoster: RosterPlayer[]) => {
-      const nextEdits = withRosterEdit(rosterEdits, team, nextRoster);
-      suppressAutoPoseRefilterRef.current = false;
-      setRosterEdits(nextEdits);
-      setPoseCorpusMeta({});
-      const activeIds = new Set(activeGamePhotos.map((p) => p.id));
-      const { photos: rematched } = repropagateActiveGameIdentities(
-        allPhotosRef.current,
-        activeIds,
-        pipelineConfig,
-        nextRoster,
-      );
-      updatePhotos(rematched);
-      void savePhotosBatch(rematched.filter((p) => activeIds.has(p.id))).catch(() => {});
-      setRosterModalOpen(false);
-      void saveUserSettings({ rosterEdits: nextEdits }).catch(() => {});
-      setPoliteAnnouncement(`Saved the ${team.label} roster with ${nextRoster.length} players.`);
-    },
-    [activeGamePhotos, pipelineConfig, repropagateActiveGameIdentities, rosterEdits, team, updatePhotos],
-  );
-
   const handleSelectTeam = useCallback(
     (teamId: string) => {
-      const next = TEAM_ROSTERS.find((t) => t.id === teamId);
+      const next = teamPresetById(teamId);
       if (!next) return;
       const nextConfig = { ...pipelineConfig, targetTeamName: next.teamName };
-      const nextRoster = playersForTeam(next, rosterEdits);
-      suppressAutoPoseRefilterRef.current = false;
       setPipelineConfig(nextConfig);
-      setPoseCorpusMeta({});
       const activeIds = new Set(activeGamePhotos.map((p) => p.id));
       if (activeIds.size > 0) {
-        const { photos: rematched } = repropagateActiveGameIdentities(
-          allPhotosRef.current,
-          activeIds,
-          nextConfig,
-          nextRoster,
-        );
-        updatePhotos(rematched);
+        updatePhotos(allPhotosRef.current.map((photo) =>
+          activeIds.has(photo.id)
+            ? { ...photo, matchedPlayers: syncMatchedPlayers(photo, [], next.teamName) }
+            : photo,
+        ));
       }
-      // The player filter names a player of the previous team.
-      setGalleryView((prev) => ({ ...prev, player: DEFAULT_GALLERY_VIEW.player }));
-      void saveUserSettings({ pipelineConfig: nextConfig }).catch(() => {});
-      setPoliteAnnouncement(
-        `Switched to ${next.label}, ${nextRoster.length} players.`,
-      );
+      void saveUserSettings({ pipelineConfig: nextConfig }).catch(() => {
+        setAssertiveAnnouncement("Could not save the team preference in this browser.");
+      });
+      setPoliteAnnouncement(`Switched to ${next.label}.`);
     },
-    [activeGamePhotos, pipelineConfig, repropagateActiveGameIdentities, rosterEdits, updatePhotos],
+    [activeGamePhotos, pipelineConfig, updatePhotos],
   );
 
   const handleSelectTeamJersey = useCallback(
     (jersey: JerseyColor | null) => {
-      suppressAutoPoseRefilterRef.current = false;
-      setPoseCorpusMeta({});
       const ids = new Set(activeGamePhotos.map((p) => p.id));
-      const jerseyUpdated = allPhotosRef.current.map((p) =>
+      const photos = allPhotosRef.current.map((p) =>
         ids.has(p.id)
-          ? withTeamJersey(p, jersey, roster, pipelineConfig.targetTeamName)
+          ? withTeamJersey(p, jersey, [], pipelineConfig.targetTeamName)
           : p,
-      );
-      const { photos } = repropagateActiveGameIdentities(
-        jerseyUpdated,
-        ids,
-        pipelineConfig,
-        roster,
       );
       updatePhotos(photos);
       const changed = photos.filter((p) => ids.has(p.id));
@@ -1335,15 +1082,12 @@ export function App() {
       const message = needsReset
         ? `${setting} These photos were checked before jerseys were measured. Press Reset, then Run.`
         : setting;
-      jerseyMessageRef.current = message;
       setProgress((prev) => ({ ...prev, message }));
       setPoliteAnnouncement(message);
     },
     [
       activeGamePhotos,
       pipelineConfig,
-      repropagateActiveGameIdentities,
-      roster,
       sessionId,
       sourceName,
       updatePhotos,
@@ -1356,7 +1100,7 @@ export function App() {
       updateHistory(step.history);
       const changedIds = new Set(step.edits.map((e) => e.photoId));
       const patched = applyEdits(allPhotosRef.current, step.edits, (photo) =>
-        matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName),
+        syncMatchedPlayers(photo, [], pipelineConfig.targetTeamName),
       );
       const photos = patched.map((photo) => {
         if (!changedIds.has(photo.id) || !photo.layer2) return photo;
@@ -1381,7 +1125,6 @@ export function App() {
       learning,
       photoByIdMap,
       pipelineConfig.targetTeamName,
-      roster,
       updateHistory,
       updatePhotos,
     ],
@@ -1607,7 +1350,7 @@ export function App() {
       .scoreAndRankLatest({
         photos: rankInputs,
         weights,
-        roster,
+        roster: [],
         portfolioConfig,
         targetTeamName: pipelineConfig.targetTeamName,
       })
@@ -1638,7 +1381,6 @@ export function App() {
     rankInputs,
     gameStart,
     weights,
-    roster,
     portfolioConfig,
     pipelineConfig.targetTeamName,
     pendingEnhancement,
@@ -1678,22 +1420,16 @@ export function App() {
     return () => window.removeEventListener("beforeunload", warn);
   }, [isSaving, writing]);
 
-  const handlePlayerFilterChange = useCallback((playerFilter: PlayerFilter) => {
-    setGalleryView((prev) => ({ ...prev, player: playerFilter }));
-  }, []);
-
   const forecast = useMemo(
     () =>
       forecastRun({
         progress,
         activePhase: progress.phase === "paused" ? activePhase : progress.phase,
         photos: rankedOutput.photos,
-        rosterSize: roster.length,
         config: pipelineConfig,
-        portfolio: portfolioConfig,
         speeds: stageSpeeds,
       }),
-    [progress, activePhase, rankedOutput.photos, roster.length, pipelineConfig, portfolioConfig, stageSpeeds],
+    [progress, activePhase, rankedOutput.photos, pipelineConfig, stageSpeeds],
   );
 
   const handleOpenLabelling = useCallback(async () => {
@@ -1740,10 +1476,9 @@ export function App() {
         photoCount={activeGamePhotos.length}
         runBlocked={captureLimitError}
         selectedCount={rankedOutput.selectedPhotos.length}
-        teams={TEAM_ROSTERS}
+        teams={SNOKING_TEAM_PRESETS}
         selectedTeamId={team.id}
         onSelectTeam={handleSelectTeam}
-        rosterCount={roster.length}
         detectedGames={headerDetectedGames}
         selectedGameId={missingGame ? undefined : selectedGame?.id ?? ALL_GAMES_ID}
         onSelectGame={(id) => {
@@ -1767,7 +1502,6 @@ export function App() {
         onCancel={handleCancel}
         canReset={activeGamePhotos.some(hasResettableData)}
         onOpenReset={() => setResetModalOpen(true)}
-        onOpenRoster={() => setRosterModalOpen(true)}
         onSave={() => {
           void handleSave();
         }}
@@ -1875,16 +1609,6 @@ export function App() {
         }
       />
 
-      <RosterCoverageBar
-        coverage={rankedOutput.rosterCoverage}
-        totalCount={rankedOutput.selectedPhotos.length}
-        unassignedCount={unassignedSelectedCount}
-        preferredMinPerPlayer={portfolioConfig.preferredMinPerPlayer}
-        activeFilter={galleryView.player}
-        hasRoster={roster.length > 0}
-        onFilterChange={handlePlayerFilterChange}
-      />
-
       <div className="studio__body">
         <WeightControls
           weights={weights}
@@ -1928,8 +1652,6 @@ export function App() {
           allPhotos={rankedOutput.photos}
           photoId={loupeState.photoId}
           revealCount={reveal?.count}
-          roster={roster}
-          coverage={rankedOutput.rosterCoverage}
           history={historyControls}
           enhanceCropMode={enhanceCropMode}
           cropAggressiveness={cropAggressiveness}
@@ -1968,22 +1690,13 @@ export function App() {
         />
       ) : null}
 
-      {rosterModalOpen ? (
-        <RosterEditorModal
-          roster={roster}
-          team={team}
-          onSave={handleSaveRoster}
-          onClose={() => setRosterModalOpen(false)}
-        />
-      ) : null}
-
       {doctorOpen ? (
         <ModalDialog title="Pipeline Doctor" className="sheet--doctor" onClose={() => setDoctorOpen(false)}>
           <Suspense fallback={<p role="status">Opening Doctor…</p>}>
             <DoctorPage studio={{
               handle: sourceDirHandle,
               assets: assetMap,
-              settings: { pipelineConfig, scoringWeights: weights, portfolioConfig, enhanceCropMode, cropAggressiveness, roster },
+              settings: { pipelineConfig, scoringWeights: weights, portfolioConfig, enhanceCropMode, cropAggressiveness },
               platform: { report: platformReport, isChecking: isCheckingPlatform, recheck },
             }} />
           </Suspense>

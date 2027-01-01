@@ -124,12 +124,10 @@ const FUNNEL_FILTER_LABELS: Partial<Record<GalleryFilter, string>> = {
   distinct: FUNNEL_LABELS.distinct,
   pose: FUNNEL_LABELS.pose,
   player_sharp: FUNNEL_LABELS.player_sharp,
-  jersey_ocr: FUNNEL_LABELS.jersey_ocr,
   action: FUNNEL_LABELS.action,
   "dropped:distinct": "Dropped: burst repeats",
   "dropped:pose": "Dropped: unreadable or not analyzed for pose",
   "dropped:player_sharp": "Dropped: player blurry or back-focused",
-  "dropped:jersey_ocr": "Dropped: not checked for jersey OCR",
   "dropped:action": "Dropped: not finalists",
   "dropped:selected": "Dropped: finalists that were not chosen",
 };
@@ -246,17 +244,17 @@ export function PhotoGrid({
   const id = useId();
   const scrollRef = useRef<HTMLDivElement>(null);
   const deferredQuery = useDeferredValue(view.query);
-  const { filter, sort, player, time, group = "all" } = view;
+  const { filter, sort, time, group = "all" } = view;
 
   const visible = useMemo(
-    () => filterAndSortPhotos(photos, { filter, sort, player, time, group, query: deferredQuery }),
-    [photos, filter, sort, player, time, group, deferredQuery],
+    () => filterAndSortPhotos(photos, { filter, sort, time, group, query: deferredQuery }),
+    [photos, filter, sort, time, group, deferredQuery],
   );
   const groupCount = useMemo(
     () => photos.filter((p) => photoMatchesGroupFilter(p, "groups_only")).length,
     [photos],
   );
-  const counts = useMemo(() => countByFilter(photos, player, time), [photos, player, time]);
+  const counts = useMemo(() => countByFilter(photos, time), [photos, time]);
   const indexById = useMemo(
     () => new Map(visible.map((photo, index) => [photo.id, index])),
     [visible],
@@ -296,7 +294,7 @@ export function PhotoGrid({
     return () => observer.disconnect();
   }, []);
 
-  const viewKey = `${filter}|${sort}|${player}|${time?.startMs}|${group}|${deferredQuery}`;
+  const viewKey = `${filter}|${sort}|${time?.startMs}|${group}|${deferredQuery}`;
   const previousViewKey = useRef(viewKey);
   useLayoutEffect(() => {
     if (previousViewKey.current === viewKey) return;
@@ -542,7 +540,7 @@ export function PhotoGrid({
 
   useEffect(() => {
     setMessage(`${visible.length} ${visible.length === 1 ? "photo" : "photos"} shown`);
-  }, [visible.length, filter, player, time]);
+  }, [visible.length, filter, time]);
 
   const filters: Array<{ value: GalleryTab; label: string }> = [
     { value: "selected", label: `Selected (~${targetCount})` },
@@ -771,9 +769,9 @@ export function PhotoGrid({
                   ? "Press Run. The best photos appear here while the filters work, and you can start choosing at once."
                   : filter === "favorites" && counts.favorites === 0 && !time
                   ? "Press F or click the heart on a photo. Favorites are always selected."
-                  : filter === "off_balance" && counts.off_balance === 0 && !time && player === "all"
+                  : filter === "off_balance" && counts.off_balance === 0 && !time
                   ? "No clear slips or falls found. For older results, use Reset, then Run to check these photos."
-                  : "Change the filter, player, time, or search."}
+                  : "Change the filter, time, or search."}
             </p>
           </div>
         ) : (

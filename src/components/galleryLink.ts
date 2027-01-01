@@ -1,4 +1,4 @@
-import { TEAM_ROSTERS } from "../lib/teamRosters";
+import { teamPresetById } from "../lib/teamPresets";
 import type { PhotoRecord } from "../types";
 import { FUNNEL_STEPS } from "./filterFunnel";
 import {
@@ -16,7 +16,7 @@ export interface GalleryLink extends Pick<GalleryView, "filter" | "sort"> {
 }
 
 const filters: readonly GalleryFilter[] = [
-  "selected", "panoramic", "off_balance", "all", "favorites", "rejected",
+  "selected", "panoramic", "off_balance", "all", "assigned", "favorites", "rejected",
   ...FUNNEL_STEPS.filter((step) => step !== "captured" && step !== "selected"),
   ...FUNNEL_STEPS.filter((step) => step !== "captured").map((step) => `dropped:${step}` as const),
 ];
@@ -34,11 +34,13 @@ export function parseGalleryLink(hash: string): GalleryLink | null {
       return null;
     }
   }
-  const team = TEAM_ROSTERS.find((t) => t.id === params.get("team"));
+  const team = teamPresetById(params.get("team"));
   const start = params.get("game");
   const game = start === null ? null : Number(start);
   const photo = params.get("photo");
-  const filter = filters.find((f) => f === (params.get("filter") ?? DEFAULT_GALLERY_VIEW.filter));
+  const storedFilter = params.get("filter") ?? DEFAULT_GALLERY_VIEW.filter;
+  const filter = /^(?:dropped:)?jersey(?:_ocr)?$/.test(storedFilter) ? DEFAULT_GALLERY_VIEW.filter
+    : filters.find((f) => f === storedFilter);
   const sort = sorts.find((s) => s === (params.get("sort") ?? DEFAULT_GALLERY_VIEW.sort));
   if (!team || !filter || !sort) return null;
   if (start !== null && (!/^[1-9]\d{0,15}$/.test(start) || !Number.isSafeInteger(game))) return null;

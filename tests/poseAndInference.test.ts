@@ -1,10 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AutoModel,
-  AutoModelForImageTextToText,
   AutoProcessor,
-  AutoTokenizer,
-  Florence2ForConditionalGeneration,
   RawImage,
   env,
 } from "@huggingface/transformers";
@@ -12,7 +9,6 @@ import {
 import {
   DEFAULT_PIPELINE_CONFIG,
   type Keypoint2D,
-  type PipelineConfig,
   type PoseDetection,
 } from "../src/types";
 import {
@@ -36,10 +32,8 @@ import {
   configureTransformersEnv,
   decodePoseModelOutputs,
   probeWebGpuCapabilities,
-  runJerseyOcrInference,
   runPoseInference,
   runSiglipZeroShot,
-  runVlmInference,
   scoreSkatingBalance,
   scoreSiglipContrastAxis,
   unloadAllModels,
@@ -1344,7 +1338,7 @@ describe("Athletic skating kinematics & framing classification", () => {
   });
 });
 
-describe("In-browser VLM prompt, JSON parser, and Sno-King team/jersey guards", () => {
+describe("Offline VLM prompt, JSON parser, and Sno-King team/jersey guards", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -1718,36 +1712,17 @@ describe("Inference stack environment & worker protocol", () => {
       (msg) => emitted.push(msg),
     );
     await handleInferenceWorkerRequest(
-      {
-        type: "run_layer3_vlm",
-        requestId: "req-vlm",
-        photoId: "photo-1",
-        imageBlob: new Blob([new Uint8Array([1, 2, 3])]),
-        jerseyCropBox: null,
-        gameJersey: null,
-        config: DEFAULT_PIPELINE_CONFIG,
-        rosterHint: [],
-      },
-      (msg) => emitted.push(msg),
-    );
-    await handleInferenceWorkerRequest(
       { type: "unload_models", requestId: "req-unload" },
       (msg) => emitted.push(msg),
     );
 
-    expect(emitted).toHaveLength(3);
+    expect(emitted).toHaveLength(2);
     expect(emitted[0]).toMatchObject({
       type: "capabilities_result",
       requestId: "req-caps",
       ok: true,
     });
     expect(emitted[1]).toMatchObject({
-      type: "layer3_vlm_result",
-      requestId: "req-vlm",
-      photoId: "photo-1",
-      ok: true,
-    });
-    expect(emitted[2]).toMatchObject({
       type: "unload_result",
       requestId: "req-unload",
       ok: true,
@@ -1878,7 +1853,7 @@ describe("Inference stack environment & worker protocol", () => {
     expect(blurryFrontal.eyesVisible).toBe(false);
   });
 
-  it("keeps loaded pose and VLM sessions resident across interleaved photos without reloading per picture", async () => {
+  it("keeps the pose session resident across photos until unloaded", async () => {
     await unloadAllModels();
     vi.stubGlobal("navigator", {
       gpu: {
@@ -1899,43 +1874,13 @@ describe("Inference stack environment & worker protocol", () => {
     vi.spyOn(RawImage, "fromBlob").mockResolvedValue(fakeImg);
 
     const poseDispose = vi.fn().mockResolvedValue(undefined);
-    const vlmDispose = vi.fn().mockResolvedValue(undefined);
 
     const fakePoseProcessor = vi.fn().mockResolvedValue({
       pixel_values: { dims: [1, 3, 640, 640] },
       reshaped_input_sizes: [[640, 640]],
       original_sizes: [[64, 64]],
     });
-    const fakeVlmProcessor = Object.assign(
-      vi.fn().mockResolvedValue({
-        input_ids: { dims: [1, 4] },
-      }),
-      {
-        apply_chat_template: vi.fn().mockReturnValue("<prompt>"),
-        batch_decode: vi.fn().mockReturnValue([
-          JSON.stringify({
-            detectedPlayers: [
-              { team: "target", jerseyNumber: "14", confidence: 0.9, isPrimary: true },
-            ],
-            actions: ["skating"],
-            caption: "Skater drives forward.",
-            vlmCoolnessScore: 84,
-            vlmFaceEyesVisible: true,
-            needsJerseyReview: false,
-          }),
-        ]),
-      },
-    );
-
-    const procSpy = vi
-      .spyOn(AutoProcessor, "from_pretrained")
-      .mockImplementation(async (modelId) => {
-        if (String(modelId).includes("yolo")) {
-          return fakePoseProcessor as never;
-        }
-        return fakeVlmProcessor as never;
-      });
-
+    const procSpy = vi.spyOn(AutoProcessor, "from_pretrained").mockResolvedValue(fakePoseProcessor as never);
     const fakePoseModel = Object.assign(
       vi.fn().mockResolvedValue({
         output0: { dims: [1, 56, 1], data: new Float32Array(56) },
@@ -1946,40 +1891,18 @@ describe("Inference stack environment & worker protocol", () => {
       .spyOn(AutoModel, "from_pretrained")
       .mockResolvedValue(fakePoseModel as never);
 
-    const fakeVlmModel = {
-      generate: vi.fn().mockResolvedValue({
-        dims: [1, 6],
-        slice: vi.fn().mockReturnValue({ dims: [1, 2] }),
-      }),
-      dispose: vlmDispose,
-    };
-    const vlmModelSpy = vi
-      .spyOn(AutoModelForImageTextToText, "from_pretrained")
-      .mockResolvedValue(fakeVlmModel as never);
-
     const blob = new Blob([new Uint8Array([1, 2, 3])]);
-    const vlmCfg: PipelineConfig = {
-      ...DEFAULT_PIPELINE_CONFIG,
-    };
-
     try {
       for (let i = 0; i < 3; i += 1) {
         await runPoseInference(blob, "Xenova/yolov8n-pose");
-        const vlmRes = await runVlmInference(blob, null, null, vlmCfg, []);
-        expect(vlmRes.vlmAnalyzed).toBe(true);
-        expect(vlmRes.detectedPlayers[0]?.jerseyNumber).toBe("14");
       }
 
-      // Each model & processor must load exactly ONCE across all 3 interleaved photos
       expect(poseModelSpy).toHaveBeenCalledTimes(1);
-      expect(vlmModelSpy).toHaveBeenCalledTimes(1);
-      expect(procSpy).toHaveBeenCalledTimes(2);
+      expect(procSpy).toHaveBeenCalledTimes(1);
       expect(poseDispose).not.toHaveBeenCalled();
-      expect(vlmDispose).not.toHaveBeenCalled();
 
       await unloadAllModels();
       expect(poseDispose).toHaveBeenCalledTimes(1);
-      expect(vlmDispose).toHaveBeenCalledTimes(1);
     } finally {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
@@ -2022,207 +1945,6 @@ describe("Inference stack environment & worker protocol", () => {
     }
   });
 
-  it("evicts other resident models and retries once on memory/WebGPU allocation failure", async () => {
-    await unloadAllModels();
-    vi.stubGlobal("navigator", {
-      gpu: {
-        requestAdapter: vi.fn().mockResolvedValue({
-          features: new Set(["shader-f16"]),
-          limits: { maxBufferSize: 4 * 1024 ** 3 },
-        }),
-      },
-    });
-    await probeWebGpuCapabilities();
-
-    const fakeImg = new RawImage(
-      new Uint8ClampedArray(64 * 64 * 3).fill(100),
-      64,
-      64,
-      3,
-    );
-    vi.spyOn(RawImage, "fromBlob").mockResolvedValue(fakeImg);
-
-    const poseDispose = vi.fn().mockResolvedValue(undefined);
-    const vlmDispose = vi.fn().mockResolvedValue(undefined);
-
-    const fakePoseProcessor = vi.fn().mockResolvedValue({
-      pixel_values: { dims: [1, 3, 640, 640] },
-      reshaped_input_sizes: [[640, 640]],
-      original_sizes: [[64, 64]],
-    });
-    const fakeVlmProcessor = Object.assign(
-      vi.fn().mockResolvedValue({ input_ids: { dims: [1, 4] } }),
-      {
-        apply_chat_template: vi.fn().mockReturnValue("<prompt>"),
-        batch_decode: vi.fn().mockReturnValue([
-          JSON.stringify({
-            detectedPlayers: [],
-            actions: ["skating"],
-            caption: "Recovered after OOM eviction.",
-            vlmCoolnessScore: 72,
-            vlmFaceEyesVisible: true,
-            needsJerseyReview: true,
-          }),
-        ]),
-      },
-    );
-
-    vi.spyOn(AutoProcessor, "from_pretrained").mockImplementation(async (id) =>
-      String(id).includes("yolo")
-        ? (fakePoseProcessor as never)
-        : (fakeVlmProcessor as never),
-    );
-
-    vi.spyOn(AutoModel, "from_pretrained").mockResolvedValue(
-      Object.assign(
-        vi.fn().mockResolvedValue({
-          output0: { dims: [1, 56, 1], data: new Float32Array(56) },
-        }),
-        { dispose: poseDispose, sessions: { model: { inputNames: ["images"] } } },
-      ) as never,
-    );
-
-    let vlmAttempt = 0;
-    const vlmModelSpy = vi
-      .spyOn(AutoModelForImageTextToText, "from_pretrained")
-      .mockImplementation(async () => {
-        vlmAttempt += 1;
-        if (vlmAttempt === 1) {
-          throw new Error("WebGPU out of memory");
-        }
-        return {
-          generate: vi.fn().mockResolvedValue({
-            dims: [1, 6],
-            slice: vi.fn().mockReturnValue({ dims: [1, 2] }),
-          }),
-          dispose: vlmDispose,
-        } as never;
-      });
-
-    const blob = new Blob([new Uint8Array([1, 2, 3])]);
-    const vlmCfg: PipelineConfig = {
-      ...DEFAULT_PIPELINE_CONFIG,
-    };
-
-    try {
-      await runPoseInference(blob, "Xenova/yolov8n-pose");
-      const res = await runVlmInference(blob, null, null, vlmCfg, []);
-      expect(res.vlmAnalyzed).toBe(true);
-      expect(poseDispose).toHaveBeenCalledTimes(1);
-      expect(vlmModelSpy).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.restoreAllMocks();
-      vi.unstubAllGlobals();
-      await probeWebGpuCapabilities();
-      await unloadAllModels();
-    }
-  });
-
-  it("evicts resident Pose and retries WebGPU instead of silently falling back to CPU/WASM when loading Florence-2 Jersey OCR", async () => {
-    await unloadAllModels();
-    vi.stubGlobal("navigator", {
-      gpu: {
-        requestAdapter: vi.fn().mockResolvedValue({
-          features: new Set(["shader-f16"]),
-          limits: { maxBufferSize: 4 * 1024 ** 3 },
-        }),
-      },
-    });
-    await probeWebGpuCapabilities();
-
-    const fakeImg = new RawImage(
-      new Uint8ClampedArray(64 * 64 * 3).fill(120),
-      64,
-      64,
-      3,
-    );
-    vi.spyOn(RawImage, "fromBlob").mockResolvedValue(fakeImg);
-
-    const poseDispose = vi.fn().mockResolvedValue(undefined);
-    const florenceDispose = vi.fn().mockResolvedValue(undefined);
-    const fakePoseProcessor = vi.fn().mockResolvedValue({
-      pixel_values: { dims: [1, 3, 640, 640] },
-      reshaped_input_sizes: [[640, 640]],
-      original_sizes: [[64, 64]],
-    });
-    const fakeFlorenceProcessor = Object.assign(
-      vi.fn().mockResolvedValue({ pixel_values: { dims: [1, 3, 768, 768] } }),
-      {
-        construct_prompts: vi.fn().mockReturnValue(["<OCR_WITH_REGION>"]),
-        post_process_generation: vi.fn().mockReturnValue({
-          "<OCR_WITH_REGION>": {
-            labels: ["</s>14"],
-            quad_boxes: [[10, 10, 30, 10, 30, 30, 10, 30]],
-          },
-        }),
-      },
-    );
-    const fakeFlorenceTokenizer = Object.assign(
-      vi.fn().mockReturnValue({ input_ids: { dims: [1, 4] } }),
-      {
-        batch_decode: vi.fn().mockReturnValue(["14"]),
-      },
-    );
-
-    vi.spyOn(AutoProcessor, "from_pretrained").mockImplementation(async (id) =>
-      String(id).includes("yolo")
-        ? (fakePoseProcessor as never)
-        : (fakeFlorenceProcessor as never),
-    );
-    vi.spyOn(AutoTokenizer, "from_pretrained").mockResolvedValue(
-      fakeFlorenceTokenizer as never,
-    );
-    vi.spyOn(AutoModel, "from_pretrained").mockResolvedValue(
-      Object.assign(
-        vi.fn().mockResolvedValue({
-          output0: { dims: [1, 56, 1], data: new Float32Array(56) },
-        }),
-        { dispose: poseDispose, sessions: { model: { inputNames: ["images"] } } },
-      ) as never,
-    );
-
-    const requestedDevices: string[] = [];
-    let florenceAttempt = 0;
-    const florenceSpy = vi
-      .spyOn(Florence2ForConditionalGeneration, "from_pretrained")
-      .mockImplementation(async (_id, opts) => {
-        florenceAttempt += 1;
-        requestedDevices.push(String(opts?.device ?? "unknown"));
-        if (florenceAttempt === 1) {
-          throw new Error("WebGPU buffer allocation failed");
-        }
-        return {
-          generate: vi.fn().mockResolvedValue({ dims: [1, 4] }),
-          dispose: florenceDispose,
-        } as never;
-      });
-
-    const blob = new Blob([new Uint8Array([1, 2, 3])]);
-    try {
-      await runPoseInference(blob, "Xenova/yolov8n-pose");
-      const ocr = await runJerseyOcrInference(
-        blob,
-        { x1: 0.25, y1: 0.3, x2: 0.55, y2: 0.6 },
-        null,
-        { ...DEFAULT_PIPELINE_CONFIG, targetTeamName: "Northstars" },
-        [{ jerseyNumber: "14", playerName: "Skater 14", team: "Northstars" }],
-      );
-      expect(poseDispose).toHaveBeenCalledTimes(1);
-      expect(florenceSpy).toHaveBeenCalledTimes(2);
-      // Both attempts must target WebGPU — never silently falling back to CPU/WASM while Pose occupied VRAM.
-      expect(requestedDevices).toEqual(["webgpu", "webgpu"]);
-      for (const [, options] of florenceSpy.mock.calls) {
-        expect(options?.session_options?.executionProviders).toEqual(["webgpu"]);
-      }
-      expect(ocr.semantic.detectedPlayers.some((p) => p.jerseyNumber === "14")).toBe(true);
-    } finally {
-      vi.restoreAllMocks();
-      vi.unstubAllGlobals();
-      await probeWebGpuCapabilities();
-      await unloadAllModels();
-    }
-  });
-
   it("preserves the WebGPU load error for Action instead of attempting a CPU model", async () => {
     await unloadAllModels();
     vi.stubGlobal("navigator", {});
@@ -2244,53 +1966,6 @@ describe("Inference stack environment & worker protocol", () => {
     }
   });
 
-  it.each([false, true])("fails Florence-2 OCR without CPU fallback (WebGPU available: %s)", async (gpuAvailable) => {
-    await unloadAllModels();
-    vi.stubGlobal("navigator", gpuAvailable ? {
-      gpu: {
-        requestAdapter: vi.fn().mockResolvedValue({
-          features: new Set(),
-          limits: { maxBufferSize: 4 * 1024 ** 3 },
-        }),
-      },
-    } : {});
-    await probeWebGpuCapabilities();
-    vi.spyOn(RawImage, "fromBlob").mockResolvedValue(
-      new RawImage(new Uint8ClampedArray(64 * 64 * 3).fill(120), 64, 64, 3),
-    );
-    const processor = vi.spyOn(AutoProcessor, "from_pretrained").mockResolvedValue({} as never);
-    vi.spyOn(AutoTokenizer, "from_pretrained").mockResolvedValue({} as never);
-    const model = vi.spyOn(Florence2ForConditionalGeneration, "from_pretrained")
-      .mockImplementation(async (id, options) => {
-        options?.progress_callback?.({
-          status: "progress", name: id, file: "encoder.onnx", progress: 90, loaded: 90, total: 100,
-        });
-        throw new Error("WebGPU buffer allocation failed");
-      });
-    const progress = vi.fn();
-
-    try {
-      await expect(runJerseyOcrInference(
-        new Blob(),
-        { x1: 0.25, y1: 0.3, x2: 0.55, y2: 0.6 },
-        null,
-        DEFAULT_PIPELINE_CONFIG,
-        [],
-        progress,
-      )).rejects.toThrow(gpuAvailable ? "WebGPU buffer allocation failed" : "Jersey OCR requires WebGPU");
-      expect(model.mock.calls.map(([, options]) => options?.device)).toEqual(gpuAvailable ? ["webgpu"] : []);
-      expect(processor).toHaveBeenCalledTimes(gpuAvailable ? 1 : 0);
-      if (gpuAvailable) {
-        expect(progress).toHaveBeenCalledWith(model.mock.calls[0][0], 90, "Loading encoder.onnx",
-          expect.objectContaining({ state: "loading" }));
-      }
-    } finally {
-      vi.restoreAllMocks();
-      vi.unstubAllGlobals();
-      await probeWebGpuCapabilities();
-      await unloadAllModels();
-    }
-  });
 
   it("decodes RTMO {dets, keypoints} and NMS-free YOLO26 [1, 300, 57] pose outputs accurately", () => {
     // 1) OpenMMLab RTMO outputs: dets [1, 2, 5] + keypoints [1, 2, 17, 3] in 640x640 pixels

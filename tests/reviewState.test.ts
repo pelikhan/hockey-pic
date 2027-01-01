@@ -5,7 +5,8 @@ import {
   DEFAULT_SCORING_WEIGHTS,
   type PhotoRecord,
 } from "../src/types";
-import { parseRosterCsv, DEFAULT_14UAA_ROSTER_CSV } from "../src/lib/roster";
+import { parseRosterCsv } from "../src/lib/roster";
+import { DEFAULT_14UAA_ROSTER_CSV } from "./fixtures/syntheticRoster";
 import {
   applyManualJerseyOverride,
   applyOperatorDecision,

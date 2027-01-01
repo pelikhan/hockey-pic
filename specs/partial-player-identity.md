@@ -2,6 +2,8 @@
 
 Technical Specification for Hockey Pic Studio (`pelikhan/hockey-pic`)
 
+This is a historical proposal. Studio no longer identifies players automatically or ships player lists.
+
 - **Companion specifications & design docs:**
   - [Pipeline & Evaluation Specification](pipeline-and-eval.md) — 5-layer WebGPU pipeline, worker topology, and evaluation ladder.
   - [Multi-Player Interaction Specification](group-interaction.md) — multi-subject pose retention (`candidatePoses`, `groupInteraction`) and per-subject sharpness.
@@ -50,7 +52,7 @@ When a jersey number is partially occluded, folded, or truncated, the observatio
 - `location`: `"back" | "left_sleeve" | "right_sleeve" | "helmet" | "pants" | "chest" | "unknown"`.
 - `isGoalie`: splits the target roster immediately into goalie vs. skater subsets.
 
-**Narrowing behavior on a typical 18-player roster (e.g., `rosters/14UAA.csv`, 16 skaters + 2 goalies):**
+**Narrowing behavior on a typical 18-player roster (16 skaters + 2 goalies):**
 - Skater + `3_` → uniquely `#34` (`#35` is excluded as a goalie).
 - Skater + `7_` → uniquely `#77`.
 - Skater + `_3` → uniquely `#13` (`#23` is a goalie).
@@ -66,7 +68,7 @@ The back nameplate occupies the upper shoulder yoke (`along ∈ [0.00, 0.24]` al
 1. **Roster Nameplate Resolution:**
    - Uses explicit `RosterPlayer.nameplate` when provided in CSV (exact uppercase jersey lettering, stripping punctuation).
    - Otherwise extracts the uppercase surname from `playerName` when length ≥ 2 (e.g., `"Keira Desjardins"` → `"DESJARDINS"`).
-   - When rosters use privacy-abbreviated last initials (e.g., `"Marin W"` in `rosters/14UAA.csv`), marks `isInitialOnly = true` and uses first-letter prefix matching only (never penalizing unseen trailing letters).
+   - When rosters use privacy-abbreviated last initials, marks `isInitialOnly = true` and uses first-letter prefix matching only (never penalizing unseen trailing letters).
 2. **Soft Confusion + Ponytail-Gap Dynamic Programming:**
    - Uppercase athletic block fonts produce predictable blur confusions (`O/D/Q/0`, `I/L/T/1`, `M/W/N`, `B/R/P/8`, `E/F`, `C/G`, `S/5`, `U/V`).
    - Long hair / ponytails often cover the **center** of the nameplate (`CA___HAN`, `DES___INS`).

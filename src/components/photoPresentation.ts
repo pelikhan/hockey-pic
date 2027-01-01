@@ -15,27 +15,9 @@ import type {
   PhotoRecord,
   PlayerFocusQuality,
   PoseArchetypeScores,
-  RosterCoverageSummary,
-  RosterPlayer,
   ScoreboardBacktrackEventKind,
   ShotOnGoalPhase,
 } from "../types";
-
-/** "all", "unassigned", or a key from `playerKey`. */
-/** For example "1 portrait and 2 whole-body photos", or "" when nothing is missing. */
-export function missingFramingText({
-  missingPortraits,
-  missingBody,
-}: Pick<RosterCoverageSummary, "missingPortraits" | "missingBody">): string {
-  return [
-    missingPortraits > 0 && `${missingPortraits} ${missingPortraits === 1 ? "portrait" : "portraits"}`,
-    missingBody > 0 && `${missingBody} whole-body ${missingBody === 1 ? "photo" : "photos"}`,
-  ]
-    .filter(Boolean)
-    .join(" and ");
-}
-
-export type PlayerFilter = string;
 
 export type GalleryTab = "selected" | "panoramic" | "off_balance" | "all" | "assigned" | "favorites" | "rejected";
 
@@ -110,7 +92,6 @@ export interface GalleryView {
   filter: GalleryFilter;
   sort: GallerySort;
   query: string;
-  player: PlayerFilter;
   /** Set by choosing a slot on the game timeline. */
   time: TimeRange | null;
   /** Optional multi-player group interaction filter. */
@@ -121,7 +102,6 @@ export const DEFAULT_GALLERY_VIEW: GalleryView = {
   filter: "selected",
   sort: "rank",
   query: "",
-  player: "all",
   time: null,
   group: "all",
 };
@@ -183,12 +163,6 @@ export const POSE_SCORE_ENTRIES: ReadonlyArray<{
   { key: "celebration", label: "Celebration" },
 ];
 
-const normalizeTeam = (team: string) => team.trim().toLowerCase().replace(/\s+/g, " ");
-
-export function playerKey(player: Pick<RosterPlayer, "team" | "jerseyNumber">): string {
-  return `${normalizeTeam(player.team)}::${player.jerseyNumber}`;
-}
-
 export interface DisplayPlayer {
   jerseyNumber: string;
   playerName: string | null;
@@ -247,16 +221,6 @@ export function formatPlayer(player: DisplayPlayer | null): string {
   if (!player?.jerseyNumber) return "Unassigned";
   if (!player.playerName && player.isManual) return `#${player.jerseyNumber}`;
   return `#${player.jerseyNumber} ${player.playerName ?? "Unknown player"}${player.isUnconfirmed ? " (unconfirmed)" : ""}`;
-}
-
-export function photoMatchesPlayer(photo: PhotoRecord, filter: PlayerFilter): boolean {
-  if (filter === "all") return true;
-  if (filter === "unassigned") return resolvePhotoPlayer(photo) === null;
-  if (photo.manualJerseyNumber !== null) {
-    // Manual assignments store no team; they always refer to the target roster.
-    return filter.endsWith(`::${photo.manualJerseyNumber}`);
-  }
-  return photo.matchedPlayers.some((p) => p.isTargetTeam && playerKey(p) === filter);
 }
 
 const SHORT_GROUP_LABELS: Partial<Record<GroupInteractionCategory, string>> = {
@@ -358,7 +322,6 @@ function matchesFilter(photo: PhotoRecord, filter: GalleryFilter): boolean {
     case "distinct":
     case "pose":
     case "player_sharp":
-    case "jersey_ocr":
     case "action":
       return keptAt(photo, filter);
     default:
@@ -380,7 +343,6 @@ export function formatTimeRange({ startMs, endMs }: TimeRange): string {
 
 export function countByFilter(
   photos: readonly PhotoRecord[],
-  player: PlayerFilter = "all",
   time: TimeRange | null = null,
 ): Record<GalleryTab, number> {
   const counts: Record<GalleryTab, number> = {
@@ -393,7 +355,7 @@ export function countByFilter(
     rejected: 0,
   };
   for (const photo of photos) {
-    if (!photoMatchesPlayer(photo, player) || !isInRange(photo, time)) continue;
+    if (!isInRange(photo, time)) continue;
     for (const key of Object.keys(counts) as GalleryTab[]) {
       if (matchesFilter(photo, key)) counts[key] += 1;
     }
@@ -414,7 +376,6 @@ export function filterAndSortPhotos(
   const visible = photos.filter((photo) => {
     if (
       !matchesFilter(photo, view.filter) ||
-      !photoMatchesPlayer(photo, view.player) ||
       !photoMatchesGroupFilter(photo, groupFilter) ||
       !isInRange(photo, view.time)
     ) {

@@ -1,13 +1,10 @@
-import { groupRecoveryOutputsForJersey } from "./stageChunks";
 import { InferenceWorkerClient, MetricsWorkerPool, type WorkerLike } from "./workerClient";
 import type {
   BoundingBoxNormalized,
   ModelLoadDiagnostic,
   PhotoRecord,
   PipelineConfig,
-  PortfolioConfig,
   RankedGameOutput,
-  RosterPlayer,
 } from "../types";
 
 export interface DoctorCheck {
@@ -20,9 +17,6 @@ interface DoctorCheckOptions {
   result: RankedGameOutput;
   previews: ReadonlyMap<string, Blob>;
   config: PipelineConfig;
-  portfolio: PortfolioConfig;
-  roster: RosterPlayer[];
-  phases: Partial<Record<"jersey_ocr" | "jersey_finalists" | "jersey_recovery", number>>;
   signal: AbortSignal;
   onCheck: (check: DoctorCheck) => void;
   onProgress: (modelId: string, percent: number, status: string, load?: ModelLoadDiagnostic) => void;
@@ -30,7 +24,7 @@ interface DoctorCheckOptions {
 
 /** Exercises the same worker requests, without the ranking funnel's candidate gates. */
 export async function runDoctorChecks({
-  result, previews, config, portfolio, roster, phases, signal, onCheck, onProgress,
+  result, previews, config, signal, onCheck, onProgress,
 }: DoctorCheckOptions): Promise<void> {
   const report = (id: string, state: DoctorCheck["state"], detail?: string) =>
     onCheck({ id, state, detail });
@@ -47,7 +41,6 @@ export async function runDoctorChecks({
 
   const focus = photos.find(photo => hasPose(photo) && photo.layer2?.playerSharpnessChecked && Number.isFinite(photo.layer2.playerSharpnessScore));
   const action = photos.find(photo => photo.layer3?.siglipActionScore != null && !photo.layer3.siglipFallbackReason);
-  const reads = photos.find(photo => photo.layer3?.vlmAnalyzed && photo.layer3.modelUsed === config.vlmModelId);
   const panorama = photos.find(photo => photo.panoramicAction?.hiResVerified);
   const inference = new InferenceWorkerClient(undefined, onProgress);
   let metrics: MetricsWorkerPool | undefined;
@@ -102,56 +95,6 @@ export async function runDoctorChecks({
       const verified = await getMetrics().verifyPanoramicFocus({ photoId: photo.id, imageBlob: blob, shooterBox: box, goalieBox: null, signal });
       return `Focus worker processed a ${verified.measuredWidth} × ${verified.measuredHeight} test frame.`;
     });
-    const jerseyInput = (photo: PhotoRecord, blob: Blob) => ({
-      photoId: photo.id, imageBlob: blob, jerseyCropBox: box, primarySubjectBox: box,
-      primaryKeypoints: photo.layer2?.primaryKeypoints,
-      gameJersey: null, config, rosterHint: roster,
-    });
-    if (!config.jerseyOcrModelId?.trim()) report("jersey_ocr", "not tested", "Disabled in Studio settings.");
-    else if (photos.some(photo => photo.layer3?.vlmAnalyzed && photo.layer3.modelUsed === config.jerseyOcrModelId)) {
-      report("jersey_ocr", "passed", "The OCR model resolved a jersey in the pipeline.");
-    }
-    else await probe("jersey_ocr", async (photo, blob) => {
-      const ocr = await inference.runLayer3JerseyOcr({
-        ...jerseyInput(photo, blob),
-        // Florence can read the supplied subject box directly without a jersey-color gate.
-        jerseyCropBox: /florence/i.test(config.jerseyOcrModelId ?? "") ? null : box,
-      }, signal);
-      if (!ocr.inferenceRan) throw new Error(`OCR did not run on the test crop${ocr.escalationReason ? ` (${ocr.escalationReason})` : ""}.`);
-      return ocr.resolved ? "Worker probe resolved a jersey." : "Worker probe completed; no confident jersey match.";
-    });
-    if (reads && phases.jersey_finalists) report("jersey_finalists", "passed", "The jersey reader returned a result in the pipeline.");
-    else if (reads) report("jersey_finalists", "passed", "The shared jersey reader returned a result during roster recovery.");
-    else await probe("jersey_finalists", async (photo, blob) => {
-      const semantic = await inference.runLayer3Vlm(jerseyInput(photo, blob), signal);
-      if (!semantic.vlmAnalyzed || !semantic.modelUsed) throw new Error("The jersey reader did not return an analysis.");
-      return "The jersey reader processed a test crop.";
-    });
-
-    if (!config.enableRosterRecoveryPass) report("jersey_recovery", "not tested", "Disabled in Studio settings.");
-    else if (reads && phases.jersey_recovery && !phases.jersey_finalists) report("jersey_recovery", "passed", "The jersey reader returned a reserve result in the pipeline.");
-    else if (!sample || !result.rosterCoverage.length) report("jersey_recovery", "not tested", "Needs a decoded photo and a team roster.");
-    else {
-      const coverage = { ...result.rosterCoverage[0]!, selectedCount: 0, missingBody: 1 };
-      const reserve = {
-        ...sample,
-        layer3: null,
-        layer2: sample.layer2
-          ? { ...sample.layer2, playerCount: Math.max(2, sample.layer2.playerCount) }
-          : null,
-        operatorDecision: "pick" as const,
-        manualJerseyNumber: null,
-        manualPlayerName: null,
-        matchedPlayers: [],
-        selectedForGame: false,
-      };
-      if (!reserve.layer2) report("jersey_recovery", "not tested", "Needs pose data for the test reserve.");
-      else {
-        const chunks = groupRecoveryOutputsForJersey([reserve], [], [coverage], roster, config, portfolio, 1);
-        report("jersey_recovery", chunks.some(chunk => chunk.items.length === 1) ? "passed" : "failed",
-          chunks.length ? "The recovery planner picked a test reserve for an uncovered player." : "The recovery planner did not pick the test reserve.");
-      }
-    }
   } finally {
     metrics?.terminate();
     inference.terminate();

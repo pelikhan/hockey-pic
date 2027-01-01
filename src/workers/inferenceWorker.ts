@@ -5,11 +5,9 @@ import type {
 import {
   probeWebGpuCapabilities,
   type ModelProgressCallback,
-  runJerseyOcrInference,
   runPoseInference,
   runSiglipEmbeddings,
   runSiglipZeroShot,
-  runVlmInference,
   unloadAllModels,
 } from "../lib/inferenceStack";
 
@@ -94,48 +92,6 @@ export async function handleInferenceWorkerRequest(
             ? { siglipPromptVersion: scores.siglipPromptVersion }
             : {}),
           siglipFallbackReason: scores.siglipFallbackReason,
-        });
-        return;
-      }
-
-      case "run_layer3_jersey_ocr": {
-        const result = await runJerseyOcrInference(
-          request.imageBlob,
-          request.jerseyCropBox,
-          request.gameJersey,
-          request.config,
-          request.rosterHint,
-          onProgress,
-          request.primaryKeypoints,
-          request.primarySubjectBox,
-        );
-        emit({
-          type: "layer3_jersey_ocr_result",
-          requestId: request.requestId,
-          photoId: request.photoId,
-          ok: true,
-          result,
-        });
-        return;
-      }
-
-      case "run_layer3_vlm": {
-        const semantic = await runVlmInference(
-          request.imageBlob,
-          request.jerseyCropBox,
-          request.gameJersey,
-          request.config,
-          request.rosterHint,
-          onProgress,
-          request.primaryKeypoints,
-          request.primarySubjectBox,
-        );
-        emit({
-          type: "layer3_vlm_result",
-          requestId: request.requestId,
-          photoId: request.photoId,
-          ok: true,
-          semantic,
         });
         return;
       }

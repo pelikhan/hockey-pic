@@ -203,6 +203,8 @@ node scripts/eval-panoramic-action.mjs --synthetic
 
 ### Partial-identity & burst propagation evaluation
 
+The identity evaluators are offline research tools, not part of Studio. For real photos, pass your own local roster CSV with `--roster`.
+
 Evaluates partial occluded jersey digit matching, back nameplate OCR matching (including 1-letter privacy roster safety), closed-roster CTC and 2-slot STR decoders, multi-player `AllDifferent` exclusion, pan-compensated multi-player burst tracklets, keypoint-guided multi-ROI extraction + bilinear upright warping, and optional local OpenAI-compatible VLM extraction (`--vlm-url`):
 
 ```sh
@@ -212,7 +214,7 @@ node scripts/eval-partial-identity.mjs --synthetic
 # Combined synthetic + real golden burst photo suite (outputs privacy-safe aggregates only)
 node scripts/eval-partial-identity.mjs \
   --dir /path/to/local/photos \
-  --roster rosters/14UAA.csv \
+  --roster /path/to/local/roster.csv \
   --limit 200 \
   --sampling bursts \
   --synthetic \

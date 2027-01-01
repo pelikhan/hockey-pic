@@ -3,12 +3,11 @@ import { formatForecast, forecastRun, forecastSave, parseStageSpeeds, SpeedMeter
 import { createInitialProgress } from "../src/pipeline/pipelineController";
 import {
   DEFAULT_PIPELINE_CONFIG,
-  DEFAULT_PORTFOLIO_CONFIG,
   type PhotoRecord,
   type PipelineProgress,
 } from "../src/types";
 
-const speeds = { previews: 10, pose: 10, playerSharp: 25, jerseyOcr: 5, action: 5, jersey: 0.25 };
+const speeds = { previews: 10, pose: 10, playerSharp: 25, action: 5 };
 const unprocessed = Array.from({ length: 14112 }, () => ({}) as PhotoRecord);
 
 function forecast(
@@ -20,9 +19,7 @@ function forecast(
     progress: full,
     activePhase: full.phase,
     photos: unprocessed,
-    rosterSize: 16,
     config: DEFAULT_PIPELINE_CONFIG,
-    portfolio: DEFAULT_PORTFOLIO_CONFIG,
     speeds,
     ...options,
   });
@@ -46,11 +43,9 @@ describe("time forecast", () => {
       previews: 1000,
       pose: 1411.2,
       playerSharp: 564.48,
-      jerseyOcr: 90,
       action: 90,
-      jersey: 1040,
     });
-    expect(result.totalSeconds).toBe(2631.2);
+    expect(result.totalSeconds).toBe(1501.2);
     expect(result.isRough).toBe(false);
   });
 
@@ -70,7 +65,7 @@ describe("time forecast", () => {
     expect(parallelScan.stageLeftSeconds.pose).toBe(100);
     expect(parallelScan.stageLeftSeconds.playerSharp).toBe(100);
     expect(parallelScan.totalSeconds).toBe(
-      100 + parallelScan.seconds.jerseyOcr + parallelScan.seconds.action + parallelScan.seconds.jersey,
+      100 + parallelScan.seconds.action,
     );
 
     // When Capture is the bottleneck and downstream stages have almost caught up,
@@ -90,15 +85,6 @@ describe("time forecast", () => {
     expect(captureBottleneck.stageLeftSeconds.pose).toBe(492);
     expect(captureBottleneck.stageLeftSeconds.playerSharp).toBe(492);
     expect(captureBottleneck.stageLeftSeconds.action).toBe(492 + captureBottleneck.seconds.action);
-    expect(captureBottleneck.stageLeftSeconds.jerseyOcr).toBe(
-      492 + captureBottleneck.seconds.jerseyOcr + captureBottleneck.seconds.action,
-    );
-    expect(captureBottleneck.stageLeftSeconds.jersey).toBe(
-      492 +
-        captureBottleneck.seconds.jerseyOcr +
-        captureBottleneck.seconds.action +
-        captureBottleneck.seconds.jersey,
-    );
 
     const result = forecast({
       phase: "layer2_pose",
@@ -112,7 +98,7 @@ describe("time forecast", () => {
     expect(result.stageLeftSeconds.pose).toBe(0.5);
     expect(result.stageLeftSeconds.playerSharp).toBe(1);
     expect(result.totalSeconds).toBe(
-      1 + 80 / speeds.jerseyOcr + 80 / speeds.action + 80 / speeds.jersey,
+      1 + 80 / speeds.action,
     );
   });
 
@@ -143,43 +129,20 @@ describe("time forecast", () => {
   });
 
   it("uses exact counts once a stage starts and drops finished stages", () => {
-    const ocr = {
-      phase: "layer3_jersey_ocr",
-      layer2Total: 1350,
-      playerSharpTotal: 1000,
-      jerseyOcrTotal: 200,
-      jerseyOcrCompleted: 100,
-    } as const;
-    expect(forecast(ocr)!.seconds.jerseyOcr).toBe(20);
-    expect(forecast(ocr)!.seconds.action).toBe(0);
-    expect(forecast(ocr)!.seconds.previews).toBe(0);
-    expect(forecast(ocr)!.seconds.pose).toBe(0);
-    expect(forecast(ocr)!.seconds.playerSharp).toBe(0);
-    expect(forecast(ocr)!.stageLeftSeconds.jerseyOcr).toBe(20);
-    expect(forecast({}, { rosterSize: 0 })!.seconds.jerseyOcr).toBe(0);
-    expect(
-      forecast({}, { config: { ...DEFAULT_PIPELINE_CONFIG, jerseyOcrModelId: "" } })!.seconds.jerseyOcr,
-    ).toBe(0);
-
-    const vlm = { phase: "layer3_vlm", layer2Total: 1350, playerSharpTotal: 1000, layer3Total: 300, layer3Completed: 200 } as const;
-    expect(forecast(vlm)!.seconds).toEqual({
+    const action = { phase: "layer3_siglip", layer3Total: 300, layer3Completed: 200 } as const;
+    expect(forecast(action)!.seconds).toEqual({
       previews: 0,
       pose: 0,
       playerSharp: 0,
-      jerseyOcr: 0,
-      action: 0,
-      jersey: 400,
+      action: 20,
     });
-    expect(forecast({ ...vlm, phase: "paused" }, { activePhase: "layer3_vlm" })!.totalSeconds).toBe(400);
+    expect(forecast({ ...action, phase: "paused" }, { activePhase: "layer3_siglip" })!.totalSeconds).toBe(20);
+    expect(forecast({ ...action, semanticPass: "panoramic_verify" })!.seconds.action).toBe(0);
   });
 
-  it("bounds jersey work by the roster, the read budget, and the actual recovery queue", () => {
-    expect(forecast({}, { rosterSize: 0 })!.seconds.jersey).toBe(0);
-    const config = { ...DEFAULT_PIPELINE_CONFIG, maxVlmCandidates: 10 };
-    expect(forecast({}, { config })!.seconds.jersey).toBe(40);
-    const progress = { phase: "roster_recovery", layer3Total: 12, layer3Completed: 2 } as const;
-    expect(forecast(progress)!.totalSeconds).toBe(40);
-    expect(forecast({ ...progress, phase: "paused" }, { activePhase: "roster_recovery" })!.totalSeconds).toBe(40);
+  it("bounds future Action work by the configured candidate limit", () => {
+    const config = { ...DEFAULT_PIPELINE_CONFIG, maxActionCandidates: 10 };
+    expect(forecast({}, { config })!.seconds.action).toBe(2);
     expect(forecast({ phase: "layer3_siglip", layer3Total: 0 })!.seconds.action).toBe(0);
   });
 
@@ -192,7 +155,7 @@ describe("time forecast", () => {
   it("is rough until each remaining stage was timed, and absent after the run", () => {
     expect(forecast({ phase: "scanning" }, { speeds: { previews: 10 } })!.isRough).toBe(true);
     expect(forecast({ phase: "complete" })).toBeNull();
-    expect(parseStageSpeeds('{"pose":0,"jersey":0.2,"x":1}')).toEqual({ jersey: 0.2 });
+    expect(parseStageSpeeds('{"pose":0,"jersey":0.2,"action":5}')).toEqual({ action: 5 });
     expect(parseStageSpeeds("not json")).toEqual({});
   });
 

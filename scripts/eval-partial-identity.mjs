@@ -39,7 +39,7 @@ function printUsage() {
 Options:
   --synthetic              Run deterministic synthetic benchmark suites
   --dir <path>             Root directory of local hockey photos
-  --roster <path>          Roster CSV path (default: rosters/14UAA.csv)
+  --roster <path>          Local roster CSV (required with --dir)
   --limit <n>              Photo sample budget for --dir mode (default: 160)
   --sampling <mode>        "bursts" (contiguous real bursts, default) or "stratified"
   --max-dim <px>           Preview longest-edge size (default: 768)
@@ -478,8 +478,12 @@ function runSyntheticBenchmark(mods, rosterCsvPlayers, seed) {
       s2Top1++;
     }
   }
-  // Verify 1-letter privacy rosters (e.g. 14UAA.csv) never produce false hardMatches on full surnames
-  for (const player of realRoster) {
+  // Exercise abbreviated surnames even when no custom roster was supplied.
+  const initialsRoster = rosterCsvPlayers.length ? rosterCsvPlayers : fullRoster.map((player) => ({
+    ...player,
+    playerName: player.playerName.replace(/ (\S)\S*$/, " $1"),
+  }));
+  for (const player of initialsRoster) {
     const np = mods.roster.resolveRosterNameplate(player);
     if (np?.isInitialOnly) {
       s2PrivacyChecked++;
@@ -489,7 +493,7 @@ function runSyntheticBenchmark(mods, rosterCsvPlayers, seed) {
           nameplateEstimatedLength: 9,
           confidence: 0.9,
         },
-        realRoster,
+        initialsRoster,
       );
       if (res.hardMatches.size === 0) s2PrivacyGuarded++;
     }
@@ -830,7 +834,7 @@ function runSyntheticBenchmark(mods, rosterCsvPlayers, seed) {
       roster: realRoster,
       targetTeamName: realTargetTeam,
       gameJersey: null,
-      modelId: mods.jerseyOcr.DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: "synthetic-ocr",
     });
     if (!reverseExists) {
       s7OcrTotal++;
@@ -2022,12 +2026,14 @@ async function main() {
     dtype: "fp16",
     refine: "none",
     seed: "20260415",
-    roster: "rosters/14UAA.csv",
   });
 
   if (args.help || (!args.synthetic && !args.dir)) {
     printUsage();
     process.exit(args.help ? 0 : 1);
+  }
+  if ((args.dir || args.roster) && typeof args.roster !== "string") {
+    throw new Error("Pass --roster <local-csv> to evaluate real photos or use a custom roster.");
   }
 
   registerSrcTsHooks();
@@ -2062,15 +2068,10 @@ async function main() {
     import("../src/lib/captureTime.ts"),
   ]);
 
-  let rosterPlayers = [];
-  if (args.roster) {
-    try {
-      const csvText = readFileSync(path.resolve(String(args.roster)), "utf8");
-      rosterPlayers = rosterMod.parseRosterCsv(csvText);
-    } catch {
-      rosterPlayers = [];
-    }
-  }
+  const rosterPlayers = args.roster
+    ? rosterMod.parseRosterCsv(readFileSync(path.resolve(args.roster), "utf8"))
+    : [];
+  if (args.roster && !rosterPlayers.length) throw new Error("The roster CSV contains no players.");
 
   const seed = Number(args.seed) || 20260415;
   const mods = {

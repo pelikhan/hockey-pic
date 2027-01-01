@@ -34,47 +34,17 @@ const WEIGHTS: Array<{ key: keyof ScoringWeights; label: string; hint: string }>
 ];
 
 const QUOTAS: Array<{
-  key: Exclude<keyof PortfolioConfig, "minSharpnessGate">;
+  key: "targetCount" | "maxPerBurst";
   label: string;
   min: number;
   max: number;
   step: number;
 }> = [
   { key: "targetCount", label: "Photos per game", min: 1, max: 2000, step: 10 },
-  { key: "minPortraitsPerPlayer", label: "Minimum portraits per player", min: 0, max: 20, step: 1 },
-  { key: "minBodyPerPlayer", label: "Minimum whole body per player", min: 0, max: 20, step: 1 },
-  { key: "preferredMinPerPlayer", label: "Ideal total per player", min: 0, max: 50, step: 1 },
-  { key: "softMaxPerPlayer", label: "Soft limit per player", min: 1, max: 200, step: 1 },
   { key: "maxPerBurst", label: "Maximum per burst", min: 1, max: 20, step: 1 },
 ];
 
 const fill = (value: number) => ({ "--fill": `${value}%` }) as CSSProperties;
-
-/** Applies one change and moves the other limits to keep portraits + whole body ≤ ideal ≤ max. */
-export function updatePortfolio(
-  portfolio: PortfolioConfig,
-  key: keyof PortfolioConfig,
-  value: number,
-): PortfolioConfig {
-  const next = { ...portfolio, [key]: value };
-  if (key === "softMaxPerPlayer") {
-    next.preferredMinPerPlayer = Math.min(next.preferredMinPerPlayer, value);
-  }
-  if (key === "minPortraitsPerPlayer" || key === "minBodyPerPlayer") {
-    next.preferredMinPerPlayer = Math.max(
-      next.preferredMinPerPlayer,
-      next.minPortraitsPerPlayer + next.minBodyPerPlayer,
-    );
-  } else {
-    // Lowers the larger minimum first.
-    while (next.minPortraitsPerPlayer + next.minBodyPerPlayer > next.preferredMinPerPlayer) {
-      if (next.minPortraitsPerPlayer > next.minBodyPerPlayer) next.minPortraitsPerPlayer -= 1;
-      else next.minBodyPerPlayer -= 1;
-    }
-  }
-  next.softMaxPerPlayer = Math.max(next.softMaxPerPlayer, next.preferredMinPerPlayer);
-  return next;
-}
 
 export function WeightControls({
   weights,
@@ -152,7 +122,7 @@ export function WeightControls({
             aria-describedby={`${id}-gate-hint`}
             onChange={(e) =>
               onPortfolioChange(
-                updatePortfolio(portfolio, "minSharpnessGate", Number(e.target.value)),
+                { ...portfolio, minSharpnessGate: Number(e.target.value) },
               )
             }
           />
@@ -210,12 +180,9 @@ export function WeightControls({
             key={key}
             {...quota}
             value={portfolio[key]}
-            onCommit={(value) => onPortfolioChange(updatePortfolio(portfolio, key, value))}
+            onCommit={(value) => onPortfolioChange({ ...portfolio, [key]: value })}
           />
         ))}
-        <p className="hint">
-          If a player has no portrait or whole-body photo, another photo of the player is used.
-        </p>
       </fieldset>
 
       <button type="button" className="button button--default" onClick={reset}>

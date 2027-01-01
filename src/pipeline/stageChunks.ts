@@ -8,16 +8,10 @@ import {
   type PhotoRecord,
   type PipelineConfig,
   type PortfolioConfig,
-  type RosterCoverageSummary,
-  type RosterPlayer,
 } from "../types";
-import { selectBurstIdentityAnchorCandidates } from "./identityPropagation";
 import {
-  needsJerseyRead,
   selectLayer2Candidates,
-  selectLayer3VlmCandidates,
   selectPreSiglipCandidates,
-  selectRecoveryCandidates,
 } from "./recoveryPlanner";
 
 export const CAPTURE_CHUNK_SIZE = 12;
@@ -25,7 +19,6 @@ const DISTINCT_WINDOW_MS = 10_000;
 export const DISTINCT_SCENE_GAP_MS = 10_000;
 export const DISTINCT_SCENE_SWATCH_DISTANCE = 120;
 export const ACTION_CHUNK_SIZE = 12;
-export const JERSEY_CHUNK_SIZE = 4;
 
 export interface PhotoChunkItem {
   photo: PhotoRecord;
@@ -822,7 +815,7 @@ export class DistinctOutputChunker {
     this.portfolioConfig = options.portfolioConfig;
     this.chunkSize = Math.max(1, Math.floor(options.chunkSize ?? ACTION_CHUNK_SIZE));
     this.sceneGapMs = options.sceneGapMs ?? DISTINCT_SCENE_GAP_MS;
-    const maxCandidates = Math.max(0, Math.floor(options.pipelineConfig.maxVlmCandidates));
+    const maxCandidates = Math.max(0, Math.floor(options.pipelineConfig.maxActionCandidates));
     const alreadyScored = Math.max(0, Math.floor(options.alreadyScoredNonPicks ?? 0));
     this.remainingNonPickBudget = Math.max(0, maxCandidates - alreadyScored);
   }
@@ -1005,7 +998,7 @@ export function groupPlayerSharpOutputsForAction(
   );
   const layer3Candidates = selectPreSiglipCandidates(
     eligible,
-    pipelineConfig.maxVlmCandidates,
+    pipelineConfig.maxActionCandidates,
     pipelineConfig.maxSurvivorsPerSubBurst,
     { minSharpnessGate: portfolioConfig.minSharpnessGate },
   );
@@ -1019,7 +1012,7 @@ export function groupPlayerSharpOutputsForAction(
     return partitionIntoChunks(layer3Candidates.filter(isPendingSharpOrPick), chunkSize);
   }
 
-  const maxCandidates = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
+  const maxCandidates = Math.max(0, Math.floor(pipelineConfig.maxActionCandidates));
   const alreadyScoredNonPicks = Math.max(0, Math.floor(options.alreadyScoredNonPicks ?? 0));
   let remainingNonPickBudget = Math.max(0, maxCandidates - alreadyScoredNonPicks);
   const priorityIds = options.priorityPhotoIds;
@@ -1074,7 +1067,7 @@ export function groupDistinctOutputsForAction(
   );
   const layer3Candidates = selectPreSiglipCandidates(
     eligible,
-    pipelineConfig.maxVlmCandidates,
+    pipelineConfig.maxActionCandidates,
     pipelineConfig.maxSurvivorsPerSubBurst,
     { minSharpnessGate: portfolioConfig.minSharpnessGate },
   );
@@ -1087,7 +1080,7 @@ export function groupDistinctOutputsForAction(
     return partitionIntoChunks(layer3Candidates.filter(isPendingSharpOrPick), chunkSize);
   }
 
-  const maxCandidates = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
+  const maxCandidates = Math.max(0, Math.floor(pipelineConfig.maxActionCandidates));
   const alreadyScoredNonPicks = Math.max(0, Math.floor(options.alreadyScoredNonPicks ?? 0));
   let remainingNonPickBudget = Math.max(0, maxCandidates - alreadyScoredNonPicks);
   const priorityIds = options.priorityPhotoIds;
@@ -1123,159 +1116,6 @@ export function groupDistinctOutputsForAction(
   }
 
   return partitionIntoChunks(selected, chunkSize);
-}
-
-export interface GroupDistinctJerseyOcrOptions {
-  /** Number of non-pick photos already attempted by streamed Jersey OCR. */
-  alreadyAttemptedNonPicks?: number;
-  /** Photo IDs already attempted by streamed Jersey OCR (including unresolved frames). */
-  alreadyAttemptedIds?: ReadonlySet<string>;
-  /** Reconciled burst survivor IDs that should be prioritized ahead of the general budget. */
-  priorityPhotoIds?: ReadonlySet<string>;
-}
-
-/**
- * Phase 5B (Jersey OCR / Florence-2) uses the Distinct candidates after Action.
- *
- * Selects sharp, posed, non-duplicate candidates that still need a jersey read and groups them
- * into small chunks (`JERSEY_CHUNK_SIZE`) before provisional ranking.
- */
-export function groupDistinctOutputsForJerseyOcr(
-  photos: readonly PhotoRecord[],
-  pipelineConfig: PipelineConfig,
-  portfolioConfig: PortfolioConfig,
-  chunkSize = JERSEY_CHUNK_SIZE,
-  options?: GroupDistinctJerseyOcrOptions,
-): StageChunk<PhotoRecord>[] {
-  const eligible = photos.filter(
-    (p) => p.operatorDecision === "pick" || (p.layer2 && p.stageStatus !== "burst_duplicate"),
-  );
-  const candidates = selectPreSiglipCandidates(
-    eligible,
-    pipelineConfig.maxVlmCandidates,
-    pipelineConfig.maxSurvivorsPerSubBurst,
-    { minSharpnessGate: portfolioConfig.minSharpnessGate },
-  );
-
-  const isPendingJerseyOcr = (photo: PhotoRecord) =>
-    !options?.alreadyAttemptedIds?.has(photo.id) &&
-    needsJerseyRead(photo, portfolioConfig.minSharpnessGate);
-
-  if (
-    !options ||
-    ((options.alreadyAttemptedNonPicks ?? 0) === 0 &&
-      !options.alreadyAttemptedIds?.size &&
-      !options.priorityPhotoIds?.size)
-  ) {
-    return partitionIntoChunks(candidates.filter(isPendingJerseyOcr), chunkSize);
-  }
-
-  const maxCandidates = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
-  const alreadyAttemptedNonPicks = Math.max(0, Math.floor(options.alreadyAttemptedNonPicks ?? 0));
-  let remainingNonPickBudget = Math.max(0, maxCandidates - alreadyAttemptedNonPicks);
-  const priorityIds = options.priorityPhotoIds;
-
-  const selected: PhotoRecord[] = [];
-  const selectedIds = new Set<string>();
-
-  for (const photo of candidates) {
-    if (!isPendingJerseyOcr(photo)) continue;
-    const isPriority =
-      photo.operatorDecision === "pick" || (priorityIds?.has(photo.id) ?? false);
-    if (isPriority) {
-      selected.push(photo);
-      selectedIds.add(photo.id);
-    } else if (remainingNonPickBudget > 0) {
-      selected.push(photo);
-      selectedIds.add(photo.id);
-      remainingNonPickBudget -= 1;
-    }
-  }
-
-  if (priorityIds && priorityIds.size > 0) {
-    for (const photo of eligible) {
-      if (selectedIds.has(photo.id) || !priorityIds.has(photo.id)) continue;
-      if (photo.operatorDecision === "reject" || !isPendingJerseyOcr(photo)) continue;
-      if (photo.layer2 != null && photo.layer2.playerCount === 0 && photo.operatorDecision !== "pick") {
-        continue;
-      }
-      selected.push(photo);
-      selectedIds.add(photo.id);
-    }
-  }
-
-  return partitionIntoChunks(selected, chunkSize);
-}
-
-/**
- * Phase 5B (Jersey OCR / Provisional Ranking) -> Phase 5C (Jersey Reading / VLM) output grouper.
- *
- * Selects finalists needing jersey reads and groups them into small chunks (`JERSEY_CHUNK_SIZE`)
- * so preview prefetch overlaps with VLM while allowing fast early exit once roster coverage is met.
- */
-export function groupActionOutputsForJersey(
-  selectedPhotos: readonly PhotoRecord[],
-  pipelineConfig: PipelineConfig,
-  portfolioConfig: PortfolioConfig,
-  chunkSize = JERSEY_CHUNK_SIZE,
-): StageChunk<PhotoRecord>[] {
-  const limit = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
-  const needsRead = (photo: PhotoRecord) =>
-    needsJerseyRead(photo, portfolioConfig.minSharpnessGate);
-
-  const finalists = selectLayer3VlmCandidates(
-    selectedPhotos.filter(needsRead),
-    limit,
-    pipelineConfig.maxSurvivorsPerSubBurst,
-    portfolioConfig.minSharpnessGate,
-  );
-
-  return partitionIntoChunks(finalists, chunkSize);
-}
-
-/**
- * Groups burst-identity anchors and temporally spread reserve candidates into small chunks
- * (`JERSEY_CHUNK_SIZE`) for the Layer 3B roster recovery pass.
- */
-export function groupRecoveryOutputsForJersey(
-  workingPhotos: readonly PhotoRecord[],
-  selectedPhotos: readonly PhotoRecord[],
-  missingCoverage: readonly RosterCoverageSummary[],
-  roster: readonly RosterPlayer[],
-  pipelineConfig: PipelineConfig,
-  portfolioConfig: PortfolioConfig,
-  recoveryLimit: number,
-  chunkSize = JERSEY_CHUNK_SIZE,
-): StageChunk<PhotoRecord>[] {
-  if (recoveryLimit <= 0) return [];
-  const needsRead = (photo: PhotoRecord) =>
-    needsJerseyRead(photo, portfolioConfig.minSharpnessGate);
-
-  const reserves = workingPhotos.filter((photo) => !photo.selectedForGame && needsRead(photo));
-  const missingConfirmedJerseys = new Set(
-    missingCoverage
-      .map((entry) => entry.player.jerseyNumber.trim().replace(/^#\s*/, "").replace(/^0+(?=\d)/, ""))
-      .filter(Boolean),
-  );
-  const anchors = selectBurstIdentityAnchorCandidates(
-    [...selectedPhotos, ...reserves],
-    pipelineConfig.targetTeamName,
-    roster,
-    Math.min(40, recoveryLimit),
-    missingConfirmedJerseys,
-  ).filter((photo) => !photo.selectedForGame && needsRead(photo));
-
-  const anchorIds = new Set(anchors.map((photo) => photo.id));
-  const recovery = [
-    ...anchors,
-    ...selectRecoveryCandidates(
-      reserves.filter((photo) => !anchorIds.has(photo.id)),
-      missingCoverage,
-      recoveryLimit - anchors.length,
-    ),
-  ];
-
-  return partitionIntoChunks(recovery, chunkSize);
 }
 
 export {

@@ -735,7 +735,7 @@ export interface DetectedJerseyPlayer {
   isPrimary: boolean;
   /** Jersey as described by the vision model. */
   jerseyColor?: JerseyColor | null;
-  /** Origin of the read when produced by lightweight OCR or deduced from other cues. */
+  /** Origin of a saved legacy OCR read or of a result deduced from other cues. */
   source?: "jersey_ocr" | "burst_propagation" | "goalie_backfill" | "partial_deduction";
 }
 
@@ -749,10 +749,8 @@ export type PlayerMatchSource =
   | "pose_inference";
 
 export interface JerseyOcrInferenceResult {
-  /** True when lightweight OCR resolved the player cleanly, skipping Qwen3-VL-2B. */
+  /** True when offline OCR resolved the player cleanly. */
   resolved: boolean;
-  /** True when OCR generation ran, even if the reads did not resolve a player. */
-  inferenceRan?: boolean;
   semantic: Omit<
     Layer3SemanticAnalysis,
     "siglipActionScore" | "siglipPortraitScore" | "siglipFramingScore"
@@ -763,7 +761,7 @@ export interface JerseyOcrInferenceResult {
 export interface MatchedPlayer {
   team: string;
   jerseyNumber: string;
-  playerName: string | null; // Non-null when matched to roster
+  playerName: string | null; // Manually entered or retained from a saved match
   position?: string;
   confidence: number;
   isTargetTeam: boolean;
@@ -924,8 +922,6 @@ export interface Layer3SemanticAnalysis {
   siglipFallbackReason?: string | null;
   /** True when this frame was screened via a burst mosaic window without individual SigLIP refinement. */
   burstActionScreened?: boolean;
-  /** Includes successful OCR checks that did not resolve a jersey number. */
-  jerseyOcrChecked?: boolean;
   vlmAnalyzed: boolean;
   detectedPlayers: DetectedJerseyPlayer[];
   /** Structured partial jersey-digit, nameplate, and captaincy observations for roster narrowing & exclusion. */
@@ -1089,15 +1085,11 @@ export interface PipelineConfig {
   maximumBurstGapMs?: number;
   maxSurvivorsPerSubBurst: number; // Default 2
   burstSelectionPolicy?: BurstSelectionPolicy; // Default "distinct-v1"
-  maxVlmCandidates: number;      // Shared jersey read limit, including recovery (default 450)
-  enableRosterRecoveryPass: boolean; // Default true
+  maxActionCandidates: number;   // SigLIP action-scoring limit (default 450)
   poseModelId: string;
   /** Optional Stage-2 WebGPU top-down pose refinement model (e.g. ViTPose); null disables refinement. */
   poseRefinementModelId?: string | null;
   siglipModelId: string;
-  /** Optional lightweight OCR model front-ending the 2B VLM on rectified jersey crops; null disables OCR. */
-  jerseyOcrModelId?: string | null;
-  vlmModelId: string;
 }
 
 export const SNOKING_14UAA_TEAM_INFO = {
@@ -1148,13 +1140,10 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   maximumBurstGapMs: 600,
   maxSurvivorsPerSubBurst: 2,
   burstSelectionPolicy: "distinct-v1",
-  maxVlmCandidates: 450,
-  enableRosterRecoveryPass: true,
+  maxActionCandidates: 450,
   poseModelId: "Xenova/RTMO-l",
   poseRefinementModelId: "onnx-community/vitpose-plus-base-ONNX",
   siglipModelId: "onnx-community/siglip2-base-patch16-256-ONNX",
-  jerseyOcrModelId: "onnx-community/Florence-2-base-ft",
-  vlmModelId: "onnx-community/Qwen3-VL-2B-Instruct-ONNX",
 };
 
 export interface RosterCoverageSummary {
@@ -1185,7 +1174,7 @@ export interface RankedGameOutput {
 }
 
 export interface ModelLoadDiagnostic {
-  stage: "jersey_ocr" | "siglip";
+  stage: "siglip";
   state: "loading" | "ready" | "failed";
   precision: "fp16" | "fp32";
   attempt: number;
@@ -1201,10 +1190,7 @@ export interface PipelineProgress {
     | "layer2_pose"
     | "layer2_player_sharp"
     | "grouping_bursts"
-    | "layer3_jersey_ocr"
     | "layer3_siglip"
-    | "layer3_vlm"
-    | "roster_recovery"
     | "layer4_ranking"
     | "complete"
     | "paused"
@@ -1232,18 +1218,8 @@ export interface PipelineProgress {
   distinctTotal?: number;
   distinctSurvivors: number;
   distinctDuplicates: number;
-  /** Photos processed by the fast Jersey OCR stage (`layer3_jersey_ocr`). */
-  jerseyOcrCompleted?: number;
-  /** Active queue total for the fast Jersey OCR stage. */
-  jerseyOcrTotal?: number;
-  /** Expected Jersey OCR finalist budget for full-run time forecasts while Distinct is open. */
-  jerseyOcrPlannedTotal?: number;
-  /** Photos where Jersey OCR resolved a confirmed roster player number. */
-  jerseyOcrResolved?: number;
   /** Identifies the pass owning the shared semantic counters (including panoramic verification). */
-  semanticPass?: "action" | "panoramic_verify" | "jersey_ocr" | "jersey_finalists" | "jersey_recovery";
-  /** Layer 3 counters now track jersey verification rather than Action, including during pause. */
-  verifyingJerseys?: boolean;
+  semanticPass?: "action" | "panoramic_verify";
   layer3Completed: number;
   layer3Total: number;
   /** Expected Action finalist budget for full-run time forecasts while Distinct is open. */
@@ -1255,7 +1231,7 @@ export interface PipelineProgress {
   selectedCount: number;
   modelDownloadPercent: number | null;
   activeModelLabel: string | null;
-  modelFailures?: Partial<Record<"jersey_ocr" | "siglip", string>>;
+  modelFailures?: Partial<Record<"siglip", string>>;
   modelLoads?: Partial<Record<ModelLoadDiagnostic["stage"], ModelLoadDiagnostic>>;
   startedAtMs: number | null;
   elapsedMs: number;
@@ -1527,36 +1503,6 @@ export type InferenceWorkerRequest =
       siglipModelId: string;
     }
   | {
-      type: "run_layer3_jersey_ocr";
-      requestId: string;
-      photoId: string;
-      imageBlob: Blob;
-      jerseyCropBox: BoundingBoxNormalized | null;
-      /** Optional COCO-17 keypoints for upright-rectifying tilted jersey/nameplate ROIs. */
-      primaryKeypoints?: Keypoint2D[] | null;
-      /** Optional primary subject bounding box paired with `primaryKeypoints`. */
-      primarySubjectBox?: BoundingBoxNormalized | null;
-      /** Null when the operator has not set what the team wears. */
-      gameJersey: GameJersey | null;
-      config: PipelineConfig;
-      rosterHint: RosterPlayer[];
-    }
-  | {
-      type: "run_layer3_vlm";
-      requestId: string;
-      photoId: string;
-      imageBlob: Blob;
-      jerseyCropBox: BoundingBoxNormalized | null;
-      /** Optional COCO-17 keypoints for upright-rectifying tilted jersey/nameplate ROIs. */
-      primaryKeypoints?: Keypoint2D[] | null;
-      /** Optional primary subject bounding box paired with `primaryKeypoints`. */
-      primarySubjectBox?: BoundingBoxNormalized | null;
-      /** Null when the operator has not set what the team wears. */
-      gameJersey: GameJersey | null;
-      config: PipelineConfig;
-      rosterHint: RosterPlayer[];
-    }
-  | {
       type: "unload_models";
       requestId: string;
     };
@@ -1601,23 +1547,6 @@ export type InferenceWorkerResponse =
       siglipGroup?: SiglipGroupScores;
       siglipPromptVersion?: number;
       siglipFallbackReason: string | null;
-    }
-  | {
-      type: "layer3_jersey_ocr_result";
-      requestId: string;
-      photoId: string;
-      ok: true;
-      result: JerseyOcrInferenceResult;
-    }
-  | {
-      type: "layer3_vlm_result";
-      requestId: string;
-      photoId: string;
-      ok: true;
-      semantic: Omit<
-        Layer3SemanticAnalysis,
-        "siglipActionScore" | "siglipPortraitScore" | "siglipFramingScore"
-      >;
     }
   | {
       type: "unload_result";
@@ -1681,13 +1610,6 @@ export type ComputeWorkerRequest =
       targetTeamName: string;
     }
   | {
-      type: "learn_and_infer_poses";
-      requestId: string;
-      photos: PhotoRecord[];
-      targetTeamName: string;
-      roster: RosterPlayer[];
-    }
-  | {
       type: "enhance_pick";
       requestId: string;
       destination: FileSystemDirectoryHandle;
@@ -1734,15 +1656,6 @@ export type ComputeWorkerResponse =
       requestId: string;
       ok: true;
       ranked: RankedGameOutput;
-    }
-  | {
-      type: "learn_and_infer_poses_result";
-      requestId: string;
-      ok: true;
-      photos: PhotoRecord[];
-      updatedPhotoIds: string[];
-      corpus: PlayerPoseCorpus;
-      inferredCount: number;
     }
   | {
       type: "save_progress";

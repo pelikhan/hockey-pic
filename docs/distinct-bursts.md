@@ -2,6 +2,8 @@
 
 Implementation proposal for Hockey Pic Studio at `24a7be9` · 31 December 2026 · [Ranking plan](hockey-ranking-plan.md) · [Hockey photography research](hockey-photo-ranking.md)
 
+The jersey reads and roster recovery described in this proposal are historical; Studio no longer identifies players automatically.
+
 **Decision:** Reconstruct capture bursts independently of survivor selection. At the default two-frame limit, replace the runner-up only when it repeats the leader and another frame shows a different pose at comparable quality. If the evidence is weak, keep the current result.
 
 For example, two consecutive frames may show the same wind-up at focus 94 and 93. A later frame at 89 may show the arms fully extended. Give the action model a chance to compare the wind-up with the extension. Do **not** conclude that there was a shot, that the puck was released, or that both photos belong in the album.

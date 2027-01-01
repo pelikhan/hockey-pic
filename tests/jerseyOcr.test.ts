@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_JERSEY_OCR_MODEL_ID,
-  computePrimaryPlayerOcrCropBox,
   interpretJerseyOcrReads,
-  mapFlorenceOcrRegionsToReads,
   parseOcrJerseyDigits,
   parseOcrNameplate,
   planJerseyOcrRois,
@@ -19,6 +16,7 @@ import {
   type RosterPlayer,
 } from "../src/types";
 
+const OCR_FIXTURE_MODEL = "legacy-ocr";
 const SAMPLE_ROSTER: RosterPlayer[] = [
   { team: "Wildcats", jerseyNumber: "4", playerName: "Maya Chen", position: "D" },
   { team: "Wildcats", jerseyNumber: "7", playerName: "Ava Kowalski", position: "F" },
@@ -102,13 +100,13 @@ describe("Lightweight jersey OCR front-end", () => {
       roster: SAMPLE_ROSTER,
       targetTeamName: "Wildcats",
       gameJersey: { team: "color", mainPlayer: "color" },
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: OCR_FIXTURE_MODEL,
     });
 
     expect(res.resolved).toBe(true);
     expect(res.semantic.vlmAnalyzed).toBe(true);
     expect(res.semantic.needsJerseyReview).toBe(false);
-    expect(res.semantic.modelUsed).toBe(DEFAULT_JERSEY_OCR_MODEL_ID);
+    expect(res.semantic.modelUsed).toBe(OCR_FIXTURE_MODEL);
     expect(res.semantic.detectedPlayers).toEqual([
       {
         team: "Wildcats",
@@ -128,7 +126,7 @@ describe("Lightweight jersey OCR front-end", () => {
       roster: SAMPLE_ROSTER,
       targetTeamName: "Wildcats",
       gameJersey: null,
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: OCR_FIXTURE_MODEL,
     });
     expect(ambiguous.resolved).toBe(false);
     expect(ambiguous.escalationReason).toBe("ambiguous_single_digit");
@@ -144,7 +142,7 @@ describe("Lightweight jersey OCR front-end", () => {
       roster: SAMPLE_ROSTER,
       targetTeamName: "Wildcats",
       gameJersey: null,
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: OCR_FIXTURE_MODEL,
     });
     expect(corroborated.resolved).toBe(true);
     expect(corroborated.semantic.detectedPlayers[0]?.jerseyNumber).toBe("7");
@@ -160,7 +158,7 @@ describe("Lightweight jersey OCR front-end", () => {
       roster: SAMPLE_ROSTER,
       targetTeamName: "Wildcats",
       gameJersey: null,
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: OCR_FIXTURE_MODEL,
     });
     expect(nameplateRes.resolved).toBe(true);
     expect(nameplateRes.semantic.detectedPlayers[0]?.jerseyNumber).toBe("88");
@@ -173,7 +171,7 @@ describe("Lightweight jersey OCR front-end", () => {
       roster: SAMPLE_ROSTER,
       targetTeamName: "Wildcats",
       gameJersey: null,
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: OCR_FIXTURE_MODEL,
     });
     expect(sleeveRes.resolved).toBe(true);
     expect(sleeveRes.semantic.detectedPlayers[0]?.jerseyNumber).toBe("14");
@@ -188,7 +186,7 @@ describe("Lightweight jersey OCR front-end", () => {
       roster: SAMPLE_ROSTER,
       targetTeamName: "Wildcats",
       gameJersey: null,
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: OCR_FIXTURE_MODEL,
     });
     expect(conflict.resolved).toBe(false);
     expect(conflict.escalationReason).toBe("ambiguous_conflict");
@@ -199,7 +197,7 @@ describe("Lightweight jersey OCR front-end", () => {
       targetTeamName: "Wildcats",
       gameJersey: null,
       isOpponentTorso: true,
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: OCR_FIXTURE_MODEL,
     });
     expect(opponentTorso.resolved).toBe(false);
     expect(opponentTorso.escalationReason).toBe("opponent_jersey");
@@ -209,7 +207,7 @@ describe("Lightweight jersey OCR front-end", () => {
       roster: SAMPLE_ROSTER,
       targetTeamName: "Wildcats",
       gameJersey: { team: "color", mainPlayer: "white" },
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: OCR_FIXTURE_MODEL,
     });
     expect(wrongColor.resolved).toBe(false);
     expect(wrongColor.escalationReason).toBe("opponent_jersey");
@@ -219,7 +217,7 @@ describe("Lightweight jersey OCR front-end", () => {
       roster: [],
       targetTeamName: "Wildcats",
       gameJersey: null,
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: OCR_FIXTURE_MODEL,
     });
     expect(emptyRoster.resolved).toBe(false);
     expect(emptyRoster.escalationReason).toBe("empty_target_roster");
@@ -242,12 +240,12 @@ describe("Lightweight jersey OCR front-end", () => {
       roster: rosterWith1And16,
       targetTeamName: "Thunderbirds",
       gameJersey: { team: "white", mainPlayer: "white" },
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: OCR_FIXTURE_MODEL,
     });
     expect(backAndSleeve.resolved).toBe(true);
     expect(backAndSleeve.semantic.detectedPlayers[0]?.jerseyNumber).toBe("16");
 
-    // Both digits mapped into back_number region by Florence-2 -> still resolves #16, never #1
+    // Both digits came from the back-number region; resolve #16, never #1.
     const bothTorso = interpretJerseyOcrReads({
       reads: [
         { kind: "back_number", text: "6", roiConfidence: 0.88 },
@@ -256,7 +254,7 @@ describe("Lightweight jersey OCR front-end", () => {
       roster: rosterWith1And16,
       targetTeamName: "Thunderbirds",
       gameJersey: null,
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: OCR_FIXTURE_MODEL,
     });
     expect(bothTorso.resolved).toBe(true);
     expect(bothTorso.semantic.detectedPlayers[0]?.jerseyNumber).toBe("16");
@@ -270,7 +268,7 @@ describe("Lightweight jersey OCR front-end", () => {
       roster: rosterWith1And16,
       targetTeamName: "Thunderbirds",
       gameJersey: null,
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: OCR_FIXTURE_MODEL,
     });
     expect(fullPlusPartial.resolved).toBe(true);
     expect(fullPlusPartial.semantic.detectedPlayers[0]?.jerseyNumber).toBe("16");
@@ -290,7 +288,7 @@ describe("Lightweight jersey OCR front-end", () => {
       roster: ambiguousRoster,
       targetTeamName: "Thunderbirds",
       gameJersey: null,
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: OCR_FIXTURE_MODEL,
     });
     expect(ambiguousCombo.resolved).toBe(false);
     expect(ambiguousCombo.escalationReason).toBe("ambiguous_partial_combo");
@@ -307,7 +305,7 @@ describe("Lightweight jersey OCR front-end", () => {
       roster: rosterWith1And16,
       targetTeamName: "Thunderbirds",
       gameJersey: null,
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
+      modelId: OCR_FIXTURE_MODEL,
     });
     expect(nonCombinable.resolved).toBe(false);
     expect(nonCombinable.escalationReason).toBe("ambiguous_conflict");
@@ -396,7 +394,7 @@ describe("Lightweight jersey OCR front-end", () => {
         vlmCoolnessScore: null,
         vlmFaceEyesVisible: null,
         needsJerseyReview: !hasOcr,
-        modelUsed: hasOcr ? DEFAULT_JERSEY_OCR_MODEL_ID : "mock-vlm",
+        modelUsed: hasOcr ? OCR_FIXTURE_MODEL : "mock-vlm",
       },
       matchedPlayers: hasOcr
         ? [
@@ -437,40 +435,6 @@ describe("Lightweight jersey OCR front-end", () => {
     expect(updated.some((p) => p.id === "p2")).toBe(true);
     expect(sibling.matchedPlayers[0]?.jerseyNumber).toBe("88");
     expect(sibling.matchedPlayers[0]?.source).toBe("burst_propagation");
-  });
-
-  it("maps Florence-2 <OCR_WITH_REGION> boxes while filtering dasher-board ads and brand words", () => {
-    const crop = computePrimaryPlayerOcrCropBox({ x1: 0.3, y1: 0.2, x2: 0.6, y2: 0.8 });
-    expect(crop).not.toBeNull();
-    const reads = mapFlorenceOcrRegionsToReads(
-      ["</s>logix", "</s>SEATTLE", "</s>CCM", "</s>J.R. THUNDERBIRD", "</s>88", "</s>-0-0-1-0"],
-      [
-        [140, 2, 180, 2, 180, 12, 140, 12], // cy=0.035 -> top border dasher ad
-        [182, 40, 198, 40, 198, 56, 182, 56], // cx=0.95 -> right border ad
-        [30, 80, 60, 80, 60, 95, 30, 95], // CCM brand word
-        [70, 100, 130, 100, 130, 118, 70, 118], // crest text without digits
-        [75, 70, 125, 70, 125, 110, 75, 110], // center torso #88
-        [40, 192, 90, 192, 90, 200, 40, 200], // cy=0.98 -> bottom border artifact
-      ],
-      200,
-      200,
-    );
-
-    expect(reads.map((r) => r.text)).toContain("88");
-    expect(reads.map((r) => r.text)).not.toContain("logix");
-    expect(reads.map((r) => r.text)).not.toContain("SEATTLE");
-    expect(reads.map((r) => r.text)).not.toContain("CCM");
-    expect(reads.map((r) => r.text)).not.toContain("-0-0-1-0");
-
-    const decision = interpretJerseyOcrReads({
-      reads,
-      roster: SAMPLE_ROSTER,
-      targetTeamName: "Wildcats",
-      gameJersey: null,
-      modelId: DEFAULT_JERSEY_OCR_MODEL_ID,
-    });
-    expect(decision.resolved).toBe(true);
-    expect(decision.semantic.detectedPlayers[0]?.jerseyNumber).toBe("88");
   });
 
   it("does not mark needsJerseyReview when primary target player is clear and a secondary player is unnumbered", () => {

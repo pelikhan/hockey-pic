@@ -497,23 +497,40 @@ function hasNoPlayerSubject(photo: PhotoRecord): boolean {
   return layer2 !== null && (layer2.playerCount === 0 || layer2.framingType === "no_subject");
 }
 
-function syncMatchedPlayers(
+export function syncMatchedPlayers(
   photo: PhotoRecord,
   roster: RosterPlayer[],
   targetTeamName: string,
 ): MatchedPlayer[] {
+  const hasManual = Boolean(photo.manualJerseyNumber?.trim() || photo.manualPlayerName?.trim());
+  if (!roster.length) {
+    const saved = photo.matchedPlayers.filter(
+      (player) => player.source !== "manual" && (player.jerseyNumber || player.playerName),
+    );
+    if (saved.length) {
+      // A team or color change can hide a saved label without replacing its name or affiliation.
+      const opponent = isMainPlayerOpponentByJersey(photo);
+      const matches = saved.map((player) => ({
+        ...player,
+        isTargetTeam: teamsFuzzyMatch(player.team, targetTeamName) && !(player.isPrimary && opponent),
+      }));
+      if (!hasManual) return matches;
+      const [manual] = resolvePhotoPlayers(
+        [], roster, targetTeamName, photo.manualJerseyNumber, photo.manualPlayerName,
+      );
+      return [{ ...manual, source: "manual" }, ...matches];
+    }
+  }
+
   const existingSourceByKey = new Map<string, MatchedPlayer["source"]>();
   for (const mp of photo.matchedPlayers) {
-    if (mp.source) {
+    if (mp.source && mp.source !== "manual") {
       const normNum = normalizeJerseyNumber(mp.jerseyNumber);
       existingSourceByKey.set(`${mp.isTargetTeam ? "T" : "O"}:${normNum}`, mp.source);
     }
   }
 
   const preserveSource = (matches: MatchedPlayer[]): MatchedPlayer[] => {
-    const hasManual = Boolean(
-      photo.manualJerseyNumber?.trim() || photo.manualPlayerName?.trim(),
-    );
     return matches.map((mp, idx) => {
       if (hasManual && idx === 0 && mp.isPrimary) {
         return { ...mp, source: "manual" as const };
@@ -535,7 +552,7 @@ function syncMatchedPlayers(
       : resolvePhotoPlayers(
           // Players without a number came from the jersey setting, which can have changed since.
           photo.matchedPlayers
-            .filter((player) => player.jerseyNumber || player.playerName)
+            .filter((player) => player.source !== "manual" && (player.jerseyNumber || player.playerName))
             .map((player) => ({
               team: player.team,
               jerseyNumber: player.jerseyNumber || null,
@@ -548,9 +565,6 @@ function syncMatchedPlayers(
   );
 
   // Keep pose-inferred player match when no manual override or confirmed target-team read exists
-  const hasManual = Boolean(
-    photo.manualJerseyNumber?.trim() || photo.manualPlayerName?.trim(),
-  );
   const hasTargetMatch = resolved.some(
     (mp) => mp.isTargetTeam && Boolean(normalizeJerseyNumber(mp.jerseyNumber)),
   );
@@ -571,7 +585,11 @@ function syncMatchedPlayers(
       ],
       roster,
       targetTeamName,
-    ).map((mp) => ({ ...mp, source: "pose_inference" as const }));
+    ).map((mp) => ({
+      ...mp,
+      playerName: mp.playerName ?? photo.poseInference?.playerName ?? null,
+      source: "pose_inference" as const,
+    }));
     if (poseResolved.length > 0) {
       return [
         ...poseResolved,
@@ -583,19 +601,14 @@ function syncMatchedPlayers(
   return resolved;
 }
 
-/** Changes the jersey setting. The guess from the pose is dropped, so that it is made again. */
+/** Changes the team color and rechecks existing player matches against it. */
 export function withTeamJersey(
   photo: PhotoRecord,
   jersey: JerseyColor | null,
   roster: RosterPlayer[],
   targetTeamName: string,
 ): PhotoRecord {
-  const next: PhotoRecord = {
-    ...photo,
-    teamJersey: jersey ?? undefined,
-    poseInference: undefined,
-    matchedPlayers: photo.matchedPlayers.filter((mp) => mp.source !== "pose_inference"),
-  };
+  const next: PhotoRecord = { ...photo, teamJersey: jersey ?? undefined };
   return { ...next, matchedPlayers: syncMatchedPlayers(next, roster, targetTeamName) };
 }
 

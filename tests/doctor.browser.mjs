@@ -12,6 +12,10 @@ test("Doctor reuses Studio's folder, explains blockers, and reports bursts", {
   const browser = await chromium.launch({ channel: "chrome" });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1200, height: 1050 } });
+  const retiredDownloads = [];
+  page.on("request", request => {
+    if (/(?:qwen|florence|trocr|mgp-str)/i.test(request.url())) retiredDownloads.push(request.url());
+  });
   await page.goto(server.resolvedUrls.local[0]);
   const doctor = page.getByRole("button", { name: "Doctor", exact: true });
   const screenshots = process.env.DOCTOR_SCREENSHOTS_DIR;
@@ -76,6 +80,31 @@ test("Doctor reuses Studio's folder, explains blockers, and reports bursts", {
   });
   await page.getByRole("button", { name: /Open SD Card \/ Folder/ }).click();
   await page.getByText(/Found 6 photos in/).first().waitFor();
+  const header = page.locator("header.app-header");
+  assert.equal(await header.getByRole("button", { name: /Roster/ }).count(), 0);
+  const team = header.getByLabel("Team", { exact: true });
+  await team.selectOption({ label: "18C Szabo" });
+  await page.waitForURL(/team=snoking-18uc-boys/);
+  const jerseys = header.getByLabel("Our jerseys", { exact: true });
+  await jerseys.selectOption("white");
+  assert.equal(await jerseys.inputValue(), "white");
+  if (screenshots) await page.screenshot({ path: join(screenshots, "after-roster-controls.png") });
+
+  const gallery = page.getByRole("main", { name: "Photo gallery" });
+  const filters = gallery.getByRole("group", { name: "Show" });
+  await filters.getByRole("button", { name: /^All Ranked/ }).click();
+  await gallery.locator("[data-card-open]").first().click();
+  const loupe = page.getByRole("dialog");
+  const assignment = loupe.getByRole("form", { name: "Assign player ID to main player" });
+  await assignment.getByRole("textbox", { name: "Main player" }).fill("#14 Alex");
+  await assignment.getByRole("button", { name: "Assign", exact: true }).click();
+  await loupe.getByText("Main player · #14 Alex", { exact: true }).waitFor();
+  if (screenshots) await loupe.screenshot({ path: join(screenshots, "after-manual-label.png") });
+  await loupe.getByRole("button", { name: "Close", exact: true }).click();
+  await filters.getByRole("button", { name: /^Assigned/ }).click();
+  await gallery.getByText("#14 Alex", { exact: true }).waitFor();
+  assert.equal(await gallery.locator("[data-card-open]").count(), 1);
+
   await doctor.click();
   await batch.getByText("Studio folder: Synthetic rink", { exact: true }).waitFor();
   await preflight.getByRole("status").filter({ hasText: "All required checks passed" }).waitFor();
@@ -123,13 +152,10 @@ test("Doctor reuses Studio's folder, explains blockers, and reports bursts", {
   const phases = dialog.getByRole("region", { name: "Pipeline phases" });
   assert.match(await phases.getByRole("listitem").filter({ hasText: "Capture" }).innerText(), /6 processed/);
   assert.match(await phases.getByRole("listitem").filter({ hasText: "Portfolio ranking" }).innerText(), /6 processed/);
-  assert.match(await phases.getByRole("listitem").filter({ hasText: "Roster recovery" }).innerText(), /No photos processed/);
   await phases.getByRole("listitem").filter({ hasText: "Panoramic verification" })
     .getByText("Focus worker processed", { exact: false }).waitFor({ timeout: 200_000 });
-  const ocr = phases.getByRole("listitem").filter({ hasText: "Jersey OCR (Florence-2)" });
-  await ocr.getByText(/^(passed|failed)$/).waitFor({ timeout: 250_000 });
-  const recovery = phases.getByRole("listitem").filter({ hasText: "Roster recovery" });
-  await recovery.getByText(/recovery planner|Needs pose data/).waitFor({ timeout: 250_000 });
+  assert.equal(await phases.getByRole("listitem").filter({ hasText: /jersey|recovery/i }).count(), 0);
+  assert.deepEqual(retiredDownloads, []);
   const outcomes = await phases.getByRole("listitem").allTextContents();
   console.log("Doctor phase outcomes:", outcomes.join("\n"));
   assert.equal(await batch.getByRole("alert").count(), 0);
@@ -139,5 +165,5 @@ test("Doctor reuses Studio's folder, explains blockers, and reports bursts", {
     await bursts.screenshot({ path: join(screenshots, "doctor-in-app-bursts.png") });
   }
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
-  await page.getByText(/Found 6 photos in/).first().waitFor();
+  await dialog.waitFor({ state: "hidden" });
 });

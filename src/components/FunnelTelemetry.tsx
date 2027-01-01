@@ -67,10 +67,7 @@ const PHASE_LABELS: Record<PipelineProgress["phase"], string> = {
   layer2_pose: "Finding poses and eyes",
   layer2_player_sharp: "Checking player sharpness",
   grouping_bursts: "Grouping bursts",
-  layer3_jersey_ocr: "Reading jersey numbers",
   layer3_siglip: "Scoring action",
-  layer3_vlm: "Verifying jerseys",
-  roster_recovery: "Checking roster gaps",
   layer4_ranking: "Ranking",
   complete: "Complete",
   paused: "Paused",
@@ -81,7 +78,6 @@ const DROPPED_TEXT: Record<DroppableStepId, string> = {
   pose: "not analyzed",
   player_sharp: "player blurry",
   distinct: "burst repeats",
-  jersey_ocr: "not checked",
   action: "not finalists",
   selected: "not chosen",
 };
@@ -102,32 +98,18 @@ const formatFinish = (secondsLeft: number) => formatClock(Date.now() + secondsLe
 
 function stepSeconds(step: FunnelStep, forecast: TimeForecast | null): number {
   if (!forecast) return 0;
-  if (step.status === "current") {
-    const left = forecast.stageLeftSeconds;
-    return step.id === "captured"
-      ? left.previews
-      : step.id === "pose"
-        ? left.pose
-        : step.id === "player_sharp"
-          ? left.playerSharp
-          : step.id === "jersey_ocr"
-            ? Math.max(left.jerseyOcr, left.jersey)
-            : step.id === "action"
-              ? left.action
-              : 0;
-  }
-  const { previews, pose, playerSharp, jerseyOcr, action, jersey } = forecast.seconds;
+  const { previews, pose, playerSharp, action } = step.status === "current"
+    ? forecast.stageLeftSeconds
+    : forecast.seconds;
   return step.id === "captured"
     ? previews
     : step.id === "pose"
       ? pose
       : step.id === "player_sharp"
         ? playerSharp
-        : step.id === "jersey_ocr"
-          ? jerseyOcr + jersey
-          : step.id === "action"
-            ? action
-            : 0;
+        : step.id === "action"
+          ? action
+          : 0;
 }
 
 export function FunnelTelemetry({
@@ -432,8 +414,6 @@ function Step({
           </button>
         ) : step.dropped !== null && step.dropped > 0 ? (
           `${fmt(step.dropped)} ${DROPPED_TEXT[id]}`
-        ) : step.resolved !== null && step.resolved !== undefined ? (
-          `${fmt(step.resolved)} ${step.resolved === 1 ? "jersey" : "jerseys"} read`
         ) : showsWork ? null : step.id === "selected" ? (
           `target ${fmt(targetCount)}`
         ) : (
@@ -495,19 +475,10 @@ function describeResult(photo: PhotoRecord): { text: string; tone: "pass" | "fai
       tone: "fail",
     };
   }
-  // The action model scores every finalist before the jersey model starts.
-  if (photo.layer3 && !photo.layer3.vlmAnalyzed && photo.layer3.siglipActionScore !== null) {
-    return { text: `Action ${Math.round(photo.layer3.siglipActionScore)}`, tone: "plain" };
-  }
-  if (photo.layer3) {
-    const player = resolvePhotoPlayer(photo);
-    if (player?.isUnconfirmed || (photo.layer3.needsJerseyReview && !player?.isManual)) {
-      return { text: "Check jersey", tone: "plain" };
-    }
-    return player
-      ? { text: formatPlayer(player), tone: "pass" }
-      : { text: "No jersey", tone: "plain" };
-  }
+  const player = resolvePhotoPlayer(photo);
+  if (player && !player.isUnconfirmed) return { text: formatPlayer(player), tone: "pass" };
+  const action = photo.layer3?.siglipActionScore;
+  if (action != null) return { text: `Action ${Math.round(action)}`, tone: "plain" };
   if (photo.layer2) {
     const focus = photo.layer2.playerFocusQuality;
     if (photo.layer2.playerSharpnessChecked && focus) {

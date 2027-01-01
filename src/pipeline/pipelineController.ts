@@ -14,7 +14,6 @@ import {
   type RosterPlayer,
   type ScoringWeights,
 } from "../types";
-import { MAX_RECOVERY_PHOTOS } from "../lib/timeForecast";
 import {
   getSharedComputeWorkerClient,
   type ComputeWorkerClient,
@@ -25,9 +24,9 @@ import {
 } from "../lib/groupInteraction";
 import { livePhotoFields, type OperatorFields } from "../lib/operatorEdits";
 import { hasPreview, isPhotoBlurry, isSameFile } from "../lib/photoAnalysis";
+import { syncMatchedPlayers } from "../lib/portfolioRanker";
 import { orderCapturePhotos } from "../lib/captureTime";
-import { POSE_IDENTITY_VERSION } from "../lib/poseIdentity";
-import { coverageNotice, isConfirmedMatch, normalizeJerseyNumber } from "../lib/roster";
+import { coverageNotice } from "../lib/roster";
 import {
   applyBurstSelectionToGroup,
   burstIdForIndex,
@@ -35,11 +34,9 @@ import {
   scanFileList,
 } from "../lib/sdScanner";
 import { computePhotoAutoCrop } from "../lib/smartCrop";
-import { matchPhotoPlayers } from "../lib/teamJersey";
 import {
   evaluatePanoramicAction,
   isActivePanoramicPhoto,
-  selectPanoramicVlmAnchor,
 } from "../lib/panoramicDetection";
 import {
   loadDirectoryHandle,
@@ -51,23 +48,13 @@ import {
   type DetectedGameSession,
 } from "./gameSessions";
 import {
-  propagateCrossFrameHockeyIdentities,
-} from "./identityPropagation";
-import {
-  needsJerseyRead,
-} from "./recoveryPlanner";
-import {
   ACTION_CHUNK_SIZE,
   CAPTURE_CHUNK_SIZE,
   CaptureOutputChunker,
   computeFocusChunkSize,
   createPreviewPhaseQueue,
   extractDisplaySafeBlob,
-  groupActionOutputsForJersey,
-  groupDistinctOutputsForJerseyOcr,
   groupPlayerSharpOutputsForAction,
-  groupRecoveryOutputsForJersey,
-  JERSEY_CHUNK_SIZE,
   partitionIntoChunks,
   PhaseCoordinator,
   PhaseCounter,
@@ -76,12 +63,9 @@ import {
   resolveAssetBlob,
   runPhaseGraph,
   runPhaseStage,
-  runPreviewPhaseStage,
   type CaptureWindowGroupingResult,
   type PhaseStageSpec,
   type PhotoChunkItem,
-  type PreviewPhaseStageSpec,
-  type StageChunk,
 } from "./stageChunks";
 import { runBurstAwareActionPass } from "./burstActionRunner";
 import {
@@ -281,7 +265,6 @@ export async function discoverAssetsFromFiles(
   return buildDiscoveryResult(assets, sessionId, existingById);
 }
 
-const MAX_VLM_FAILURES = 3;
 
 export function createInitialProgress(totalDiscovered = 0): PipelineProgress {
   return {
@@ -467,7 +450,7 @@ export async function runLayeredPipeline(
         latest.manualPlayerName !== photo.manualPlayerName;
       Object.assign(photo, livePhotoFields(photo, latest));
       if (reassigned) {
-        photo.matchedPlayers = matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName);
+        photo.matchedPlayers = syncMatchedPlayers(photo, roster, pipelineConfig.targetTeamName);
       }
     }
   };
@@ -486,9 +469,6 @@ export async function runLayeredPipeline(
   };
 
   const createdAtMs = Date.now();
-  let poseCorpusVersion: number | undefined;
-  let learnedPosePlayers: number | undefined;
-  let poseInferredCount: number | undefined;
 
   const persistCheckpoint = async (batch: PhotoRecord[], phase = progress.phase) => {
     coordinator.clearDirty(batch);
@@ -503,9 +483,6 @@ export async function runLayeredPipeline(
       capturePaused: progress.capturePaused,
       selectedCount: workingPhotos.filter((p) => p.selectedForGame).length,
       phase,
-      poseCorpusVersion,
-      learnedPosePlayers,
-      poseInferredCount,
       createdAtMs,
       updatedAtMs: Date.now(),
     }).catch(() => {});
@@ -604,7 +581,7 @@ export async function runLayeredPipeline(
 
     // Models fall back to pixel estimates instead of failing a photo, so record every
     // fallback and error here; otherwise a broken model looks like a working one.
-    type SemanticModel = "pose" | "siglip" | "jersey_ocr" | "vlm";
+    type SemanticModel = "pose" | "siglip";
     const modelProblems = new Map<SemanticModel, { count: number; reason: string }>();
     const noteModelProblem = (model: SemanticModel, reason: unknown) => {
       const text = reason instanceof Error ? reason.message : String(reason);
@@ -612,7 +589,7 @@ export async function runLayeredPipeline(
       if (entry) entry.count += 1;
       else {
         modelProblems.set(model, { count: 1, reason: text || "unknown error" });
-        if (model === "jersey_ocr" || model === "siglip") {
+        if (model === "siglip") {
           emitProgress({ modelFailures: { ...progress.modelFailures, [model]: text } });
         }
       }
@@ -620,8 +597,6 @@ export async function runLayeredPipeline(
     const modelProblemText: Record<SemanticModel, [string, string]> = {
       pose: ["Pose model failed on", "pixel estimate used"],
       siglip: ["Action scoring model failed on", "pixel estimate used"],
-      jersey_ocr: ["Fast jersey OCR failed on", "escalating to VLM"],
-      vlm: ["Jersey reader failed on", "jersey not read"],
     };
     const describeModelProblem = (model: SemanticModel) => {
       const entry = modelProblems.get(model);
@@ -711,16 +686,11 @@ export async function runLayeredPipeline(
     let captureDone = pendingLayer1.length === 0;
     let poseDone = captureDone && captureChunker.expectedPoseTotal === 0;
 
-    const ocrModelId = pipelineConfig.jerseyOcrModelId?.trim() || "";
-    const ocrEnabled = Boolean(ocrModelId) && roster.length > 0;
-
     const activeGraphPhase = (): PipelineProgress["phase"] => {
       if (!captureDone) return "scanning";
       if (!poseDone) return "layer2_pose";
       return "layer2_player_sharp";
     };
-    let jerseyOcrResolvedCount = workingPhotos.filter((photo) => photo.layer3?.vlmAnalyzed).length;
-
     let layer3SurvivorsCount = workingPhotos.filter(
       (photo) =>
         hasPreview(photo) &&
@@ -879,223 +849,6 @@ export async function runLayeredPipeline(
       vlmFaceEyesVisible: null,
       needsJerseyReview: false,
       modelUsed: null,
-    };
-
-    const needsRead = (photo: PhotoRecord) =>
-      needsJerseyRead(photo, portfolioConfig.minSharpnessGate);
-
-    // A model that fails on several photos in a row does not work on this Mac, so the
-    // run stops using it and says so instead of failing on every finalist.
-    let vlmFailuresInARow = 0;
-    let vlmError = "";
-    let unread = 0;
-    let ocrFailuresInARow = 0;
-    const MAX_OCR_FAILURES = 2;
-    const vlmHasStopped = () => vlmFailuresInARow >= MAX_VLM_FAILURES;
-    const ocrHasStopped = () => ocrFailuresInARow >= MAX_OCR_FAILURES;
-
-    const analyzeWithModel = async (
-      photo: PhotoRecord,
-      model: SemanticModel,
-      prefetchedBlob: Blob | null,
-      activeSignal: AbortSignal,
-    ) => {
-      const previewBlob =
-        prefetchedBlob ?? (await previewStore.loadPreview(photo.id, photo.fileName));
-      throwIfAborted(activeSignal);
-      syncOperatorEdits([photo]);
-      if (!previewBlob || photo.operatorDecision === "reject") return false;
-      if ((model === "vlm" || model === "jersey_ocr") && !needsRead(photo)) return false;
-
-      let layer3 = photo.layer3 ?? emptyLayer3;
-      let ocrResolved = false;
-      let ocrFailed = false;
-      try {
-        if (model === "siglip") {
-          const scores = await inferenceClient.runLayer3Siglip(
-            photo.id,
-            previewBlob,
-            pipelineConfig.siglipModelId,
-            activeSignal,
-          );
-          throwIfAborted(activeSignal);
-          if (scores.siglipFallbackReason) {
-            noteModelProblem("siglip", scores.siglipFallbackReason);
-          }
-          layer3 = { ...layer3, ...scores };
-        } else if (model === "jersey_ocr") {
-          const vlmAnchor = selectPanoramicVlmAnchor(photo);
-          const anchorPose =
-            vlmAnchor?.detectionIndex !== undefined
-              ? photo.layer2?.candidatePoses?.find(
-                  (c) => c.detectionIndex === vlmAnchor.detectionIndex,
-                )
-              : undefined;
-          const primaryKeypoints =
-            anchorPose?.keypoints ??
-            (vlmAnchor ? null : photo.layer2?.primaryKeypoints ?? null);
-          const primarySubjectBox =
-            vlmAnchor?.box ?? photo.layer2?.primarySubjectBox ?? null;
-
-          const ocrResult = await inferenceClient.runLayer3JerseyOcr(
-            {
-              photoId: photo.id,
-              imageBlob: previewBlob,
-              jerseyCropBox: vlmAnchor?.box ?? photo.layer2?.jerseyCropBox ?? null,
-              primaryKeypoints,
-              primarySubjectBox,
-              gameJersey: photo.teamJersey
-                ? {
-                    team: photo.teamJersey,
-                    mainPlayer: vlmAnchor?.jerseyColor ?? photo.layer2?.jerseyColor ?? null,
-                  }
-                : null,
-              config: pipelineConfig,
-              rosterHint: roster,
-            },
-            activeSignal,
-          );
-          throwIfAborted(activeSignal);
-          ocrFailuresInARow = 0;
-          layer3 = { ...layer3, jerseyOcrChecked: true };
-
-          if (ocrResult.resolved) {
-            ocrResolved = true;
-            layer3 = {
-              ...layer3,
-              ...ocrResult.semantic,
-            };
-          } else if (
-            ocrResult.semantic.partialObservations &&
-            ocrResult.semantic.partialObservations.length > 0
-          ) {
-            layer3 = {
-              ...layer3,
-              partialObservations: [
-                ...(layer3.partialObservations ?? []),
-                ...ocrResult.semantic.partialObservations,
-              ],
-            };
-          }
-        } else {
-          const vlmAnchor = selectPanoramicVlmAnchor(photo);
-          const anchorPose =
-            vlmAnchor?.detectionIndex !== undefined
-              ? photo.layer2?.candidatePoses?.find(
-                  (c) => c.detectionIndex === vlmAnchor.detectionIndex,
-                )
-              : undefined;
-          const primaryKeypoints =
-            anchorPose?.keypoints ??
-            (vlmAnchor ? null : photo.layer2?.primaryKeypoints ?? null);
-          const primarySubjectBox =
-            vlmAnchor?.box ?? photo.layer2?.primarySubjectBox ?? null;
-
-          const semantic = await inferenceClient.runLayer3Vlm(
-            {
-              photoId: photo.id,
-              imageBlob: previewBlob,
-              jerseyCropBox: vlmAnchor?.box ?? photo.layer2?.jerseyCropBox ?? null,
-              primaryKeypoints,
-              primarySubjectBox,
-              gameJersey: photo.teamJersey
-                ? {
-                    team: photo.teamJersey,
-                    mainPlayer: vlmAnchor?.jerseyColor ?? photo.layer2?.jerseyColor ?? null,
-                  }
-                : null,
-              config: pipelineConfig,
-              rosterHint: roster,
-            },
-            activeSignal,
-          );
-          throwIfAborted(activeSignal);
-
-          // Anchor partial-observation boxes to Layer 2 detections so multi-player
-          // pan-compensated burst tracklets associate occluded digits/nameplates cleanly.
-          const anchoredPartialObs =
-            semantic.partialObservations && semantic.partialObservations.length > 0 && photo.layer2
-              ? (() => {
-                  const otherBoxes = (photo.layer2.otherPlayerBoxes ?? []).filter(
-                    (entry) => !entry.isReferee,
-                  );
-                  const nonPrimaryCount = semantic.detectedPlayers.filter(
-                    (p) => !p.isPrimary,
-                  ).length;
-                  return semantic.partialObservations.map((obs) => {
-                    if (obs.box) return obs;
-                    if (obs.isPrimary && primarySubjectBox) {
-                      return { ...obs, box: primarySubjectBox };
-                    }
-                    if (
-                      !obs.isPrimary &&
-                      otherBoxes.length === 1 &&
-                      nonPrimaryCount <= 1
-                    ) {
-                      return { ...obs, box: otherBoxes[0]!.box };
-                    }
-                    return obs;
-                  });
-                })()
-              : semantic.partialObservations;
-
-          layer3 = {
-            ...layer3,
-            ...semantic,
-            ...(anchoredPartialObs ? { partialObservations: anchoredPartialObs } : {}),
-          };
-          vlmFailuresInARow = 0;
-        }
-      } catch (error) {
-        if (activeSignal.aborted) throw error;
-        // Keep the scores from the other layers if one model fails on a photo.
-        if (model === "jersey_ocr") {
-          noteModelProblem("jersey_ocr", error);
-          ocrFailuresInARow += 1;
-          ocrFailed = true;
-        } else {
-          noteModelProblem(model, error);
-          if (model === "vlm") {
-            vlmFailuresInARow += 1;
-            unread += 1;
-            vlmError = error instanceof Error ? error.message : String(error);
-          }
-        }
-      }
-
-      if (model === "jersey_ocr" && ocrFailed) {
-        return false;
-      }
-
-      if (model === "jersey_ocr" && !ocrResolved) {
-        if (layer3 !== photo.layer3) {
-          photo.layer3 = layer3;
-          coordinator.markDirty(photo);
-        }
-        return true;
-      }
-
-      photo.layer3 = layer3;
-      if (model === "vlm" || (model === "jersey_ocr" && ocrResolved)) {
-        photo.matchedPlayers = matchPhotoPlayers(photo, roster, pipelineConfig.targetTeamName);
-      }
-      if (photo.layer2?.groupInteraction) {
-        photo.layer2 = {
-          ...photo.layer2,
-          groupInteraction: fuseGroupSemanticsAndTeam(photo, {
-            targetTeamName: pipelineConfig.targetTeamName,
-            minSharpnessGate: portfolioConfig.minSharpnessGate,
-          }),
-        };
-      }
-      if (photo.layer2) {
-        photo.panoramicAction = evaluatePanoramicAction(photo);
-        photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode, cropAggressiveness);
-      }
-      photo.stageStatus = "layer3_scored";
-      coordinator.markDirty(photo);
-      reportPhotoProcessed(photo);
-      return true;
     };
 
     // Separate dedicated per-phase queues decouple Capture, Pose, and Player Sharp:
@@ -1425,35 +1178,6 @@ export async function runLayeredPipeline(
       else distinctSurvivors++;
     };
 
-    const propagateIdentitiesForChunk = () => {
-      syncOperatorEdits(workingPhotos);
-      const propagated = propagateCrossFrameHockeyIdentities(
-        workingPhotos,
-        pipelineConfig,
-        roster,
-      );
-      for (const propPhoto of propagated) {
-        if (propPhoto.layer2?.groupInteraction) {
-          propPhoto.layer2 = {
-            ...propPhoto.layer2,
-            groupInteraction: fuseGroupSemanticsAndTeam(propPhoto, {
-              targetTeamName: pipelineConfig.targetTeamName,
-              minSharpnessGate: portfolioConfig.minSharpnessGate,
-            }),
-          };
-        }
-        if (propPhoto.layer2) {
-          propPhoto.autoCrop = computePhotoAutoCrop(
-            propPhoto,
-            enhanceCropMode,
-            cropAggressiveness,
-          );
-        }
-        coordinator.markDirty(propPhoto);
-        reportPhotoProcessed(propPhoto);
-      }
-    };
-
     await runPhaseGraph(
       [
         captureStage,
@@ -1504,155 +1228,6 @@ export async function runLayeredPipeline(
         (photo.layer3?.siglipActionScore != null || Boolean(photo.layer3?.burstActionScreened)),
     ).length;
 
-    // -------------------------------------------------------------------------
-    // LAYER 3: Action (SigLIP burst inference) -> Distinct -> Jersey OCR -> VLM
-    // -------------------------------------------------------------------------
-    const runModelPass = async (
-      stageId: "action" | "jersey_ocr" | "jersey_finalists" | "jersey_recovery",
-      model: SemanticModel,
-      phase: "layer3_jersey_ocr" | "layer3_siglip" | "layer3_vlm" | "roster_recovery",
-      chunks: readonly StageChunk<PhotoRecord>[],
-      label: string,
-      stillNeeded?: () => boolean,
-      doneOffset = 0,
-    ): Promise<number> => {
-      const offset = Math.max(0, Math.floor(doneOffset));
-      let total = offset + chunks.reduce((sum, chunk) => sum + chunk.items.length, 0);
-      let done = offset;
-      let passAnalyzedCount = 0;
-      let stoppedEarly = false;
-      const modelStopped = () =>
-        (model === "vlm" && vlmHasStopped()) || (model === "jersey_ocr" && ocrHasStopped());
-      const describe = (completed: number) =>
-        withModelProblem(`${label}: ${completed.toLocaleString()} / ${total.toLocaleString()}`, model);
-      const getLayer3Dropped = () => {
-        if (model === "siglip") {
-          return Math.max(0, focusCounter.kept - Math.max(total, layer3SurvivorsCount));
-        }
-        return Math.max(0, focusCounter.kept - layer3SurvivorsCount);
-      };
-      const report = (speed?: number) => {
-        if (phase === "layer3_jersey_ocr") {
-          emitProgress(
-            {
-              phase,
-              semanticPass: stageId,
-              jerseyOcrCompleted: done,
-              jerseyOcrTotal: total,
-              jerseyOcrPlannedTotal: total,
-              jerseyOcrResolved: jerseyOcrResolvedCount,
-              modelDownloadPercent: null,
-              activeModelLabel: null,
-              message: describe(done),
-            },
-            speed,
-          );
-          return;
-        }
-        emitProgress(
-          {
-            phase,
-            semanticPass: stageId,
-            layer3Completed: done,
-            verifyingJerseys: model === "vlm",
-            layer3Total: total,
-            layer3PlannedTotal: total,
-            layer3Survivors: layer3SurvivorsCount,
-            layer3Dropped: getLayer3Dropped(),
-            modelDownloadPercent: null,
-            activeModelLabel: null,
-            message: describe(done),
-          },
-          speed,
-        );
-      };
-
-      const spec: PreviewPhaseStageSpec = {
-        id: stageId,
-        source: chunks,
-        previewStore,
-        prefetchBufferSize: 1,
-        lanes: 1,
-        shouldStop: () => stoppedEarly || modelStopped() || (stillNeeded ? !stillNeeded() : false),
-        onBeforeStart: (ctx) => {
-          ctx.speedMeter.reset();
-          report();
-        },
-        processChunk: async (chunk, ctx) => {
-          let chunkAnalyzedCount = 0;
-          for (const item of chunk.items) {
-            throwIfAborted(ctx.signal);
-            if (modelStopped()) {
-              if (model === "vlm") unread += total - done;
-              stoppedEarly = true;
-              break;
-            }
-            if (stillNeeded && !stillNeeded()) {
-              stoppedEarly = true;
-              break;
-            }
-            if (pauseController.isPaused()) {
-              await ctx.waitToDispatch();
-              report();
-              if (stillNeeded && !stillNeeded()) {
-                stoppedEarly = true;
-                break;
-              }
-            }
-            const blob = item.previewBlob;
-            item.previewBlob = null;
-            const hadActionScore = item.photo.layer3?.siglipActionScore != null;
-            const hadVlmAnalyzed = Boolean(item.photo.layer3?.vlmAnalyzed);
-            const attempted = await analyzeWithModel(item.photo, model, blob, ctx.signal);
-            throwIfAborted(ctx.signal);
-            if (!attempted) {
-              total -= 1;
-              report();
-              continue;
-            }
-            done += 1;
-            chunkAnalyzedCount += 1;
-            passAnalyzedCount += 1;
-            if (model === "siglip" && !hadActionScore && item.photo.layer3?.siglipActionScore != null) {
-              layer3SurvivorsCount += 1;
-            }
-            if (model === "jersey_ocr" && !hadVlmAnalyzed && item.photo.layer3?.vlmAnalyzed) {
-              jerseyOcrResolvedCount += 1;
-            }
-            report(ctx.speedMeter.add(done));
-            if (pauseController.isPaused()) {
-              await ctx.waitToDispatch();
-              if (stillNeeded && !stillNeeded()) {
-                stoppedEarly = true;
-                break;
-              }
-            }
-          }
-          if (model === "vlm" && chunkAnalyzedCount > 0) {
-            propagateIdentitiesForChunk();
-          }
-          await coordinator.flushCheckpoints();
-        },
-        onAfterDrain: async () => {
-          if (model === "jersey_ocr" && passAnalyzedCount > 0) {
-            propagateIdentitiesForChunk();
-          }
-          if (!stoppedEarly && modelStopped() && done < total) {
-            if (model === "vlm") unread += total - done;
-            stoppedEarly = true;
-          }
-          if (done < total) {
-            total = done;
-            report();
-          }
-          await coordinator.flushCheckpoints();
-        },
-      };
-
-      await runPreviewPhaseStage(spec, coordinator);
-      return done;
-    };
-
     // Phase 4: Action Scoring (SigLIP-2 burst inference) BEFORE Distinct
     const alreadyScoredNonPicks = workingPhotos.filter(
       (photo) =>
@@ -1680,7 +1255,6 @@ export async function runLayeredPipeline(
             phase: "layer3_siglip",
             semanticPass: "action",
             layer3Completed: actionDone,
-            verifyingJerseys: false,
             layer3Total: actionTotal,
             layer3PlannedTotal: actionTotal,
             layer3Survivors: layer3SurvivorsCount,
@@ -1906,7 +1480,6 @@ export async function runLayeredPipeline(
     );
     let position = 0;
     distinctSurvivors = distinctDuplicates = 0;
-    const reconciledSurvivorIds = new Set<string>();
     for (const [index, group] of groups.entries()) {
       const burstId = burstIdForIndex(index);
       applyBurstSelectionToGroup(
@@ -1924,185 +1497,6 @@ export async function runLayeredPipeline(
         countDistinct(photo);
       }
     }
-    const afterBursts = await rankWorkingPhotos();
-    throwIfAborted(signal);
-    for (let i = 0; i < afterBursts.photos.length; i += 1) {
-      workingPhotos[i] = afterBursts.photos[i];
-      photoById.set(afterBursts.photos[i].id, afterBursts.photos[i]);
-    }
-    publishRankedSnapshot(afterBursts);
-    emitProgress({
-      phase: "grouping_bursts",
-      distinctCompleted: getDistinctCompleted(),
-      distinctTotal: getDistinctCompleted(),
-      distinctSurvivors,
-      distinctDuplicates,
-      selectedCount: afterBursts.selectedPhotos.length,
-      message: `Found ${workingPhotos.filter((p) => p.isBurstLeader).length.toLocaleString()} bursts`,
-    });
-    await coordinator.flushCheckpoints();
-
-    // Phase 5B: Resolve jerseys after Distinct, before ranking for roster coverage.
-    if (ocrEnabled && !ocrHasStopped()) {
-      const jerseyOcrChunks = groupDistinctOutputsForJerseyOcr(
-        workingPhotos,
-        pipelineConfig,
-        portfolioConfig,
-        JERSEY_CHUNK_SIZE,
-        reconciledSurvivorIds.size > 0
-          ? { priorityPhotoIds: reconciledSurvivorIds }
-          : undefined,
-      );
-      if (jerseyOcrChunks.length > 0) {
-        await runModelPass(
-          "jersey_ocr",
-          "jersey_ocr",
-          "layer3_jersey_ocr",
-          jerseyOcrChunks,
-          "Reading jersey numbers",
-        );
-      }
-      throwIfAborted(signal);
-    }
-
-    const provisional = await rankWorkingPhotos();
-    throwIfAborted(signal);
-    for (const [index, ranked] of provisional.photos.entries()) {
-      const photo = { ...ranked };
-      workingPhotos[index] = photo;
-      photoById.set(photo.id, photo);
-    }
-    publishRankedSnapshot(provisional);
-    emitProgress({
-      selectedCount: provisional.selectedPhotos.length,
-      message: "Checking roster coverage in the provisional selection...",
-    });
-
-    // Check the small selection plus recovery reads, not the entire game on every frame.
-    const selected = workingPhotos.filter((photo) => photo.selectedForGame);
-    const evidence = [...selected];
-    const missingCoverage = () => {
-      syncOperatorEdits(evidence);
-      const confirmed = new Set<string>();
-      for (const photo of evidence) {
-        if (photo.operatorDecision === "reject") continue;
-        for (const player of photo.matchedPlayers) {
-          if (isConfirmedMatch(photo, player)) {
-            confirmed.add(normalizeJerseyNumber(player.jerseyNumber));
-          }
-        }
-      }
-      return provisional.rosterCoverage.filter((c) => !confirmed.has(c.player.jerseyNumber));
-    };
-    const needsCoverage = () => missingCoverage().length > 0;
-    const limit = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
-    // Run Qwen3-VL only on unresolved finalists when coverage is incomplete.
-    const ambiguousFinalistChunks = needsCoverage()
-      ? groupActionOutputsForJersey(
-          selected,
-          pipelineConfig,
-          portfolioConfig,
-          JERSEY_CHUNK_SIZE,
-        )
-      : [];
-    const attempts = ambiguousFinalistChunks.length
-      ? await runModelPass(
-          "jersey_finalists",
-          "vlm",
-          "layer3_vlm",
-          ambiguousFinalistChunks,
-          "Checking selected jerseys",
-          needsCoverage,
-        )
-      : 0;
-    throwIfAborted(signal);
-
-    // Anchor and other reserve frames share the remaining read budget. Never reload
-    // pose or SigLIP after switching to the large jersey model.
-    const recoveryLimit = Math.min(MAX_RECOVERY_PHOTOS, limit - attempts);
-    if (
-      pipelineConfig.enableRosterRecoveryPass &&
-      recoveryLimit > 0 &&
-      !vlmHasStopped() &&
-      needsCoverage() &&
-      selected.some((photo) => photo.operatorDecision === "auto")
-    ) {
-      syncOperatorEdits(workingPhotos);
-      const recoveryChunks = groupRecoveryOutputsForJersey(
-        workingPhotos,
-        selected,
-        missingCoverage(),
-        roster,
-        pipelineConfig,
-        portfolioConfig,
-        recoveryLimit,
-        JERSEY_CHUNK_SIZE,
-      );
-      if (recoveryChunks.length) {
-        for (const chunk of recoveryChunks) {
-          evidence.push(...chunk.items);
-        }
-        await runModelPass(
-          "jersey_recovery",
-          "vlm",
-          "roster_recovery",
-          recoveryChunks,
-          "Checking reserve jerseys",
-          needsCoverage,
-        );
-      }
-    }
-
-    throwIfAborted(signal);
-    syncOperatorEdits(workingPhotos);
-    const propagatedAfterL3 = propagateCrossFrameHockeyIdentities(
-      workingPhotos,
-      pipelineConfig,
-      roster,
-    );
-    if (propagatedAfterL3.length > 0) {
-      for (const photo of propagatedAfterL3) {
-        coordinator.markDirty(photo);
-        reportPhotoProcessed(photo);
-      }
-      await persistCheckpoint(propagatedAfterL3);
-    }
-
-    // -------------------------------------------------------------------------
-    // POSE IDENTITY LEARNING & INFERENCE PASS (Non-face, runs in ComputeWorker)
-    // -------------------------------------------------------------------------
-    throwIfAborted(signal);
-    emitProgress({
-      phase: "layer4_ranking",
-      message: "Learning player poses and inferring unnumbered players...",
-    });
-    syncOperatorEdits(workingPhotos);
-    const poseResult = await computeClient.learnAndInferPoses({
-      photos: workingPhotos,
-      targetTeamName: pipelineConfig.targetTeamName,
-      roster,
-    });
-    throwIfAborted(signal);
-    poseCorpusVersion = POSE_IDENTITY_VERSION;
-    learnedPosePlayers = poseResult.corpus.prototypes.length;
-    poseInferredCount = poseResult.inferredCount;
-
-    if (poseResult.updatedPhotoIds.length > 0) {
-      const updatedIdSet = new Set(poseResult.updatedPhotoIds);
-      const changedBatch: PhotoRecord[] = [];
-      for (const updated of poseResult.photos) {
-        const existing = photoById.get(updated.id);
-        if (existing && updatedIdSet.has(updated.id)) {
-          Object.assign(existing, updated);
-          changedBatch.push(existing);
-          coordinator.markDirty(existing);
-        }
-      }
-      if (changedBatch.length > 0) {
-        await persistCheckpoint(changedBatch);
-      }
-    }
-
     // -------------------------------------------------------------------------
     // LAYER 4: Final Portfolio Ranking + Guaranteed Per-Player Quotas
     // -------------------------------------------------------------------------
@@ -2120,7 +1514,11 @@ export async function runLayeredPipeline(
     }
     emitProgress({
       phase: "layer4_ranking",
-      message: "Layer 4: optimizing top game portfolio with per-player quotas...",
+      ...poseAndFocusCounts(),
+      distinctCompleted: getDistinctCompleted(),
+      distinctSurvivors,
+      distinctDuplicates,
+      message: "Layer 4: optimizing the game portfolio...",
     });
 
     const finalRanked = await rankWorkingPhotos();
@@ -2133,17 +1531,10 @@ export async function runLayeredPipeline(
     const metCount = finalRanked.rosterCoverage.filter((c) => c.status === "met").length;
     const totalRoster = finalRanked.rosterCoverage.length;
     const notice = coverageNotice(finalRanked.rosterCoverage);
-    const problems = (["pose", "siglip", "jersey_ocr"] as const)
+    const problems = (["pose", "siglip"] as const)
       .map(describeModelProblem)
       .filter((text) => text.length > 0);
-    if (vlmError && unread > 0) {
-      problems.push(`Jersey numbers were not read on ${unread.toLocaleString()} photos: ${vlmError}`);
-    }
-    const jerseyProblem = problems.length > 0 ? `. ${problems.join(". ")}` : "";
-    const poseSummary =
-      learnedPosePlayers > 0 && poseInferredCount > 0
-        ? ` · Pose ID inferred ${poseInferredCount} (${learnedPosePlayers} players learned)`
-        : "";
+    const modelProblem = problems.length > 0 ? `. ${problems.join(". ")}` : "";
 
     emitProgress({
       phase: "complete",
@@ -2152,8 +1543,8 @@ export async function runLayeredPipeline(
       activeModelLabel: null,
       message:
         totalRoster > 0
-          ? `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected ${finalRanked.selectedPhotos.length} (${metCount}/${totalRoster} players meet quotas)${poseSummary}${jerseyProblem} · ${notice}`
-          : `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected top ${finalRanked.selectedPhotos.length}${poseSummary}${jerseyProblem}`,
+          ? `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected ${finalRanked.selectedPhotos.length} (${metCount}/${totalRoster} players meet quotas)${modelProblem} · ${notice}`
+          : `Ranked ${finalRanked.photos.length.toLocaleString()} photos · Selected top ${finalRanked.selectedPhotos.length}${modelProblem}`,
     });
 
     return finalRanked;

@@ -13,7 +13,6 @@ import {
   scoreRosterDigitSlots,
   warpRectifiedCropRgba,
 } from "../src/lib/jerseyRoi";
-import { parseRosterCsv as parseEditorRosterCsv } from "../src/components/rosterCsv";
 import {
   buildBurstTracklets,
   buildSlotFromObservations,
@@ -1124,32 +1123,4 @@ describe("Pan-compensated multi-player burst tracklets & cross-frame partial fus
     expect(f1.matchedPlayers[0]?.source).toBe("burst_propagation");
   });
 
-  it("parses optional nameplate and captaincy columns in editor CSV without polluting basic rows", () => {
-    const basic = parseEditorRosterCsv("team,jersey_number,player_name\nStars,7,\"Chen, Maya\"", "Stars");
-    expect(basic.errors).toEqual([]);
-    expect(basic.players).toEqual([{ team: "Stars", jerseyNumber: "7", playerName: "Chen, Maya" }]);
-
-    const rich = parseEditorRosterCsv(
-      "team,jersey_number,player_name,position,nameplate,captaincy\nWildcats,87,Riley MacDonald,F,MacDonald,A\nWildcats,14,Claire Desjardins,F,,Captain",
-      "Wildcats",
-    );
-    expect(rich.errors).toEqual([]);
-    expect(rich.players).toEqual([
-      {
-        team: "Wildcats",
-        jerseyNumber: "87",
-        playerName: "Riley MacDonald",
-        position: "F",
-        nameplate: "MACDONALD",
-        captaincy: "A",
-      },
-      {
-        team: "Wildcats",
-        jerseyNumber: "14",
-        playerName: "Claire Desjardins",
-        position: "F",
-        captaincy: "C",
-      },
-    ]);
-  });
 });

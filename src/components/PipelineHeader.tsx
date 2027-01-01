@@ -9,7 +9,6 @@ import {
   RotateCcw,
   Square,
   Tag,
-  Users,
 } from "lucide-react";
 import {
   CROP_AGGRESSIVENESS_LABELS,
@@ -58,7 +57,6 @@ export interface PipelineHeaderProps {
   teams: ReadonlyArray<{ id: string; label?: string; teamName: string }>;
   selectedTeamId: string;
   onSelectTeam: (teamId: string) => void;
-  rosterCount: number;
   /** Games found on the opened card. The picker appears when there are two or more. */
   detectedGames?: DetectedGame[];
   selectedGameId?: string;
@@ -76,7 +74,6 @@ export interface PipelineHeaderProps {
   /** False until a photo has filter results or operator edits. */
   canReset: boolean;
   onOpenReset: () => void;
-  onOpenRoster: () => void;
   onSave: () => void;
   enhancedFolder: string | null;
   enhanceAfterRun: boolean;
@@ -142,7 +139,6 @@ export function PipelineHeader(props: PipelineHeaderProps) {
     if (!event.metaKey || event.shiftKey || event.altKey || event.ctrlKey) return;
     const actions: Record<string, [string | null, () => void]> = {
       o: [openReason, props.onOpenFolder],
-      r: [null, props.onOpenRoster],
       e: [saveReason, props.onSave],
     };
     const action = actions[event.key.toLowerCase()];
@@ -343,16 +339,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         </ActionButton>
       </div>
 
-      <div className="app-header__actions" role="group" aria-label="Roster and save">
-        <ActionButton
-          icon={<Users size={16} />}
-          shortcut="⌘R"
-          aria-keyshortcuts="Meta+R"
-          aria-haspopup="dialog"
-          onClick={props.onOpenRoster}
-        >
-          Roster<span className="sr-only">, {props.rosterCount} players</span>
-        </ActionButton>
+      <div className="app-header__actions" role="group" aria-label="Save">
         <ActionButton
           icon={<FileDown size={16} />}
           shortcut="⌘E"

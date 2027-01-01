@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { DiscoveredAsset, PhotoRecord, RosterPlayer } from "../src/types";
+import type { DiscoveredAsset, PhotoRecord } from "../src/types";
 import { CONFIRM_MS, createDecisionGuard, MIN_VIEW_MS } from "../src/components/decisionGuard";
 import { galleryHash, linkedPhoto, parseGalleryLink } from "../src/components/galleryLink";
 import {
@@ -41,7 +41,7 @@ import {
   type OperatorHistoryStep,
   type OperatorVerdict,
 } from "../src/lib/operatorEdits";
-import { resolvePhotoPlayers } from "../src/lib/roster";
+import { syncMatchedPlayers, withTeamJersey } from "../src/lib/portfolioRanker";
 import {
   clearAnalysis,
   hasOperatorEdits,
@@ -80,7 +80,7 @@ const photo = (id: string, overrides: Partial<PhotoRecord> = {}) =>
 describe("shareable gallery links", () => {
   const fingerprint = "e3a469d192b0486eb6daebd3610f79b7";
   const link = {
-    team: "18UC",
+    team: "snoking-18uc-boys",
     game: 1700000000000,
     filter: "dropped:player_sharp",
     sort: "capture_time",
@@ -99,10 +99,15 @@ describe("shareable gallery links", () => {
 
   it("defaults omitted controls and ignores unrelated, ambiguous or invalid fragments", () => {
     expect(parseGalleryLink("#team=14UAA")).toEqual({
-      team: "14UAA", filter: "selected", sort: "rank", game: null, photo: null,
+      team: "snoking-14uaa-girls", filter: "selected", sort: "rank", game: null, photo: null,
     });
-    for (const filter of ["distinct", "pose", "player_sharp", "jersey_ocr", "action", "off_balance"]) {
+    expect(parseGalleryLink("#team=18UC")?.team).toBe(link.team);
+    for (const filter of ["distinct", "pose", "player_sharp", "action", "off_balance", "assigned"]) {
       expect(parseGalleryLink(`#team=14UAA&filter=${filter}`)?.filter).toBe(filter);
+    }
+    for (const filter of ["jersey", "jersey_ocr", "dropped:jersey", "dropped:jersey_ocr"]) {
+      expect(parseGalleryLink(`#team=14UAA&game=123&sort=capture_time&photo=${fingerprint}&filter=${filter}`))
+        .toEqual({ ...link, team: "snoking-14uaa-girls", game: 123, filter: "selected" });
     }
     for (const hash of [
       "", "#photo-gallery-main", "#team=unknown", "#team=18UC&team=14UAA",
@@ -381,7 +386,6 @@ describe("filter funnel", () => {
       ["duplicate", "checked", "chosen"],
       ["checked", "chosen"],
       ["chosen"],
-      ["chosen"],
     ];
     for (const [i, { id, kept }] of steps.entries()) {
       const listed = filterAndSortPhotos(shots, {
@@ -404,10 +408,9 @@ describe("filter funnel", () => {
       "player_sharp",
       "action",
       "distinct",
-      "jersey_ocr",
       "selected",
     ]);
-    expect(steps.map((s) => s.kept)).toEqual([8, 5, 4, 3, 2, 1, 1]);
+    expect(steps.map((s) => s.kept)).toEqual([8, 5, 4, 3, 2, 1]);
     for (const id of FUNNEL_STEPS.slice(1) as DroppableStepId[]) {
       const listed = filterAndSortPhotos(photos, {
         ...DEFAULT_GALLERY_VIEW,
@@ -422,7 +425,7 @@ describe("filter funnel", () => {
     expect(playerBlurryList.map((p) => p.id)).toEqual(["playerBlurry"]);
   });
 
-  it("keeps Action complete during jersey reads, including paused verification without fast OCR", () => {
+  it("keeps Action complete during paused panoramic verification", () => {
     const progress = {
       ...createInitialProgress(8),
       layer1Completed: 8,
@@ -430,9 +433,9 @@ describe("filter funnel", () => {
       layer3Completed: 2,
       layer3Survivors: 6,
     };
-    const steps = summarizeFunnel([], { ...progress, phase: "paused", verifyingJerseys: true });
+    const steps = summarizeFunnel([], { ...progress, phase: "paused", semanticPass: "panoramic_verify" });
     expect(steps[3]).toMatchObject({ id: "action", status: "done", kept: 6 });
-    expect(steps[5]).toMatchObject({ id: "jersey_ocr", status: "current", done: 2, total: 4 });
+    expect(steps[4]).toMatchObject({ id: "distinct", status: "current" });
   });
 
   it("counts just the captured subset while the remaining stages run or pause", () => {
@@ -514,88 +517,6 @@ describe("filter funnel", () => {
       playerSharpCompleted: 18,
     });
     expect(paused[1]).toMatchObject({ id: "pose", status: "current", done: 20 });
-
-    // Streamed Jersey OCR and Action progress during scanning promote their respective cards
-    // to current, and pausing mid-scan keeps Captured current rather than marking earlier stages done.
-    const streamedJerseyOcr = summarizeFunnel([], {
-      ...createInitialProgress(100),
-      phase: "scanning",
-      layer1Completed: 45,
-      layer2Total: 50,
-      layer2Completed: 30,
-      playerSharpTotal: 50,
-      playerSharpCompleted: 26,
-      playerSharpSurvivors: 20,
-      distinctTotal: 20,
-      distinctCompleted: 18,
-      distinctSurvivors: 12,
-      distinctDuplicates: 6,
-      jerseyOcrTotal: 12,
-      jerseyOcrPlannedTotal: 12,
-      jerseyOcrCompleted: 6,
-      jerseyOcrResolved: 4,
-    });
-    expect(streamedJerseyOcr[5]).toMatchObject({
-      id: "jersey_ocr",
-      status: "current",
-      done: 6,
-      total: 12,
-      kept: 6,
-      dropped: null,
-      resolved: 4,
-    });
-    expect(streamedJerseyOcr[3]).toMatchObject({ id: "action", status: "upcoming", kept: null });
-    expect(streamedJerseyOcr[4]).toMatchObject({
-      id: "distinct",
-      status: "current",
-      done: 18,
-      total: 20,
-      kept: 12,
-      dropped: 6,
-    });
-
-    // A photo resolved by Jersey OCR before SigLIP Action has scored it stays at jersey_ocr depth,
-    // and queued-but-not-yet-checked Jersey OCR does not echo Distinct survivors as kept.
-    const ocrOnlyPhoto = photo("ocrOnly", {
-      stageStatus: "layer3_scored",
-      layer1: sharp,
-      layer2: pose,
-      layer3: {
-        siglipActionScore: null,
-        siglipPortraitScore: null,
-        siglipFramingScore: null,
-        vlmAnalyzed: true,
-        detectedPlayers: [],
-        actions: [],
-        caption: "",
-        vlmCoolnessScore: null,
-        vlmFaceEyesVisible: null,
-        needsJerseyReview: false,
-        modelUsed: "onnx-community/Florence-2-base-ft",
-      },
-    });
-    const ocrQueuedOnly = summarizeFunnel([ocrOnlyPhoto], {
-      ...createInitialProgress(100),
-      phase: "scanning",
-      layer1Completed: 45,
-      distinctTotal: 20,
-      distinctCompleted: 18,
-      distinctSurvivors: 12,
-      distinctDuplicates: 6,
-      jerseyOcrTotal: 4,
-      jerseyOcrPlannedTotal: 450,
-      jerseyOcrCompleted: 0,
-      jerseyOcrResolved: 0,
-    });
-    expect(ocrQueuedOnly[5]).toMatchObject({
-      id: "jersey_ocr",
-      status: "current",
-      done: 0,
-      total: 450,
-      kept: null,
-      resolved: null,
-    });
-    expect(ocrQueuedOnly[3]).toMatchObject({ id: "action", status: "upcoming", kept: null });
 
     const streamedAction = summarizeFunnel([], {
       ...createInitialProgress(100),
@@ -709,7 +630,7 @@ describe("filter funnel", () => {
     expect(grouping[2]).toMatchObject({ status: "done", kept: 42, dropped: 8 });
     expect(grouping[4]).toMatchObject({ id: "distinct", status: "current" });
 
-    // When Capture finishes while Pose, Player Sharp, Action, Distinct, and Jersey OCR still have
+    // When Capture finishes while Pose, Player Sharp, Action, and Distinct still have
     // pending items in their separate queues, none of those draining steps are marked "done".
     const drainingQueues = summarizeFunnel([], {
       ...createInitialProgress(100),
@@ -725,8 +646,6 @@ describe("filter funnel", () => {
       distinctCompleted: 15,
       distinctSurvivors: 12,
       distinctDuplicates: 3,
-      jerseyOcrTotal: 12,
-      jerseyOcrCompleted: 8,
       layer3Total: 12,
       layer3Completed: 4,
       layer3Survivors: 4,
@@ -736,7 +655,7 @@ describe("filter funnel", () => {
     expect(drainingQueues[2]).toMatchObject({ id: "player_sharp", status: "current", done: 30, total: 40 });
     expect(drainingQueues[3]).toMatchObject({ id: "action", status: "current", done: 4, total: 12 });
     expect(drainingQueues[4]).toMatchObject({ id: "distinct", status: "current", done: 15, total: 25 });
-    expect(drainingQueues[5]).toMatchObject({ id: "jersey_ocr", status: "current", done: 8, total: 12 });
+    expect(drainingQueues[5]).toMatchObject({ id: "selected", status: "upcoming", done: null, total: null });
   });
 
   it("places photos on the game timeline", () => {
@@ -792,7 +711,7 @@ describe("filter funnel", () => {
       const time = { startMs, endMs };
       const shown = filterAndSortPhotos(shots, { ...DEFAULT_GALLERY_VIEW, filter: "all", time });
       expect(shown).toHaveLength(captured);
-      expect(countByFilter(shots, "all", time).all).toBe(captured);
+      expect(countByFilter(shots, time).all).toBe(captured);
     }
     expect(buckets.reduce((sum, b) => sum + b.captured, 0)).toBe(500);
   });
@@ -1052,8 +971,6 @@ describe("stored filter results", () => {
         photos,
         allPhotos: photos,
         photoId: "a",
-        roster: [],
-        coverage: [],
         history: { undoLabel: null, redoLabel: null, onUndo: () => {}, onRedo: () => {} },
         enhanceCropMode: "original",
         cropAggressiveness: "aggressive",
@@ -1092,74 +1009,53 @@ describe("stored filter results", () => {
 });
 
 describe("preview pane main player ID assignment", () => {
-  const roster: RosterPlayer[] = [
-    { team: "Sno-King 14UAA", jerseyNumber: "00", playerName: "Alex Mercer", position: "G" },
-    { team: "Sno-King 14UAA", jerseyNumber: "7", playerName: "Ava Kowalski", position: "F" },
-    { team: "Sno-King 14UAA", jerseyNumber: "14", playerName: "Claire Tremblay", position: "F" },
-    { team: "Sno-King 14UAA", jerseyNumber: "21", playerName: "Clara Vance", position: "D" },
-  ];
+  const team = "Sno-King 14UAA";
+  const resolve = (p: PhotoRecord) => syncMatchedPlayers(p, [], team);
 
-  it("resolves roster labels, normalized jersey numbers, custom player IDs, names, and clears", () => {
-    expect(resolvePlayerIdInput("  ", roster)).toEqual({ kind: "clear" });
-    expect(resolvePlayerIdInput("#14 Claire Tremblay", roster)).toEqual({
+  it("accepts explicit jersey numbers with optional names and rejects malformed numbers", () => {
+    expect(resolvePlayerIdInput("  ")).toEqual({ kind: "clear" });
+    expect(resolvePlayerIdInput("#14 Alex")).toEqual({
       kind: "assign",
       jerseyNumber: "14",
-      playerName: "Claire Tremblay",
-      onRoster: true,
+      playerName: "Alex",
     });
-    expect(resolvePlayerIdInput("#07", roster)).toEqual({
+    expect(resolvePlayerIdInput("#07")).toEqual({
       kind: "assign",
       jerseyNumber: "7",
-      playerName: "Ava Kowalski",
-      onRoster: true,
+      playerName: null,
     });
-    expect(resolvePlayerIdInput("00", roster)).toEqual({
+    expect(resolvePlayerIdInput("00")).toEqual({
       kind: "assign",
       jerseyNumber: "00",
-      playerName: "Alex Mercer",
-      onRoster: true,
-    });
-    expect(resolvePlayerIdInput("99", roster)).toEqual({
-      kind: "assign",
-      jerseyNumber: "99",
       playerName: null,
-      onRoster: false,
     });
-    expect(resolvePlayerIdInput("Kowalski", roster)).toEqual({
-      kind: "assign",
-      jerseyNumber: "7",
-      playerName: "Ava Kowalski",
-      onRoster: true,
-    });
-    expect(resolvePlayerIdInput("Cla", roster)).toMatchObject({ kind: "invalid" });
-    expect(resolvePlayerIdInput("???", roster)).toMatchObject({ kind: "invalid" });
+    for (const invalid of ["Alex", "???", "#1234", "14 15"]) {
+      expect(resolvePlayerIdInput(invalid)).toMatchObject({ kind: "invalid" });
+    }
   });
 
-  it("assigns roster and custom player IDs with full undo/redo and clean formatting", () => {
+  it("applies, clears, and undoes manual player labels without a roster", () => {
     let photos = [photo("a")];
     let history = EMPTY_OPERATOR_HISTORY;
     const find = (id: string) => photos.find((p) => p.id === id);
-    const resolve = (p: PhotoRecord) =>
-      resolvePhotoPlayers([], roster, "Sno-King 14UAA", p.manualJerseyNumber, p.manualPlayerName);
 
-    // Assign roster player using leading-zero input "#07".
-    const step1 = recordEdits(history, find, "Assigned a.JPG to #7 Ava Kowalski", [
-      playerAssignmentEdit(photos[0]!, "#07", roster),
+    const step1 = recordEdits(history, find, "Assigned a.JPG to #7 Alex", [
+      playerAssignmentEdit(photos[0]!, "#07", "Alex"),
     ])!;
     history = step1.history;
     photos = applyEdits(photos, step1.edits, resolve);
-    expect(photos[0]).toMatchObject({ manualJerseyNumber: "7", manualPlayerName: "Ava Kowalski" });
-    expect(formatPlayer(resolvePhotoPlayer(photos[0]!))).toBe("#7 Ava Kowalski");
+    expect(photos[0]).toMatchObject({ manualJerseyNumber: "7", manualPlayerName: "Alex" });
+    expect(formatPlayer(resolvePhotoPlayer(photos[0]!))).toBe("#7 Alex");
     expect(photos[0]!.matchedPlayers[0]).toMatchObject({
       jerseyNumber: "7",
-      playerName: "Ava Kowalski",
+      playerName: "Alex",
       isPrimary: true,
       isTargetTeam: true,
     });
 
-    // Reassign to custom unlisted player ID "#99".
+    // Reassign to a number with no name.
     const step2 = recordEdits(history, find, "Assigned a.JPG to #99", [
-      playerAssignmentEdit(photos[0]!, "#99", roster),
+      playerAssignmentEdit(photos[0]!, "#99", null),
     ])!;
     history = step2.history;
     photos = applyEdits(photos, step2.edits, resolve);
@@ -1172,9 +1068,9 @@ describe("preview pane main player ID assignment", () => {
       isTargetTeam: true,
     });
 
-    // Clear back to automatic detection, then undo restores "#99".
+    // Clear the manual assignment, then undo restores "#99".
     const step3 = recordEdits(history, find, "Reset the player on a.JPG", [
-      playerAssignmentEdit(photos[0]!, null, roster),
+      playerAssignmentEdit(photos[0]!, null, null),
     ])!;
     history = step3.history;
     photos = applyEdits(photos, step3.edits, resolve);
@@ -1186,7 +1082,30 @@ describe("preview pane main player ID assignment", () => {
     expect(photos[0]).toMatchObject({ manualJerseyNumber: "99", manualPlayerName: null });
   });
 
-  it("renders the main player ID assignment form, datalist, and manual badge in the Loupe preview pane", () => {
+  it("keeps an existing match through team/color changes and clearing a manual override", () => {
+    const savedMatch = {
+      team, jerseyNumber: "14", playerName: "Sample player", confidence: 0.95,
+      isTargetTeam: true, isPrimary: true, source: "jersey_ocr",
+    } as const;
+    const saved = photo("saved", {
+      matchedPlayers: [savedMatch],
+      layer2: { jerseyColor: "white" } as PhotoRecord["layer2"],
+    });
+    expect(resolvePhotoPlayer(saved)?.playerName).toBe("Sample player");
+    const switched = syncMatchedPlayers(saved, [], "Sno-King 18C Szabo");
+    expect(switched).toEqual([{ ...savedMatch, isTargetTeam: false }]);
+    expect(syncMatchedPlayers({ ...saved, matchedPlayers: switched }, [], team)).toEqual([savedMatch]);
+    const otherColor = withTeamJersey(saved, "color", [], team);
+    expect(resolvePhotoPlayer(otherColor)).toBeNull();
+    expect(withTeamJersey(otherColor, "white", [], team).matchedPlayers).toEqual([savedMatch]);
+
+    const [edited] = applyEdits([saved], [playerAssignmentEdit(saved, "29", "Alex")], resolve);
+    expect(resolvePhotoPlayer(edited!)?.playerName).toBe("Alex");
+    const [cleared] = applyEdits([edited!], [playerAssignmentEdit(edited!, null, null)], resolve);
+    expect(cleared?.matchedPlayers).toEqual([savedMatch]);
+  });
+
+  it("renders the manual assignment form and badge without a roster dropdown", () => {
     const sample = photo("p1", {
       manualJerseyNumber: "99",
       manualPlayerName: null,
@@ -1208,8 +1127,6 @@ describe("preview pane main player ID assignment", () => {
         backgroundBlur: "on",
         onBackgroundBlur: () => {},
         photoId: "p1",
-        roster,
-        coverage: [],
         history: {
           undoLabel: null,
           redoLabel: null,
@@ -1230,9 +1147,10 @@ describe("preview pane main player ID assignment", () => {
     expect(html).toContain('aria-label="Assign player ID to main player"');
     expect(html).toContain('aria-keyshortcuts="J #"');
     expect(html).toContain('value="#99"');
-    expect(html).toContain("#14 Claire Tremblay");
+    expect(html).not.toContain("<datalist");
+    expect(html).not.toContain("Assigned to");
     expect(html).toContain("Main player · #99");
-    expect(html).toContain('aria-label="Reset main player to automatic detection"');
+    expect(html).toContain('aria-label="Clear the manual player assignment"');
     expect(html).toMatch(/aria-keyshortcuts="E"[^>]*aria-pressed="true"[^>]*>.*Enhance preview/);
     expect(html).toMatch(/aria-pressed="true"[^>]*>.*Blur: On/);
     expect(html).toContain("Color balance preview");
