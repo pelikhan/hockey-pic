@@ -41,7 +41,6 @@ For each, show the lowest-priced in-stock listing you can verify, with its price
 export interface DetectedGame {
   id: string;
   label: string;
-  photoCount: number;
 }
 
 export interface GameJerseyOption {
@@ -262,7 +261,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             )}
             {detectedGames.map((game) => (
               <option key={game.id} value={game.id}>
-                {game.label} ({game.photoCount.toLocaleString("en-US")} photos)
+                {game.label}
               </option>
             ))}
           </select>
