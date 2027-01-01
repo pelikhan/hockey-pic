@@ -796,6 +796,15 @@ input[type="range"]::-webkit-slider-thumb {
   min-inline-size: 0;
 }
 
+.funnel__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  min-inline-size: 0;
+  font-size: 0.875rem;
+}
+
 .funnel__stats {
   display: flex;
   flex-wrap: wrap;

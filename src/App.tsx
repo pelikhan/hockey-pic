@@ -37,6 +37,7 @@ import {
   LiveAnnouncer,
   LoupeModal,
   PhotoGrid,
+  PipelineActions,
   PipelineHeader,
   PlatformGateModal,
   ResetModal,
@@ -1422,8 +1423,6 @@ export function App() {
         isSaving={isSaveBusy}
         sourceName={sourceName}
         photoCount={activeGamePhotos.length}
-        exportCount={galleryPhotos.length}
-        exportGameCount={exportGameCount}
         organization={SNOKING_ORGANIZATION}
         detectedGames={headerDetectedGames}
         selectedGameId={missingGame ? undefined : selectedGame?.id ?? ALL_GAMES_ID}
@@ -1442,44 +1441,9 @@ export function App() {
         onOpenLabelling={() => {
           void handleOpenLabelling();
         }}
-        onRun={() => {
-          void handleRunPipeline();
-        }}
-        onPause={handlePause}
-        onResume={handleResume}
-        onCancel={handleCancel}
-        canReset={activeGamePhotos.some(hasResettableData)}
-        onOpenReset={() => setResetModalOpen(true)}
-        enhancedFolder={enhancedFolder?.name ?? null}
-        enhanceCropMode={enhanceCropMode}
-        cropAggressiveness={cropAggressiveness}
-        backgroundBlur={backgroundBlur}
-        onBackgroundBlur={handleBackgroundBlurChange}
-        onChooseEnhancedFolder={() => void chooseEnhancedFolder()}
-        onEnhanceCropMode={handleEnhanceCropModeChange}
-        onCropAggressiveness={handleCropAggressivenessChange}
-        onEnhanceNow={() => {
-          if (enhancedFolder) void handleExport(galleryPhotos, enhancedFolder);
-        }}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
         onOpenDoctor={() => setDoctorOpen(true)}
         doctorBlocked={busy || runInFlight || isSaveBusy ? "Wait for Studio to finish its current operation." : null}
-        learningControls={
-          <LearningWorkspace
-            session={learning}
-            comparison={rankedOutput.learningComparison}
-            source={sourceDirHandle}
-            team={pipelineConfig.targetTeamName}
-            gate={portfolioConfig.minSharpnessGate}
-            photos={rankedOutput.photos}
-            busy={busy}
-            loadImage={handleLoadImage}
-            confirm={() => handleEdit("Confirm final selection", rankedOutput.selectedPhotos
-              .filter((p) => p.operatorDecision === "auto")
-              .map((p) => ({ photoId: p.id, patch: {}, intents: [{ surface: "gallery", action: "confirm" }] })))}
-            review={(orderedIds) => setLoupeState({ photoId: orderedIds[0], orderedIds })}
-          />
-        }
       />
 
       {missingGame || linkedFingerprint ? (
@@ -1517,6 +1481,51 @@ export function App() {
 
       <FunnelTelemetry
         progress={progress}
+        actions={
+          <PipelineActions
+            platformReport={platformReport}
+            phase={progress.phase}
+            isSaving={isSaveBusy}
+            photoCount={activeGamePhotos.length}
+            exportCount={galleryPhotos.length}
+            exportGameCount={exportGameCount}
+            onRun={() => {
+              void handleRunPipeline();
+            }}
+            onPause={handlePause}
+            onResume={handleResume}
+            onCancel={handleCancel}
+            canReset={activeGamePhotos.some(hasResettableData)}
+            onOpenReset={() => setResetModalOpen(true)}
+            enhancedFolder={enhancedFolder?.name ?? null}
+            enhanceCropMode={enhanceCropMode}
+            cropAggressiveness={cropAggressiveness}
+            backgroundBlur={backgroundBlur}
+            onBackgroundBlur={handleBackgroundBlurChange}
+            onChooseEnhancedFolder={() => void chooseEnhancedFolder()}
+            onEnhanceCropMode={handleEnhanceCropModeChange}
+            onCropAggressiveness={handleCropAggressivenessChange}
+            onEnhanceNow={() => {
+              if (enhancedFolder) void handleExport(galleryPhotos, enhancedFolder);
+            }}
+            learningControls={
+              <LearningWorkspace
+                session={learning}
+                comparison={rankedOutput.learningComparison}
+                source={sourceDirHandle}
+                team={pipelineConfig.targetTeamName}
+                gate={portfolioConfig.minSharpnessGate}
+                photos={rankedOutput.photos}
+                busy={busy}
+                loadImage={handleLoadImage}
+                confirm={() => handleEdit("Confirm final selection", rankedOutput.selectedPhotos
+                  .filter((p) => p.operatorDecision === "auto")
+                  .map((p) => ({ photoId: p.id, patch: {}, intents: [{ surface: "gallery", action: "confirm" }] })))}
+                review={(orderedIds) => setLoupeState({ photoId: orderedIds[0], orderedIds })}
+              />
+            }
+          />
+        }
         onPauseCapture={handlePauseCapture}
         onResumeCapture={handleResumeCapture}
         captureResumeQueued={captureResumeQueued}
