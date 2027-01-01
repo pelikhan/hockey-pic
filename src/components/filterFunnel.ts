@@ -163,9 +163,10 @@ export function summarizeFunnel(
       };
     }
     if (id === "pose") {
+      const plannedTotal = Math.max(p.layer2Total, p.layer2PlannedTotal ?? 0);
       const progress =
         p.layer2Total > 0
-          ? { done: p.layer2Completed, total: p.layer2Total }
+          ? { done: p.layer2Completed, total: status === "current" ? plannedTotal : p.layer2Total }
           : null;
       if (status === "current" && progress) {
         const hasPoseResult =
@@ -182,9 +183,13 @@ export function summarizeFunnel(
         : { ...base, ...progress, kept: null, dropped: null };
     }
     if (id === "player_sharp") {
+      const plannedTotal = Math.max(p.playerSharpTotal, p.playerSharpPlannedTotal ?? 0);
       const progress =
         p.playerSharpTotal > 0
-          ? { done: p.playerSharpCompleted, total: p.playerSharpTotal }
+          ? {
+              done: p.playerSharpCompleted,
+              total: status === "current" ? plannedTotal : p.playerSharpTotal,
+            }
           : null;
       if (status === "current" && progress) {
         return {
@@ -216,9 +221,10 @@ export function summarizeFunnel(
         : { ...base, ...progress, kept: null, dropped: null };
     }
     if (id === "jersey") {
+      const plannedTotal = Math.max(p.layer3Total, p.layer3PlannedTotal ?? 0);
       const progress =
         p.layer3Total > 0
-          ? { done: p.layer3Completed, total: p.layer3Total }
+          ? { done: p.layer3Completed, total: status === "current" ? plannedTotal : p.layer3Total }
           : null;
       if (status === "current" && progress) {
         const hasLayer3Result =

@@ -65,7 +65,31 @@ describe("time forecast", () => {
     expect(parallelScan.seconds.previews).toBe(50);
     expect(parallelScan.seconds.pose).toBe(100);
     expect(parallelScan.seconds.playerSharp).toBe(40);
+    expect(parallelScan.stageLeftSeconds.previews).toBe(50);
+    expect(parallelScan.stageLeftSeconds.pose).toBe(100);
+    expect(parallelScan.stageLeftSeconds.playerSharp).toBe(100);
     expect(parallelScan.totalSeconds).toBe(100 + parallelScan.seconds.action + parallelScan.seconds.jersey);
+
+    // When Capture is the bottleneck and downstream stages have almost caught up,
+    // each active downstream stage's time left still includes the upstream Capture queue.
+    const captureBottleneck = forecast({
+      phase: "scanning",
+      layer1Completed: 9_192, // 4,920 previews left -> 492s
+      layer2Total: 1241,
+      layer2PlannedTotal: 1350,
+      layer2Completed: 1241, // 109 poses left -> 10.9s
+      playerSharpTotal: 1241,
+      playerSharpPlannedTotal: 1350,
+      playerSharpCompleted: 1240, // 110 focus left -> 4.4s
+    })!;
+    expect(captureBottleneck.seconds.pose).toBeCloseTo(10.9, 5);
+    expect(captureBottleneck.seconds.playerSharp).toBeCloseTo(4.4, 5);
+    expect(captureBottleneck.stageLeftSeconds.pose).toBe(492);
+    expect(captureBottleneck.stageLeftSeconds.playerSharp).toBe(492);
+    expect(captureBottleneck.stageLeftSeconds.action).toBe(492 + captureBottleneck.seconds.action);
+    expect(captureBottleneck.stageLeftSeconds.jersey).toBe(
+      492 + captureBottleneck.seconds.action + captureBottleneck.seconds.jersey,
+    );
 
     const result = forecast({
       phase: "layer2_pose",
@@ -76,6 +100,8 @@ describe("time forecast", () => {
     })!;
     expect(result.seconds.pose).toBe(0.5);
     expect(result.seconds.playerSharp).toBe(1);
+    expect(result.stageLeftSeconds.pose).toBe(0.5);
+    expect(result.stageLeftSeconds.playerSharp).toBe(1);
     expect(result.totalSeconds).toBe(1 + 80 / speeds.action + 80 / speeds.jersey);
   });
 

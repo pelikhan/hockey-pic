@@ -16,7 +16,6 @@ import {
   summarizeFunnel,
   type DroppableStepId,
   type FunnelStep,
-  type FunnelStepId,
   type TimeRange,
 } from "./filterFunnel";
 import { PhotoImage } from "./PhotoImage";
@@ -93,16 +92,28 @@ function formatElapsed(ms: number): string {
 
 const formatFinish = (secondsLeft: number) => formatClock(Date.now() + secondsLeft * 1000);
 
-function stepSeconds(step: FunnelStepId, forecast: TimeForecast | null): number {
+function stepSeconds(step: FunnelStep, forecast: TimeForecast | null): number {
   if (!forecast) return 0;
+  if (step.status === "current") {
+    const left = forecast.stageLeftSeconds;
+    return step.id === "captured"
+      ? left.previews
+      : step.id === "pose"
+        ? left.pose
+        : step.id === "player_sharp"
+          ? left.playerSharp
+          : step.id === "jersey"
+            ? Math.max(left.action, left.jersey)
+            : 0;
+  }
   const { previews, pose, playerSharp, action, jersey } = forecast.seconds;
-  return step === "captured"
+  return step.id === "captured"
     ? previews
-    : step === "pose"
+    : step.id === "pose"
       ? pose
-      : step === "player_sharp"
+      : step.id === "player_sharp"
         ? playerSharp
-        : step === "jersey"
+        : step.id === "jersey"
           ? action + jersey
           : 0;
 }
@@ -224,7 +235,7 @@ export function FunnelTelemetry({
           <Step
             key={step.id}
             step={step}
-            secondsLeft={stepSeconds(step.id, forecast)}
+            secondsLeft={stepSeconds(step, forecast)}
             captured={steps[0]!.kept ?? 0}
             targetCount={targetCount}
             isRunning={isRunning}
