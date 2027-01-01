@@ -40,6 +40,11 @@ navigation/close cancellation, disposal of stale bitmaps and canvas backing stor
 the Loupe's zoom/comparison controls. Set `LOUPE_SCREENSHOTS_DIR` to an existing directory
 to capture synthetic loading and full-resolution views without photographing real players.
 
+Run `npm run build && node --test tests/inferenceMemory.browser.mjs` to check that the
+inference worker closes its decoded bitmaps and releases canvas backing stores after
+each photo, including on readback failure. This uses synthetic images and does not
+download models. Set `INFERENCE_MEMORY_URL` to run against a deployed build instead.
+
 ## AI-generated test card
 
 `tests/fixtures/ai-card` holds 36 AI-generated hockey photos for testing without

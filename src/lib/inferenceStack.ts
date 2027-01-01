@@ -44,7 +44,7 @@ import {
 } from "./vitposeRefinement";
 import { selectPanoramicVitPosePriorityIndices } from "./panoramicDetection";
 import { defaultExifMetadata } from "./canonContainer";
-import { computeLayer1MetricsFromRgba } from "./imageMetrics";
+import { computeLayer1MetricsFromRgba, decodeBlobToRgba } from "./imageMetrics";
 import { createModelCache } from "./modelCache";
 import { MODEL_DB_NAME } from "../pipeline/storageNamespace";
 import { createCropDecoder, readJerseyTargets } from "./jerseyReader";
@@ -711,24 +711,13 @@ function boundRawImageDimensions(
 
 async function decodeImageSafely(imageBlob: Blob): Promise<RawImage | null> {
   try {
+    if (typeof createImageBitmap === "function" && typeof OffscreenCanvas !== "undefined") {
+      // Transformers.js leaves browser bitmap and canvas cleanup to GC.
+      const { rgba, width, height } = await decodeBlobToRgba(imageBlob, Infinity);
+      return new RawImage(rgba, width, height, 4);
+    }
     return await RawImage.fromBlob(imageBlob);
   } catch {
-    if (typeof createImageBitmap === "function" && typeof OffscreenCanvas !== "undefined") {
-      try {
-        const bmp = await createImageBitmap(imageBlob);
-        const canvas = new OffscreenCanvas(bmp.width, bmp.height);
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.drawImage(bmp, 0, 0);
-          const data = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
-          bmp.close();
-          return new RawImage(data, canvas.width, canvas.height, 4);
-        }
-        bmp.close();
-      } catch {
-        return null;
-      }
-    }
     return null;
   }
 }
