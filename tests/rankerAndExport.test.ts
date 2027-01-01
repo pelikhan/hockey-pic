@@ -2225,7 +2225,7 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     ]);
   });
 
-  it("suppresses sharp empty dasher-board/QR frames (layer2 playerCount=0 / no_subject) strictly below real player frames", () => {
+  it("excludes sharp empty dasher-board/QR frames from automatic selection even with spare slots", () => {
     const roster = parseRosterCsv(
       "team,jersey_number,player_name,position\nSno-King Jr. Thunderbirds 18UC,19,Alex Mercer,F\n",
     );
@@ -2305,10 +2305,14 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     });
 
     const out = scoreAndRankAllPhotos(
-      [qrBoardPhoto, realPlayerPhoto],
+      [
+        qrBoardPhoto,
+        realPlayerPhoto,
+        { ...qrBoardPhoto, id: "favorite-empty", operatorDecision: "pick" },
+      ],
       DEFAULT_SCORING_WEIGHTS,
       roster,
-      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
+      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 3 },
       "Sno-King Jr. Thunderbirds 18UC",
     );
 
@@ -2316,7 +2320,11 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     const rankedSkater = out.photos.find((p) => p.id === "real-skater-19")!;
     expect(rankedBoard.finalScore).toBeLessThanOrEqual(24.5);
     expect(rankedSkater.finalScore).toBeGreaterThan(rankedBoard.finalScore);
-    expect(out.selectedPhotos.map((p) => p.id)).toEqual(["real-skater-19"]);
+    expect(rankedBoard.selectedForGame).toBe(false);
+    expect(out.selectedPhotos.find((p) => p.id === "favorite-empty")?.selectionReason).toBe(
+      "manual_pick",
+    );
+    expect(out.selectedPhotos.map((p) => p.id).sort()).toEqual(["favorite-empty", "real-skater-19"]);
 
     // Verify 18UC Boys team matching without cross-matching opponents
     expect(

@@ -423,10 +423,7 @@ export function computePhotoScores(
   const hasManualTargetOverride =
     photo.operatorDecision === "pick" ||
     Boolean(photo.manualJerseyNumber?.trim() || photo.manualPlayerName?.trim());
-  const isEmptyNoSubject =
-    layer2 !== null &&
-    (layer2.playerCount === 0 || layer2.framingType === "no_subject") &&
-    !hasManualTargetOverride;
+  const isEmptyNoSubject = hasNoPlayerSubject(photo) && !hasManualTargetOverride;
 
   // Photos dominated by an opponent player (or flagged by the operator as wrong team)
   // should rank low unless the operator overrode them or a confirmed target roster
@@ -486,6 +483,11 @@ export function computePhotoScores(
     isBlurry,
     groupRankingBonus,
   };
+}
+
+function hasNoPlayerSubject(photo: PhotoRecord): boolean {
+  const { layer2 } = photo;
+  return layer2 !== null && (layer2.playerCount === 0 || layer2.framingType === "no_subject");
 }
 
 function syncMatchedPlayers(
@@ -945,7 +947,7 @@ export function selectGamePortfolio(
 
   const autoPool: PhotoRecord[] = [];
 
-  // Pass 0: Honor explicit operator decisions & exclude blurry photos
+  // Pass 0: Honor explicit operator decisions and screen automatic candidates.
   for (const photo of workingPhotos) {
     const keys = matchPhotoToRosterKeys(
       photo,
@@ -957,6 +959,14 @@ export function selectGamePortfolio(
     const blurry = isBlurryPhoto(photo);
     if (!blurry && photo.operatorDecision === "auto" && evaluateOffBalance(photo) === "review") {
       photo.selectionReason = "excluded_review";
+      continue;
+    }
+    // Scoreboard anchors still inform backtracking but are not album candidates.
+    if (
+      photo.operatorDecision === "auto" &&
+      !blurry &&
+      (photo.scoreboardAnchor || hasNoPlayerSubject(photo))
+    ) {
       continue;
     }
     if (!blurry && photo.operatorDecision !== "reject") {
@@ -983,14 +993,6 @@ export function selectGamePortfolio(
     if (blurry) {
       photo.selectedForGame = false;
       photo.selectionReason = "excluded_blurry";
-      continue;
-    }
-
-    // Scoreboard reference bookmarks are used to backtrack into the action stream and
-    // should not displace game action photos in the curated selection unless favorited.
-    if (photo.scoreboardAnchor) {
-      photo.selectedForGame = false;
-      photo.selectionReason = "not_selected";
       continue;
     }
 
