@@ -1,5 +1,9 @@
 /// <reference types="vite/client" />
 
+interface ImportMetaEnv {
+  readonly VITE_PUBLISHED_COMMIT_SHA?: string;
+}
+
 interface FileSystemPermissionDescriptor {
   mode?: "read" | "readwrite";
 }

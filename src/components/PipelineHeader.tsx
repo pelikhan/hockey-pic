@@ -92,6 +92,11 @@ export interface PipelineHeaderProps {
 
 export function PipelineHeader(props: PipelineHeaderProps) {
   const { platformReport, phase, isSaving, photoCount, selectedCount, detectedGames = [] } = props;
+  const publishedCommit = import.meta.env.VITE_PUBLISHED_COMMIT_SHA;
+  const shortCommit = publishedCommit?.slice(0, 7);
+  const githubLabel = publishedCommit
+    ? `View published commit ${shortCommit} on GitHub`
+    : "Source code on GitHub";
   const [showGear, setShowGear] = useState(false);
   const gearPromptId = useId();
   const gameSelectId = useId();
@@ -174,13 +179,14 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           <h1>Hockey Pic Studio</h1>
           <a
             className="app-header__github"
-            href={GITHUB_REPO_URL}
+            href={publishedCommit ? `${GITHUB_REPO_URL}/commit/${publishedCommit}` : GITHUB_REPO_URL}
             target="_blank"
             rel="noopener noreferrer"
-            aria-label="Source code on GitHub"
-            title="Source code on GitHub"
+            aria-label={githubLabel}
+            title={githubLabel}
           >
             <Github size={14} aria-hidden="true" />
+            {shortCommit && <code>{shortCommit}</code>}
           </a>
         </div>
         <p className="muted">

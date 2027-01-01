@@ -260,9 +260,27 @@ describe("Save and import actions", () => {
   };
 
   it("links to the GitHub repository and the privacy page", async () => {
-    const markup = header(await runPlatformPreflight(chromeScope()), "idle");
-    expect(markup).toContain('href="https://github.com/pelikhan/hockey-pic"');
-    expect(markup).toContain('href="./privacy.html"');
+    vi.stubEnv("VITE_PUBLISHED_COMMIT_SHA", undefined);
+    try {
+      const markup = header(await runPlatformPreflight(chromeScope()), "idle");
+      expect(markup).toContain('href="https://github.com/pelikhan/hockey-pic"');
+      expect(markup).toContain('href="./privacy.html"');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("shows a short published SHA and links to the full commit on GitHub", async () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    vi.stubEnv("VITE_PUBLISHED_COMMIT_SHA", sha);
+    try {
+      const markup = header(await runPlatformPreflight(chromeScope()), "idle");
+      expect(markup).toContain(`href="https://github.com/pelikhan/hockey-pic/commit/${sha}"`);
+      expect(markup).toContain('title="View published commit 0123456 on GitHub"');
+      expect(markup).toContain("<code>0123456</code>");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("requires a destination and an explicit opt-in to enhance picks", async () => {

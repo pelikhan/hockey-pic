@@ -44,6 +44,8 @@ jobs:
         run: npm run test:full
 
       - name: Build static WebGPU studio
+        env:
+          VITE_PUBLISHED_COMMIT_SHA: ${{ github.sha }}
         run: npm run build
 
       - name: Upload GitHub Pages artifact

@@ -35,3 +35,5 @@ Offline evaluation and pose benchmarks are documented in [`scripts/README.md`](.
 ## CI
 
 Pull requests run lint, typecheck, the fast test suite, and build. Pushes to `main` run the full test suite before deploying `dist/` to GitHub Pages.
+
+The Pages build sets `VITE_PUBLISHED_COMMIT_SHA` to the workflow commit. The GitHub icon next to the studio title shows the short SHA and links to that commit. Local builds without this value link to the repository instead.
