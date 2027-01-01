@@ -971,6 +971,7 @@ button.platform-pill:hover {
   gap: 12px 24px;
 }
 
+.funnel__stages[hidden],
 .funnel__details[hidden] {
   display: none;
 }

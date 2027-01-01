@@ -9,7 +9,6 @@ import {
   PauseCircle,
 } from "lucide-react";
 import type { PhotoRecord, PipelineProgress } from "../types";
-import { ActionButton } from "./ActionButton";
 import {
   bucketByCaptureTime,
   FUNNEL_LABELS,
@@ -157,10 +156,11 @@ export function FunnelTelemetry({
     </button>
   ) : canPauseCapture ? <PauseCaptureButton onPause={onPauseCapture} /> : null;
 
-  // Open during a run and closed after it, unless the operator chose otherwise.
+  // Keep the setup controls visible before photo details are available.
   const [choice, setChoice] = useState<boolean | null>(null);
   const hasDetails = recentPhotos.length > 0 || photos.some((photo) => photo.layer1);
-  const expanded = hasDetails && (choice ?? (isRunning || isPaused));
+  const expanded = choice ?? (!hasDetails || isRunning || isPaused);
+  const detailsLabel = expanded ? "Hide details" : "Show details";
 
   return (
     <section className="funnel" aria-labelledby="funnel-heading">
@@ -217,20 +217,22 @@ export function FunnelTelemetry({
             First estimate. It improves as each step runs. Model downloads are extra.
           </p>
         )}
-        {hasDetails && (
-          <ActionButton
-            className="button--small"
-            icon={expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        {(hasDetails || choice !== null) && (
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={detailsLabel}
+            title={detailsLabel}
             aria-expanded={expanded}
-            aria-controls={`${id}-details`}
+            aria-controls={`${id}-stages ${id}-details`}
             onClick={() => setChoice(!expanded)}
           >
-            {expanded ? "Hide details" : "Show details"}
-          </ActionButton>
+            {expanded ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
+          </button>
         )}
       </div>
 
-      <ol className="funnel__stages" role="list">
+      <ol id={`${id}-stages`} className="funnel__stages" role="list" hidden={!expanded}>
         {steps.map((step) => (
           <Step
             key={step.id}
@@ -288,7 +290,7 @@ export function FunnelTelemetry({
       )}
 
       <div id={`${id}-details`} className="funnel__details" hidden={!expanded}>
-        {expanded && (
+        {hasDetails && expanded && (
           <>
             {recentPhotos.length > 0 && (
               <RecentPhotos
