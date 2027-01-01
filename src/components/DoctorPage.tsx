@@ -132,9 +132,10 @@ function DoctorContent({ studio, platform: { report, isChecking, recheck } }: { 
     detail: `${check.detail} Doctor only uses read access to Studio's existing folder.`,
   } : check);
   const preflightBlocked = checks?.some(check => check.required && check.status === "fail");
-  const preflightMessage = isChecking ? "Checking this browser…"
-    : preflightBlocked ? "Required checks failed. Apply the fixes below, then recheck."
-    : "All required checks passed.";
+  const preflightStatus = isChecking || !checks ? "Checking…"
+    : preflightBlocked ? "Required checks failed"
+    : checks.some(check => check.status === "warn") ? "Passed with warnings"
+    : "All required checks passed";
   const noFolderReason = !report?.canReadWriteFilesystem
     ? "No Studio folder is available here. Open Studio in Chrome or Edge and choose your folder there."
     : studio ? "Close Doctor and open a photo folder in Studio." : "Open a photo folder in Studio on this site, then return here.";
@@ -279,7 +280,7 @@ function DoctorContent({ studio, platform: { report, isChecking, recheck } }: { 
         <h2 id="doctor-inputs">Test batch</h2>
         <p>Studio folder: {folder?.name || (folder ? "Connected folder" : "None")}</p>
         <p className="muted">Doctor uses up to {MAX_PHOTOS} photos in filename order and limits model-heavy phases to {MAX_MODEL_CANDIDATES} candidates. RAW + JPEG pairs count as one photo.</p>
-        <div className="button-row">
+        <div className="button-row doctor__actions">
           <ActionButton variant="primary" disabledReason={runBlocked} onClick={() => void run()}>Run pipeline</ActionButton>
           {running && <ActionButton onClick={() => active.current?.abort()}>Cancel run</ActionButton>}
         </div>
@@ -287,16 +288,20 @@ function DoctorContent({ studio, platform: { report, isChecking, recheck } }: { 
         {error && <p role="alert">{error}</p>}
       </section>
       <section className="doctor__panel" aria-labelledby="doctor-preflight">
-        <div className="doctor__panel-heading">
-          <h2 id="doctor-preflight">Prerequisite checks</h2>
-          <ActionButton className="button--small"
-            disabledReason={isChecking ? "The checks are running." : running ? "Wait for the pipeline run to finish." : null}
-            onClick={() => { recheck(); setSourceRevision(revision => revision + 1); }}>
-            Recheck prerequisites
-          </ActionButton>
-        </div>
-        <p role="status">{preflightMessage}</p>
-        {!isChecking && checks && <PlatformChecklist checks={checks} />}
+        <details>
+          <summary className="doctor__disclosure">
+            <span id="doctor-preflight">Prerequisite checks</span>
+            <span className="doctor__check-status" role="status">{preflightStatus}</span>
+          </summary>
+          <div className="doctor__prerequisites">
+            {!isChecking && checks && <PlatformChecklist checks={checks} />}
+            <ActionButton className="button--small"
+              disabledReason={isChecking ? "The checks are running." : running ? "Wait for the pipeline run to finish." : null}
+              onClick={() => { recheck(); setSourceRevision(revision => revision + 1); }}>
+              Recheck prerequisites
+            </ActionButton>
+          </div>
+        </details>
       </section>
       <section className="doctor__panel" aria-labelledby="doctor-phases">
         <h2 id="doctor-phases">Pipeline phases</h2>

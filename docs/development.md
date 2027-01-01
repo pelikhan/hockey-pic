@@ -48,8 +48,10 @@ open folder, settings, and roster without leaving Studio. It processes up to
 24 photos in filename order, pairs RAW and JPEG files, and limits the
 model-heavy passes to four candidates. Use consecutive originals to see burst timing.
 Doctor checks browser support, secure context, hardware WebGPU, 16-bit shaders,
-and worker and storage APIs. It explains what is blocking a run next to the
-button. Doctor reports which phases ran normally, then uses one preview to
+and worker and storage APIs. The **Prerequisite checks** section shows its
+status while collapsed; expand it to see fixes or recheck the browser.
+Doctor explains what is blocking a run next to the button and reports which
+phases ran normally, then uses one preview to
 check workers that the batch did not exercise. A worker probe confirms that
 the operation can run, not that it found a player or read a jersey correctly.
 Doctor does not save a Studio session or write to the photos.

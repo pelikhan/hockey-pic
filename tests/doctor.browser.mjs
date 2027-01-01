@@ -20,8 +20,12 @@ test("Doctor reuses Studio's folder, explains blockers, and reports bursts", {
   const run = dialog.getByRole("button", { name: "Run pipeline" });
   const batch = dialog.getByRole("region", { name: "Test batch" });
   const preflight = dialog.getByRole("region", { name: "Prerequisite checks" });
+  const disclosure = preflight.locator("summary");
   const recheck = preflight.getByRole("button", { name: "Recheck prerequisites" });
   const gpu = preflight.getByRole("listitem").filter({ hasText: "WebGPU hardware acceleration" });
+  await preflight.getByRole("status").filter({ hasText: /passed/i }).waitFor();
+  assert.equal(await recheck.isVisible(), false);
+  await disclosure.press("Enter");
   await gpu.getByText("Passed", { exact: true }).waitFor();
   await batch.getByRole("status").filter({ hasText: "Close Doctor and open a photo folder in Studio" }).waitFor();
   assert.equal(await run.isDisabled(), true);
@@ -76,6 +80,9 @@ test("Doctor reuses Studio's folder, explains blockers, and reports bursts", {
   await batch.getByText("Studio folder: Synthetic rink", { exact: true }).waitFor();
   await preflight.getByRole("status").filter({ hasText: "All required checks passed" }).waitFor();
   assert.equal(await run.isEnabled(), true);
+  assert.equal(await recheck.isVisible(), false);
+  if (screenshots) await dialog.screenshot({ path: join(screenshots, "doctor-prerequisites-collapsed.png") });
+  await disclosure.click();
   await page.evaluate(() => {
     Object.defineProperty(navigator, "gpu", { value: undefined, configurable: true });
   });
@@ -94,8 +101,21 @@ test("Doctor reuses Studio's folder, explains blockers, and reports bursts", {
   await preflight.getByRole("listitem").filter({ hasText: "File System Access" })
     .getByText("Warning", { exact: true }).waitFor();
   assert.equal(await run.isEnabled(), true);
+  if (screenshots) await preflight.screenshot({ path: join(screenshots, "doctor-prerequisites-expanded.png") });
+  await disclosure.click();
+  await preflight.getByRole("status").filter({ hasText: "Passed with warnings" }).waitFor();
+  assert.equal(await recheck.isVisible(), false);
 
   await run.click();
+  const cancel = batch.getByRole("button", { name: "Cancel run" });
+  await cancel.waitFor();
+  const spacing = await batch.evaluate(el => {
+    const description = el.querySelector("p.muted").getBoundingClientRect();
+    const [run, cancel] = [...el.querySelectorAll("button")].map(button => button.getBoundingClientRect());
+    return { above: run.top - description.bottom, between: cancel.left - run.right };
+  });
+  assert.ok(spacing.above >= 12 && spacing.between >= 8, JSON.stringify(spacing));
+  if (screenshots) await batch.screenshot({ path: join(screenshots, "doctor-running-controls.png") });
   const bursts = dialog.getByRole("region", { name: "Burst results" });
   await bursts.getByText("2 multi-frame bursts · 2 groups", { exact: false }).waitFor({ timeout: 100_000 });
   assert.equal(await bursts.getByRole("row").count(), 7);
