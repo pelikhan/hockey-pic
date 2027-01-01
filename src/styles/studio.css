@@ -1091,6 +1091,10 @@ button.platform-pill:hover {
   --swatch: var(--pass);
 }
 
+.timeline__key--bursts {
+  --swatch: var(--warn);
+}
+
 .timeline__plot {
   display: flex;
   gap: 1px;
@@ -1104,6 +1108,14 @@ button.platform-pill:hover {
   gap: 1px;
   flex: 1;
   min-inline-size: 0;
+}
+
+.timeline__plot[data-bursts] {
+  block-size: 89px;
+}
+
+.timeline__plot[data-bursts] .timeline__slot {
+  grid-template-rows: 2fr 1fr 1fr;
 }
 
 button.timeline__slot {
@@ -1158,6 +1170,17 @@ button.timeline__slot:focus-visible {
 .timeline__selected {
   display: block;
   background: var(--pass);
+}
+
+.timeline__burst-lane {
+  display: flex;
+  align-items: end;
+  border-block-start: 1px solid var(--line-specular);
+}
+
+.timeline__burst-bar {
+  inline-size: 100%;
+  background: var(--warn);
 }
 
 .timeline__axis {
@@ -1551,6 +1574,7 @@ button.timeline__slot:focus-visible {
 
 .card__details {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding: 6px 10px 0;
 }
@@ -1639,8 +1663,41 @@ button.timeline__slot:focus-visible {
 .card__burst {
   display: inline-flex;
   align-items: center;
+  flex: none;
   gap: 4px;
   position: relative;
+}
+
+.card__burst-track {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  inline-size: 32px;
+  block-size: 5px;
+  margin-inline: 4px;
+  border-radius: 999px;
+  background: repeating-linear-gradient(
+    to right,
+    var(--line-specular) 0 2px,
+    transparent 2px 4px
+  );
+}
+
+.card__burst-track::after {
+  position: absolute;
+  inset-block-start: -2px;
+  inset-inline-start: var(--burst-position, 0%);
+  inline-size: 7px;
+  block-size: 7px;
+  border: 1px solid var(--surface-2);
+  border-radius: 50%;
+  background: var(--accent);
+  content: "";
+  transform: translateX(-50%);
+}
+
+.card__burst[data-leader="true"] .card__burst-track::after {
+  background: var(--pass);
 }
 
 .card__actions {

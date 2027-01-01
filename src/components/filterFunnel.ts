@@ -341,6 +341,8 @@ export interface TimelineBucket extends TimeRange {
   captured: number;
   sharp: number;
   selected: number;
+  /** Distinct multi-frame bursts with at least one photo in this slot. */
+  bursts: number;
 }
 
 const MAX_GAME_SPAN_MS = 12 * 60 * 60 * 1000;
@@ -366,13 +368,21 @@ export function bucketByCaptureTime(
     captured: 0,
     sharp: 0,
     selected: 0,
+    bursts: 0,
   }));
+  const burstsBySlot = new Map<number, Set<string>>();
   for (const photo of photos) {
-    const slot = Math.floor(((captureTime(photo) - start) * count) / span);
-    const bucket = buckets[Math.min(count - 1, slot)]!;
+    const slot = Math.min(count - 1, Math.floor(((captureTime(photo) - start) * count) / span));
+    const bucket = buckets[slot]!;
     bucket.captured += 1;
     if (measuredPlayerSharpness(photo) !== null && !isPhotoBlurry(photo)) bucket.sharp += 1;
     if (photo.selectedForGame) bucket.selected += 1;
+    if (photo.burstSize > 1 && photo.burstId) {
+      let ids = burstsBySlot.get(slot);
+      if (!ids) burstsBySlot.set(slot, (ids = new Set()));
+      ids.add(photo.burstId);
+      bucket.bursts = ids.size;
+    }
   }
   return buckets;
 }

@@ -595,6 +595,7 @@ function Timeline({
   if (!buckets) return null;
   const maxCaptured = Math.max(...buckets.map((b) => b.captured));
   const maxSelected = Math.max(1, ...buckets.map((b) => b.selected));
+  const maxBursts = Math.max(...buckets.map((b) => b.bursts));
   const start = buckets[0]!.startMs;
   const end = buckets[buckets.length - 1]!.endMs;
   const active = buckets.filter((b) => b.captured > 0).length;
@@ -631,12 +632,21 @@ function Timeline({
         <span className="timeline__key timeline__key--captured">Captured</span>
         <span className="timeline__key timeline__key--sharp">Player sharp</span>
         <span className="timeline__key timeline__key--selected">Selected (own scale)</span>
+        {maxBursts > 0 && (
+          <span
+            className="timeline__key timeline__key--bursts"
+            title="Distinct multi-frame bursts per slot. A burst spanning slots counts in each."
+          >
+            Bursts (own scale)
+          </span>
+        )}
         <span className="muted">Click a bar to see its photos</span>
       </figcaption>
       <div
         ref={plotRef}
         className="timeline__plot"
         data-filtered={range !== null || undefined}
+        data-bursts={maxBursts > 0 || undefined}
         role="group"
         onKeyDown={handleKeyDown}
         aria-label={`Photos by capture time, ${formatClock(start)} to ${formatClock(end)}. Selected photos cover ${covered} of the ${active} time slots with photos.`}
@@ -660,10 +670,18 @@ function Timeline({
                   style={{ blockSize: `${(b.selected / maxSelected) * 100}%` }}
                 />
               </span>
+              {maxBursts > 0 && (
+                <span className="timeline__burst-lane">
+                  <span
+                    className="timeline__burst-bar"
+                    style={{ blockSize: `${(b.bursts / maxBursts) * 100}%` }}
+                  />
+                </span>
+              )}
             </>
           );
           if (b.captured === 0) return <span key={i} className="timeline__slot">{bars}</span>;
-          const label = `${formatTimeRange(b)}: ${fmt(b.captured)} captured, ${fmt(b.sharp)} with sharp players, ${fmt(b.selected)} selected`;
+          const label = `${formatTimeRange(b)}: ${fmt(b.captured)} captured, ${fmt(b.sharp)} with sharp players, ${fmt(b.selected)} selected${maxBursts > 0 ? `, ${fmt(b.bursts)} ${b.bursts === 1 ? "burst" : "bursts"}` : ""}`;
           const chosen = isChosen(b);
           return (
             <button
