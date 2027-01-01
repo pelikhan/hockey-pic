@@ -12,7 +12,16 @@ import {
   Tag,
   Users,
 } from "lucide-react";
-import type { BackgroundBlurMode, EnhanceCropMode, JerseyColor, PipelineProgress } from "../types";
+import {
+  CROP_AGGRESSIVENESS_LABELS,
+  CROP_AGGRESSIVENESS_LEVELS,
+  DEFAULT_CROP_AGGRESSIVENESS,
+  type BackgroundBlurMode,
+  type CropAggressiveness,
+  type EnhanceCropMode,
+  type JerseyColor,
+  type PipelineProgress,
+} from "../types";
 import type { PlatformGateReport } from "../lib/platformGate";
 import { ActionButton } from "./ActionButton";
 import { BackgroundBlurSelect } from "./BackgroundBlurSelect";
@@ -69,11 +78,13 @@ export interface PipelineHeaderProps {
   enhancedFolder: string | null;
   enhanceAfterRun: boolean;
   enhanceCropMode?: EnhanceCropMode;
+  cropAggressiveness?: CropAggressiveness;
   backgroundBlur?: BackgroundBlurMode;
   onBackgroundBlur?: (mode: BackgroundBlurMode) => void;
   onChooseEnhancedFolder: () => void;
   onEnhanceAfterRun: (enabled: boolean) => void;
   onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
+  onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
   onEnhanceNow: () => void;
   onDownloadPhotosImport: () => void;
   onOpenDiagnostics: () => void;
@@ -90,6 +101,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const photosId = useId();
   const enhanceId = useId();
   const enhanceCropId = useId();
+  const enhanceCropAggId = useId();
 
   const isPaused = phase === "paused";
   const isStopped = phase === "idle" || phase === "complete" || phase === "error";
@@ -343,6 +355,25 @@ export function PipelineHeader(props: PipelineHeaderProps) {
                 <option value="original">Player crop (keep original ratio)</option>
                 <option value="adaptive">Allow portrait (best landscape or Instagram 4:5)</option>
                 <option value="none">Off (full frame only)</option>
+              </select>
+            </p>
+          )}
+          {props.onCropAggressiveness && (
+            <p className="field">
+              <label htmlFor={enhanceCropAggId}>Crop aggressiveness</label>
+              <select
+                id={enhanceCropAggId}
+                value={props.cropAggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS}
+                disabled={isSaving || props.enhanceCropMode === "none"}
+                onChange={(event) =>
+                  props.onCropAggressiveness?.(event.target.value as CropAggressiveness)
+                }
+              >
+                {CROP_AGGRESSIVENESS_LEVELS.map((level) => (
+                  <option key={level} value={level}>
+                    {CROP_AGGRESSIVENESS_LABELS[level]}
+                  </option>
+                ))}
               </select>
             </p>
           )}

@@ -29,6 +29,8 @@ import {
   Star,
   UserCheck,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { resolveBlurSubject } from "../lib/backgroundBlur";
 import { getPreviewEnhancementWorkerClient } from "../lib/computeWorkerClient";
@@ -44,6 +46,8 @@ import {
 import {
   autoCropEdit,
   burstEdits,
+  cropAdjustmentEdit,
+  cropModeOverrideEdit,
   decisionEdit,
   formatRosterOption,
   groupAutoCropEdit,
@@ -67,19 +71,27 @@ import {
 } from "../lib/panoramicDetection";
 import { measuredPlayerSharpness } from "../lib/photoAnalysis";
 import {
+  computePhotoAutoCrop,
+  CROP_AGGRESSIVENESS_DESCRIPTIONS,
   cropProfileLabel,
   effectivePhotoAutoCrop,
   formatCropAspectLabel,
+  normalizeCropAdjustment,
   normalizedRectToPixelRect,
   resolveOrientedFullDimensions,
 } from "../lib/smartCrop";
 import { readScopedLocalStorage, writeScopedLocalStorage } from "../lib/storage";
 import {
+  CROP_AGGRESSIVENESS_LABELS,
+  CROP_AGGRESSIVENESS_LEVELS,
+  DEFAULT_CROP_AGGRESSIVENESS,
   GROUP_INTERACTION_CATEGORIES,
   type AutoCropResult,
   type BackgroundBlurMode,
   type BlurSubject,
   type BoundingBoxNormalized,
+  type CropAggressiveness,
+  type EnhanceCropMode,
   type GroupConfirmationState,
   type GroupInteractionAnalysis,
   type GroupInteractionCategory,
@@ -130,6 +142,9 @@ export interface LoupeModalProps {
   roster: readonly RosterPlayer[];
   coverage: readonly RosterCoverageSummary[];
   history: OperatorHistoryControls;
+  enhanceCropMode?: EnhanceCropMode;
+  cropAggressiveness?: CropAggressiveness;
+  onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
   loadImage: LoadPhotoImage;
   loadOriginal: (photo: PhotoRecord) => Promise<Blob | null>;
   backgroundBlur?: BackgroundBlurMode;
@@ -158,6 +173,13 @@ const MIN_KEYPOINT_SCORE = 0.3;
 const EYE_ZOOM = 4;
 const ORIGINAL_DELAY_MS = 80;
 const DEFAULT_ENHANCE_SPLIT = 50;
+const CROP_ADJUSTMENT_STEP = 20;
+
+function formatCropAdjustmentLabel(adjustment: number, disabled: boolean): string {
+  if (disabled) return "Off (full frame)";
+  if (adjustment === 0) return "Auto";
+  return adjustment > 0 ? `+${adjustment}% tighter` : `${adjustment}% looser`;
+}
 
 /**
  * Maps a visible before/after split percentage (`0..100`, left = Before/original,
@@ -597,6 +619,9 @@ export function LoupeModal({
   roster,
   coverage,
   history,
+  enhanceCropMode = "original",
+  cropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
+  onCropAggressiveness,
   loadImage,
   loadOriginal,
   backgroundBlur = "auto",
@@ -612,6 +637,7 @@ export function LoupeModal({
   const id = useId();
   const [showOverlay, setShowOverlay] = useState(true);
   const [cropPreview, setCropPreview] = useState(true);
+  const [cropAdjDraft, setCropAdjDraft] = useState<{ photoId: string; value: number } | null>(null);
   const [enhancePreview, setEnhancePreview] = useState(true);
   const [enhanceSplit, setEnhanceSplit] = useState(DEFAULT_ENHANCE_SPLIT);
   const [stageSize, setStageSize] = useState<ImageSize | null>(null);
@@ -669,12 +695,33 @@ export function LoupeModal({
 
   const shownId = photo && !finished ? photo.id : null;
   const original = useLoupeOriginal(finished ? undefined : photo, loadOriginal);
-  const activeCrop = photo ? effectivePhotoAutoCrop(photo) : null;
+  const committedActiveCrop = photo ? effectivePhotoAutoCrop(photo) : null;
+  const isDraggingCropAdj = Boolean(photo && cropAdjDraft?.photoId === photo.id);
+  const previewCropAdjustment = photo
+    ? isDraggingCropAdj
+      ? cropAdjDraft!.value
+      : (photo.cropAdjustment ?? 0)
+    : 0;
+  const previewAutoCrop = useMemo(() => {
+    if (!photo) return undefined;
+    if (!isDraggingCropAdj) return photo.autoCrop;
+    return computePhotoAutoCrop(
+      {
+        ...photo,
+        cropAdjustment: previewCropAdjustment === 0 ? undefined : previewCropAdjustment,
+      },
+      enhanceCropMode,
+      cropAggressiveness,
+    );
+  }, [photo, isDraggingCropAdj, previewCropAdjustment, enhanceCropMode, cropAggressiveness]);
+  const activeCrop = isDraggingCropAdj
+    ? (previewAutoCrop?.applied ? previewAutoCrop : null)
+    : committedActiveCrop;
   const blurSubject = photo ? resolveBlurSubject(photo, backgroundBlur) : undefined;
   const enhanced = useEnhancedPreview(
     finished ? undefined : photo,
     enhancePreview,
-    activeCrop?.rect ?? null,
+    committedActiveCrop?.rect ?? null,
     blurSubject,
     loadImage,
     original?.blob ?? null,
@@ -716,7 +763,10 @@ export function LoupeModal({
   if (!queued || !photo) return null;
 
   const balance = offBalanceLabel(photo);
-  const { layer1, layer2, layer3, autoCrop } = photo;
+  const { layer1, layer2, layer3 } = photo;
+  const autoCrop = previewAutoCrop ?? photo.autoCrop;
+  const committedCropAdjustment = photo.cropAdjustment ?? 0;
+  const canAdjustCrop = Boolean(layer2 && enhanceCropMode !== "none");
   const canToggleAutoCrop = Boolean(autoCrop?.applied || photo.disableAutoCrop);
   const showCropped = cropPreview && !(zoomed && layer2?.eyeFocusBox) && activeCrop !== null;
   const showEnhanced = enhancePreview && enhanced !== null;
@@ -798,6 +848,7 @@ export function LoupeModal({
     setStatus(autoAdvance ? "Auto-advance off" : "Auto-advance on");
   };
   const setAutoCropDisabled = (disabled: boolean) => {
+    setCropAdjDraft(null);
     if (Boolean(photo.disableAutoCrop) === disabled) return;
     onEdit(
       disabled
@@ -806,6 +857,53 @@ export function LoupeModal({
       [autoCropEdit(photo, disabled)],
     );
     setStatus(disabled ? "Auto-crop disabled on this photo" : "Auto-crop enabled on this photo");
+  };
+  const commitCropAdjustment = (rawAdjustment: number) => {
+    const next = normalizeCropAdjustment(rawAdjustment);
+    setCropAdjDraft(null);
+    if (!photo.disableAutoCrop && next === committedCropAdjustment) return;
+    const label =
+      next === 0
+        ? `Reset crop tightness on ${photo.fileName}`
+        : next > 0
+          ? `Cropped tighter (+${next}%) on ${photo.fileName}`
+          : `Cropped looser (${next}%) on ${photo.fileName}`;
+    onEdit(label, [cropAdjustmentEdit(photo, next)]);
+    setCropPreview(true);
+    setStatus(
+      next === 0
+        ? "Crop tightness reset to Auto"
+        : next > 0
+          ? `Crop tighter (+${next}%)`
+          : `Crop looser (${next}%)`,
+    );
+  };
+  const nudgeCrop = (delta: number) => {
+    if (!canAdjustCrop) return;
+    const base = photo.disableAutoCrop
+      ? delta > 0 && photo.autoCrop?.applied
+        ? -CROP_ADJUSTMENT_STEP
+        : 0
+      : committedCropAdjustment;
+    commitCropAdjustment(base + delta);
+  };
+  const setCropModeOverride = (nextOverride: "original" | "adaptive" | null) => {
+    if ((photo.cropModeOverride ?? null) === nextOverride) return;
+    const label =
+      nextOverride === null
+        ? `Reset crop ratio on ${photo.fileName}`
+        : nextOverride === "adaptive"
+          ? `Allowed 4:5 portrait crop on ${photo.fileName}`
+          : `Kept original ratio crop on ${photo.fileName}`;
+    onEdit(label, [cropModeOverrideEdit(photo, nextOverride ?? undefined)]);
+    setCropPreview(true);
+    setStatus(
+      nextOverride === null
+        ? "Using global crop ratio"
+        : nextOverride === "adaptive"
+          ? "Allowing 4:5 portrait crop on this photo"
+          : "Keeping original aspect ratio on this photo",
+    );
   };
 
   const playerDraftKey = `${photo.id}::${photo.manualJerseyNumber ?? ""}::${photo.manualPlayerName ?? ""}`;
@@ -954,6 +1052,10 @@ export function LoupeModal({
       setShowOverlay((v) => !v);
     } else if (key === "c" && canToggleAutoCrop) {
       setAutoCropDisabled(!photo.disableAutoCrop);
+    } else if (event.key === "[" && canAdjustCrop) {
+      nudgeCrop(-CROP_ADJUSTMENT_STEP);
+    } else if (event.key === "]" && canAdjustCrop) {
+      nudgeCrop(CROP_ADJUSTMENT_STEP);
     } else if (key === "v" && activeCrop) {
       setCropPreview((v) => !v);
     } else if (key === "z" && eyeBox) {
@@ -1128,7 +1230,7 @@ export function LoupeModal({
               primarySubjectId={photo.manualPrimarySubjectId}
               otherPlayerBoxes={layer2.otherPlayerBoxes}
               cropBox={autoCrop?.applied ? autoCrop.rect : null}
-              cropDisabled={Boolean(photo.disableAutoCrop)}
+              cropDisabled={Boolean(photo.disableAutoCrop && !isDraggingCropAdj)}
               viewportBox={showCropped && activeCrop ? activeCrop.rect : null}
               hideScrim={zoomed && eyeBox !== null}
               panoramicAction={resolveEffectivePanoramicAction(photo)}
@@ -1171,9 +1273,13 @@ export function LoupeModal({
               Auto-crop · {cropProfileLabel(activeCrop.profile)} ·{" "}
               {formatCropAspectLabel(activeCrop.aspectRatio)} ·{" "}
               {activeCrop.zoomFactor.toFixed(2)}×
+              {previewCropAdjustment !== 0 &&
+                ` · ${previewCropAdjustment > 0 ? "+" : ""}${previewCropAdjustment}%`}
             </p>
           )}
-          {autoCrop?.applied && photo.disableAutoCrop && <p>Auto-crop disabled</p>}
+          {autoCrop?.applied && photo.disableAutoCrop && !isDraggingCropAdj && (
+            <p>Auto-crop disabled</p>
+          )}
           {verdict !== "auto" && (
             <p className="loupe__decision" data-value={photo.operatorDecision}>
               <VerdictIcon verdict={verdict} size={14} />
@@ -1330,6 +1436,42 @@ export function LoupeModal({
             onClick={() => setShowOverlay((v) => !v)}
           >
             Overlay
+          </ActionButton>
+          <ActionButton
+            icon={<ZoomOut size={16} />}
+            shortcut="["
+            aria-keyshortcuts="["
+            disabledReason={
+              !layer2
+                ? "Analyze this photo before adjusting crop tightness."
+                : enhanceCropMode === "none"
+                  ? "Auto-crop is turned off in Enhance picks."
+                  : photo.disableAutoCrop || committedCropAdjustment <= -100
+                    ? "Already at loosest crop."
+                    : null
+            }
+            title="Crop less on this photo (wider framing)"
+            onClick={() => nudgeCrop(-CROP_ADJUSTMENT_STEP)}
+          >
+            Crop less
+          </ActionButton>
+          <ActionButton
+            icon={<ZoomIn size={16} />}
+            shortcut="]"
+            aria-keyshortcuts="]"
+            disabledReason={
+              !layer2
+                ? "Analyze this photo before adjusting crop tightness."
+                : enhanceCropMode === "none"
+                  ? "Auto-crop is turned off in Enhance picks."
+                  : !photo.disableAutoCrop && committedCropAdjustment >= 100
+                    ? "Already at tightest crop."
+                    : null
+            }
+            title="Crop more on this photo (tighter framing)"
+            onClick={() => nudgeCrop(CROP_ADJUSTMENT_STEP)}
+          >
+            Crop more
           </ActionButton>
           <ActionButton
             icon={<Maximize2 size={16} />}
@@ -1979,9 +2121,167 @@ export function LoupeModal({
           )}
         </section>
 
-        {(autoCrop || photo.disableAutoCrop) && (
+        {(layer2 || autoCrop || photo.disableAutoCrop) && (
           <section aria-labelledby={`${id}-crop`}>
             <h3 id={`${id}-crop`}>Auto-crop</h3>
+            {canAdjustCrop && (
+              <div className="loupe__crop-controls">
+                <div className="range loupe__crop-range">
+                  <label htmlFor={`${id}-crop-tightness`}>Crop tightness</label>
+                  <output className="num" htmlFor={`${id}-crop-tightness`} aria-live="off">
+                    {formatCropAdjustmentLabel(
+                      previewCropAdjustment,
+                      Boolean(photo.disableAutoCrop && !isDraggingCropAdj),
+                    )}
+                  </output>
+                  <input
+                    id={`${id}-crop-tightness`}
+                    type="range"
+                    min={-100}
+                    max={100}
+                    step={5}
+                    value={photo.disableAutoCrop && !isDraggingCropAdj ? -100 : previewCropAdjustment}
+                    style={{
+                      "--fill": `${(((photo.disableAutoCrop && !isDraggingCropAdj ? -100 : previewCropAdjustment) + 100) / 200) * 100}%`,
+                    } as CSSProperties}
+                    aria-valuetext={formatCropAdjustmentLabel(
+                      previewCropAdjustment,
+                      Boolean(photo.disableAutoCrop && !isDraggingCropAdj),
+                    )}
+                    onChange={(event) => {
+                      const next = Number(event.target.value);
+                      setCropAdjDraft({ photoId: photo.id, value: next });
+                      setCropPreview(true);
+                    }}
+                    onPointerUp={(event) => {
+                      commitCropAdjustment(Number(event.currentTarget.value));
+                    }}
+                    onKeyUp={(event) => {
+                      if (
+                        event.key === "ArrowLeft" ||
+                        event.key === "ArrowRight" ||
+                        event.key === "ArrowUp" ||
+                        event.key === "ArrowDown" ||
+                        event.key === "Home" ||
+                        event.key === "End" ||
+                        event.key === "PageUp" ||
+                        event.key === "PageDown"
+                      ) {
+                        commitCropAdjustment(Number(event.currentTarget.value));
+                      }
+                    }}
+                    onBlur={(event) => {
+                      if (isDraggingCropAdj) {
+                        commitCropAdjustment(Number(event.currentTarget.value));
+                      }
+                    }}
+                  />
+                  <div className="range__ticks" aria-hidden="true">
+                    <span>Looser</span>
+                    <span>Auto</span>
+                    <span>Tighter</span>
+                  </div>
+                </div>
+                <div className="loupe__crop-presets" role="group" aria-label="Crop tightness presets">
+                  <button
+                    type="button"
+                    className="button button--default"
+                    aria-pressed={Boolean(photo.disableAutoCrop)}
+                    onClick={() => setAutoCropDisabled(true)}
+                  >
+                    Full frame
+                  </button>
+                  <button
+                    type="button"
+                    className="button button--default"
+                    disabled={Boolean(photo.disableAutoCrop) || committedCropAdjustment <= -100}
+                    onClick={() => nudgeCrop(-CROP_ADJUSTMENT_STEP)}
+                  >
+                    − Less
+                  </button>
+                  <button
+                    type="button"
+                    className="button button--default"
+                    aria-pressed={!photo.disableAutoCrop && committedCropAdjustment === 0}
+                    onClick={() => commitCropAdjustment(0)}
+                  >
+                    Auto
+                  </button>
+                  <button
+                    type="button"
+                    className="button button--default"
+                    disabled={!photo.disableAutoCrop && committedCropAdjustment >= 100}
+                    onClick={() => nudgeCrop(CROP_ADJUSTMENT_STEP)}
+                  >
+                    + More
+                  </button>
+                  <button
+                    type="button"
+                    className="button button--default"
+                    aria-pressed={!photo.disableAutoCrop && committedCropAdjustment >= 100}
+                    onClick={() => commitCropAdjustment(100)}
+                  >
+                    Tightest
+                  </button>
+                </div>
+                <div className="field">
+                  <span className="loupe__crop-sublabel" id={`${id}-crop-ratio-label`}>
+                    Framing ratio (this photo)
+                  </span>
+                  <div
+                    className="segmented loupe__crop-ratio"
+                    role="group"
+                    aria-labelledby={`${id}-crop-ratio-label`}
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={!photo.cropModeOverride}
+                      onClick={() => setCropModeOverride(null)}
+                    >
+                      Default
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={photo.cropModeOverride === "original"}
+                      onClick={() => setCropModeOverride("original")}
+                    >
+                      Original
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={photo.cropModeOverride === "adaptive"}
+                      onClick={() => setCropModeOverride("adaptive")}
+                    >
+                      4:5 Portrait
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+            {onCropAggressiveness && (
+              <div className="field loupe__crop-global">
+                <label htmlFor={`${id}-crop-agg`}>General aggressiveness</label>
+                <select
+                  id={`${id}-crop-agg`}
+                  value={cropAggressiveness}
+                  disabled={enhanceCropMode === "none"}
+                  onChange={(event) =>
+                    onCropAggressiveness(event.target.value as CropAggressiveness)
+                  }
+                >
+                  {CROP_AGGRESSIVENESS_LEVELS.map((level) => (
+                    <option key={level} value={level}>
+                      {CROP_AGGRESSIVENESS_LABELS[level]}
+                    </option>
+                  ))}
+                </select>
+                <p className="hint">
+                  {enhanceCropMode === "none"
+                    ? "Auto-crop is turned off in Enhance picks."
+                    : CROP_AGGRESSIVENESS_DESCRIPTIONS[cropAggressiveness]}
+                </p>
+              </div>
+            )}
             <label className="review-advance">
               <input
                 type="checkbox"
@@ -2019,10 +2319,16 @@ export function LoupeModal({
                 <dt>Status</dt>
                 <dd>
                   {autoCrop.applied
-                    ? photo.disableAutoCrop
+                    ? photo.disableAutoCrop && !isDraggingCropAdj
                       ? "Disabled by operator (full frame)"
                       : "Applied"
                     : `Full frame (${formatCropSkipReason(autoCrop.reason)})`}
+                </dd>
+                <dt>Aggressiveness</dt>
+                <dd>
+                  {CROP_AGGRESSIVENESS_LABELS[autoCrop.aggressiveness ?? cropAggressiveness]}
+                  {previewCropAdjustment !== 0 &&
+                    ` (${previewCropAdjustment > 0 ? "+" : ""}${previewCropAdjustment}%)`}
                 </dd>
                 <dt>Profile</dt>
                 <dd>{cropProfileLabel(autoCrop.profile)}</dd>

@@ -1,8 +1,14 @@
 import { useEffect, useId, useState, type CSSProperties } from "react";
 import { Minus, Plus, RotateCcw } from "lucide-react";
+import { CROP_AGGRESSIVENESS_DESCRIPTIONS } from "../lib/smartCrop";
 import {
+  CROP_AGGRESSIVENESS_LABELS,
+  CROP_AGGRESSIVENESS_LEVELS,
+  DEFAULT_CROP_AGGRESSIVENESS,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
+  type CropAggressiveness,
+  type EnhanceCropMode,
   type PortfolioConfig,
   type ScoringWeights,
 } from "../types";
@@ -10,8 +16,11 @@ import {
 export interface WeightControlsProps {
   weights: ScoringWeights;
   portfolio: PortfolioConfig;
+  enhanceCropMode?: EnhanceCropMode;
+  cropAggressiveness?: CropAggressiveness;
   onWeightsChange: (weights: ScoringWeights) => void;
   onPortfolioChange: (portfolio: PortfolioConfig) => void;
+  onCropAggressivenessChange?: (aggressiveness: CropAggressiveness) => void;
   /** Defaults to restoring both shared defaults through the change callbacks. */
   onReset?: () => void;
 }
@@ -70,17 +79,24 @@ export function updatePortfolio(
 export function WeightControls({
   weights,
   portfolio,
+  enhanceCropMode = "original",
+  cropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
   onWeightsChange,
   onPortfolioChange,
+  onCropAggressivenessChange,
   onReset,
 }: WeightControlsProps) {
   const id = useId();
   const total = WEIGHTS.reduce((sum, { key }) => sum + weights[key], 0);
+  const aggIndex = Math.max(0, CROP_AGGRESSIVENESS_LEVELS.indexOf(cropAggressiveness));
+  const aggFill = (aggIndex / Math.max(1, CROP_AGGRESSIVENESS_LEVELS.length - 1)) * 100;
+  const cropDisabled = enhanceCropMode === "none";
 
   const reset = () => {
     if (onReset) return onReset();
     onWeightsChange({ ...DEFAULT_SCORING_WEIGHTS });
     onPortfolioChange({ ...DEFAULT_PORTFOLIO_CONFIG });
+    onCropAggressivenessChange?.(DEFAULT_CROP_AGGRESSIVENESS);
   };
 
   return (
@@ -145,6 +161,47 @@ export function WeightControls({
           </p>
         </div>
       </fieldset>
+
+      {onCropAggressivenessChange && (
+        <fieldset>
+          <legend>Auto-crop</legend>
+          <div className="range">
+            <label htmlFor={`${id}-crop-agg`}>Crop aggressiveness</label>
+            <output className="num" htmlFor={`${id}-crop-agg`} aria-live="off">
+              {CROP_AGGRESSIVENESS_LABELS[cropAggressiveness]}
+            </output>
+            <input
+              id={`${id}-crop-agg`}
+              type="range"
+              min={0}
+              max={CROP_AGGRESSIVENESS_LEVELS.length - 1}
+              step={1}
+              value={aggIndex}
+              disabled={cropDisabled}
+              style={fill(aggFill)}
+              aria-valuetext={`${CROP_AGGRESSIVENESS_LABELS[cropAggressiveness]}: ${CROP_AGGRESSIVENESS_DESCRIPTIONS[cropAggressiveness]}`}
+              aria-describedby={`${id}-crop-agg-hint`}
+              onChange={(e) => {
+                const level =
+                  CROP_AGGRESSIVENESS_LEVELS[Number(e.target.value)] ??
+                  DEFAULT_CROP_AGGRESSIVENESS;
+                onCropAggressivenessChange(level);
+              }}
+            />
+            <div className="range__ticks" aria-hidden="true">
+              <span>Conservative</span>
+              <span>Balanced</span>
+              <span>Aggressive</span>
+              <span>Very agg.</span>
+            </div>
+            <p id={`${id}-crop-agg-hint`} className="hint">
+              {cropDisabled
+                ? "Auto-crop is currently off in Enhance picks."
+                : CROP_AGGRESSIVENESS_DESCRIPTIONS[cropAggressiveness]}
+            </p>
+          </div>
+        </fieldset>
+      )}
 
       <fieldset>
         <legend>Portfolio quotas</legend>

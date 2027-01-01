@@ -1,10 +1,12 @@
 import { deleteDB, openDB, type DBSchema, type IDBPDatabase } from "idb";
 import {
+  DEFAULT_CROP_AGGRESSIVENESS,
   DEFAULT_EXPORT_OPTIONS,
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
   type BackgroundBlurMode,
+  type CropAggressiveness,
   type EnhanceCropMode,
   type ExportOptions,
   type PhotoRecord,
@@ -166,6 +168,7 @@ export interface UserSettingsRecord {
   exportOptions: ExportOptions;
   rosterEdits: RosterEdits;
   enhanceCropMode?: EnhanceCropMode;
+  cropAggressiveness?: CropAggressiveness;
   backgroundBlur: BackgroundBlurMode;
   updatedAtMs: number;
 }
@@ -282,6 +285,8 @@ export function createDefaultUserSettings(): UserSettingsRecord {
     portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG },
     exportOptions: { ...DEFAULT_EXPORT_OPTIONS },
     rosterEdits: {},
+    enhanceCropMode: "original",
+    cropAggressiveness: DEFAULT_CROP_AGGRESSIVENESS,
     backgroundBlur: "auto",
     updatedAtMs: Date.now(),
   };
@@ -513,6 +518,7 @@ export async function loadUserSettings(): Promise<UserSettingsRecord> {
     },
     rosterEdits: stored.rosterEdits ?? migrateSingleRoster(stored.rosterCsv),
     enhanceCropMode: stored.enhanceCropMode ?? "original",
+    cropAggressiveness: stored.cropAggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS,
     backgroundBlur: restoreBackgroundBlur(stored.backgroundBlur),
     updatedAtMs: stored.updatedAtMs ?? defaults.updatedAtMs,
   };
@@ -543,6 +549,8 @@ export async function saveUserSettings(
       : current.exportOptions,
     rosterEdits: settings.rosterEdits ?? current.rosterEdits,
     enhanceCropMode: settings.enhanceCropMode ?? current.enhanceCropMode ?? "original",
+    cropAggressiveness:
+      settings.cropAggressiveness ?? current.cropAggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS,
     backgroundBlur: settings.backgroundBlur ?? current.backgroundBlur,
     updatedAtMs: Date.now(),
   };

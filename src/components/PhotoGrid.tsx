@@ -14,6 +14,7 @@ import {
 import { Ban, Crop, Droplet, Eye, Heart, Layers, ListChecks, Shirt, X } from "lucide-react";
 import {
   autoCropEdit,
+  cropAdjustmentEdit,
   decisionEdit,
   operatorVerdict,
   VERDICT_LABELS,
@@ -26,11 +27,20 @@ import {
   resolveEffectivePanoramicAction,
 } from "../lib/panoramicDetection";
 import {
+  CROP_AGGRESSIVENESS_DESCRIPTIONS,
   cropProfileLabel,
   effectivePhotoAutoCrop,
   formatCropAspectLabel,
+  normalizeCropAdjustment,
 } from "../lib/smartCrop";
-import type { EnhanceCropMode, PhotoRecord } from "../types";
+import {
+  CROP_AGGRESSIVENESS_LABELS,
+  CROP_AGGRESSIVENESS_LEVELS,
+  DEFAULT_CROP_AGGRESSIVENESS,
+  type CropAggressiveness,
+  type EnhanceCropMode,
+  type PhotoRecord,
+} from "../types";
 import { ActionButton } from "./ActionButton";
 import { blocksButtonKey, decisionGuard } from "./decisionGuard";
 import { FUNNEL_LABELS } from "./filterFunnel";
@@ -84,6 +94,9 @@ export interface PhotoGridProps {
   /** Current global auto-crop framing mode. */
   enhanceCropMode?: EnhanceCropMode;
   onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
+  /** Current global auto-crop aggressiveness preset. */
+  cropAggressiveness?: CropAggressiveness;
+  onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
 }
 
 const SORTS: Array<{ value: GallerySort; label: string }> = [
@@ -225,6 +238,8 @@ export function PhotoGrid({
   hasRanking,
   enhanceCropMode,
   onEnhanceCropMode,
+  cropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
+  onCropAggressiveness,
 }: PhotoGridProps) {
   const id = useId();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -380,6 +395,27 @@ export function PhotoGrid({
     setMessage(label);
     setWarning("");
   });
+  const stepCropAdjustment = useLatestCallback((photo: PhotoRecord, delta: number) => {
+    if (!photo.layer2 || enhanceCropMode === "none") return;
+    const current = photo.cropAdjustment ?? 0;
+    const base = photo.disableAutoCrop
+      ? delta > 0 && photo.autoCrop?.applied
+        ? -20
+        : 0
+      : current;
+    const next = normalizeCropAdjustment(base + delta);
+    if (!photo.disableAutoCrop && next === current) return;
+    const label =
+      next === 0
+        ? `Reset crop tightness on ${photo.fileName}`
+        : next > 0
+          ? `Cropped tighter (+${next}%) on ${photo.fileName}`
+          : `Cropped looser (${next}%) on ${photo.fileName}`;
+    onEdit(label, [cropAdjustmentEdit(photo, next)]);
+    setCropPreview(true);
+    setMessage(label);
+    setWarning("");
+  });
   const open = useLatestCallback((photo: PhotoRecord) => {
     setActiveId(photo.id);
     onOpenPhoto(
@@ -460,6 +496,11 @@ export function PhotoGrid({
     if (key === "c" && photo && (photo.autoCrop?.applied || photo.disableAutoCrop)) {
       event.preventDefault();
       if (!event.repeat) toggleAutoCrop(photo);
+      return;
+    }
+    if ((event.key === "[" || event.key === "]") && photo?.layer2 && enhanceCropMode !== "none") {
+      event.preventDefault();
+      stepCropAdjustment(photo, event.key === "]" ? 20 : -20);
       return;
     }
     const decision = decisions[key];
@@ -598,6 +639,31 @@ export function PhotoGrid({
               Portrait 4:5
             </ActionButton>
           )}
+          {onCropAggressiveness && (
+            <>
+              <label htmlFor={`${id}-crop-agg`}>Crop</label>
+              <select
+                id={`${id}-crop-agg`}
+                aria-label="Crop aggressiveness"
+                value={cropAggressiveness}
+                disabled={enhanceCropMode === "none"}
+                title={
+                  enhanceCropMode === "none"
+                    ? "Auto-crop is turned off in Enhance picks."
+                    : `Crop aggressiveness: ${CROP_AGGRESSIVENESS_DESCRIPTIONS[cropAggressiveness]}`
+                }
+                onChange={(e) =>
+                  onCropAggressiveness(e.target.value as CropAggressiveness)
+                }
+              >
+                {CROP_AGGRESSIVENESS_LEVELS.map((level) => (
+                  <option key={level} value={level}>
+                    {CROP_AGGRESSIVENESS_LABELS[level]}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
           {(groupCount > 0 || group !== "all") && (
             <>
               <label htmlFor={`${id}-group`}>Groups</label>
@@ -666,6 +732,9 @@ export function PhotoGrid({
           </span>
           <span>
             <kbd>C</kbd> crop on/off
+          </span>
+          <span>
+            <kbd>[</kbd> <kbd>]</kbd> crop less/more
           </span>
         </p>
         <HistoryControls {...history} warning={warning} />
@@ -899,13 +968,16 @@ const PhotoCard = memo(function PhotoCard({
             {activeCrop && activeCrop.profile !== "panoramic_action" ? (
               <span
                 className="chip chip--crop"
-                title={`Auto-crop (${cropProfileLabel(activeCrop.profile)}, ${formatCropAspectLabel(activeCrop.aspectRatio)}, ${activeCrop.zoomFactor.toFixed(2)}×)`}
+                title={`Auto-crop (${cropProfileLabel(activeCrop.profile)}, ${formatCropAspectLabel(activeCrop.aspectRatio)}, ${activeCrop.zoomFactor.toFixed(2)}×${photo.cropAdjustment ? `, ${photo.cropAdjustment > 0 ? "+" : ""}${photo.cropAdjustment}%` : ""})`}
               >
                 {activeCrop.aspectRatio < 0.95
                   ? activeCrop.zoomFactor >= 1.05
                     ? `4:5 · ${activeCrop.zoomFactor.toFixed(1)}×`
                     : "4:5 portrait"
                   : `Crop ${activeCrop.zoomFactor.toFixed(1)}×`}
+                {photo.cropAdjustment
+                  ? ` (${photo.cropAdjustment > 0 ? "+" : ""}${photo.cropAdjustment}%)`
+                  : ""}
               </span>
             ) : !isPanoramic && photo.autoCrop?.applied && photo.disableAutoCrop ? (
               <span className="chip" title="Auto-crop disabled on this photo">

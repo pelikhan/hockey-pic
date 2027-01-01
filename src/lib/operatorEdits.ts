@@ -1,5 +1,6 @@
 import type { CullingDecision } from "../learning/contracts";
 import type {
+  EnhanceCropMode,
   GroupInteractionCategory,
   OperatorDecision,
   PanoramicOperatorOverride,
@@ -9,6 +10,7 @@ import type {
 } from "../types";
 import { savedFileFields } from "./photoAnalysis";
 import { normalizeJerseyNumber } from "./roster";
+import { normalizeCropAdjustment } from "./smartCrop";
 
 /** The fields the operator controls. Everything else comes from the pipeline. */
 export type OperatorFields = Pick<
@@ -17,6 +19,8 @@ export type OperatorFields = Pick<
   | "operatorBlurry"
   | "operatorWrongTeam"
   | "disableAutoCrop"
+  | "cropAdjustment"
+  | "cropModeOverride"
   | "disableGroupAutoCrop"
   | "panoramicOverride"
   | "scoreboardOverride"
@@ -96,6 +100,8 @@ export const operatorFields = (photo: OperatorFields): OperatorFields => ({
   operatorBlurry: photo.operatorBlurry,
   operatorWrongTeam: photo.operatorWrongTeam,
   disableAutoCrop: photo.disableAutoCrop,
+  cropAdjustment: photo.cropAdjustment,
+  cropModeOverride: photo.cropModeOverride,
   disableGroupAutoCrop: photo.disableGroupAutoCrop,
   panoramicOverride: photo.panoramicOverride,
   scoreboardOverride: photo.scoreboardOverride,
@@ -114,6 +120,33 @@ export function autoCropEdit(photo: PhotoRecord, disabled: boolean): OperatorEdi
   return {
     photoId: photo.id,
     patch: { disableAutoCrop: disabled || undefined },
+  };
+}
+
+export function cropAdjustmentEdit(
+  photo: PhotoRecord,
+  adjustment: number | undefined,
+): OperatorEdit {
+  const normalized = normalizeCropAdjustment(adjustment);
+  return {
+    photoId: photo.id,
+    patch: {
+      cropAdjustment: normalized !== 0 ? normalized : undefined,
+      disableAutoCrop: undefined,
+    },
+  };
+}
+
+export function cropModeOverrideEdit(
+  photo: PhotoRecord,
+  modeOverride: Exclude<EnhanceCropMode, "none"> | undefined,
+): OperatorEdit {
+  return {
+    photoId: photo.id,
+    patch: {
+      cropModeOverride: modeOverride,
+      disableAutoCrop: modeOverride ? undefined : photo.disableAutoCrop,
+    },
   };
 }
 
@@ -452,6 +485,8 @@ const isSame = (a: OperatorFields, b: OperatorFields) =>
   a.manualJerseyNumber === b.manualJerseyNumber &&
   a.manualPlayerName === b.manualPlayerName &&
   Boolean(a.disableAutoCrop) === Boolean(b.disableAutoCrop) &&
+  normalizeCropAdjustment(a.cropAdjustment) === normalizeCropAdjustment(b.cropAdjustment) &&
+  (a.cropModeOverride ?? undefined) === (b.cropModeOverride ?? undefined) &&
   Boolean(a.disableGroupAutoCrop) === Boolean(b.disableGroupAutoCrop) &&
   samePanoramicOverride(a.panoramicOverride, b.panoramicOverride) &&
   a.scoreboardOverride === b.scoreboardOverride &&

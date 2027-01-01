@@ -441,4 +441,102 @@ describe("Player-aware hockey smart crop solver", () => {
     expect(battlePick.aspectRatio).toBeGreaterThan(1.2);
     expect(formatCropAspectLabel(battlePick.aspectRatio)).toContain("landscape");
   });
+
+  it("scales crop tightness monotonically across global aggressiveness presets while protecting helmet headroom", () => {
+    const pose = makeSkaterPose(0.5, 0.55, 0.30, 1);
+    const base = {
+      primarySubjectBox: pose.box,
+      eyeFocusBox: pose.eyeFocusBox,
+      primaryKeypoints: pose.keypoints,
+    };
+
+    const conservative = computeSmartCrop(
+      baseCropInput(base, { aggressiveness: "conservative" }),
+      6000,
+      4000,
+    );
+    const balanced = computeSmartCrop(
+      baseCropInput(base, { aggressiveness: "balanced" }),
+      6000,
+      4000,
+    );
+    const aggressive = computeSmartCrop(
+      baseCropInput(base, { aggressiveness: "aggressive" }),
+      6000,
+      4000,
+    );
+    const veryAggressive = computeSmartCrop(
+      baseCropInput(base, { aggressiveness: "very_aggressive" }),
+      6000,
+      4000,
+    );
+
+    const zoomOf = (r: typeof balanced) => (r.applied ? r.zoomFactor : 1);
+    expect(zoomOf(conservative)).toBeLessThanOrEqual(zoomOf(balanced));
+    expect(zoomOf(balanced)).toBeLessThan(zoomOf(aggressive));
+    expect(zoomOf(aggressive)).toBeLessThan(zoomOf(veryAggressive));
+
+    // Helmet headroom is preserved even at very_aggressive.
+    expect(veryAggressive.rect.y1).toBeLessThan(pose.box.y1);
+  });
+
+  it("honors per-photo cropAdjustment (looser to tighter) and cropModeOverride", () => {
+    const pose = makeSkaterPose(0.5, 0.55, 0.34, 1);
+    const base = {
+      primarySubjectBox: pose.box,
+      eyeFocusBox: pose.eyeFocusBox,
+      primaryKeypoints: pose.keypoints,
+    };
+
+    const looser = computeSmartCrop(baseCropInput(base, { cropAdjustment: -60 }), 6000, 4000);
+    const auto = computeSmartCrop(baseCropInput(base, { cropAdjustment: 0 }), 6000, 4000);
+    const tighter = computeSmartCrop(baseCropInput(base, { cropAdjustment: 60 }), 6000, 4000);
+    const tightest = computeSmartCrop(baseCropInput(base, { cropAdjustment: 100 }), 6000, 4000);
+
+    const zoomOf = (r: typeof auto) => (r.applied ? r.zoomFactor : 1);
+    expect(zoomOf(looser)).toBeLessThan(zoomOf(auto));
+    expect(zoomOf(auto)).toBeLessThan(zoomOf(tighter));
+    expect(zoomOf(tighter)).toBeLessThanOrEqual(zoomOf(tightest));
+    expect(tightest.rect.y1).toBeLessThan(pose.box.y1);
+
+    // Explicit cropAdjustment > 0 can punch in on an already well-framed full-body skater.
+    const wellFramed = makeSkaterPose(0.5, 0.5, 0.76, 0);
+    const punchIn = computeSmartCrop(
+      baseCropInput(
+        {
+          primarySubjectBox: wellFramed.box,
+          eyeFocusBox: wellFramed.eyeFocusBox,
+          primaryKeypoints: wellFramed.keypoints,
+        },
+        { cropAdjustment: 80 },
+      ),
+      6000,
+      4000,
+    );
+    expect(punchIn.applied).toBe(true);
+    expect(punchIn.zoomFactor).toBeGreaterThan(1.05);
+    expect(punchIn.rect.y1).toBeLessThan(wellFramed.box.y1);
+
+    // Per-photo cropModeOverride can opt a single photo into 4:5 portrait even when global mode is "original".
+    const soloPose = makeSkaterPose(0.5, 0.56, 0.44, 0);
+    const record = {
+      exif: { width: 6000, height: 4000, orientation: 1, iso: 800 },
+      layer1: { width: 768, height: 512 },
+      layer2: makeLayer2({
+        primarySubjectBox: soloPose.box,
+        eyeFocusBox: soloPose.eyeFocusBox,
+        primaryKeypoints: soloPose.keypoints,
+      }),
+      layer3: null,
+      cropModeOverride: "adaptive" as const,
+      cropAdjustment: 30,
+    } as unknown as PhotoRecord;
+
+    const overridden = computePhotoAutoCrop(record, "original", "aggressive");
+    expect(overridden.applied).toBe(true);
+    expect(overridden.mode).toBe("adaptive");
+    expect(overridden.aspectRatio).toBeCloseTo(0.8, 2);
+    expect(overridden.aggressiveness).toBe("aggressive");
+    expect(overridden.cropAdjustment).toBe(30);
+  });
 });
