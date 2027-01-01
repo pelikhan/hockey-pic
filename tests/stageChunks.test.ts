@@ -357,6 +357,37 @@ describe("CaptureOutputChunker", () => {
     expect(flushed[0]!.skipped).toHaveLength(0);
     expect(chunker.expectedPoseTotal).toBe(5);
   });
+
+  it("redistributes reclaimed Pose quota to already-finalized windows when Capture pauses later", () => {
+    // 3 windows of 12 (36 photos), total Pose budget 6 -> base quotas [2, 2, 2].
+    // Windows 0 and 1 finish Capture (2 posed + 10 skipped each), then Capture pauses before window 2.
+    const photos = Array.from({ length: 36 }, (_, i) =>
+      makePhoto(`p${i + 1}`, { layer1: null, stageStatus: "discovered" }),
+    );
+    const chunker = new CaptureOutputChunker(photos, 6, CAPTURE_CHUNK_SIZE);
+
+    let initialSelected = 0;
+    for (let w = 0; w < 2; w += 1) {
+      for (let j = 0; j < CAPTURE_CHUNK_SIZE; j += 1) {
+        const idx = w * CAPTURE_CHUNK_SIZE + j;
+        photos[idx]!.layer1 = makePhoto(`p${idx + 1}`).layer1;
+        photos[idx]!.stageStatus = "layer1_passed";
+        const res = chunker.recordPhoto(w, photos[idx]!, new Blob([`b${idx}`]));
+        for (const r of res) initialSelected += r.selected.length;
+      }
+    }
+    expect(initialSelected).toBe(4);
+
+    const deferredIds = new Set(photos.slice(24).map((p) => p.id));
+    const backfilled = chunker.finishCapture(undefined, deferredIds);
+
+    // Window 2's 2 unused Pose slots redistribute evenly across already-finalized windows 0 and 1.
+    expect(backfilled.map((r) => r.windowIndex)).toEqual([0, 1]);
+    expect(backfilled.map((r) => r.selected.length)).toEqual([1, 1]);
+    expect(backfilled.map((r) => r.reclaimedFromSkipped)).toEqual([1, 1]);
+    expect(backfilled.every((r) => r.skipped.length === 0)).toBe(true);
+    expect(chunker.expectedPoseTotal).toBe(6);
+  });
 });
 
 describe("FocusOutputChunker timestamp order resilience", () => {

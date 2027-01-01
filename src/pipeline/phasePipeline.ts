@@ -123,6 +123,20 @@ export class PhaseCounter {
     this.gatedDroppedCount += delta;
   }
 
+  /**
+   * Moves previously gated-out items back into `queued` (for example, when Capture
+   * pauses early and reclaims Pose quota for already-captured skipped photos).
+   */
+  promoteGatedToQueued(count: number): void {
+    if (count <= 0) return;
+    const delta = Math.floor(count);
+    this.gatedDroppedCount = Math.max(0, this.gatedDroppedCount - delta);
+    this.queuedCount += delta;
+    if (this.plannedCount < this.queuedCount) {
+      this.plannedCount = this.queuedCount;
+    }
+  }
+
   recordKept(count = 1): void {
     if (count <= 0) return;
     const delta = Math.floor(count);

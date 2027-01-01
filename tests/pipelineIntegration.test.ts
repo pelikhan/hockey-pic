@@ -1149,6 +1149,55 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ranked.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
   });
 
+  it("keeps Pose & Eyes running up to its budget on already-captured windows when Capture pauses", async () => {
+    const params = await syntheticRun(48);
+    const sessionId = "pause-capture-pose-backfill";
+    const pause = createPauseController();
+    const progress: PipelineProgress[] = [];
+    const photos = params.photos.map((photo) => ({ ...photo, sessionId }));
+    // layer2Limit(48, { maxVlmCandidates: 6 }, { targetCount: 3 }) = 18 across 4 windows of 12
+    // (~4-5 poses per window). Pausing after 24 reads already finalized windows 0 and 1 with ~9 poses.
+    const ranked = await runLayeredPipeline({
+      ...params,
+      sessionId,
+      photos,
+      pipelineConfig: { ...params.pipelineConfig, maxVlmCandidates: 6 },
+      portfolioConfig: { ...params.portfolioConfig, targetCount: 3 },
+      pauseController: pause.controller,
+      onProgress: (p) => {
+        progress.push(p);
+        if (p.layer1Completed >= 24) pause.pauseCapture();
+      },
+    });
+
+    const capturedCount = ranked.photos.length;
+    expect(capturedCount).toBeGreaterThanOrEqual(24);
+    expect(capturedCount).toBeLessThan(48);
+    const posedPhotos = ranked.photos.filter((p) => p.layer2 !== null);
+    expect(posedPhotos).toHaveLength(18);
+    expect(posedPhotos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
+
+    const finalProgress = progress.at(-1)!;
+    expect(finalProgress).toMatchObject({
+      phase: "complete",
+      capturePaused: true,
+      totalDiscovered: 48,
+      layer1Completed: capturedCount,
+      layer2Completed: 18,
+      layer2Total: 18,
+      poseSurvivors: 18,
+      poseSkipped: capturedCount - 18,
+      playerSharpCompleted: 18,
+      playerSharpTotal: 18,
+    });
+    // Burst metadata stays consistent with whole-subset burst assignment after backfill.
+    const expected = assignBursts(ranked.photos);
+    const metadata = (list: PhotoRecord[]) => list.map((p) => [
+      p.id, p.burstId, p.burstIndex, p.burstSize, p.isBurstLeader, p.stageStatus === "burst_duplicate",
+    ]).sort();
+    expect(metadata(ranked.photos)).toEqual(metadata(expected));
+  });
+
   it("checks every player in a burst before advancing only the sharpest to action scoring", async () => {
     const params = await syntheticRun(3);
     const [first, second, third] = params.photos;
