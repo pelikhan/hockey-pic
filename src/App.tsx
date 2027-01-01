@@ -413,6 +413,7 @@ export function App() {
       game: gameStart,
       filter: galleryView.filter,
       sort: galleryView.sort,
+      reverse: galleryView.reverse,
       photo: linkedFingerprint ?? loupePhoto?.fingerprint ?? null,
     },
     settingsReady,
@@ -425,7 +426,7 @@ export function App() {
       }
       if (link.game !== gameStart) setRankedOutput(EMPTY_RANKED_OUTPUT);
       changeGame(link.game);
-      setGalleryView({ ...DEFAULT_GALLERY_VIEW, filter: link.filter, sort: link.sort });
+      setGalleryView({ ...DEFAULT_GALLERY_VIEW, filter: link.filter, sort: link.sort, reverse: link.reverse });
       setLoupeState(null);
       setLinkedFingerprint(link.photo);
     },
@@ -1155,9 +1156,10 @@ export function App() {
 
   const handleEdit = useCallback(
     (label: string, edits: OperatorEdit[]) => {
+      const batch = edits.length > 1 ? new Map(allPhotosRef.current.map((p) => [p.id, p])) : null;
       const step = recordEdits(
         historyRef.current,
-        (id) => allPhotosRef.current.find((p) => p.id === id),
+        (id) => batch ? batch.get(id) : allPhotosRef.current.find((p) => p.id === id),
         label,
         edits,
       );
@@ -1571,7 +1573,7 @@ export function App() {
         }}
         filter={galleryView.filter}
         onFilterChange={(filter) => {
-          setGalleryView({ ...DEFAULT_GALLERY_VIEW, sort: galleryView.sort, filter });
+          setGalleryView({ ...DEFAULT_GALLERY_VIEW, sort: galleryView.sort, reverse: galleryView.reverse, filter });
           document.getElementById("photo-gallery-main")?.focus();
         }}
         timeRange={galleryView.time}

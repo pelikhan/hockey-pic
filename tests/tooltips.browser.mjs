@@ -18,6 +18,56 @@ async function openSyntheticStudio(page, server, query = "") {
   await page.goto(new URL(`${fixture}${query}`, server.resolvedUrls.local[0]).href);
 }
 
+test("List view sorts micro previews and edits only checked results as one undo step", async t => {
+  const server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
+  t.after(() => server.close());
+  await server.listen();
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(8000);
+  await openSyntheticStudio(page, server, "?gallery");
+  const gallery = page.getByRole("main");
+  const button = name => gallery.getByRole("button", { name, exact: true });
+  await gallery.locator(".card__open").first().waitFor();
+  await button("List view").click();
+  const rows = gallery.getByRole("listitem");
+  const preview = rows.first().locator("img");
+  await preview.waitFor();
+  assert.ok((await preview.boundingBox()).width <= 64);
+  assert.ok(await rows.count() < 60);
+  await gallery.getByLabel("Select rink-59.jpg").check();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Space");
+  assert.ok(await gallery.getByLabel("Select rink-58.jpg").isChecked());
+  await gallery.getByLabel("Sort", { exact: true }).selectOption("file_name");
+  assert.match(await rows.first().innerText(), /rink-0\.jpg/);
+  await button("Ascending").click();
+  assert.ok(await rows.first().getByRole("checkbox").isChecked());
+  await gallery.getByLabel("Select all 60").check();
+  await gallery.getByLabel("Search photos").fill("rink-1");
+  await gallery.getByLabel("Select all 11").waitFor();
+  await button("Favorite").click();
+  await gallery.getByLabel("Search photos").clear();
+  await gallery.getByLabel("Sort", { exact: true }).selectOption("rating");
+  assert.match(await rows.first().innerText(), /rink-19\.jpg/);
+  await gallery.getByRole("button", { name: /Favorites.*11 photos/ }).click();
+  await gallery.getByLabel("Select all 11").check();
+  await gallery.getByLabel("Rate selected photos").selectOption("2");
+  assert.match(await rows.first().innerText(), /2 \/ 5/);
+  await button("Undo").click();
+  assert.match(await rows.first().innerText(), /4 \/ 5/);
+  await button("Undo").click();
+  await gallery.getByText("No photos match").waitFor();
+  await gallery.getByRole("button", { name: /All Ranked/ }).click();
+  await gallery.getByLabel("Select all 60").check();
+  await button("Exclude").click();
+  await gallery.getByRole("button", { name: /Blurry \/ Rejected.*60 photos/ }).waitFor();
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.waitForFunction(() => document.querySelector(".photo-row").clientWidth < 375);
+  assert.ok(await rows.first().evaluate(row => row.scrollWidth <= row.clientWidth));
+});
+
 async function checkDisclosure(toggle, { selector, pseudo = null, property = "block-size", opening, unfocusable }) {
   const { sizes, focusEntered } = await toggle.evaluate(async (button, { selector, pseudo, property, unfocusable }) => {
     const targets = [...document.querySelectorAll(selector)];

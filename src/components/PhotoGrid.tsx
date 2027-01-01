@@ -12,12 +12,13 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { Ban, Crop, Droplet, Eye, Heart, Layers, ListChecks, Shirt, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Ban, Crop, Droplet, Eye, Heart, Layers, List, ListChecks, Shirt, X } from "lucide-react";
 import {
   autoCropEdit,
   cropAdjustmentEdit,
   decisionEdit,
   operatorVerdict,
+  ratingEdit,
   VERDICT_LABELS,
   type OperatorEdit,
   type OperatorVerdict,
@@ -61,6 +62,7 @@ import {
   formatExif,
   formatPlayer,
   FRAMING_LABELS,
+  GALLERY_SORTS,
   isRejected,
   offBalanceLabel,
   formatPlayerFocus,
@@ -109,18 +111,6 @@ export interface PhotoGridProps {
   onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
   learningControls?: ReactNode;
 }
-
-const SORTS: Array<{ value: GallerySort; label: string }> = [
-  { value: "rank", label: "Rank" },
-  { value: "panoramic", label: "Panoramic score" },
-  { value: "capture_time", label: "Capture time" },
-  { value: "sharpness", label: "Player sharpness" },
-  { value: "face_eyes", label: "Face and eyes" },
-  { value: "movement", label: "Motion" },
-  { value: "framing", label: "Framing" },
-  { value: "group_interaction", label: "Group interaction" },
-  { value: "file_name", label: "File name" },
-];
 
 const GROUP_FILTERS: Array<{ value: GroupFilter; label: string }> = [
   { value: "all", label: "All shots" },
@@ -171,6 +161,14 @@ const GALLERY_TAB_EXPLANATIONS: Record<GalleryTab, string> = {
 };
 
 const MIN_CARD_WIDTH = 216;
+const LIST_ROW_HEIGHT = 52;
+const DECISIONS: Record<OperatorVerdict, string> = {
+  pick: "Favorite",
+  reject: "Exclude",
+  blurry: "Blurry",
+  wrong_team: "Wrong team",
+  auto: "Clear decision",
+};
 const GAP = 12;
 const CARD_TEXT_REM = 5.75;
 const OVERSCAN_ROWS = 2;
@@ -214,8 +212,19 @@ function computeGridLayout(
   visible: readonly PhotoRecord[],
   metrics: GridMetrics | null,
   cropPreview: boolean,
+  list: boolean,
 ): { items: PlacedCard[]; totalHeight: number } {
   if (!metrics || visible.length === 0) return { items: [], totalHeight: 0 };
+  if (list) {
+    return {
+      items: visible.map((_, index) => ({
+        index, x: 0, y: index * LIST_ROW_HEIGHT,
+        width: metrics.columns * (metrics.cardWidth + GAP) - GAP,
+        height: LIST_ROW_HEIGHT, isPanoramicWide: false, frameRatio: 1.5,
+      })),
+      totalHeight: visible.length * LIST_ROW_HEIGHT,
+    };
+  }
   const items: PlacedCard[] = [];
   let col = 0;
   let rowTop = 0;
@@ -285,11 +294,14 @@ export function PhotoGrid({
   const id = useId();
   const scrollRef = useRef<HTMLDivElement>(null);
   const deferredQuery = useDeferredValue(view.query);
-  const { filter, sort, time, group = "all" } = view;
+  const { filter, sort, reverse = false, time, group = "all" } = view;
+  const ascending = ["rank", "capture_time", "file_name"].includes(sort) !== reverse;
+  const [list, setList] = useState(false);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
 
   const visible = useMemo(
-    () => filterAndSortPhotos(photos, { filter, sort, time, group, query: deferredQuery }),
-    [photos, filter, sort, time, group, deferredQuery],
+    () => filterAndSortPhotos(photos, { filter, sort, reverse, time, group, query: deferredQuery }),
+    [photos, filter, sort, reverse, time, group, deferredQuery],
   );
   const groupCount = useMemo(
     () => photos.filter((p) => photoMatchesGroupFilter(p, "groups_only")).length,
@@ -312,9 +324,38 @@ export function PhotoGrid({
   const pendingFocus = useRef(false);
 
   const layout = useMemo(
-    () => computeGridLayout(visible, metrics, cropPreview),
-    [visible, metrics, cropPreview],
+    () => computeGridLayout(visible, metrics, cropPreview, list),
+    [visible, metrics, cropPreview, list],
   );
+
+  useLayoutEffect(() => {
+    setChecked((current) => {
+      if (!current.size) return current;
+      const remaining = [...current].filter((id) => list && indexById.has(id));
+      return remaining.length === current.size ? current : new Set(remaining);
+    });
+  }, [indexById, list]);
+
+  const selectPhoto = useCallback((id: string) => {
+    setChecked((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const bulkEdit = (action: OperatorVerdict | number) => {
+    const selected = visible.filter((photo) => checked.has(photo.id));
+    const verb = typeof action === "number" ? `Rated ${action}/5` : VERDICT_LABELS[action];
+    const label = `${verb} ${selected.length} ${selected.length === 1 ? "photo" : "photos"}`;
+    onEdit(label, selected.map((photo) =>
+      typeof action === "number" ? ratingEdit(photo, action, "gallery") : decisionEdit(photo, action),
+    ));
+    setChecked(new Set());
+    setWarning("");
+    setMessage(label);
+  };
 
   const activeIndex =
     visible.length === 0
@@ -323,7 +364,7 @@ export function PhotoGrid({
         Math.min(lastActiveIndex.current, visible.length - 1));
   const activeWasRemoved = activeId !== null && !indexById.has(activeId);
 
-  const stride = metrics ? metrics.rowHeight + GAP : 1;
+  const stride = list ? LIST_ROW_HEIGHT : metrics ? metrics.rowHeight + GAP : 1;
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -335,7 +376,7 @@ export function PhotoGrid({
     return () => observer.disconnect();
   }, []);
 
-  const viewKey = `${filter}|${sort}|${time?.startMs}|${group}|${deferredQuery}`;
+  const viewKey = `${list}|${filter}|${sort}|${reverse}|${time?.startMs}|${group}|${deferredQuery}`;
   const previousViewKey = useRef(viewKey);
   useLayoutEffect(() => {
     if (previousViewKey.current === viewKey) return;
@@ -360,7 +401,11 @@ export function PhotoGrid({
 
   const focusActiveCard = () =>
     scrollRef.current
-      ?.querySelector<HTMLElement>('[data-card-open][tabindex="0"]')
+      ?.querySelector<HTMLElement>(
+        document.activeElement instanceof HTMLInputElement && document.activeElement.type === "checkbox"
+          ? 'input[type="checkbox"][tabindex="0"]'
+          : '[data-card-open][tabindex="0"]',
+      )
       ?.focus({ preventScroll: true });
 
   // The active card is always rendered, so it can take focus after any move. When
@@ -472,6 +517,7 @@ export function PhotoGrid({
   const firstUndecided = visible.find((p) => p.operatorDecision === "auto") ?? visible[0];
 
   const findVerticalTarget = (rowDelta: number): number | null => {
+    if (list) return activeIndex + rowDelta;
     const items = layout.items;
     const current = items[activeIndex];
     if (!current) return null;
@@ -671,6 +717,9 @@ export function PhotoGrid({
           {learningControls}
         </div>
         <div className="gallery__tools">
+          <ActionButton icon={<List size={15} />} aria-pressed={list} onClick={() => setList(!list)}>
+            List view
+          </ActionButton>
           <ActionButton
             variant="primary"
             icon={<ListChecks size={15} />}
@@ -749,14 +798,21 @@ export function PhotoGrid({
           <select
             id={`${id}-sort`}
             value={sort}
-            onChange={(e) => onViewChange({ ...view, sort: e.target.value as GallerySort })}
+            onChange={(e) => onViewChange({ ...view, sort: e.target.value as GallerySort, reverse: false })}
           >
-            {SORTS.map(({ value, label }) => (
+            {GALLERY_SORTS.map(({ value, label }) => (
               <option key={value} value={value}>
                 {label}
               </option>
             ))}
           </select>
+          <ActionButton
+            icon={ascending ? <ArrowUp size={15} /> : <ArrowDown size={15} />}
+            title="Reverse sort order"
+            onClick={() => onViewChange({ ...view, reverse: !reverse })}
+          >
+            {ascending ? "Ascending" : "Descending"}
+          </ActionButton>
           <label htmlFor={`${id}-search`} className="sr-only">
             Search photos
           </label>
@@ -771,7 +827,40 @@ export function PhotoGrid({
       </div>
 
       <div className="gallery__status">
-        <p id={`${id}-keys`} className="gallery__keys">
+        {list && (
+          <div className="gallery__bulk" role="group" aria-label="Bulk edit">
+            <label className="check">
+              <input
+                type="checkbox"
+                ref={(el) => {
+                  if (el) el.indeterminate = checked.size > 0 && checked.size < visible.length;
+                }}
+                disabled={!visible.length}
+                checked={visible.length > 0 && checked.size === visible.length}
+                onChange={(e) => setChecked(e.target.checked ? new Set(indexById.keys()) : new Set())}
+              />
+              Select all {visible.length}
+            </label>
+            <span className="num" aria-live="polite">{checked.size} selected</span>
+            {checked.size > 0 && (
+              <>
+                {Object.entries(DECISIONS).map(([action, label]) => (
+                  <ActionButton key={action} onClick={() => bulkEdit(action as OperatorVerdict)}>
+                    {label}
+                  </ActionButton>
+                ))}
+                <select aria-label="Rate selected photos" value="" onChange={(e) => bulkEdit(Number(e.target.value))}>
+                  <option value="" disabled>Set rating</option>
+                  {[5, 4, 3, 2, 1, 0].map((n) => (
+                    <option key={n} value={n}>{n === 0 ? "Clear rating" : `${n} / 5`}</option>
+                  ))}
+                </select>
+                <ActionButton onClick={() => setChecked(new Set())}>Deselect</ActionButton>
+              </>
+            )}
+          </div>
+        )}
+        <p id={`${id}-keys`} className={list ? "sr-only" : "gallery__keys"}>
           <span>
             <kbd>←</kbd> <kbd>→</kbd> move
           </span>
@@ -857,6 +946,8 @@ export function PhotoGrid({
                     position={placed.index + 1}
                     total={visible.length}
                     isActive={placed.index === activeIndex}
+                    onSelectPhoto={list ? selectPhoto : undefined}
+                    checked={checked.has(photo.id)}
                     x={placed.x}
                     y={placed.y}
                     width={placed.width}
@@ -883,6 +974,8 @@ export function PhotoGrid({
 }
 
 interface PhotoCardProps {
+  onSelectPhoto?: (id: string) => void;
+  checked: boolean;
   photo: PhotoRecord;
   rank: number;
   position: number;
@@ -903,6 +996,8 @@ interface PhotoCardProps {
 }
 
 const PhotoCard = memo(function PhotoCard({
+  onSelectPhoto,
+  checked,
   photo,
   rank,
   position,
@@ -922,12 +1017,54 @@ const PhotoCard = memo(function PhotoCard({
   onToggleAutoCrop,
 }: PhotoCardProps) {
   const player = resolvePhotoPlayer(photo);
+  const verdict = operatorVerdict(photo);
+  const activeCrop = effectivePhotoAutoCrop(photo);
+  const tabIndex = isActive ? 0 : -1;
+  if (onSelectPhoto) {
+    return (
+      <li
+        className="card photo-row"
+        aria-setsize={total}
+        aria-posinset={position}
+        data-checked={checked || undefined}
+        data-rejected={isRejected(photo) || undefined}
+        style={{ inlineSize: width, blockSize: height, transform: `translateY(${y}px)` }}
+        onFocus={() => onActivate(photo)}
+      >
+        <input
+          type="checkbox"
+          aria-label={`Select ${photo.fileName}`}
+          tabIndex={tabIndex}
+          checked={checked}
+          onChange={() => onSelectPhoto(photo.id)}
+        />
+        <button
+          type="button"
+          className="photo-row__open"
+          data-card-open=""
+          tabIndex={tabIndex}
+          aria-haspopup="dialog"
+          onClick={() => onOpen(photo)}
+        >
+          <span className="photo-row__preview">
+            <PhotoImage photo={photo} variant="thumbnail" crop={cropPreview ? activeCrop : null} loadImage={loadImage} alt="" />
+          </span>
+          <span className="photo-row__rank num" aria-label={`Rank ${rank}`}>#{rank}</span>
+          <span title={photo.relativePath}>{photo.fileName}</span>
+          <span className="muted">{formatPlayer(player)}</span>
+          <span className="photo-row__score num">Score {Math.round(photo.finalScore)}</span>
+          <span className="num" aria-label={`${photo.starRating} stars`}>{photo.starRating} / 5</span>
+          <span title={verdict === "auto" ? "Auto" : VERDICT_LABELS[verdict]}>
+            {verdict === "auto" ? "Auto" : DECISIONS[verdict]}
+          </span>
+        </button>
+      </li>
+    );
+  }
   const action = primaryAction(photo);
   const groupBadge = formatGroupBadge(photo);
   const balance = offBalanceLabel(photo);
   const exif = formatExif(photo.exif);
-  const verdict = operatorVerdict(photo);
-  const activeCrop = effectivePhotoAutoCrop(photo);
   const isPanoramic = isActivePanoramicPhoto(photo);
   const effectivePano = isPanoramic ? resolveEffectivePanoramicAction(photo) : null;
   const canToggleAutoCrop = Boolean(photo.autoCrop?.applied || photo.disableAutoCrop);
@@ -935,8 +1072,6 @@ const PhotoCard = memo(function PhotoCard({
     0,
     Math.min(100, (photo.burstIndex / (photo.burstSize - 1)) * 100),
   )}%`;
-  // Only the active card is in the tab order; arrow keys move between cards.
-  const tabIndex = isActive ? 0 : -1;
 
   return (
     <li
