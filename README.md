@@ -12,6 +12,8 @@ The [social preview PNG](public/rinkrank-social.png) is sized for GitHub's repos
 4. Check the sample photos and choose **White** or **Color** for your team, then click **Run** beside the phase status. For **All games**, set a jersey for each game first.
 5. Review the gallery or Loupe, mark favorites and exclusions, and save metadata to the originals.
 
+On a card with multiple games, use **Games** to uncheck games you want to ignore. Select them again to include them; the selection lasts while the card is open.
+
 Open **Scoring controls** with the chevron to adjust scoring weights, the blur gate, auto-crop aggressiveness, or portfolio quotas. The pane starts collapsed, and closing it keeps your settings.
 
 Toggle **List view** for compact previews. Choose a **Sort** field and click **Ascending** or **Descending** to reverse the order. Check individual rows or **Select all** matching photos, including those offscreen, then apply a decision or star rating. **Undo** reverses the whole batch. Click a preview to open the Loupe.

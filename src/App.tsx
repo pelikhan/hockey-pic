@@ -217,6 +217,7 @@ export function App() {
   );
   const [detectedGames, setDetectedGames] = useState<DetectedGameSession[]>([]);
   const [gameStart, setGameStart] = useState<number | null>(null);
+  const [excludedGameIds, setExcludedGameIds] = useState<Set<string>>(() => new Set());
 
   const [allPhotos, setAllPhotosState] = useState<PhotoRecord[]>([]);
   // The ref is always current, so quick key presses never act on an older render.
@@ -448,9 +449,15 @@ export function App() {
   // Never substitute the entire card for a linked game that is not present.
   const getActiveGamePhotos = useCallback((current = allPhotosRef.current): PhotoRecord[] => {
     if (missingGame) return [];
-    if (!selectedGame || detectedGames.length === 1) return current;
-    return current.filter((p) => selectedGame.photoIds.has(p.id));
-  }, [detectedGames.length, missingGame, selectedGame]);
+    if (selectedGame) {
+      return excludedGameIds.has(selectedGame.id) ? [] : current.filter((p) => selectedGame.photoIds.has(p.id));
+    }
+    if (!excludedGameIds.size) return current;
+    const excludedPhotoIds = new Set(detectedGames
+      .filter((game) => excludedGameIds.has(game.id))
+      .flatMap((game) => [...game.photoIds]));
+    return current.filter((p) => !excludedPhotoIds.has(p.id));
+  }, [detectedGames, excludedGameIds, missingGame, selectedGame]);
 
   const activeGamePhotos = useMemo(
     () => getActiveGamePhotos(allPhotos),
@@ -476,8 +483,8 @@ export function App() {
   // "All games" ranks each game on its own, so the target applies per game.
   const rankGameGroups = useMemo(() => {
     if (missingGame || selectedGame || detectedGames.length < 2) return undefined;
-    return detectedGames.map((game) => [...game.photoIds]);
-  }, [detectedGames, missingGame, selectedGame]);
+    return detectedGames.filter((game) => !excludedGameIds.has(game.id)).map((game) => [...game.photoIds]);
+  }, [detectedGames, excludedGameIds, missingGame, selectedGame]);
   const rankedGameCount = rankGameGroups?.length ?? 1;
 
   const headerDetectedGames: DetectedGame[] = useMemo(() => {
@@ -485,8 +492,9 @@ export function App() {
     return [
       {
         id: ALL_GAMES_ID,
-        label: `All games (${allPhotos.length.toLocaleString()} photos)`,
-        photoCount: allPhotos.length,
+        label: excludedGameIds.size ? "Selected games" : "All games",
+        photoCount: detectedGames.filter((game) => !excludedGameIds.has(game.id))
+          .reduce((count, game) => count + game.photoCount, 0),
       },
       ...detectedGames.map((g) => ({
         id: g.id,
@@ -494,12 +502,12 @@ export function App() {
         photoCount: g.photoCount,
       })),
     ];
-  }, [detectedGames, allPhotos.length]);
+  }, [detectedGames, excludedGameIds]);
 
   const gameJerseys: GameJerseyOption[] = useMemo(() => {
     if (detectedGames.length <= 1) return [];
     const photoById = new Map(allPhotos.map((p) => [p.id, p]));
-    return detectedGames.map((game) => {
+    return detectedGames.filter((game) => !excludedGameIds.has(game.id)).map((game) => {
       const photos: PhotoRecord[] = [];
       for (const id of game.photoIds) {
         const photo = photoById.get(id);
@@ -512,7 +520,7 @@ export function App() {
         teamJersey: sharedTeamJersey(photos),
       };
     });
-  }, [allPhotos, detectedGames]);
+  }, [allPhotos, detectedGames, excludedGameIds]);
   const needsJersey = activeGamePhotos.some(missingTeamJersey);
   const jerseyRunBlocked = needsJersey
     ? !selectedGame && detectedGames.length > 1
@@ -595,6 +603,7 @@ export function App() {
       // The same card or folder opened again continues its session.
       const isNewSession = matchPhotoFiles(known, discovered.assetMap).size === 0;
       if (isNewSession) {
+        setExcludedGameIds(new Set());
         const nextSessionId = `card_${dirHandle.name}_${Date.now()}`;
         setSessionId(nextSessionId);
         memoryBlobsRef.current.thumbnails.clear();
@@ -607,6 +616,10 @@ export function App() {
 
       setAssetMap(discovered.assetMap);
       setDetectedGames(discovered.games);
+      if (!isNewSession) {
+        const gameIds = new Set(discovered.games.map((game) => game.id));
+        setExcludedGameIds((previous) => new Set([...previous].filter((id) => gameIds.has(id))));
+      }
       setRankedOutput(EMPTY_RANKED_OUTPUT);
       setLoupeState(null);
       if (!restoring) {
@@ -1458,7 +1471,45 @@ export function App() {
         selectedGameId={missingGame ? undefined : selectedGame?.id ?? ALL_GAMES_ID}
         onSelectGame={(id) => {
           setLinkedFingerprint(null);
+          if (excludedGameIds.has(id)) {
+            setExcludedGameIds((previous) => {
+              const next = new Set(previous);
+              next.delete(id);
+              return next;
+            });
+          }
           changeGame(detectedGames.find((game) => game.id === id)?.startTimeMs ?? null);
+          setGalleryView((prev) => ({ ...prev, time: null }));
+        }}
+        gamesForSelection={detectedGames}
+        excludedGameIds={excludedGameIds}
+        onToggleGameIncluded={(id, included) => {
+          const next = new Set(excludedGameIds);
+          if (included) next.delete(id);
+          else next.add(id);
+          setExcludedGameIds(next);
+          const scope = selectedGame && (included || selectedGame.id !== id) ? selectedGame : null;
+          const excludedPhotos = new Set(detectedGames.filter((game) => next.has(game.id))
+            .flatMap((game) => [...game.photoIds]));
+          const photos = allPhotosRef.current.filter((photo) =>
+            !excludedPhotos.has(photo.id) && (!scope || scope.photoIds.has(photo.id)),
+          );
+          if (!included && selectedGame?.id === id) changeGame(null);
+          setProgress((previous) => ({
+            ...previous,
+            ...progressFromResults(photos),
+            phase: previous.phase,
+            message: previous.message,
+            modelFailures: previous.modelFailures,
+            modelLoads: previous.modelLoads,
+          }));
+          if (progress.capturePaused) {
+            setCaptureResumeQueued(false);
+          }
+          setRankedOutput(EMPTY_RANKED_OUTPUT);
+          setLoupeState(null);
+          setLinkedFingerprint(null);
+          setRecentPhotos([]);
           setGalleryView((prev) => ({ ...prev, time: null }));
         }}
         gameJerseys={gameJerseys}

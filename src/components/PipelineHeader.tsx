@@ -62,6 +62,9 @@ export interface PipelineHeaderProps {
   detectedGames?: DetectedGame[];
   selectedGameId?: string;
   onSelectGame?: (gameId: string) => void;
+  gamesForSelection?: ReadonlyArray<DetectedGame>;
+  excludedGameIds?: ReadonlySet<string>;
+  onToggleGameIncluded?: (gameId: string, included: boolean) => void;
   /** Per-game jersey settings when two or more games are detected. */
   gameJerseys?: ReadonlyArray<GameJerseyOption>;
   onSelectGameTeamJersey?: (gameId: string, jersey: JerseyColor | null) => void;
@@ -131,6 +134,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const gameSelectId = useId();
   const jerseySelectId = useId();
   const jerseysPopoverId = useId();
+  const gamesPopoverId = useId();
 
   const selectedGameJersey = gameJerseys.find((game) => game.id === props.selectedGameId);
   const showPerGameJerseys =
@@ -262,6 +266,31 @@ export function PipelineHeader(props: PipelineHeaderProps) {
               </option>
             ))}
           </select>
+        </div>
+      )}
+
+      {props.gamesForSelection && props.gamesForSelection.length > 1 && props.onToggleGameIncluded && (
+        <div className="app-header__picker">
+          <ActionButton popoverTarget={gamesPopoverId} disabledReason={busy}>
+            Games: {props.gamesForSelection.length - (props.excludedGameIds?.size ?? 0)} of {props.gamesForSelection.length}
+          </ActionButton>
+          <section id={gamesPopoverId} popover="auto" className="finder-help jersey-popover" aria-label="Select games">
+            <h2>Select games</h2>
+            <p className="muted">Unchecked games are ignored until selected again.</p>
+            <div className="jersey-popover__list">
+              {props.gamesForSelection.map((game) => (
+                <label key={game.id} className="game-inclusion">
+                  <input
+                    type="checkbox"
+                    checked={!props.excludedGameIds?.has(game.id)}
+                    disabled={busy !== null}
+                    onChange={(event) => props.onToggleGameIncluded?.(game.id, event.target.checked)}
+                  />
+                  {game.label}
+                </label>
+              ))}
+            </div>
+          </section>
         </div>
       )}
 
