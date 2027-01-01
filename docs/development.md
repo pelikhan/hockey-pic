@@ -57,6 +57,8 @@ to check the Doctor page with a synthetic six-frame, two-burst batch.
 
 Run `node --test tests/tooltips.browser.mjs` with Chrome installed to check that
 Studio's custom tooltips are visible on hover and keyboard focus, have accessible
-descriptions, and dismiss with Escape at desktop and narrow viewport sizes.
+descriptions, and dismiss with Escape at desktop and narrow viewport sizes. This
+also checks that disclosures animate in both directions and open and close
+instantly when reduced motion is enabled.
 
 The Pages build sets `VITE_PUBLISHED_COMMIT_SHA` to the workflow commit. The GitHub icon next to the studio title shows the short SHA and links to that commit. Local builds without this value link to the repository instead.

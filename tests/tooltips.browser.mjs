@@ -7,6 +7,112 @@ import { createServer } from "vite";
 const fixture = "/tooltip-studio";
 const screenshots = process.env.TOOLTIP_SCREENSHOTS_DIR;
 
+async function openSyntheticStudio(page, server, query = "") {
+  await page.route(url => url.pathname === fixture, async route => {
+    const body = await server.transformIndexHtml(fixture, `<!doctype html><html lang="en">
+      <head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+      <body><div id="root"></div><script type="module" src="/tests/fixtures/tooltip-studio.jsx"></script></body>
+      </html>`);
+    await route.fulfill({ contentType: "text/html", body });
+  });
+  await page.goto(new URL(`${fixture}${query}`, server.resolvedUrls.local[0]).href);
+}
+
+async function checkDisclosure(toggle, { selector, pseudo = null, property = "block-size", opening, unfocusable }) {
+  const { sizes, focusEntered } = await toggle.evaluate(async (button, { selector, pseudo, property, unfocusable }) => {
+    const targets = [...document.querySelectorAll(selector)];
+    const readSizes = () => targets.map(target =>
+      parseFloat(getComputedStyle(target, pseudo).getPropertyValue(property)));
+    const start = readSizes();
+    button.click();
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    const middle = readSizes();
+    const control = unfocusable ? document.querySelector(unfocusable) : null;
+    control?.focus();
+    const focusEntered = control === document.activeElement;
+    await new Promise(resolve => setTimeout(resolve, 300));
+    return { sizes: readSizes().map((end, index) => [start[index], middle[index], end]), focusEntered };
+  }, { selector, pseudo, property, unfocusable });
+  assert.equal(focusEntered, false, "Closing content should not accept focus during the transition");
+  assert.ok(sizes.length > 0);
+  for (const size of sizes) {
+    const [start, middle, end] = size;
+    assert.ok(opening ? start < middle && middle < end : start > middle && middle > end,
+      `${selector} did not interpolate: ${size.join(", ")}`);
+  }
+}
+
+test("Studio disclosures animate in both directions and respect reduced motion", async t => {
+  const server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
+  t.after(() => server.close());
+  await server.listen();
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+  const images = process.env.DISCLOSURE_SCREENSHOTS_DIR;
+  const capture = async (target, name) => {
+    if (images) await target.screenshot({ path: join(images, `disclosure-${name}.png`) });
+  };
+  await page.goto(server.resolvedUrls.local[0]);
+
+  const scoring = page.getByLabel("Scoring controls", { exact: true });
+  const sidebar = page.locator(".controls");
+  await capture(sidebar, "scoring-collapsed");
+  for (const opening of [true, false]) {
+    await checkDisclosure(scoring, { selector: ".studio__body", property: "grid-template-columns", opening });
+    if (opening) await capture(sidebar, "scoring-expanded");
+  }
+  await page.setViewportSize({ width: 480, height: 900 });
+  for (const opening of [true, false]) {
+    await checkDisclosure(scoring, {
+      selector: ".controls details", pseudo: "::details-content", opening,
+      unfocusable: opening ? undefined : ".controls input",
+    });
+  }
+  await page.setViewportSize({ width: 1200, height: 900 });
+
+  await page.getByRole("button", { name: "Doctor", exact: true }).click();
+  const doctor = page.getByRole("dialog", { name: "Pipeline Doctor" });
+  const prerequisites = doctor.getByRole("region", { name: "Prerequisite checks" });
+  const summary = prerequisites.locator("summary");
+  for (const opening of [true, false]) {
+    await checkDisclosure(summary, { selector: ".doctor__panel details", pseudo: "::details-content", opening });
+    if (opening) await capture(prerequisites, "doctor-expanded");
+  }
+  await doctor.getByRole("button", { name: "Close", exact: true }).click();
+
+  await page.getByRole("button", { name: /^Learning:/ }).click();
+  await page.getByRole("button", { name: "More learning tools" }).click();
+  const matching = page.locator(".learning-card").filter({ has: page.locator("summary", { hasText: "Visual matching" }) });
+  for (const opening of [true, false]) {
+    await checkDisclosure(matching.locator("summary"), {
+      selector: "details.learning-card:has(input[aria-label='Rink'])", pseudo: "::details-content", opening,
+    });
+    if (opening) await capture(matching, "learning-expanded");
+  }
+
+  await openSyntheticStudio(page, server);
+  const toggle = page.locator(".funnel button[aria-expanded]");
+  const funnel = page.locator(".funnel");
+  const details = page.locator(".funnel__details");
+  await capture(funnel, "funnel-collapsed");
+  for (const opening of [true, false]) {
+    await checkDisclosure(toggle, { selector: ".funnel__stages, .funnel__details", opening });
+    if (opening) await capture(funnel, "funnel-expanded");
+  }
+  await page.waitForFunction(() => !document.querySelector(".funnel__details").hasChildNodes());
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const opening of [true, false]) {
+    await toggle.press("Enter");
+    assert.equal(await toggle.getAttribute("aria-expanded"), String(opening));
+    assert.equal(await details.isVisible(), opening);
+    assert.equal(await details.evaluate(el => el.getAnimations().length), 0);
+  }
+});
+
 async function assertPainted(tip) {
   await tip.waitFor({ state: "visible" });
   assert.equal(await tip.evaluate((el) => {
@@ -95,14 +201,7 @@ test("Studio tooltips are described, fully painted, hoverable, and dismissible",
   for (const viewport of [{ width: 1100, height: 750 }, { width: 390, height: 720 }]) {
     const page = await browser.newPage({ viewport });
     page.setDefaultTimeout(5_000);
-    await page.route(url => url.pathname === fixture, async route => {
-      const body = await server.transformIndexHtml(fixture, `<!doctype html><html lang="en">
-        <head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-        <body><div id="root"></div><script type="module" src="/tests/fixtures/tooltip-studio.jsx"></script></body>
-        </html>`);
-      await route.fulfill({ contentType: "text/html", body });
-    });
-    await page.goto(new URL(fixture, url).href);
+    await openSyntheticStudio(page, server);
     await page.getByRole("button", { name: "Show details" }).click();
     assert.equal(await checkTooltips(page, page.locator(".funnel")), 15);
     assert.equal(await checkTooltips(page, page.locator(".gallery")), 10);

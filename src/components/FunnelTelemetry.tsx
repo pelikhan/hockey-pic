@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import {
   ChevronDown,
   ChevronUp,
@@ -158,6 +158,20 @@ export function FunnelTelemetry({
   const hasDetails = recentPhotos.length > 0 || photos.some((photo) => photo.layer1);
   const expanded = choice ?? (!hasDetails || isRunning || isPaused);
   const detailsLabel = expanded ? "Hide details" : "Show details";
+  const detailsRef = useRef<HTMLDivElement>(null);
+  const [retainDetails, setRetainDetails] = useState(expanded);
+  if (expanded && !retainDetails) setRetainDetails(true);
+
+  // Keep the exit content painted until CSS finishes, then release photo previews.
+  useEffect(() => {
+    if (expanded) return;
+    let active = true;
+    const animations = detailsRef.current?.getAnimations() ?? [];
+    void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+      if (active) setRetainDetails(false);
+    });
+    return () => { active = false; };
+  }, [expanded]);
 
   return (
     <section className="funnel" aria-labelledby="funnel-heading">
@@ -230,7 +244,7 @@ export function FunnelTelemetry({
         )}
       </div>
 
-      <ol id={`${id}-stages`} className="funnel__stages" role="list" hidden={!expanded}>
+      <ol id={`${id}-stages`} className="funnel__stages" role="list" hidden={!expanded} inert={!expanded}>
         {steps.map((step) => (
           <Step
             key={step.id}
@@ -270,8 +284,8 @@ export function FunnelTelemetry({
         </div>
       )}
 
-      <div id={`${id}-details`} className="funnel__details" hidden={!expanded}>
-        {hasDetails && expanded && (
+      <div ref={detailsRef} id={`${id}-details`} className="funnel__details" hidden={!expanded} inert={!expanded}>
+        {hasDetails && retainDetails && (
           <>
             {recentPhotos.length > 0 && (
               <RecentPhotos
