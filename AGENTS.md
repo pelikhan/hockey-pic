@@ -9,3 +9,15 @@ Use synthetic photos and sample data. Keep private photos, player details and
 local paths out of the screenshots. Upload the images as GitHub attachments,
 add descriptive alt text, and verify that they appear in the PR description.
 Do not commit screenshots to the repository.
+
+# Test photos
+
+When real photos are not available, such as in a cloud sandbox, use the
+AI-generated hockey photos in `tests/fixtures/ai-card`. To open them in Studio,
+first run `node scripts/prepare-test-card.mjs <output-folder>` with a folder
+outside the repository, then open that folder. The script restores the file
+times Studio uses to separate games.
+
+These photos are also safe to show in pull request screenshots. Use them to
+check that features work, not to tune thresholds or measure ranking quality.
+See [Development and testing](docs/development.md#ai-generated-test-card).

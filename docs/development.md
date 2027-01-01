@@ -40,6 +40,25 @@ navigation/close cancellation, disposal of stale bitmaps and canvas backing stor
 the Loupe's zoom/comparison controls. Set `LOUPE_SCREENSHOTS_DIR` to an existing directory
 to capture synthetic loading and full-resolution views without photographing real players.
 
+## AI-generated test card
+
+`tests/fixtures/ai-card` holds 36 AI-generated hockey photos for testing without
+access to real photos, such as in a cloud sandbox. Each is marked "Made by AI".
+They cover two games, a nine-frame burst and flawed shots: blur, missed focus,
+bad framing, bad exposure and blocked views. `manifest.json` lists each photo's
+capture time, game, scene and intended defects.
+
+Git does not keep file times, which Studio uses to separate games. Copy the card
+to a folder with its times restored, then open that folder in Studio:
+
+```sh
+node scripts/prepare-test-card.mjs /tmp/ai-card
+```
+
+Use the card to check pipeline behavior, not to tune thresholds or measure
+ranking quality. Its photos are 504 to 1536 pixels wide, far smaller than camera
+originals, and their motion scores run higher than those of real photos.
+
 ## Synthetic pipeline benchmark
 
 To measure scheduling without a card or model downloads:
