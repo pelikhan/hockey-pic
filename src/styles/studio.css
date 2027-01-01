@@ -350,12 +350,13 @@ kbd {
 }
 
 .tip {
-  position: absolute;
-  inset-block-start: calc(100% + 6px);
-  inset-inline-start: 0;
-  z-index: 30;
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  overflow: visible;
+  pointer-events: auto;
   inline-size: max-content;
-  max-inline-size: 272px;
+  max-inline-size: min(272px, calc(100vw - 16px));
   padding: 6px 9px;
   border: 1px solid var(--control-line);
   border-radius: var(--radius-s);
@@ -369,24 +370,11 @@ kbd {
   text-align: start;
   text-decoration: none;
   white-space: normal;
-  /* Not `visibility`: a hidden box near the edge would still widen the page. */
-  display: none;
-}
-
-.tip--end {
-  inset-inline: auto 0;
-}
-
-.tip--above {
-  inset-block: auto calc(100% + 6px);
-}
-
-.tip--above::before {
-  inset: 100% 0 -7px;
+  overflow-wrap: anywhere;
 }
 
 .tip--wide {
-  max-inline-size: min(340px, 85vw);
+  max-inline-size: min(340px, calc(100vw - 16px));
 }
 
 /* Bridges the gap so the pointer can move onto the tooltip. */
@@ -396,26 +384,7 @@ kbd {
   content: "";
 }
 
-.tip-anchor:hover > .tip,
-.tip-anchor:has(> :focus-visible) > .tip {
-  display: block;
-}
-
-.tip-anchor[data-dismissed] > .tip {
-  display: none;
-}
-
-.sheet__footer .tip,
-.loupe__bar .tip {
-  inset-block: auto calc(100% + 6px);
-}
-
-.sheet__footer .tip {
-  inset-inline: auto 0;
-}
-
-.sheet__footer .tip::before,
-.loupe__bar .tip::before {
+.tip[data-above="true"]::before {
   inset: 100% 0 -7px;
 }
 
@@ -885,9 +854,9 @@ input[type="range"]::-webkit-slider-thumb {
   border-end-end-radius: var(--radius-m);
 }
 
-.funnel__stage:hover,
-.funnel__stage:focus-within {
-  z-index: 2;
+.funnel__kept-tip {
+  position: static;
+  display: grid;
 }
 
 .funnel__kept {
@@ -922,29 +891,9 @@ input[type="range"]::-webkit-slider-thumb {
   cursor: default;
 }
 
-.funnel__label-tip {
-  position: relative;
-  z-index: 1;
-}
-
-.funnel__label-tip:hover,
-.funnel__label-tip:focus-within,
-.funnel__kept:focus-visible .funnel__label-tip {
-  z-index: 4;
-}
-
-.funnel__kept:focus-visible .funnel__label-tip:not([data-dismissed]) > .tip {
-  display: block;
-}
-
 .funnel__note .tip-anchor {
   position: relative;
   z-index: 1;
-}
-
-.funnel__note .tip-anchor:hover,
-.funnel__note .tip-anchor:focus-within {
-  z-index: 4;
 }
 
 .funnel__note .text-button {

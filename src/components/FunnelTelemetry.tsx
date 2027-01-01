@@ -373,37 +373,38 @@ function Step({
       data-state={remaining > 0 ? "paused" : step.status}
       aria-current={isCurrent ? "step" : undefined}
     >
-      <button
-        type="button"
-        className="funnel__kept"
-        aria-disabled={!canFilter || undefined}
-        aria-pressed={active && canFilter}
-        aria-controls="photo-gallery-main"
-        aria-describedby={phaseTipId}
-        onClick={() => {
-          if (!canFilter) return;
-          onFilterChange(active ? "all" : keptFilter);
-        }}
+      <Tooltip
+        id={phaseTipId}
+        text={FUNNEL_EXPLANATIONS[id]}
+        align={tipAlign}
+        wide
+        className="funnel__kept-tip"
       >
-        <span className="tip-anchor funnel__label-tip">
-          <span className="funnel__label" id={`funnel-${id}`}>
-            <Icon size={14} className={Icon === LoaderCircle ? "spin" : ""} />
-            <span className="sr-only">{state}: </span>
-            {FUNNEL_LABELS[id]}
-          </span>
-          <span
-            id={phaseTipId}
-            role="tooltip"
-            className={`tip tip--wide${tipAlign === "end" ? " tip--end" : ""}`}
+        {(tipId) => (
+          <button
+            type="button"
+            className="funnel__kept"
+            aria-disabled={!canFilter || undefined}
+            aria-pressed={active && canFilter}
+            aria-controls="photo-gallery-main"
+            aria-describedby={tipId}
+            onClick={() => {
+              if (!canFilter) return;
+              onFilterChange(active ? "all" : keptFilter);
+            }}
           >
-            {FUNNEL_EXPLANATIONS[id]}
-          </span>
-        </span>
-        <span className="funnel__count num">
-          {step.kept === null ? <span className="muted">–</span> : fmt(step.kept)}
-          <span className="sr-only"> kept{canFilter && ", show them in the gallery"}</span>
-        </span>
-      </button>
+            <span className="funnel__label" id={`funnel-${id}`}>
+              <Icon size={14} className={Icon === LoaderCircle ? "spin" : ""} />
+              <span className="sr-only">{state}: </span>
+              {FUNNEL_LABELS[id]}
+            </span>
+            <span className="funnel__count num">
+              {step.kept === null ? <span className="muted">–</span> : fmt(step.kept)}
+              <span className="sr-only"> kept{canFilter && ", show them in the gallery"}</span>
+            </span>
+          </button>
+        )}
+      </Tooltip>
       <span className={`funnel__note num${compactCapture ? " funnel__note--compact" : ""}`}>
         {id === "captured" ? (
           remaining > 0 ? `Paused · ${fmt(remaining)} left` : captureNote
