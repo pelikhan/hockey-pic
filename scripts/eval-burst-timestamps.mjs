@@ -5,13 +5,16 @@ import { parseCliArgs, registerSrcTsHooks } from "./eval-lib.mjs";
 
 const args = parseCliArgs(process.argv.slice(2), { compare: "timestamp,adaptive,adaptive-ambiguity" });
 if (args.help || !args.dir) {
-  console.log("Usage: node scripts/eval-burst-timestamps.mjs --dir GAME [--compare timestamp,adaptive,adaptive-ambiguity] [--visual-hashes] [--labels boundaries.json] [--out RESULTS_DIR]");
+  console.log("Usage: node scripts/eval-burst-timestamps.mjs --dir GAME [--compare timestamp,adaptive,adaptive-ambiguity] [--gaps 450,800,1000] [--visual-hashes] [--labels boundaries.json] [--out RESULTS_DIR]");
   process.exit(args.help ? 0 : 1);
 }
 const modes = String(args.compare).split(",");
 if (modes.some((mode) => !["timestamp", "adaptive", "adaptive-ambiguity"].includes(mode))) {
   throw new Error("Unknown comparison policy.");
 }
+const gaps = args.gaps === undefined ? [] : String(args.gaps).split(",").map(Number);
+if (gaps.some((gap) => !Number.isFinite(gap) || gap <= 0)) throw new Error("Gaps must be positive milliseconds.");
+for (const gap of gaps) modes.push(`timestamp@${gap}`);
 const root = path.resolve(String(args.dir));
 const output = args.out ? path.resolve(String(args.out)) : null;
 if (output && (output === root || output.startsWith(root + path.sep))) {
@@ -176,7 +179,9 @@ const report = {
 };
 const predictions = new Map();
 for (const mode of modes) {
-  const config = { mode: mode === "timestamp" ? "timestamp" : "adaptive", useVisualAmbiguity: mode === "adaptive-ambiguity" };
+  const config = mode.startsWith("timestamp@")
+    ? { mode: "timestamp", burstGapMs: Number(mode.slice("timestamp@".length)) }
+    : { mode: mode === "timestamp" ? "timestamp" : "adaptive", useVisualAmbiguity: mode === "adaptive-ambiguity" };
   const groups = reconstructBursts(ordered, config);
   const details = describeCaptureBursts(ordered, config);
   const boundaryIndices = new Set(groups.slice(1).map((group) => indices.get(group[0].id)));
@@ -207,6 +212,8 @@ for (const mode of modes) {
       `camera:${photo.exif.cameraModel ?? "unknown"}`,
       `motion:${motion}`,
       `cadence:${gap === null ? "unknown" : gap <= 125 ? "fast" : gap <= 350 ? "moderate" : "slow_or_pause"}`,
+      `interval:${gap === null ? "unknown" : gap <= 125 ? "0-125" : gap <= 300 ? "126-300" : gap <= 600 ? "301-600" : gap <= 1000 ? "601-1000" : gap <= 2000 ? "1001-2000" : "2001+"}`,
+      `labelSource:${typeof label.source === "string" && /^[a-z_-]{1,32}$/.test(label.source) ? label.source : "unspecified"}`,
       `burstLength:${length <= 1 ? "1" : length <= 5 ? "2-5" : length <= 16 ? "6-16" : "17+"}`,
     ];
     for (const key of keys) {
