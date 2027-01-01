@@ -137,8 +137,7 @@ export async function handleComputeWorkerRequest(
           type: "enhance_pick_result",
           requestId: request.requestId,
           ok: true,
-          cropped: result.cropped,
-          panoramic: result.panoramic,
+          ...result,
         });
         return;
       }

@@ -142,6 +142,8 @@ export interface DiscoveredAsset {
   jpegHandle?: FileSystemFileHandle;
   fileSize: number;
   lastModified: number;
+  /** Original file time of a copied photo. Copies get a new `lastModified`. */
+  cameraLastModified?: number;
 }
 
 export type EnhanceCropMode = "original" | "adaptive" | "none";
@@ -231,6 +233,36 @@ export interface EnhancementSource {
   cropDecision?: AutoCropResult;
   blurSubject?: BlurSubject;
   eyeBox?: BoundingBoxNormalized | null;
+}
+
+/** What an export changed. Stored in the JPEG, so it never names a player or a folder. */
+export interface ExportEdits {
+  app: "RinkRank";
+  v: 1;
+  source: string;
+  /** Fractions of the upright source photo. Null keeps the full frame. */
+  crop: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    profile: string | null;
+    /** Crop settings are null when the crop was supplied without them. */
+    mode: EnhanceCropMode | null;
+    aggressiveness: CropAggressiveness | null;
+    adjustment: number | null;
+  } | null;
+  whiteBalance: { red: number; green: number; blue: number };
+  toneBalanced: true;
+  backgroundBlur: boolean;
+}
+
+export interface EnhancedPickResult {
+  cropped: boolean;
+  panoramic: boolean;
+  /** Path below the destination folder. */
+  file: string;
+  edits: ExportEdits;
 }
 
 export interface EnhancementPreviewOptions {
@@ -1667,13 +1699,11 @@ export type ComputeWorkerResponse =
       ok: true;
       ranked: RankedGameOutput;
     }
-  | {
+  | ({
       type: "enhance_pick_result";
       requestId: string;
       ok: true;
-      cropped?: boolean;
-      panoramic?: boolean;
-    }
+    } & EnhancedPickResult)
   | {
       type: "enhance_preview_result";
       requestId: string;
