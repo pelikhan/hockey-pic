@@ -1,3 +1,10 @@
+# Local photo privacy
+
+Never send pictures from the local filesystem to an LLM endpoint, including
+synthetic test photos. Do not upload them or include their image data in prompts,
+even as crops, thumbnails, or encoded copies. Inspect local pictures only with
+tools that keep the image data on the machine.
+
 # Pull request screenshots
 
 For changes to the website's appearance or behavior, embed screenshots of the
