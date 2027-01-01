@@ -138,7 +138,7 @@ describe("Burst Player Identification", () => {
     }
   });
 
-  it("keeps a single read unconfirmed until another tracklet of the same game and team corroborates it", async () => {
+  it("keeps lone reads unconfirmed until enough tracklets of the same game and team corroborate them", async () => {
     const first = [
       frame("b0", T0, [{ box: LEFT(), jersey: "color" }]),
       frame("b1", T0 + 100, [{ box: LEFT(0.01), jersey: "color" }]),
@@ -151,15 +151,20 @@ describe("Burst Player Identification", () => {
       frame("c0", T0 + 60_000, [{ box: LEFT(), jersey: "color" }]),
       frame("c1", T0 + 60_100, [{ box: LEFT(0.01), jersey: "color" }]),
     ];
+    const third = [frame("m0", T0 + 120_000, [{ box: LEFT(), jersey: "color" }])];
     const otherGame = [
       frame("d0", T0 + 9_000_000, [{ box: LEFT(), jersey: "color" }], { learningGameId: "game-2" }),
     ];
+    const table = { b0: { left: ["9", 0.95] }, c1: { left: ["9", 0.9] }, d0: { left: ["9", 0.96] } } as const;
+    const two = await run([first, later, otherGame], recognizer(table as never));
+    expect(two.roster.get("game-1")).toEqual([]);
+
     const both = await run(
-      [first, later, otherGame],
-      recognizer({ b0: { left: ["9", 0.95] }, c1: { left: ["9", 0.9] }, d0: { left: ["9", 0.96] } }),
+      [first, later, third, otherGame],
+      recognizer({ ...table, m0: { left: ["9", 0.92] } } as never),
     );
     expect(both.roster.get("game-1")).toEqual([
-      expect.objectContaining({ team: "color", jerseyNumber: "9", tracklets: 2 }),
+      expect.objectContaining({ team: "color", jerseyNumber: "9", tracklets: 3 }),
     ]);
     expect(observationsOf(both, "b1")[0]?.suggestedNumber).toBe("9");
     expect(observationsOf(both, "c0")[0]?.suggestedNumber).toBe("9");
@@ -191,6 +196,37 @@ describe("Burst Player Identification", () => {
     expect(observationsOf(result, "f0")[0]).toMatchObject({ state: "partial", suggestedNumber: null });
     expect(result.summary.conflicts).toBe(1);
     expect(classifyRead({ text: "CCM", confidence: 0.99, roiConfidence: 0.9 })).toBeNull();
+  });
+
+  it("uses sleeve reads only to support an agreeing back-number read", async () => {
+    const burst = [
+      frame("n0", T0, [{ box: LEFT(), jersey: "white" }]),
+      frame("n1", T0 + 100, [{ box: LEFT(0.01), jersey: "white" }]),
+    ];
+    const sleeve = (photoId: string, text: string) => ({ observationKey: "", photoId, text });
+    const reads = [sleeve("n0", "2"), sleeve("n1", "2")];
+    const sleeveOnly: BurstIdentityRecognizer = async (photo, targets) => targets.map((target) => ({
+      observationKey: target.observationKey,
+      reads: reads.filter((r) => r.photoId === photo.id).map((r) => ({
+        cacheKey: target.cacheKey, kind: "left_sleeve" as const, text: r.text, confidence: 0.97, roiConfidence: 0.9,
+      })),
+    }));
+    const alone = await run([burst], sleeveOnly);
+    expect(alone.summary.roster).toEqual([]);
+    expect(observationsOf(alone, "n0")[0]).toMatchObject({ state: "partial", suggestedNumber: null });
+
+    const backAndSleeve: BurstIdentityRecognizer = async (photo, targets) => targets.map((target) => ({
+      observationKey: target.observationKey,
+      reads: [
+        ...(photo.id === "n0"
+          ? [{ cacheKey: target.cacheKey, kind: "back_number" as const, text: "2", confidence: 0.95, roiConfidence: 0.9 }]
+          : []),
+        { cacheKey: target.cacheKey, kind: "left_sleeve" as const, text: "2", confidence: 0.97, roiConfidence: 0.9 },
+      ],
+    }));
+    const supported = await run([burst], backAndSleeve);
+    expect(supported.summary.roster).toEqual([{ team: "white", jerseyNumbers: ["2"] }]);
+    expect(observationsOf(supported, "n1")[0]).toMatchObject({ suggestedNumber: "2", provenance: "direct" });
   });
 
   it("blocks the same number for two teammates visible in one frame", async () => {

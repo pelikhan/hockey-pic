@@ -1172,9 +1172,10 @@ export interface PipelineConfig {
   poseRefinementModelId?: string | null;
   siglipModelId: string;
   /**
-   * Experimental, default-off Burst Player Identification. Reads jerseys on a few
-   * legible pose-guided crops per burst tracklet and learns the game's observed
-   * numbers. Results are shadow suggestions only; they never change ranking or export.
+   * Burst Player Identification, on unless explicitly false (internal opt-out; not
+   * user-facing or persisted). Reads jerseys on a few legible pose-guided crops per
+   * burst tracklet and learns the game's observed numbers. Results are shadow
+   * suggestions only; they never change ranking or export.
    */
   burstIdentityEnabled?: boolean;
   /** Local image-to-text model used by Burst Player Identification. */

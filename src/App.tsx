@@ -369,7 +369,9 @@ export function App() {
         setBackgroundBlur(settings.backgroundBlur);
         setWeights(settings.scoringWeights);
         setPortfolioConfig(settings.portfolioConfig);
-        setPipelineConfig(settings.pipelineConfig);
+        // Jersey reading is always on; drop any opt-out saved by the removed checkbox.
+        const { burstIdentityEnabled: _ignored, ...restoredPipelineConfig } = settings.pipelineConfig;
+        setPipelineConfig(restoredPipelineConfig);
       } catch {
         // Ignore IndexedDB unavailability in restricted environments
       }
@@ -1312,17 +1314,6 @@ export function App() {
     [enhanceCropMode, recomputePhotoAutoCrops],
   );
 
-  const handleBurstIdentityChange = useCallback((enabled: boolean) => {
-    setPipelineConfig((current) => ({ ...current, burstIdentityEnabled: enabled }));
-    void loadUserSettings()
-      .then((settings) => saveUserSettings({
-        pipelineConfig: { ...settings.pipelineConfig, burstIdentityEnabled: enabled },
-      }))
-      .catch(() => {
-        setAssertiveAnnouncement("Could not save the jersey reading preference in this browser.");
-      });
-  }, []);
-
   const handleBackgroundBlurChange = (mode: BackgroundBlurMode) => {
     setBackgroundBlur(mode);
     void saveUserSettings({ backgroundBlur: mode }).catch(() => {
@@ -1683,8 +1674,6 @@ export function App() {
             onChooseEnhancedFolder={() => void chooseEnhancedFolder()}
             onEnhanceCropMode={handleEnhanceCropModeChange}
             onCropAggressiveness={handleCropAggressivenessChange}
-            burstIdentityEnabled={Boolean(pipelineConfig.burstIdentityEnabled)}
-            onBurstIdentityChange={handleBurstIdentityChange}
             onEnhanceNow={() => {
               if (enhancedFolder) void handleExport(galleryPhotos, enhancedFolder);
             }}

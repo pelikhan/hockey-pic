@@ -1242,9 +1242,9 @@ export async function runLayeredPipeline(
       }
     }
 
-    // Optional Burst Player Identification: shadow-only, over intact bursts, before Action.
+    // Burst Player Identification: shadow-only, over intact bursts, before Action.
     // It owns the GPU alone here: Pose & Player Sharp have drained and Action has not loaded.
-    if (pipelineConfig.burstIdentityEnabled && !params.diagnostic) {
+    if (pipelineConfig.burstIdentityEnabled !== false && !params.diagnostic) {
       const identityModelId = pipelineConfig.burstIdentityModelId ?? DEFAULT_BURST_IDENTITY_MODEL_ID;
       const identityMeter = coordinator.meterFor("burst_identity");
       identityMeter.reset();
@@ -1254,6 +1254,7 @@ export async function runLayeredPipeline(
         modelDownloadPercent: null,
         activeModelLabel: null,
       });
+      let jerseyReaderUsed = false;
       try {
         const result = await runBurstIdentity({
           bursts: preActionGroups,
@@ -1265,6 +1266,7 @@ export async function runLayeredPipeline(
             const preview = await previewStore.loadPreview(photo.id, photo.fileName);
             if (!preview) throw new Error("No preview to read.");
             const original = await resolveLoupeOriginal(photo, assetMap).catch(() => null);
+            jerseyReaderUsed = true;
             return inferenceClient.runJerseyReads(
               photo.id, preview, original, identityModelId, targets, activeSignal,
             );
@@ -1296,7 +1298,7 @@ export async function runLayeredPipeline(
         console.warn("[hockey-pic] Burst Player Identification failed; continuing without it", err);
       } finally {
         // Release the jersey reader (and the drained pose model) before SigLIP loads for Action.
-        if (!signal.aborted) await inferenceClient.unloadModels(signal).catch(() => {});
+        if (jerseyReaderUsed && !signal.aborted) await inferenceClient.unloadModels(signal).catch(() => {});
       }
       await coordinator.flushCheckpoints();
       throwIfAborted(signal);

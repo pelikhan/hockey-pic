@@ -1273,7 +1273,11 @@ async function ensureJerseyReaderSession(
   jerseyReaderSession = await loadWebGpuModel<JerseyReaderSession>(
     "jersey_reader", modelId, onProgress, async (options, dtype) => {
       await unloadOtherSessions("jersey_reader");
-      const recognizer = await pipeline("image-to-text", modelId, { ...options, dtype }) as ImageToTextPipeline;
+      // The published fp16 merged decoder is not a valid ORT graph; keep the decoder in fp32.
+      const recognizer = await pipeline("image-to-text", modelId, {
+        ...options,
+        dtype: { encoder_model: dtype, decoder_model_merged: "fp32" },
+      }) as ImageToTextPipeline;
       return { modelId, recognizer };
     },
   );

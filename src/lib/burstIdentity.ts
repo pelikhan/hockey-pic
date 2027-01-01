@@ -264,6 +264,8 @@ export function resolveTracklet(
   const manualNumbers = new Set<string>();
   const partials = new Set<string>();
 
+  const sleeveNumbers: Array<{ jerseyNumber: string; photoId: string; key: string }> = [];
+
   for (const o of tracklet.observations) {
     const anchor = manualAnchor(o);
     if (anchor) {
@@ -272,7 +274,10 @@ export function resolveTracklet(
     }
     for (const read of readsByObservation.get(o.key) ?? []) {
       const evidence = classifyRead(read, limits);
-      if (evidence?.kind === "number") {
+      if (evidence?.kind === "number" && read.kind !== "back_number") {
+        // Small sleeve crops only support a back-number read; alone they are not enough.
+        sleeveNumbers.push({ jerseyNumber: evidence.jerseyNumber, photoId: o.photo.id, key: o.key });
+      } else if (evidence?.kind === "number") {
         const photos = numberPhotos.get(evidence.jerseyNumber) ?? new Set<string>();
         photos.add(o.photo.id);
         numberPhotos.set(evidence.jerseyNumber, photos);
@@ -286,6 +291,15 @@ export function resolveTracklet(
   }
 
   const candidates = new Set<string>([...manualNumbers, ...numberPhotos.keys()]);
+  const single = candidates.size === 1 ? [...candidates][0]! : null;
+  for (const sleeve of sleeveNumbers) {
+    if (sleeve.jerseyNumber === single && numberPhotos.has(single)) {
+      numberPhotos.get(single)!.add(sleeve.photoId);
+      directKeys.get(single)!.add(sleeve.key);
+    } else {
+      partials.add(`${sleeve.jerseyNumber}?`);
+    }
+  }
   const base = { input: tracklet, manualKeys, support: 0, manual: false };
   if (candidates.size > 1) {
     return {
@@ -321,10 +335,13 @@ export interface LearnedRosterEntry {
   manual: boolean;
 }
 
+/** Separate tracklets that must read a number when no tracklet read it twice. */
+const MIN_CORROBORATING_TRACKLETS = 3;
+
 /**
  * Learns the observed numbers of one game incrementally, in capture order. A number
  * joins a team's list once an operator labelled it, one tracklet read it confidently
- * on two different photos, or two different tracklets read it. Single, partial and
+ * on two different photos, or three different tracklets read it. Single, partial and
  * conflicting reads never join.
  */
 export function learnGameRoster(resolved: readonly ResolvedTracklet[]): LearnedRosterEntry[] {
@@ -344,7 +361,7 @@ export function learnGameRoster(resolved: readonly ResolvedTracklet[]): LearnedR
     entry.tracklets += 1;
     entry.reads += tracklet.support;
     entry.manual ||= tracklet.manual;
-    entry.admitted ||= tracklet.manual || tracklet.support >= 2 || entry.tracklets >= 2;
+    entry.admitted ||= tracklet.manual || tracklet.support >= 2 || entry.tracklets >= MIN_CORROBORATING_TRACKLETS;
     entries.set(id, entry);
   }
   return [...entries.values()]

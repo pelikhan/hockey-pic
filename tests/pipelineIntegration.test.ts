@@ -371,7 +371,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ranked.selectedPhotos.some((photo) => photo.matchedPlayers.length === 0)).toBe(true);
   });
 
-  it("runs opt-in Burst Player Identification alone on the GPU between Player Sharp and Action without changing the ranking", async () => {
+  it("runs Burst Player Identification by default alone on the GPU between Player Sharp and Action without changing the ranking", async () => {
     const box = { x1: 0.2, y1: 0.12, x2: 0.72, y2: 0.9 };
     const at = (fx: number, fy: number, score: number) => ({
       x: box.x1 + (box.x2 - box.x1) * fx,
@@ -403,7 +403,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       let lastProgress: PipelineProgress | null = null;
       const ranked = await runLayeredPipeline({
         ...params,
-        pipelineConfig: { ...params.pipelineConfig, burstIdentityEnabled: enabled },
+        pipelineConfig: enabled ? params.pipelineConfig : { ...params.pipelineConfig, burstIdentityEnabled: false },
         onProgress: (progress) => {
           lastProgress = progress;
         },
@@ -2000,10 +2000,11 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     }
     const ranked = await run;
 
-    expect(phasesSeen.slice(0, 6)).toEqual([
+    expect(phasesSeen.slice(0, 7)).toEqual([
       "scanning",
       "layer2_pose",
       "layer2_player_sharp",
+      "burst_identity",
       "layer3_siglip",
       "grouping_bursts",
       "layer4_ranking",
