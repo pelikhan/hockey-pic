@@ -5,11 +5,13 @@ import type {
 import {
   probeWebGpuCapabilities,
   type ModelProgressCallback,
+  runJerseyReads,
   runPoseInference,
   runSiglipEmbeddings,
   runSiglipZeroShot,
   unloadAllModels,
 } from "../lib/inferenceStack";
+import { JerseyReaderUnavailableError } from "../lib/jerseyReaderError";
 import { GrpcError, GrpcStatusCode, type WorkerExecutionServiceHandlers } from "../grpc";
 import { tryHandleGrpcWorkerConnect } from "./grpcWorkerBridge";
 
@@ -98,6 +100,24 @@ export async function handleInferenceWorkerRequest(
         return;
       }
 
+      case "run_jersey_reads": {
+        const reads = await runJerseyReads(
+          request.imageBlob,
+          request.originalBlob ?? null,
+          request.modelId,
+          request.targets,
+          onProgress,
+        );
+        emit({
+          type: "jersey_reads_result",
+          requestId: request.requestId,
+          photoId: request.photoId,
+          ok: true,
+          reads,
+        });
+        return;
+      }
+
       case "unload_models": {
         await unloadAllModels();
         emit({
@@ -127,6 +147,7 @@ export async function handleInferenceWorkerRequest(
       ...(photoId !== undefined ? { photoId } : {}),
       ok: false,
       error: err instanceof Error ? err.message : String(err),
+      ...(err instanceof JerseyReaderUnavailableError ? { jerseyReaderFailure: err.kind } : {}),
     });
   }
 }

@@ -70,6 +70,11 @@ import {
 } from "./stageChunks";
 import { runBurstAwareActionPass } from "./burstActionRunner";
 import {
+  DEFAULT_BURST_IDENTITY_MODEL_ID,
+  describeBurstIdentity,
+  runBurstIdentity,
+} from "../lib/burstIdentity";
+import {
   InferenceWorkerClient,
   MetricsWorkerPool,
   type WorkerLike,
@@ -513,16 +518,18 @@ export async function runLayeredPipeline(
   const metricsPool = new MetricsWorkerPool(
     hooks?.createMetricsWorker ?? defaultCreateMetricsWorker,
   );
-  const inferenceClient = new InferenceWorkerClient(
+  const createInferenceClient = () => new InferenceWorkerClient(
     hooks?.createInferenceWorker,
     (modelId, percent, statusText, load) => {
+      const jerseyLoadFailed = load?.stage === "jersey_reader" && load.state === "failed";
       emitProgress({
         ...(load && { modelLoads: { ...progress.modelLoads, [load.stage]: load } }),
-        modelDownloadPercent: Math.round(percent),
-        activeModelLabel: statusText.includes(modelId) ? statusText : `${modelId}: ${statusText}`,
+        modelDownloadPercent: jerseyLoadFailed ? null : Math.round(percent),
+        activeModelLabel: jerseyLoadFailed ? null : statusText.includes(modelId) ? statusText : `${modelId}: ${statusText}`,
       });
     },
   );
+  let inferenceClient = createInferenceClient();
 
   let abortHandled = false;
   const onAbort = () => {
@@ -1241,6 +1248,92 @@ export async function runLayeredPipeline(
         photo.burstSize = group.length;
         workingPhotos[preActionPos++] = photo;
       }
+    }
+
+    // Burst Player Identification: shadow-only, over intact bursts, before Action.
+    // It owns the GPU alone here: Pose & Player Sharp have drained and Action has not loaded.
+    if (pipelineConfig.burstIdentityEnabled !== false && !params.diagnostic) {
+      const identityModelId = pipelineConfig.burstIdentityModelId ?? DEFAULT_BURST_IDENTITY_MODEL_ID;
+      const identityMeter = coordinator.meterFor("burst_identity");
+      identityMeter.reset();
+      emitProgress({
+        phase: "burst_identity",
+        message: "Reading jerseys in bursts...",
+        modelDownloadPercent: null,
+        activeModelLabel: null,
+      });
+      let jerseyReaderUsed = false;
+      let restartInference = false;
+      try {
+        const result = await runBurstIdentity({
+          bursts: preActionGroups,
+          gameKeyOf: (photo) => photo.learningGameId ?? photo.sessionId,
+          modelId: identityModelId,
+          signal,
+          recognize: async (photo, targets, activeSignal) => {
+            await waitToDispatch(activeSignal);
+            const preview = await previewStore.loadPreview(photo.id, photo.fileName);
+            if (!preview) throw new Error("No preview to read.");
+            const original = await resolveLoupeOriginal(photo, assetMap).catch(() => null);
+            jerseyReaderUsed = true;
+            return inferenceClient.runJerseyReads(
+              photo.id, preview, original, identityModelId, targets, activeSignal,
+            );
+          },
+          onProgress: (done, total) => {
+            emitProgress(
+              {
+                phase: "burst_identity",
+                message: `Reading jerseys in bursts: ${done.toLocaleString()} / ${total.toLocaleString()} photos`,
+              },
+              done > 0 ? identityMeter.add(done) : undefined,
+            );
+          },
+        });
+        for (const [photoId, shadow] of result.shadows) {
+          const photo = photoById.get(photoId);
+          if (!photo) continue;
+          photo.burstIdentity = shadow;
+          coordinator.markDirty(photo);
+        }
+        restartInference = Boolean(result.summary.stoppedReason);
+        emitProgress({
+          burstIdentity: result.summary,
+          modelDownloadPercent: null,
+          activeModelLabel: null,
+          message: result.summary.stoppedReason
+            ? "Continuing without further jersey reads."
+            : describeBurstIdentity(result.summary),
+        });
+      } catch (err) {
+        if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) throw err;
+        console.warn("[hockey-pic] Burst Player Identification failed; continuing without it", err);
+        restartInference = true;
+        emitProgress({
+          burstIdentityError: "Jersey reading could not finish. Ranking is unaffected.",
+          modelDownloadPercent: null,
+          activeModelLabel: null,
+        });
+      } finally {
+        // Release the jersey reader (and the drained pose model) before SigLIP loads for Action.
+        if (jerseyReaderUsed && !signal.aborted) {
+          if (!restartInference) {
+            try {
+              await inferenceClient.unloadModels(signal);
+            } catch (err) {
+              throwIfAborted(signal);
+              console.warn("[hockey-pic] Could not release the jersey reader; restarting inference", err);
+              restartInference = true;
+            }
+          }
+          if (restartInference) {
+            inferenceClient.terminate();
+            inferenceClient = createInferenceClient();
+          }
+        }
+      }
+      await coordinator.flushCheckpoints();
+      throwIfAborted(signal);
     }
 
     layer3SurvivorsCount = workingPhotos.filter(

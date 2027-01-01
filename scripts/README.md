@@ -227,9 +227,50 @@ node scripts/eval-panoramic-crop.mjs --synthetic
 node scripts/eval-panoramic-action.mjs --synthetic
 ```
 
+### Studio Burst Player Identification phase
+
+Runs the Studio phase **Read jerseys in bursts** (always on in Studio) on a real photo folder on the GPU. It uses the same RTMO pose, burst grouping, tracklets, read selection, jersey reader and game-roster learning as Studio. Pose runs without ViTPose refinement because ViTPose needs a browser WebGPU adapter.
+
+```sh
+node scripts/eval-burst-identity-phase.mjs --dir tests/fixtures/ai-card --cache /tmp/bpi-cache
+node scripts/eval-burst-identity-phase.mjs --dir /private/photos --cache /tmp/bpi-cache --json /private/bpi.json
+```
+
+`--device` accepts only GPU providers: `webgpu` (the default), `coreml`, `cuda` and `dml`. CPU is refused. The report contains only aggregates:
+- tracklets, photos read, crops and confident crops
+- learned numbers, suggestions, conflicts and abstentions
+- cold and warm phase timings
+
+When Labelling Mode EXIF jersey labels are present, it also reports suggestion precision and coverage against those labels. Set `BPI_DEBUG_READS=1` to print raw reads, but only on synthetic photos. The AI test card checks that the phase runs and abstains safely. It does not measure real jersey accuracy.
+
 ### Partial-identity & burst propagation evaluation
 
 The identity evaluators are offline research tools, not part of Studio. For real photos, pass your own local roster CSV with `--roster`.
+
+#### Away-facing player replay
+
+Replay the current geometry tracker and legacy propagation against locally labeled bursts:
+
+```sh
+node scripts/eval-burst-identity.mjs --input /private/labeled-bursts.json > /private/identity-report.json
+```
+
+The input is an array of bursts; each burst is an array of frames in capture order. `timeMs` is the capture timestamp or elapsed milliseconds within the burst. `orientation` is the primary pose's `away`, `frontal`, `three_quarter`, or `profile` value. The first entry in `players` is the primary; leave the array empty for a missed frame. Include other detected skaters, even when unlabeled, in the same order as their saved secondary reads.
+
+```json
+[
+  [
+    {"timeMs":0,"orientation":"profile","players":[{"box":{"x1":0.3,"y1":0.2,"x2":0.5,"y2":0.8},"playerId":"a","read":"14"}]},
+    {"timeMs":100,"orientation":"away","players":[{"box":{"x1":0.31,"y1":0.2,"x2":0.51,"y2":0.8},"playerId":"a","jersey":"14"}]}
+  ]
+]
+```
+
+Boxes use normalized oriented-image coordinates. `playerId` is burst-local ground truth (`null` if unknown), `jersey` is optional held-out jersey truth, and `read` is optional direct evidence supplied to the replay. Do not copy truth into `read`. The evaluator masks direct primary reads on **all** away frames and builds its roster from the remaining input reads only. It models a single team, uses no images or neural inference, and does not replay per-read confidence or partial cues.
+
+The report contains only aggregates: pairwise same-tracklet precision and recall over labeled detections, and precision, recall, coverage, wrong assignments and abstentions for away-facing primaries. Unknown labels are counted separately; a metric with no denominator is `null`. This measures association and backfill from supplied reads, not OCR, production Studio accuracy, or end-to-end performance.
+
+#### Partial-evidence stress suite
 
 Evaluates partial occluded jersey digit matching, back nameplate OCR matching (including 1-letter privacy roster safety), closed-roster CTC and 2-slot STR decoders, multi-player `AllDifferent` exclusion, pan-compensated multi-player burst tracklets, keypoint-guided multi-ROI extraction + bilinear upright warping, and optional local OpenAI-compatible VLM extraction (`--vlm-url`):
 

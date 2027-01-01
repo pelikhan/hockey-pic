@@ -5,6 +5,7 @@ import {
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
   type InferenceWorkerRequest,
+  type InferenceWorkerResponse,
   type Keypoint2D,
   type Layer2PoseAnalysis,
   type MetricsWorkerRequest,
@@ -371,6 +372,144 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ranked.selectedPhotos.some((photo) => photo.matchedPlayers.length === 0)).toBe(true);
   });
 
+  it("runs Burst Player Identification by default alone on the GPU between Player Sharp and Action without changing the ranking", async () => {
+    const box = { x1: 0.2, y1: 0.12, x2: 0.72, y2: 0.9 };
+    const at = (fx: number, fy: number, score: number) => ({
+      x: box.x1 + (box.x2 - box.x1) * fx,
+      y: box.y1 + (box.y2 - box.y1) * fy,
+      score,
+    });
+    const awayPose: Layer2PoseAnalysis = {
+      playerCount: 1,
+      primarySubjectBox: box,
+      jerseyCropBox: { x1: 0.28, y1: 0.2, x2: 0.65, y2: 0.58 },
+      eyeFocusBox: null,
+      primaryKeypoints: [
+        at(0.5, 0.08, 0.05), at(0.45, 0.06, 0.05), at(0.55, 0.06, 0.05), at(0.4, 0.08, 0.2), at(0.6, 0.08, 0.2),
+        at(0.3, 0.22, 0.92), at(0.7, 0.22, 0.92), at(0.22, 0.4, 0.85), at(0.78, 0.4, 0.85),
+        at(0.2, 0.55, 0.8), at(0.8, 0.55, 0.8), at(0.36, 0.58, 0.9), at(0.64, 0.58, 0.9),
+        at(0.34, 0.78, 0.85), at(0.66, 0.78, 0.85), at(0.33, 0.97, 0.8), at(0.67, 0.97, 0.8),
+      ],
+      jerseyColor: "white",
+      faceEyeScore: 20,
+      eyesVisible: false,
+      faceOrientation: "away",
+      poseMovementScore: 70,
+      framingType: "whole_body",
+      framingScore: 80,
+    };
+    const runWith = async (reader: "off" | "on" | "missing") => {
+      const params = await syntheticRun(6);
+      const gpuOrder: string[] = [];
+      const jerseyWorkers: number[] = [];
+      const actionWorkers = new Set<number>();
+      let workerCount = 0;
+      let lastProgress: PipelineProgress | null = null;
+      let failedLoadProgress: PipelineProgress | null = null;
+      const ranked = await runLayeredPipeline({
+        ...params,
+        pipelineConfig: reader === "off" ? { ...params.pipelineConfig, burstIdentityEnabled: false } : params.pipelineConfig,
+        onProgress: (progress) => {
+          lastProgress = progress;
+          if (progress.phase === "burst_identity" && progress.modelLoads?.jersey_reader?.state === "failed") {
+            failedLoadProgress ??= progress;
+          }
+        },
+        hooks: {
+          ...params.hooks,
+          createInferenceWorker: () => {
+            const workerId = ++workerCount;
+            const worker = createFakeInferenceWorker(null, awayPose);
+            return intercept(worker, (req, send) => {
+              const type = req.type as InferenceWorkerRequest["type"];
+              if (gpuOrder.at(-1) !== type) gpuOrder.push(type);
+              if (req.type === "run_layer3_siglip") actionWorkers.add(workerId);
+              if (req.type !== "run_jersey_reads") return send();
+              jerseyWorkers.push(workerId);
+              if (reader === "missing") {
+                queueMicrotask(() => {
+                  worker.onmessage?.({ data: {
+                    type: "model_progress",
+                    modelId: req.modelId,
+                    percent: 100,
+                    statusText: "404 Not Found",
+                    load: {
+                      stage: "jersey_reader", state: "failed", precision: "fp16", attempt: 1,
+                      elapsedMs: 4, filesLoaded: 0, filesStarted: 1,
+                    },
+                  } satisfies InferenceWorkerResponse });
+                  worker.onmessage?.({ data: {
+                    type: "worker_error",
+                    requestId: req.requestId,
+                    photoId: req.photoId,
+                    ok: false,
+                    error: "404 Not Found",
+                    jerseyReaderFailure: "model_load_failed",
+                  } satisfies InferenceWorkerResponse });
+                });
+                return;
+              }
+              queueMicrotask(() => worker.onmessage?.({
+                data: {
+                  type: "jersey_reads_result",
+                  requestId: req.requestId,
+                  photoId: req.photoId,
+                  ok: true,
+                  reads: req.targets.map((target) => ({
+                    observationKey: target.observationKey,
+                    reads: [{ cacheKey: target.cacheKey, kind: "back_number", text: "14", confidence: 0.95, roiConfidence: 0.9 }],
+                  })),
+                },
+              }));
+            });
+          },
+        },
+      });
+      return {
+        ranked, gpuOrder, jerseyWorkers, actionWorkers,
+        lastProgress: lastProgress as PipelineProgress | null,
+        failedLoadProgress,
+      };
+    };
+
+    const off = await runWith("off");
+    const on = await runWith("on");
+
+    expect(off.gpuOrder).not.toContain("run_jersey_reads");
+    expect(off.ranked.photos.every((photo) => photo.burstIdentity === undefined)).toBe(true);
+    expect(off.lastProgress?.burstIdentity).toBeUndefined();
+
+    // Pose drains first, the jersey reader runs alone, its model is released, then Action loads.
+    const reads = on.gpuOrder.indexOf("run_jersey_reads");
+    expect(reads).toBeGreaterThan(on.gpuOrder.lastIndexOf("run_layer2_pose"));
+    expect(on.gpuOrder[reads + 1]).toBe("unload_models");
+    expect(on.gpuOrder.indexOf("run_layer3_siglip")).toBeGreaterThan(reads + 1);
+    expect(on.gpuOrder.slice(reads + 2)).not.toContain("run_layer2_pose");
+
+    const shadowed = on.ranked.photos.filter((photo) => photo.burstIdentity);
+    expect(shadowed.length).toBeGreaterThan(0);
+    expect(shadowed.flatMap((photo) => photo.burstIdentity!.observations).some((o) => o.suggestedNumber === "14"))
+      .toBe(true);
+    expect(on.lastProgress?.burstIdentity?.roster).toEqual([{ team: "white", jerseyNumbers: ["14"] }]);
+
+    // Shadow suggestions never reach tags, ranking or the portfolio.
+    const summary = (ranked: typeof on.ranked) => ranked.photos
+      .map((p) => [p.id, p.finalScore, p.globalRank, p.selectedForGame, p.stageStatus, p.matchedPlayers.length])
+      .sort();
+    expect(summary(on.ranked)).toEqual(summary(off.ranked));
+
+    const missing = await runWith("missing");
+    expect(missing.jerseyWorkers).toHaveLength(1);
+    expect([...missing.actionWorkers]).toHaveLength(1);
+    expect(missing.actionWorkers.has(missing.jerseyWorkers[0]!)).toBe(false);
+    expect(missing.failedLoadProgress).toMatchObject({ modelDownloadPercent: null, activeModelLabel: null });
+    expect(missing.lastProgress).toMatchObject({
+      phase: "complete",
+      burstIdentity: { photosRead: 0, failedPhotos: 1, suggested: 0, stoppedReason: "The WebGPU jersey model could not load." },
+    });
+    expect(summary(missing.ranked)).toEqual(summary(off.ranked));
+  });
+
   it.runIf(process.env.HOCKEY_PIC_BENCH)("benchmarks synthetic worker scheduling", async () => {
     const delayed = (worker: WorkerLike) => intercept(worker, (req, send) => {
       const ms = req.type === "analyze_file"
@@ -381,6 +520,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
             run_layer2_pose: 4,
             run_layer3_siglip: 3,
             run_siglip_embeddings: 3,
+            run_jersey_reads: 3,
             check_capabilities: 0,
             unload_models: 0,
           }[req.type];
@@ -1909,10 +2049,11 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     }
     const ranked = await run;
 
-    expect(phasesSeen.slice(0, 6)).toEqual([
+    expect(phasesSeen.slice(0, 7)).toEqual([
       "scanning",
       "layer2_pose",
       "layer2_player_sharp",
+      "burst_identity",
       "layer3_siglip",
       "grouping_bursts",
       "layer4_ranking",

@@ -8,7 +8,7 @@ import {
   LoaderCircle,
   PauseCircle,
 } from "lucide-react";
-import type { PhotoRecord, PipelineProgress } from "../types";
+import type { BurstIdentitySummary, PhotoRecord, PipelineProgress } from "../types";
 import {
   bucketByCaptureTime,
   DROPPED_EXPLANATIONS,
@@ -66,6 +66,7 @@ const PHASE_LABELS: Record<PipelineProgress["phase"], string> = {
   scanning: "Reading the card",
   layer2_pose: "Finding poses and eyes",
   layer2_player_sharp: "Checking player sharpness",
+  burst_identity: "Reading jerseys in bursts",
   grouping_bursts: "Grouping bursts",
   layer3_siglip: "Scoring action",
   layer4_ranking: "Ranking",
@@ -83,6 +84,24 @@ const DROPPED_TEXT: Record<DroppableStepId, string> = {
 };
 
 const BUCKETS = 60;
+
+const JERSEY_GROUP_LABELS = { white: "white jerseys", color: "colored jerseys" } as const;
+
+function formatBurstIdentity(summary: BurstIdentitySummary): string {
+  if (summary.stoppedReason && summary.photosRead === 0 && summary.cachedPhotos === 0 && summary.suggested === 0) {
+    return `Jersey reading skipped: ${summary.stoppedReason} Ranking is unaffected.`;
+  }
+  const groups = summary.roster
+    .filter((group) => group.jerseyNumbers.length > 0)
+    .map((group) => `${group.jerseyNumbers.map((n) => `#${n}`).join(", ")} on ${JERSEY_GROUP_LABELS[group.team]}`);
+  const learned = groups.length > 0 ? `learned ${groups.join("; ")}` : "no numbers confirmed yet";
+  const incomplete = summary.stoppedReason ? ` Reading stopped early: ${summary.stoppedReason}`
+    : summary.failedPhotos > 0
+      ? ` ${fmt(summary.failedPhotos)} ${summary.failedPhotos === 1 ? "photo" : "photos"} could not be read.`
+      : "";
+  return `Jersey reads (not used for ranking): ${learned}. ` +
+    `Suggested for ${fmt(summary.suggested)} of ${fmt(summary.tracklets)} tracked players.${incomplete}`;
+}
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 
@@ -223,6 +242,11 @@ export function FunnelTelemetry({
               </div>
             ) : null}
           </dl>
+        )}
+        {(p.burstIdentityError || p.burstIdentity) && (
+          <p className="muted funnel__hint" data-testid="burst-identity-summary">
+            {p.burstIdentityError ?? (p.burstIdentity && formatBurstIdentity(p.burstIdentity))}
+          </p>
         )}
         {forecast?.isRough && (
           <p className="muted funnel__hint">

@@ -718,6 +718,49 @@ describe("Pan-compensated multi-player burst tracklets & cross-frame partial fus
     }
   });
 
+  it("does not join player tracklets when a crossing makes the geometric association ambiguous", () => {
+    const f0 = makePhoto("cross-0", {
+      burstId: "burst-cross",
+      burstIndex: 0,
+      burstSize: 2,
+      lastModified: 1_700_000_000_000,
+      layer2: makeLayer2({
+        playerCount: 2,
+        primarySubjectBox: box(0.31, 0.2, 0.49, 0.73),
+        otherPlayerBoxes: [{ box: box(0.51, 0.2, 0.69, 0.73), score: 0.9, isReferee: false }],
+      }),
+      layer3: makeEmptyLayer3({
+        detectedPlayers: [
+          { team: "Wildcats", jerseyNumber: "14", confidence: 0.94, isPrimary: true },
+        ],
+      }),
+    });
+    const f1 = makePhoto("cross-1", {
+      burstId: "burst-cross",
+      burstIndex: 1,
+      burstSize: 2,
+      lastModified: 1_700_000_000_100,
+      layer2: makeLayer2({
+        playerCount: 2,
+        primarySubjectBox: box(0.39, 0.2, 0.57, 0.73),
+        otherPlayerBoxes: [{ box: box(0.43, 0.2, 0.61, 0.73), score: 0.9, isReferee: false }],
+      }),
+      layer3: makeEmptyLayer3({
+        detectedPlayers: [
+          { team: "Wildcats", jerseyNumber: null, confidence: 0.7, isPrimary: true },
+        ],
+      }),
+    });
+
+    const tracklets = buildBurstTracklets([f0, f1]);
+
+    expect(tracklets).toHaveLength(4);
+    expect(tracklets.every((tracklet) => tracklet.detections.length === 1)).toBe(true);
+
+    propagateCrossFrameHockeyIdentities([f0, f1], TEST_CONFIG, SAMPLE_ROSTER);
+    expect(f1.matchedPlayers.some((player) => player.isPrimary && player.jerseyNumber === "14")).toBe(false);
+  });
+
   it("handles two distinct primary skaters in the same burst via separate tracklets instead of bailing out", () => {
     // Frame 0 & 1 focus on Skater A (left side, #14 confirmed on frame 0, occluded on frame 1).
     // Frame 2 & 3 focus on Skater B (right side, #88 confirmed on frame 2, occluded on frame 3).

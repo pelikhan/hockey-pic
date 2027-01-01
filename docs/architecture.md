@@ -75,6 +75,7 @@ The Loupe first shows the cached JPEG preview, then swaps in a worker-decoded, f
    - Measures head and eye visibility, pose, movement, framing, and player sharpness.
    - Separates recognized officials from eligible skaters.
    - Groups burst candidates and protects favorites from duplicate limits.
+   - **Read jerseys in bursts** (always on). After Player Sharp and burst reconstruction, and before Action, it tracks skaters within each burst. It reads the back numbers of legible, away-facing players with a small local WebGPU text reader, and learns a per-game, per-team list of observed numbers from confident reads that agree. The first time it sees a number, it needs two agreeing reads in one track or the same number in three tracks. Numbers entered by the operator count right away. It abstains on weak, partial or conflicting reads and keeps rejected photos as evidence. It saves suggestions on the photo but never changes ranking, export or manual assignments. The reader runs alone on the GPU and is unloaded before Action loads. If the model cannot load or the reader times out, Studio stops new jersey reads for that run, keeps cached and completed reads, and continues to Action on a fresh worker. There is no CPU fallback.
 
 4. **Layer 3 — Action, panoramic verification, and Distinct**
    - Completes SigLIP Action scoring and panoramic verification after Capture, Pose & Eyes, and Player Sharp, then selects distinct frames for portfolio ranking.
@@ -82,7 +83,7 @@ The Loupe first shows the cached JPEG preview, then swaps in a worker-decoded, f
 
 5. **Layer 4 — portfolio construction**
    - Scores all ranked photos. A main player cut off by the side of the frame, with a hidden head, or buried behind another player lowers the framing score and the rank, and counts as a defect when choosing a burst's best frame.
-   - Uses the built-in organization and the per-game jersey color to prioritize its photos. Manual assignments and saved matches remain available without a roster. New runs do not identify players from images or propagate identities to other photos.
+   - Uses the built-in organization and the per-game jersey color to prioritize its photos. Manual assignments and saved matches remain available without a roster. New runs do not use image-based player identification for ranking or propagate identities to other photos.
    - Fills the game selection while respecting burst limits.
 
 ## Photographic calibration

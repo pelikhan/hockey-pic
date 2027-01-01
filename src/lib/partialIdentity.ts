@@ -1302,6 +1302,8 @@ export function buildSlotFromObservations(
 // 6. Multi-Player Pan-Compensated Burst Tracklets
 // ---------------------------------------------------------------------------
 
+const TRACKLET_ASSOCIATION_AMBIGUITY_MARGIN = 0.15;
+
 export interface TrackletFrameDetection {
   photoId: string;
   frameIndex: number;
@@ -1504,7 +1506,11 @@ function matchFrameDetections(
   nextCount: number,
   costFn: (i: number, j: number) => number,
   maxAllowedCost = 1.05,
+  ambiguityMargin = TRACKLET_ASSOCIATION_AMBIGUITY_MARGIN,
 ): Array<[number, number]> {
+  const costs = Array.from({ length: prevCount }, (_, i) =>
+    Array.from({ length: nextCount }, (_, j) => costFn(i, j)),
+  );
   let bestPairs: Array<[number, number]> = [];
   let bestScore = -Infinity;
   const usedNext = new Set<number>();
@@ -1523,7 +1529,7 @@ function matchFrameDetections(
     // Option B: match prev[i] -> next[j]
     for (let j = 0; j < nextCount; j += 1) {
       if (usedNext.has(j)) continue;
-      const cost = costFn(i, j);
+      const cost = costs[i]![j]!;
       if (cost > maxAllowedCost) continue;
       usedNext.add(j);
       current.push([i, j]);
@@ -1535,7 +1541,25 @@ function matchFrameDetections(
   };
 
   search(0, 0);
-  return bestPairs;
+  // Geometry-only ties are unsafe for identity propagation; leave those detections unmatched.
+  return bestPairs.filter(([i, j]) => {
+    const cost = costs[i]![j]!;
+    const alternativeForPrevious = Math.min(
+      ...costs[i]!.filter(
+        (candidateCost, candidate) => candidate !== j && candidateCost <= maxAllowedCost,
+      ),
+    );
+    const alternativeForNext = Math.min(
+      ...costs
+        .filter((_, candidate) => candidate !== i)
+        .map((row) => row[j]!)
+        .filter((candidateCost) => candidateCost <= maxAllowedCost),
+    );
+    return (
+      alternativeForPrevious > cost + ambiguityMargin &&
+      alternativeForNext > cost + ambiguityMargin
+    );
+  });
 }
 
 /**

@@ -23,6 +23,7 @@ export type PhaseId =
   | "capture"
   | "pose"
   | "player_sharp"
+  | "burst_identity"
   | "distinct"
   | "action"
   | "panoramic_verify";
