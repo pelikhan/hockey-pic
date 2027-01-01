@@ -976,7 +976,11 @@ export function selectGamePortfolio(
     ) {
       continue;
     }
-    if (!blurry && photo.operatorDecision !== "reject") {
+    if (
+      !blurry &&
+      photo.operatorDecision !== "reject" &&
+      (photo.stageStatus !== "burst_duplicate" || photo.operatorDecision === "pick")
+    ) {
       for (const k of keys) {
         playerAllNonBlurryCandidates.get(k)?.push(photo);
       }
@@ -1003,6 +1007,13 @@ export function selectGamePortfolio(
       continue;
     }
 
+    // Distinct already collapsed near-duplicate burst frames; keep them out of auto-selection
+    // (explicit operator picks were already handled above).
+    if (photo.stageStatus === "burst_duplicate") {
+      photo.selectedForGame = false;
+      photo.selectionReason = "not_selected";
+      continue;
+    }
     autoPool.push(photo);
     for (const k of keys) {
       playerEligibleCandidates.get(k)?.push(photo);
@@ -1388,8 +1399,8 @@ export function selectGamePortfolio(
           phaseGroup: panoPhaseGroup(chosen),
         });
       }
-    } else if (anyUnselectedLeft) {
-      // All distinct bursts up to allowedBurstCap are exhausted; relax cap by 1
+    } else if (anyUnselectedLeft && allowedBurstCap < Math.max(maxPerBurst, 2)) {
+      // All distinct bursts up to allowedBurstCap are exhausted; relax cap by 1 (capped at max(maxPerBurst, 2))
       allowedBurstCap += 1;
     } else {
       break;

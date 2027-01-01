@@ -2962,6 +2962,52 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     );
     expect(rankedNoSwap.selectedPhotos.map((p) => p.id)).toEqual(["calm-leader"]);
   });
+
+  it("excludes burst_duplicate frames from auto-selection and caps Pass 3 burst relaxation at 2 per burst", () => {
+    const team = DEFAULT_PIPELINE_CONFIG.targetTeamName;
+    const burstPhotos = Array.from({ length: 10 }, (_, idx) =>
+      makePhotoRecord({
+        id: `burst-cap-${idx}`,
+        burstId: "burst_big",
+        stageStatus: idx < 2 ? "layer2_scored" : "burst_duplicate",
+        operatorDecision: idx === 9 ? "pick" : "auto",
+        finalScore: 90 - idx,
+      }),
+    );
+
+    const ranked = scoreAndRankAllPhotos(
+      burstPhotos,
+      DEFAULT_SCORING_WEIGHTS,
+      [],
+      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 200, maxPerBurst: 1 },
+      team,
+    );
+    const selectedIds = ranked.selectedPhotos.map((p) => p.id);
+    // Explicit manual pick (idx=9) is always honored, and auto-selection never pulls burst_duplicate frames
+    expect(selectedIds).toContain("burst-cap-9");
+    expect(selectedIds.filter((id) => id !== "burst-cap-9").length).toBeLessThanOrEqual(2);
+    for (let idx = 2; idx <= 8; idx += 1) {
+      expect(selectedIds).not.toContain(`burst-cap-${idx}`);
+    }
+
+    // Even if all 10 frames are non-duplicate, Pass 3 relaxation stops at max(maxPerBurst, 2) = 2
+    const nonDupBurst = Array.from({ length: 10 }, (_, idx) =>
+      makePhotoRecord({
+        id: `nondup-${idx}`,
+        burstId: "burst_nondup",
+        stageStatus: "layer2_scored",
+        finalScore: 90 - idx,
+      }),
+    );
+    const rankedNonDup = scoreAndRankAllPhotos(
+      nonDupBurst,
+      DEFAULT_SCORING_WEIGHTS,
+      [],
+      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 200, maxPerBurst: 1 },
+      team,
+    );
+    expect(rankedNonDup.selectedPhotos).toHaveLength(2);
+  });
 });
 
 describe("Lossless JPEG XMP Injection, CR3 Preview Extraction & Finder Naming", () => {

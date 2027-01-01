@@ -394,16 +394,16 @@ export function applyBurstSelectionToGroup(
   );
   const keptIndices = [...decision.keptIndices];
 
-  // When keeping >= 2 survivors from a sub-burst of >= 3 sharp frames under active policies,
-  // preserve a qualifying multi-subject group upgrade in the final non-pinned survivor slot
-  // if the hockey-aesthetic selector did not already include one.
+  // When keeping 1..k survivors from a sub-burst of >= 3 sharp frames under active policies,
+  // preserve a qualifying multi-subject group upgrade in slot 2 (replacing the final non-pinned
+  // survivor slot or filling slot 2 when Distinct collapsed to 1) if not already included.
   if (
     policy !== "control" &&
     policy !== "shadow" &&
     kSurvivors >= 2 &&
     eligibleIndices.length >= 3 &&
     decision.leaderIndex !== null &&
-    keptIndices.length >= 2
+    keptIndices.length >= 1
   ) {
     const leaderFrame = group[decision.leaderIndex]!;
     const keptSetSoFar = new Set(keptIndices);
@@ -417,15 +417,17 @@ export function applyBurstSelectionToGroup(
       );
     };
     const alreadyKeptGroup = keptIndices.some((idx) => hasQualifyingGroup(group[idx]!));
+    const replacingExistingSlot = keptIndices.length >= 2;
     const replaceSlotPos = keptIndices.length - 1;
-    const replaceIdx = keptIndices[replaceSlotPos]!;
-    const replaceFrame = group[replaceIdx]!;
-    const replaceFocus = measuredPlayerSharpness(replaceFrame);
+    const referenceFrame = replacingExistingSlot
+      ? group[keptIndices[replaceSlotPos]!]!
+      : leaderFrame;
+    const referenceFocus = measuredPlayerSharpness(referenceFrame);
 
     if (
       !alreadyKeptGroup &&
-      replaceFrame.operatorDecision !== "pick" &&
-      replaceFocus !== null
+      (!replacingExistingSlot || referenceFrame.operatorDecision !== "pick") &&
+      referenceFocus !== null
     ) {
       const s1Group = leaderFrame.layer2?.groupInteraction ?? null;
       const s1Subjects = s1Group?.subjects.length ?? 1;
@@ -435,6 +437,7 @@ export function applyBurstSelectionToGroup(
 
       let bestGroupIdx = -1;
       let bestGroupScore = -1;
+      const focusMargin = replacingExistingSlot ? 6 : 8;
       for (const candIdx of eligibleIndices) {
         if (keptSetSoFar.has(candIdx)) continue;
         const cand = group[candIdx]!;
@@ -445,7 +448,7 @@ export function applyBurstSelectionToGroup(
         const weightedSharp = gi.sharpness.weightedSharpness ?? primarySharp ?? 0;
         if (
           primarySharp === null ||
-          primarySharp < replaceFocus - 6 ||
+          primarySharp < referenceFocus - focusMargin ||
           geoBest < 55 ||
           weightedSharp < 52
         ) {
@@ -467,7 +470,11 @@ export function applyBurstSelectionToGroup(
       }
 
       if (bestGroupIdx >= 0) {
-        keptIndices[replaceSlotPos] = bestGroupIdx;
+        if (replacingExistingSlot) {
+          keptIndices[replaceSlotPos] = bestGroupIdx;
+        } else {
+          keptIndices.push(bestGroupIdx);
+        }
       }
     }
   }
@@ -500,6 +507,8 @@ export function applyBurstSelectionToGroup(
         : p.phase === "save" || p.phase === "goalie_reaction" || p.phase === "goal" || p.phase === "aftermath";
     });
 
+  const maxNonPinnedSurvivors = Math.max(2, kSurvivors);
+
   const rescueBestPanoPhase = (groupTag: "shot" | "save") => {
     if (hasPhaseSurvived(groupTag)) return;
     let bestIdx = -1;
@@ -525,15 +534,44 @@ export function applyBurstSelectionToGroup(
         bestIdx = idx;
       }
     }
-    if (bestIdx >= 0) {
-      const rescued = group[bestIdx]!;
-      rescued.stageStatus = rescued.layer3
-        ? "layer3_scored"
-        : rescued.layer2
-          ? "layer2_scored"
-          : "layer1_passed";
-      survivorSet.add(bestIdx);
+    if (bestIdx < 0) return;
+
+    const nonPinnedSurvivors = [...survivorSet].filter((idx) => {
+      const p = group[idx]!;
+      return !(
+        p.starRating > 0 ||
+        p.operatorDecision === "pick" ||
+        Boolean(p.manualJerseyNumber || p.manualPlayerName)
+      );
+    });
+
+    if (nonPinnedSurvivors.length >= maxNonPinnedSurvivors) {
+      // Replace a non-leader, non-pinned, non-panoramic survivor instead of exceeding the burst cap.
+      const replaceable = nonPinnedSurvivors
+        .filter((idx) => {
+          if (idx === decision.leaderIndex) return false;
+          const p = group[idx]!.panoramicAction;
+          return !p?.isCandidate;
+        })
+        .sort(
+          (a, b) =>
+            (measuredPlayerSharpness(group[a]!) ?? 0) -
+            (measuredPlayerSharpness(group[b]!) ?? 0),
+        );
+
+      const evictIdx = replaceable[0];
+      if (evictIdx === undefined) return;
+      survivorSet.delete(evictIdx);
+      group[evictIdx]!.stageStatus = "burst_duplicate";
     }
+
+    const rescued = group[bestIdx]!;
+    rescued.stageStatus = rescued.layer3
+      ? "layer3_scored"
+      : rescued.layer2
+        ? "layer2_scored"
+        : "layer1_passed";
+    survivorSet.add(bestIdx);
   };
 
   rescueBestPanoPhase("shot");
