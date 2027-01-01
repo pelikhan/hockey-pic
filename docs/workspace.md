@@ -5,7 +5,7 @@ A photo workspace is one folder for imported photos, exported photos, and a reco
 ## Use a workspace
 
 1. Choose **Open Workspace** (open folder icon) and select an empty folder or an existing workspace. RinkRank refuses other folders.
-2. Choose **Import Photos** (folder with a down arrow) and select a card or folder. RinkRank copies the JPEG and RAW files and sorts them by game. It never changes the source.
+2. Choose **Import Photos** (folder with a down arrow) and select a card or folder. RinkRank copies the JPEG and RAW files and sorts them by game. It never changes the source. Importing stops a run in progress; press Run again after the import.
 3. Open **Games** in the workspace toolbar. Check the games to run, review and export, or choose **Only** for a single game. Set your team's jersey color per game or for all checked games. The workspace remembers both the selection and the colors, including for later imports into those games.
 4. Run, review and export as usual. Exports go to the `exports` folder.
 
