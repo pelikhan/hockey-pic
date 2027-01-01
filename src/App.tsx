@@ -1787,6 +1787,22 @@ export function App() {
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
         onOpenDoctor={() => setDoctorOpen(true)}
         doctorBlocked={busy || runInFlight || isSaveBusy ? "Wait for Studio to finish its current operation." : null}
+        learningControls={
+          <LearningWorkspace
+            session={learning}
+            comparison={rankedOutput.learningComparison}
+            source={sourceDirHandle}
+            team={pipelineConfig.targetTeamName}
+            gate={portfolioConfig.minSharpnessGate}
+            photos={rankedOutput.photos}
+            busy={busy}
+            loadImage={handleLoadImage}
+            confirm={() => handleEdit("Confirm final selection", rankedOutput.selectedPhotos
+              .filter((p) => p.operatorDecision === "auto")
+              .map((p) => ({ photoId: p.id, patch: {}, intents: [{ surface: "gallery", action: "confirm" }] })))}
+            review={(orderedIds) => setLoupeState({ photoId: orderedIds[0], orderedIds })}
+          />
+        }
       />
 
       {missingGame || linkedFingerprint ? (
@@ -1820,21 +1836,6 @@ export function App() {
           setSaveError(null);
           document.getElementById("photo-gallery-main")?.focus();
         }}
-      />
-
-      <LearningWorkspace
-        session={learning}
-        comparison={rankedOutput.learningComparison}
-        source={sourceDirHandle}
-        team={pipelineConfig.targetTeamName}
-        gate={portfolioConfig.minSharpnessGate}
-        photos={rankedOutput.photos}
-        busy={busy}
-        loadImage={handleLoadImage}
-        confirm={() => handleEdit("Confirm final selection", rankedOutput.selectedPhotos
-          .filter((p) => p.operatorDecision === "auto")
-          .map((p) => ({ photoId: p.id, patch: {}, intents: [{ surface: "gallery", action: "confirm" }] })))}
-        review={(orderedIds) => setLoupeState({ photoId: orderedIds[0], orderedIds })}
       />
 
       <FunnelTelemetry
