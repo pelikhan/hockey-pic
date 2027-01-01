@@ -863,17 +863,23 @@ export function App() {
     const { workspace } = photoWorkspace;
     if (!workspace || !canOpenFolders()) return;
     setCaptureResumeQueued(false);
+    let before = progress;
     try {
       const source = await window.showDirectoryPicker!({ id: "hockey-pic-source", mode: "read" });
+      // The import reloads the games, so a run in progress would rank stale photos.
+      if (abortRef.current) {
+        handleCancel();
+        before = createCancelledProgress(before);
+      }
       setProgress((prev) => ({ ...prev, phase: "scanning", message: `Importing photos from "${source.name}"...` }));
       const summary = await photoWorkspace.importFrom(workspace, source);
       if (summary.files > 0) await loadSource(workspace.games, { workspace });
-      else setProgress(progress);
+      else setProgress(before);
       photoWorkspace.showImport(summary);
       const { title, notes } = describeImport(summary);
       (summary.failedFiles.length > 0 ? setAssertiveAnnouncement : setPoliteAnnouncement)([title, ...notes].join(" "));
     } catch (err) {
-      showWorkspaceProblem(err, progress);
+      showWorkspaceProblem(err, before);
     }
   };
 
@@ -1876,6 +1882,7 @@ export function App() {
         )}
         onOpenWorkspace={() => void handleOpenWorkspace()}
         onImportPhotos={() => void handleImportPhotos()}
+        runInFlight={runInFlight}
         onOpenLabelling={() => {
           void handleOpenLabelling();
         }}
