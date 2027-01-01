@@ -7,6 +7,7 @@ import {
   type MouseEvent,
 } from "react";
 import {
+  Activity,
   ArrowLeft,
   Check,
   ChevronLeft,
@@ -21,7 +22,13 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { ExifMetadata } from "../types";
+import {
+  DEFAULT_PIPELINE_CONFIG,
+  type BoundingBoxNormalized,
+  type ExifMetadata,
+  type Keypoint2D,
+  type Layer2PoseAnalysis,
+} from "../types";
 import { inspectPhotoContainer } from "../lib/canonContainer";
 import {
   applyRatingToLabel,
@@ -30,6 +37,7 @@ import {
   EVAL_TAG_META,
   EVAL_VERDICT_META,
   EVAL_VERDICTS,
+  normalizePrimaryPlayerNumber,
   readEvalLabelFromBlob,
   resolveEvalShortcut,
   summarizeEvalLabels,
@@ -37,11 +45,13 @@ import {
   updateLabelMetadata,
   writeEvalLabelToFileHandle,
   type EvalPhotoLabel,
+  type EvalPrimaryBox,
   type EvalReasonTag,
   type EvalVerdict,
 } from "../lib/evalLabels";
 import { shouldSkipEntryName } from "../lib/sdScanner";
 import { loadPreference, savePreference } from "../lib/storage";
+import { InferenceWorkerClient } from "../pipeline/workerClient";
 import { isTextEntry } from "./decisionGuard";
 import { ModalDialog } from "./ModalDialog";
 import { formatExif } from "./photoPresentation";
@@ -52,7 +62,35 @@ const AUTO_ADVANCE_PREF_KEY = "labelling-auto-advance";
 const SCAN_CONCURRENCY = 8;
 const MAX_OBJECT_URLS = 24;
 const FILMSTRIP_RADIUS = 8;
+const POSE_DEBOUNCE_MS = 80;
+const MIN_POSE_KEYPOINT_SCORE = 0.3;
 const JPEG_EXT_RE = /\.(?:jpe?g)$/i;
+
+const POSE_SKELETON: ReadonlyArray<readonly [number, number]> = [
+  [0, 1], [0, 2], [1, 3], [2, 4],
+  [5, 6], [5, 7], [7, 9], [6, 8], [8, 10],
+  [5, 11], [6, 12], [11, 12],
+  [11, 13], [13, 15], [12, 14], [14, 16],
+];
+
+function toEvalPrimaryBox(
+  box: BoundingBoxNormalized | null | undefined,
+): EvalPrimaryBox | undefined {
+  if (!box || box.x2 <= box.x1 || box.y2 <= box.y1) return undefined;
+  const round = (v: number) => Math.round(Math.max(0, Math.min(1, v)) * 10000) / 10000;
+  return [round(box.x1), round(box.y1), round(box.x2), round(box.y2)];
+}
+
+function fromEvalPrimaryBox(
+  box: EvalPrimaryBox | undefined,
+): BoundingBoxNormalized | null {
+  if (!box) return null;
+  return { x1: box[0], y1: box[1], x2: box[2], y2: box[3] };
+}
+
+function isVisibleKeypoint(k: Keypoint2D | undefined): k is Keypoint2D {
+  return Boolean(k && k.score >= MIN_POSE_KEYPOINT_SCORE);
+}
 
 export type LabellingFilter = "all" | "unlabeled" | EvalVerdict;
 
@@ -149,11 +187,20 @@ export function LabellingWorkspace({
   const [statusMessage, setStatusMessage] = useState<string>("");
 
   const [jerseyDraft, setJerseyDraft] = useState("");
+  const [jerseyError, setJerseyError] = useState<string | null>(null);
   const [notesDraft, setNotesDraft] = useState("");
+
+  const [showPoseOverlay, setShowPoseOverlay] = useState(true);
+  const [currentPose, setCurrentPose] = useState<Layer2PoseAnalysis | null>(null);
+  const [poseState, setPoseState] = useState<"idle" | "running" | "done" | "error">("idle");
+  const [poseProgressText, setPoseProgressText] = useState("");
+  const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(null);
 
   const jerseyInputRef = useRef<HTMLInputElement>(null);
   const notesInputRef = useRef<HTMLTextAreaElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const inferenceClientRef = useRef<InferenceWorkerClient | null>(null);
+  const poseCacheRef = useRef<Map<string, Layer2PoseAnalysis>>(new Map());
 
   // Synchronous shadow map of latest labels so back-to-back updates in the same
   // tick (e.g. input onBlur followed immediately by clicking a verdict/tag)
@@ -194,7 +241,28 @@ export function LabellingWorkspace({
     urlCacheRef.current.clear();
   }, []);
 
-  useEffect(() => () => releaseAllUrls(), [releaseAllUrls]);
+  useEffect(
+    () => () => {
+      releaseAllUrls();
+      inferenceClientRef.current?.terminate();
+      inferenceClientRef.current = null;
+    },
+    [releaseAllUrls],
+  );
+
+  const getInferenceClient = useCallback((): InferenceWorkerClient | null => {
+    if (typeof Worker === "undefined") return null;
+    if (!inferenceClientRef.current) {
+      inferenceClientRef.current = new InferenceWorkerClient(
+        undefined,
+        (_modelId, percent, statusText) => {
+          const pct = Number.isFinite(percent) ? ` ${Math.round(percent)}%` : "";
+          setPoseProgressText(statusText ? `${statusText}${pct}` : `Loading pose model${pct}`);
+        },
+      );
+    }
+    return inferenceClientRef.current;
+  }, []);
 
   // Warn before closing tab while EXIF writes are still flushing.
   useEffect(() => {
@@ -208,6 +276,11 @@ export function LabellingWorkspace({
   useEffect(() => {
     let cancelled = false;
     releaseAllUrls();
+    poseCacheRef.current.clear();
+    setCurrentPose(null);
+    setPoseState("idle");
+    setPoseProgressText("");
+    setImageSize(null);
     setCurrentUrl(null);
     setItems([]);
     setCurrentId(null);
@@ -382,6 +455,67 @@ export function LabellingWorkspace({
     };
   }, [currentItem, currentIndex, visibleItems, ensureObjectUrl]);
 
+  // Run Layer 2 pose inference on the active preview photo (cached per photo ID)
+  // so the primary player is highlighted before the operator enters their number.
+  useEffect(() => {
+    if (!currentItem) {
+      setCurrentPose(null);
+      setPoseState("idle");
+      setPoseProgressText("");
+      return;
+    }
+    const cached = poseCacheRef.current.get(currentItem.id);
+    if (cached) {
+      setCurrentPose(cached);
+      setPoseState(cached.fallbackReason ? "error" : "done");
+      setPoseProgressText("");
+      return;
+    }
+    const client = getInferenceClient();
+    if (!client) {
+      setCurrentPose(null);
+      setPoseState("idle");
+      return;
+    }
+
+    let cancelled = false;
+    setCurrentPose(null);
+    setPoseState("running");
+    setPoseProgressText("");
+
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const file = await currentItem.handle.getFile();
+          if (cancelled) return;
+          const analysis = await client.runLayer2Pose(
+            currentItem.id,
+            file,
+            DEFAULT_PIPELINE_CONFIG.poseModelId,
+            undefined,
+            DEFAULT_PIPELINE_CONFIG.poseRefinementModelId,
+          );
+          poseCacheRef.current.set(currentItem.id, analysis);
+          if (!cancelled) {
+            setCurrentPose(analysis);
+            setPoseState(analysis.fallbackReason ? "error" : "done");
+            setPoseProgressText("");
+          }
+        } catch {
+          if (!cancelled) {
+            setPoseState("error");
+            setPoseProgressText("");
+          }
+        }
+      })();
+    }, POSE_DEBOUNCE_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [currentItem, getInferenceClient]);
+
   // Enqueue a serialized EXIF write for one photo.
   const enqueueExifWrite = useCallback(
     (photoId: string, handle: FileSystemFileHandle, label: EvalPhotoLabel | null) => {
@@ -447,8 +581,15 @@ export function LabellingWorkspace({
       description: string,
       options?: { recordUndo?: boolean; advance?: boolean },
     ) => {
+      const detectedPrimaryBox = toEvalPrimaryBox(
+        poseCacheRef.current.get(item.id)?.primarySubjectBox,
+      );
+      const labelToCommit: EvalPhotoLabel | null =
+        nextLabel && detectedPrimaryBox && !nextLabel.primaryBox
+          ? { ...nextLabel, primaryBox: detectedPrimaryBox }
+          : nextLabel;
       const previousLabel = getLatestLabel(item);
-      latestLabelsRef.current.set(item.id, nextLabel);
+      latestLabelsRef.current.set(item.id, labelToCommit);
       const recordUndo = options?.recordUndo ?? true;
       if (recordUndo) {
         setUndoStack((prev) => [
@@ -459,11 +600,11 @@ export function LabellingWorkspace({
 
       setItems((prev) =>
         prev.map((entry) =>
-          entry.id === item.id ? { ...entry, label: nextLabel } : entry,
+          entry.id === item.id ? { ...entry, label: labelToCommit } : entry,
         ),
       );
       setStatusMessage(description);
-      enqueueExifWrite(item.id, item.handle, nextLabel);
+      enqueueExifWrite(item.id, item.handle, labelToCommit);
 
       if (options?.advance && autoAdvance) {
         const nextItem = visibleItems[currentIndex + 1];
@@ -481,11 +622,23 @@ export function LabellingWorkspace({
     const latest = getLatestLabel(draft.item);
     const currentJersey = latest?.jersey ?? "";
     const currentNotes = latest?.notes ?? "";
-    const nextJersey = draft.jersey.trim();
+    const normalizedJersey = normalizePrimaryPlayerNumber(draft.jersey);
+    const nextJersey = normalizedJersey !== null ? normalizedJersey : currentJersey;
     const nextNotes = draft.notes.trim();
+    const detectedPrimaryBox = toEvalPrimaryBox(
+      poseCacheRef.current.get(draft.item.id)?.primarySubjectBox,
+    );
     if (nextJersey === currentJersey && nextNotes === currentNotes) return;
+    if (normalizedJersey !== null) {
+      draft.jersey = normalizedJersey;
+      if (currentItem?.id === draft.item.id) {
+        setJerseyDraft(normalizedJersey);
+        setJerseyError(null);
+      }
+    }
     const nextLabel = updateLabelMetadata(latest, {
       jersey: nextJersey,
+      primaryBox: detectedPrimaryBox,
       notes: nextNotes,
     });
     commitLabel(
@@ -493,7 +646,7 @@ export function LabellingWorkspace({
       nextLabel,
       `Updated details on ${draft.item.fileName}`,
     );
-  }, [commitLabel, getLatestLabel]);
+  }, [commitLabel, currentItem?.id, getLatestLabel]);
 
   // Flush any pending draft the moment an image leaves the preview (navigation,
   // filter change, auto-advance, or unmount) and hydrate drafts for the next photo.
@@ -505,7 +658,9 @@ export function LabellingWorkspace({
     const nextJersey = currentItem ? (getLatestLabel(currentItem)?.jersey ?? "") : "";
     const nextNotes = currentItem ? (getLatestLabel(currentItem)?.notes ?? "") : "";
     setJerseyDraft(nextJersey);
+    setJerseyError(null);
     setNotesDraft(nextNotes);
+    setImageSize(null);
     activeDraftRef.current = currentItem
       ? { item: currentItem, jersey: nextJersey, notes: nextNotes }
       : null;
@@ -777,6 +932,9 @@ export function LabellingWorkspace({
       case "toggle_auto_advance":
         toggleAutoAdvance();
         break;
+      case "toggle_pose_overlay":
+        setShowPoseOverlay((v) => !v);
+        break;
       case "focus":
         if (action.field === "jersey") jerseyInputRef.current?.focus();
         else notesInputRef.current?.focus();
@@ -898,6 +1056,17 @@ export function LabellingWorkspace({
           <div className="labelling__actions">
             <button
               type="button"
+              className={`button${showPoseOverlay ? " button--primary" : ""}`}
+              aria-pressed={showPoseOverlay}
+              onClick={() => setShowPoseOverlay((v) => !v)}
+              title="Toggle primary player pose overlay (Shortcut: K)"
+            >
+              <Activity size={14} aria-hidden="true" />
+              <span>Pose</span>
+              <kbd>K</kbd>
+            </button>
+            <button
+              type="button"
               className={`button${autoAdvance ? " button--primary" : ""}`}
               aria-pressed={autoAdvance}
               onClick={toggleAutoAdvance}
@@ -1009,10 +1178,8 @@ export function LabellingWorkspace({
               onClick={handleStageClick}
             >
               {currentUrl ? (
-                <img
-                  src={currentUrl}
-                  alt={currentItem.relativePath}
-                  className="labelling__image"
+                <div
+                  className="labelling__media-frame"
                   style={
                     zoomed
                       ? {
@@ -1021,8 +1188,126 @@ export function LabellingWorkspace({
                         }
                       : undefined
                   }
-                  draggable={false}
-                />
+                >
+                  <img
+                    src={currentUrl}
+                    alt={currentItem.relativePath}
+                    className="labelling__image"
+                    draggable={false}
+                    onLoad={(event) => {
+                      const img = event.currentTarget;
+                      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                        setImageSize({ width: img.naturalWidth, height: img.naturalHeight });
+                      }
+                    }}
+                  />
+                  {showPoseOverlay && imageSize && (() => {
+                    const primaryBox =
+                      currentPose?.primarySubjectBox ??
+                      fromEvalPrimaryBox(currentItem.label?.primaryBox);
+                    const keypoints = currentPose?.primaryKeypoints ?? null;
+                    const jerseyBox = currentPose?.jerseyCropBox ?? null;
+                    if (!primaryBox && !keypoints) return null;
+                    const { width, height } = imageSize;
+                    const unit = Math.max(width, height);
+                    const strokeW = Math.max(2, unit * 0.0025);
+                    const fontSize = Math.max(12, unit * 0.016);
+                    const normalizedDraft = normalizePrimaryPlayerNumber(jerseyDraft);
+                    const activeNumber =
+                      normalizedDraft && normalizedDraft.length > 0
+                        ? normalizedDraft
+                        : currentItem.label?.jersey ?? "";
+                    const badgeLabel = activeNumber
+                      ? `Primary · #${activeNumber}`
+                      : "Primary";
+                    return (
+                      <svg
+                        className="labelling__pose-overlay"
+                        viewBox={`0 0 ${width} ${height}`}
+                        preserveAspectRatio="none"
+                        aria-hidden="true"
+                      >
+                        {primaryBox && (() => {
+                          const x = primaryBox.x1 * width;
+                          const y = primaryBox.y1 * height;
+                          const bw = (primaryBox.x2 - primaryBox.x1) * width;
+                          const bh = (primaryBox.y2 - primaryBox.y1) * height;
+                          const padX = fontSize * 0.55;
+                          const tagH = fontSize * 1.55;
+                          const tagW = badgeLabel.length * fontSize * 0.62 + padX * 2;
+                          const tagY = Math.max(0, y - tagH - strokeW);
+                          return (
+                            <g className="labelling__pose-primary">
+                              <rect
+                                x={x}
+                                y={y}
+                                width={bw}
+                                height={bh}
+                                strokeWidth={strokeW}
+                                rx={strokeW * 2}
+                              />
+                              <rect
+                                className="labelling__pose-tag-bg"
+                                x={x}
+                                y={tagY}
+                                width={tagW}
+                                height={tagH}
+                                rx={strokeW * 1.5}
+                              />
+                              <text
+                                className="labelling__pose-tag-text"
+                                x={x + padX}
+                                y={tagY + tagH * 0.72}
+                                fontSize={fontSize}
+                              >
+                                {badgeLabel}
+                              </text>
+                            </g>
+                          );
+                        })()}
+                        {jerseyBox && (
+                          <rect
+                            className="labelling__pose-jersey"
+                            x={jerseyBox.x1 * width}
+                            y={jerseyBox.y1 * height}
+                            width={(jerseyBox.x2 - jerseyBox.x1) * width}
+                            height={(jerseyBox.y2 - jerseyBox.y1) * height}
+                            strokeWidth={strokeW * 0.75}
+                            strokeDasharray={`${strokeW * 3} ${strokeW * 2}`}
+                          />
+                        )}
+                        {keypoints && (
+                          <g className="labelling__pose-skeleton" strokeWidth={strokeW}>
+                            {POSE_SKELETON.map(([a, b]) => {
+                              const from = keypoints[a];
+                              const to = keypoints[b];
+                              if (!isVisibleKeypoint(from) || !isVisibleKeypoint(to)) return null;
+                              return (
+                                <line
+                                  key={`${a}-${b}`}
+                                  x1={from.x * width}
+                                  y1={from.y * height}
+                                  x2={to.x * width}
+                                  y2={to.y * height}
+                                />
+                              );
+                            })}
+                            {keypoints.map((k, i) =>
+                              isVisibleKeypoint(k) ? (
+                                <circle
+                                  key={i}
+                                  cx={k.x * width}
+                                  cy={k.y * height}
+                                  r={Math.max(3, unit * 0.004)}
+                                />
+                              ) : null,
+                            )}
+                          </g>
+                        )}
+                      </svg>
+                    );
+                  })()}
+                </div>
               ) : (
                 <div className="muted">Loading photo…</div>
               )}
@@ -1046,6 +1331,19 @@ export function LabellingWorkspace({
                 {currentItem.exif && (
                   <span className="muted">{formatExif(currentItem.exif)}</span>
                 )}
+                <span className={`labelling__pose-pill labelling__pose-pill--${poseState}`}>
+                  {poseState === "running"
+                    ? poseProgressText || "Running pose…"
+                    : poseState === "done"
+                      ? currentPose?.primarySubjectBox
+                        ? currentPose.playerCount > 1
+                          ? `Pose: Primary of ${currentPose.playerCount}`
+                          : "Pose: Primary detected"
+                        : "Pose: No player"
+                      : poseState === "error"
+                        ? "Pose unavailable"
+                        : "Pose ready"}
+                </span>
                 <span
                   className={`labelling__save-pill labelling__save-pill--${currentSaveState}`}
                   role="status"
@@ -1254,32 +1552,82 @@ export function LabellingWorkspace({
             <section className="labelling__section labelling__details">
               <div className="field">
                 <label htmlFor="eval-jersey-input">
-                  Jersey # <kbd>J</kbd>
+                  Primary player # <kbd>J</kbd>
                 </label>
-                <input
-                  id="eval-jersey-input"
-                  ref={jerseyInputRef}
-                  type="text"
-                  maxLength={16}
-                  placeholder="e.g. 17 or G31"
-                  value={jerseyDraft}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    setJerseyDraft(value);
-                    if (activeDraftRef.current?.item.id === currentItem.id) {
-                      activeDraftRef.current.jersey = value;
-                    }
-                  }}
-                  onBlur={() => commitDraftFields({ jersey: jerseyDraft })}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      commitDraftFields({ jersey: jerseyDraft });
-                      event.currentTarget.blur();
-                      stageRef.current?.focus();
-                    }
-                  }}
-                />
+                <div className="labelling__jersey-row">
+                  <input
+                    id="eval-jersey-input"
+                    ref={jerseyInputRef}
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    maxLength={4}
+                    placeholder="Primary # (e.g. 17 or 00)"
+                    aria-invalid={Boolean(jerseyError) || undefined}
+                    aria-describedby={jerseyError ? "eval-jersey-error" : "eval-jersey-hint"}
+                    value={jerseyDraft}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setJerseyDraft(value);
+                      if (activeDraftRef.current?.item.id === currentItem.id) {
+                        activeDraftRef.current.jersey = value;
+                      }
+                      if (normalizePrimaryPlayerNumber(value) !== null) {
+                        setJerseyError(null);
+                      }
+                    }}
+                    onFocus={(event) => event.currentTarget.select()}
+                    onBlur={() => {
+                      const normalized = normalizePrimaryPlayerNumber(jerseyDraft);
+                      if (normalized === null) {
+                        setJerseyError("Enter a single primary player number (0–99 or 00).");
+                        return;
+                      }
+                      setJerseyError(null);
+                      setJerseyDraft(normalized);
+                      commitDraftFields({ jersey: normalized });
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        const normalized = normalizePrimaryPlayerNumber(jerseyDraft);
+                        if (normalized === null) {
+                          setJerseyError("Enter a single primary player number (0–99 or 00).");
+                          return;
+                        }
+                        setJerseyError(null);
+                        setJerseyDraft(normalized);
+                        commitDraftFields({ jersey: normalized });
+                        event.currentTarget.blur();
+                        stageRef.current?.focus();
+                      }
+                    }}
+                  />
+                  {jerseyDraft && (
+                    <button
+                      type="button"
+                      className="button labelling__jersey-clear"
+                      title="Clear primary player number"
+                      aria-label="Clear primary player number"
+                      onClick={() => {
+                        setJerseyError(null);
+                        setJerseyDraft("");
+                        commitDraftFields({ jersey: "" });
+                      }}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                {jerseyError ? (
+                  <p id="eval-jersey-error" className="labelling__field-error" role="alert">
+                    {jerseyError}
+                  </p>
+                ) : (
+                  <p id="eval-jersey-hint" className="muted labelling__field-hint">
+                    Primary player only (highlighted in pose overlay).
+                  </p>
+                )}
               </div>
               <div className="field">
                 <label htmlFor="eval-notes-input">
@@ -1337,8 +1685,9 @@ export function LabellingWorkspace({
                 <div><dt><kbd>N</kbd></dt><dd>Jump to next unlabeled</dd></div>
                 <div><dt><kbd>Home</kbd> / <kbd>End</kbd></dt><dd>First / last photo</dd></div>
                 <div><dt><kbd>Z</kbd></dt><dd>Toggle 2.5× zoom</dd></div>
+                <div><dt><kbd>K</kbd></dt><dd>Toggle primary pose overlay</dd></div>
                 <div><dt><kbd>A</kbd></dt><dd>Toggle auto-advance</dd></div>
-                <div><dt><kbd>J</kbd> / <kbd>#</kbd></dt><dd>Focus Jersey # input</dd></div>
+                <div><dt><kbd>J</kbd> / <kbd>#</kbd></dt><dd>Focus Primary player # input</dd></div>
                 <div><dt><kbd>/</kbd></dt><dd>Focus Notes input</dd></div>
                 <div><dt><kbd>⌘Z</kbd></dt><dd>Undo last change</dd></div>
               </dl>

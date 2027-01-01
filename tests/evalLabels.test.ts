@@ -9,6 +9,7 @@ import {
   EVAL_LABEL_SCHEMA,
   EVAL_TAG_META,
   EVAL_VERDICT_META,
+  normalizePrimaryPlayerNumber,
   readEvalLabelFromBlob,
   readEvalLabelFromJpegBytes,
   resolveEvalShortcut,
@@ -378,9 +379,47 @@ describe("Labelling shortcuts, label helpers, and summaries", () => {
     expect(resolveEvalShortcut("ArrowRight")).toEqual({ type: "navigate", delta: 1 });
     expect(resolveEvalShortcut("n")).toEqual({ type: "jump", target: "next_unlabeled" });
     expect(resolveEvalShortcut("z")).toEqual({ type: "toggle_zoom" });
+    expect(resolveEvalShortcut("k")).toEqual({ type: "toggle_pose_overlay" });
     expect(resolveEvalShortcut("a")).toEqual({ type: "toggle_auto_advance" });
     expect(resolveEvalShortcut("#")).toEqual({ type: "focus", field: "jersey" });
     expect(resolveEvalShortcut("/")).toEqual({ type: "focus", field: "notes" });
+  });
+
+  it("normalizes single primary player numbers and rejects multi-player or non-numeric entries", () => {
+    expect(normalizePrimaryPlayerNumber("")).toBe("");
+    expect(normalizePrimaryPlayerNumber("  ")).toBe("");
+    expect(normalizePrimaryPlayerNumber("00")).toBe("00");
+    expect(normalizePrimaryPlayerNumber("#00")).toBe("00");
+    expect(normalizePrimaryPlayerNumber("0")).toBe("0");
+    expect(normalizePrimaryPlayerNumber("#07")).toBe("7");
+    expect(normalizePrimaryPlayerNumber(" 17 ")).toBe("17");
+    expect(normalizePrimaryPlayerNumber("99")).toBe("99");
+
+    expect(normalizePrimaryPlayerNumber("17, 23")).toBeNull();
+    expect(normalizePrimaryPlayerNumber("17 23")).toBeNull();
+    expect(normalizePrimaryPlayerNumber("G31")).toBeNull();
+    expect(normalizePrimaryPlayerNumber("100")).toBeNull();
+    expect(normalizePrimaryPlayerNumber("abc")).toBeNull();
+  });
+
+  it("persists primaryBox alongside primary player number across label updates and EXIF round-trips", () => {
+    const base = updateLabelMetadata(null, {
+      jersey: "17",
+      primaryBox: [0.2156, 0.1422, 0.6189, 0.8911],
+    });
+    expect(base?.jersey).toBe("17");
+    expect(base?.primaryBox).toEqual([0.2156, 0.1422, 0.6189, 0.8911]);
+
+    const rated = applyRatingToLabel(
+      applyVerdictToLabel(base, "good", "2026-04-01T00:00:00.000Z"),
+      5,
+      "2026-04-01T00:00:01.000Z",
+    );
+    expect(rated.primaryBox).toEqual([0.2156, 0.1422, 0.6189, 0.8911]);
+
+    const jpeg = buildExifJpeg({ littleEndian: true, includeExifIfd: true });
+    const written = writeEvalLabelToJpegBytes(jpeg, rated);
+    expect(readEvalLabelFromJpegBytes(written.bytes)).toEqual(rated);
   });
 
   it("updates labels cleanly and aggregates summaries and off-balance maps", () => {

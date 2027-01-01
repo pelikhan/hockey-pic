@@ -191,14 +191,43 @@ export const EVAL_VERDICT_META: Readonly<
   },
 };
 
+export type EvalPrimaryBox = [number, number, number, number];
+
 export interface EvalPhotoLabel {
   schema: typeof EVAL_LABEL_SCHEMA;
   verdict: EvalVerdict;
   rating?: number;
   tags: EvalReasonTag[];
   jersey?: string;
+  primaryBox?: EvalPrimaryBox;
   notes?: string;
   updatedAt: string;
+}
+
+/**
+ * Normalizes a single primary player jersey number for Labelling Mode.
+ * - Empty / whitespace returns `""` (clears the number).
+ * - Strips leading `#` and whitespace.
+ * - Accepts `"00"`, `"0"`, or `"1"`–`"99"` (normalizing `"07"` → `"7"`).
+ * - Returns `null` for non-numeric or multi-player inputs.
+ */
+export function normalizePrimaryPlayerNumber(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^#+\s*/, "").trim();
+  if (!cleaned) return "";
+  if (cleaned === "00") return "00";
+  if (!/^\d{1,2}$/.test(cleaned)) return null;
+  const num = Number.parseInt(cleaned, 10);
+  if (!Number.isFinite(num) || num < 0 || num > 99) return null;
+  return String(num);
+}
+
+function normalizePrimaryBox(raw: unknown): EvalPrimaryBox | undefined {
+  if (!Array.isArray(raw) || raw.length !== 4) return undefined;
+  const nums = raw.map((v) => (typeof v === "number" && Number.isFinite(v) ? v : Number.NaN));
+  if (nums.some((n) => Number.isNaN(n))) return undefined;
+  const [x1, y1, x2, y2] = nums.map((n) => Math.round(Math.max(0, Math.min(1, n)) * 10000) / 10000) as EvalPrimaryBox;
+  if (x2 <= x1 || y2 <= y1) return undefined;
+  return [x1, y1, x2, y2];
 }
 
 export interface EvalLabelSummary {
@@ -241,6 +270,8 @@ export function normalizeEvalLabel(raw: unknown): EvalPhotoLabel | null {
     if (clean) jersey = clean;
   }
 
+  const primaryBox = normalizePrimaryBox(obj.primaryBox);
+
   let notes: string | undefined;
   if (typeof obj.notes === "string") {
     const clean = obj.notes.trim().slice(0, 500);
@@ -260,6 +291,7 @@ export function normalizeEvalLabel(raw: unknown): EvalPhotoLabel | null {
   };
   if (rating !== undefined) out.rating = rating;
   if (jersey !== undefined) out.jersey = jersey;
+  if (primaryBox !== undefined) out.primaryBox = primaryBox;
   if (notes !== undefined) out.notes = notes;
   return out;
 }
@@ -274,6 +306,7 @@ export function createEvalLabel(
     tags: overrides?.tags ?? [],
     rating: overrides?.rating,
     jersey: overrides?.jersey,
+    primaryBox: overrides?.primaryBox,
     notes: overrides?.notes,
     updatedAt: overrides?.updatedAt ?? new Date().toISOString(),
   });
@@ -299,6 +332,7 @@ export function applyVerdictToLabel(
     rating: current.rating,
     tags: current.tags,
     jersey: current.jersey,
+    primaryBox: current.primaryBox,
     notes: current.notes,
     updatedAt: now,
   });
@@ -316,6 +350,7 @@ export function applyRatingToLabel(
     rating: clamped,
     tags: current?.tags ?? [],
     jersey: current?.jersey,
+    primaryBox: current?.primaryBox,
     notes: current?.notes,
     updatedAt: now,
   });
@@ -336,6 +371,7 @@ export function toggleTagOnLabel(
     rating: current?.rating,
     tags: nextTags,
     jersey: current?.jersey,
+    primaryBox: current?.primaryBox,
     notes: current?.notes,
     updatedAt: now,
   });
@@ -343,16 +379,18 @@ export function toggleTagOnLabel(
 
 export function updateLabelMetadata(
   current: EvalPhotoLabel | null,
-  patch: { jersey?: string; notes?: string },
+  patch: { jersey?: string; primaryBox?: EvalPrimaryBox; notes?: string },
   now = new Date().toISOString(),
 ): EvalPhotoLabel | null {
   const jersey = patch.jersey !== undefined ? patch.jersey.trim() : current?.jersey;
+  const primaryBox = patch.primaryBox !== undefined ? patch.primaryBox : current?.primaryBox;
   const notes = patch.notes !== undefined ? patch.notes.trim() : current?.notes;
   if (!current && !jersey && !notes) return null;
   return createEvalLabel(current?.verdict ?? "maybe", {
     rating: current?.rating,
     tags: current?.tags ?? [],
     jersey: jersey || undefined,
+    primaryBox,
     notes: notes || undefined,
     updatedAt: now,
   });
@@ -367,6 +405,7 @@ export type EvalShortcutAction =
   | { type: "jump"; target: "first" | "last" | "next_unlabeled" }
   | { type: "toggle_zoom" }
   | { type: "toggle_auto_advance" }
+  | { type: "toggle_pose_overlay" }
   | { type: "focus"; field: "jersey" | "notes" }
   | { type: "toggle_help" };
 
@@ -394,6 +433,7 @@ export function resolveEvalShortcut(key: string): EvalShortcutAction | null {
   if (lower === "n") return { type: "jump", target: "next_unlabeled" };
   if (lower === "z") return { type: "toggle_zoom" };
   if (lower === "a") return { type: "toggle_auto_advance" };
+  if (lower === "k") return { type: "toggle_pose_overlay" };
   if (lower === "j") return { type: "focus", field: "jersey" };
 
   const tag = TAG_BY_SHORTCUT.get(lower);
