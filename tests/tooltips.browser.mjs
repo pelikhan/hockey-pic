@@ -18,6 +18,40 @@ async function openSyntheticStudio(page, server, query = "") {
   await page.goto(new URL(`${fixture}${query}`, server.resolvedUrls.local[0]).href);
 }
 
+test("Studio cursors distinguish clickable, disabled, and text controls", async t => {
+  const server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
+  t.after(() => server.close());
+  await server.listen();
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(8000);
+  await openSyntheticStudio(page, server, "?gallery");
+
+  const cursor = control => control.evaluate(el => getComputedStyle(el).cursor);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const shortcuts = page.locator(".shortcut-settings > summary");
+  assert.equal(await cursor(shortcuts), "pointer");
+  await shortcuts.click();
+  assert.equal(await cursor(button("Save shortcuts")), "pointer");
+  await shortcuts.click();
+
+  assert.equal(await cursor(page.locator(".card__open").first()), "pointer");
+  assert.equal(await cursor(button("List view")), "pointer");
+  assert.equal(await cursor(button("Cancel")), "not-allowed");
+  assert.equal(await cursor(page.getByLabel("Sort", { exact: true })), "pointer");
+
+  const search = page.getByRole("searchbox", { name: "Search photos" });
+  assert.equal(await cursor(search), "text");
+  await button("List view").click();
+  const selectAll = page.locator("label.check").filter({ hasText: "Select all" });
+  const checkbox = selectAll.getByRole("checkbox");
+  for (const control of [selectAll, checkbox]) assert.equal(await cursor(control), "pointer");
+  await search.fill("no matching photo");
+  await page.getByText("No photos match").waitFor();
+  for (const control of [selectAll, checkbox]) assert.equal(await cursor(control), "not-allowed");
+});
+
 test("List view sorts micro previews and edits only checked results as one undo step", async t => {
   const server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
   t.after(() => server.close());

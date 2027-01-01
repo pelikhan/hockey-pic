@@ -157,6 +157,29 @@ textarea {
   color: inherit;
 }
 
+:any-link,
+button,
+summary,
+select,
+input:where([type="checkbox"], [type="radio"], [type="file"]),
+label:has(input:where([type="checkbox"], [type="radio"], [type="file"])) {
+  cursor: pointer;
+}
+
+input:where([type="range"]) {
+  cursor: ew-resize;
+}
+
+:disabled,
+[aria-disabled="true"],
+label:has(input:where([type="checkbox"], [type="radio"], [type="file"]):disabled) {
+  cursor: not-allowed;
+}
+
+input[type="file"]::file-selector-button {
+  cursor: inherit;
+}
+
 abbr[title] {
   text-decoration: none;
 }
@@ -291,7 +314,6 @@ kbd {
   border-radius: var(--radius-s);
   background: var(--surface-3);
   font-weight: 500;
-  cursor: default;
   transition: background-color 120ms var(--ease);
 }
 
@@ -799,7 +821,6 @@ input[type="range"]::-webkit-slider-thumb {
   padding: 0;
   background: none;
   font: inherit;
-  cursor: pointer;
 }
 
 .app-header__links a,
@@ -960,7 +981,6 @@ input[type="range"]::-webkit-slider-thumb {
   content: "";
   position: absolute;
   inset: 0;
-  cursor: pointer;
 }
 
 .funnel__kept:not([aria-disabled="true"]):hover::after,
@@ -972,10 +992,6 @@ input[type="range"]::-webkit-slider-thumb {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 
-.funnel__kept[aria-disabled="true"] {
-  cursor: default;
-}
-
 .funnel__note .tip-anchor {
   position: relative;
   z-index: 1;
@@ -983,7 +999,6 @@ input[type="range"]::-webkit-slider-thumb {
 
 .funnel__note .text-button {
   position: relative;
-  cursor: pointer;
 }
 
 .funnel__dropped-text,
@@ -1007,7 +1022,6 @@ input[type="range"]::-webkit-slider-thumb {
 
 .funnel__capture-actions .text-button:disabled {
   color: inherit;
-  cursor: default;
   text-decoration: none;
 }
 
@@ -1164,7 +1178,6 @@ input[type="range"]::-webkit-slider-thumb {
   color: inherit;
   font: inherit;
   text-align: start;
-  cursor: pointer;
 }
 
 .recent button:hover {
@@ -1279,7 +1292,6 @@ button.timeline__slot {
   border: 0;
   border-radius: 0;
   background: none;
-  cursor: pointer;
 }
 
 button.timeline__slot:hover {
@@ -1443,7 +1455,6 @@ button.timeline__slot:focus-visible {
   border-radius: var(--radius-s);
   font-weight: 600;
   list-style: none;
-  cursor: pointer;
 }
 
 .controls__toggle::-webkit-details-marker {
@@ -1599,7 +1610,6 @@ details[open] > .controls__toggle svg {
   border-radius: var(--radius-m);
   background: var(--surface-1);
   color: var(--text-1);
-  cursor: pointer;
   font-size: 0.8rem;
   list-style: none;
   white-space: nowrap;
@@ -2823,7 +2833,6 @@ details[open] > .controls__toggle svg {
   background: var(--surface-3);
   color: var(--text-1);
   font-weight: 500;
-  cursor: default;
   transition: background-color 120ms var(--ease);
 }
 
@@ -3521,7 +3530,6 @@ details[open] > .controls__toggle svg {
   background: var(--surface-2);
   color: var(--text-1);
   font-size: 0.75rem;
-  cursor: pointer;
 }
 
 .pano-presets button[aria-pressed="true"] {

@@ -360,7 +360,6 @@
   border: 1px solid var(--line-specular);
   background: var(--surface-2);
   color: var(--text-2);
-  cursor: pointer;
   font-size: 0.72rem;
 }
 
@@ -429,7 +428,6 @@
   background: var(--surface-2);
   color: var(--text-1);
   font-weight: 600;
-  cursor: pointer;
 }
 
 .labelling__verdict-btn:hover:not(:disabled) {
@@ -438,7 +436,6 @@
 
 .labelling__verdict-btn:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .labelling__verdict-btn--good.is-active {
@@ -492,7 +489,6 @@
   background: var(--surface-2);
   color: var(--text-1);
   font-size: 0.76rem;
-  cursor: pointer;
 }
 
 .labelling__tag-btn:hover {
