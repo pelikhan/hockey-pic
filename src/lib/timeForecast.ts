@@ -86,12 +86,14 @@ export function forecastRun({
     if (photo.layer3 && photo.layer3.siglipActionScore !== null) scored += 1;
     if (photo.layer3?.vlmAnalyzed) read += 1;
   }
+  const rawPoseTotal = p.layer2PlannedTotal ?? p.layer2Total;
   const poseTotal =
-    at > 1 || (!isBeforeRun && p.layer2Total > 0)
-      ? p.layer2Total
+    at > 1 || (!isBeforeRun && rawPoseTotal > 0)
+      ? rawPoseTotal
       : layer2Limit(photos.length, config, portfolio);
+  const rawPlayerSharpTotal = p.playerSharpPlannedTotal ?? p.playerSharpTotal;
   const playerSharpTotal =
-    at > 2 || (!isBeforeRun && p.playerSharpTotal > 0) ? p.playerSharpTotal : poseTotal;
+    at > 2 || (!isBeforeRun && rawPlayerSharpTotal > 0) ? rawPlayerSharpTotal : poseTotal;
   const finalists = Math.min(playerSharpTotal, config.maxVlmCandidates);
   const jerseyLimit = rosterSize === 0 ? 0 : Math.min(
     config.maxVlmCandidates,
@@ -105,8 +107,9 @@ export function forecastRun({
   const focusDone =
     !isBeforeRun && at <= 2 ? Math.max(playerSharpChecked, p.playerSharpCompleted) : playerSharpChecked;
   const actionDone = !isBeforeRun && at <= 4 ? Math.max(scored, p.layer3Completed) : scored;
+  const rawActionTotal = p.layer3PlannedTotal ?? p.layer3Total;
   const actionTotal =
-    at === 4 ? p.layer3Total : !isBeforeRun && p.layer3Total > 0 ? p.layer3Total : finalists;
+    at === 4 ? p.layer3Total : !isBeforeRun && rawActionTotal > 0 ? rawActionTotal : finalists;
   const work: Record<TimedStage, number> = {
     previews: left(0, photos.length, p.layer1Completed, measured),
     pose: left(1, poseTotal, p.layer2Completed, poseDone),

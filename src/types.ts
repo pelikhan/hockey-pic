@@ -123,6 +123,28 @@ export interface DiscoveredAsset {
 
 export type EnhanceCropMode = "original" | "adaptive" | "none";
 
+export type CropAggressiveness =
+  | "conservative"
+  | "balanced"
+  | "aggressive"
+  | "very_aggressive";
+
+export const DEFAULT_CROP_AGGRESSIVENESS: CropAggressiveness = "balanced";
+
+export const CROP_AGGRESSIVENESS_LEVELS: readonly CropAggressiveness[] = [
+  "conservative",
+  "balanced",
+  "aggressive",
+  "very_aggressive",
+] as const;
+
+export const CROP_AGGRESSIVENESS_LABELS: Record<CropAggressiveness, string> = {
+  conservative: "Conservative",
+  balanced: "Balanced",
+  aggressive: "Aggressive",
+  very_aggressive: "Very aggressive",
+};
+
 export interface SecondaryPlayerBox {
   box: BoundingBoxNormalized;
   score: number;
@@ -131,6 +153,10 @@ export interface SecondaryPlayerBox {
 
 export interface SmartCropInput {
   mode: EnhanceCropMode;
+  /** Global cropping aggressiveness preset (defaults to "balanced"). */
+  aggressiveness?: CropAggressiveness;
+  /** Per-photo operator tightness adjustment in [-100, +100] (negative = looser, positive = tighter). */
+  cropAdjustment?: number;
   layer2: Layer2PoseAnalysis | null;
   actions?: HockeyAction[];
   iso?: number | null;
@@ -154,6 +180,8 @@ export interface AutoCropResult {
   zoomFactor: number;
   aspectRatio: number;
   mode: EnhanceCropMode;
+  aggressiveness?: CropAggressiveness;
+  cropAdjustment?: number;
 }
 
 export type BackgroundBlurMode = "auto" | "on" | "off";
@@ -934,6 +962,10 @@ export interface PhotoRecord {
   operatorWrongTeam?: boolean;
   /** Operator opt-out: keep full frame in previews and Enhance export for this photo. */
   disableAutoCrop?: boolean;
+  /** Per-photo operator tightness adjustment in [-100, +100] (negative = looser, positive = tighter). */
+  cropAdjustment?: number;
+  /** Optional per-photo aspect mode override ("original" or "adaptive"); undefined follows global mode. */
+  cropModeOverride?: Exclude<EnhanceCropMode, "none">;
   /** Operator opt-out: keep single-subject auto-crop instead of group-aware crop. */
   disableGroupAutoCrop?: boolean;
   /** Operator group category override (null = no override; "incidental_group" = not a meaningful group). */
@@ -1122,14 +1154,30 @@ export interface PipelineProgress {
   layer1Completed: number;
   layer2Completed: number;
   layer2Total: number;
+  /** Whole-card expected Pose total used by full-run time forecasts while Capture is open. */
+  layer2PlannedTotal?: number;
+  /** Photos kept by Pose & Eyes so far (having preview + detected pose). */
+  poseSurvivors?: number;
+  /** Finalized captured photos dropped before or during Pose & Eyes (`not analyzed`). */
+  poseSkipped?: number;
   playerSharpCompleted: number;
   playerSharpTotal: number;
+  /** Whole-card expected Player Sharp total used by full-run time forecasts while Pose is open. */
+  playerSharpPlannedTotal?: number;
   playerSharpSurvivors: number;
   distinctCompleted: number;
+  /** Sharp posed candidates queued into Distinct so far (`<= playerSharpSurvivors`). */
+  distinctTotal?: number;
   distinctSurvivors: number;
   distinctDuplicates: number;
   layer3Completed: number;
   layer3Total: number;
+  /** Expected Action finalist budget for full-run time forecasts while Distinct is open. */
+  layer3PlannedTotal?: number;
+  /** Distinct survivors that have received Action / Jersey analysis (`layer3 !== null`). */
+  layer3Survivors?: number;
+  /** Finalized Distinct survivors skipped by the Action finalist cap (`not finalists`). */
+  layer3Dropped?: number;
   selectedCount: number;
   modelDownloadPercent: number | null;
   activeModelLabel: string | null;
@@ -1410,6 +1458,10 @@ export type InferenceWorkerRequest =
       photoId: string;
       imageBlob: Blob;
       jerseyCropBox: BoundingBoxNormalized | null;
+      /** Optional COCO-17 keypoints for upright-rectifying tilted jersey/nameplate ROIs. */
+      primaryKeypoints?: Keypoint2D[] | null;
+      /** Optional primary subject bounding box paired with `primaryKeypoints`. */
+      primarySubjectBox?: BoundingBoxNormalized | null;
       /** Null when the operator has not set what the team wears. */
       gameJersey: GameJersey | null;
       config: PipelineConfig;

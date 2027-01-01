@@ -7,11 +7,13 @@ import {
   isConfirmedMatch,
 } from "../src/lib/roster";
 import {
+  buildRectifiedJerseyDetailStripRgba,
   extractJerseyScanRois,
   scoreRosterCtcLogits,
   scoreRosterDigitSlots,
   warpRectifiedCropRgba,
 } from "../src/lib/jerseyRoi";
+import { parseRosterCsv as parseEditorRosterCsv } from "../src/components/rosterCsv";
 import {
   buildBurstTracklets,
   buildSlotFromObservations,
@@ -953,5 +955,157 @@ describe("Pan-compensated multi-player burst tracklets & cross-frame partial fus
     propagateCrossFrameHockeyIdentities([f0, f1], TEST_CONFIG, SAMPLE_ROSTER);
     // Right-side primary skater must NOT inherit left-side #14
     expect(f1.layer3?.detectedPlayers.find((p) => p.isPrimary)?.jerseyNumber).toBeNull();
+  });
+
+  it("builds rectified jersey detail strips only for tilted skaters and stays silent when upright", () => {
+    const width = 128;
+    const height = 128;
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < rgba.length; i += 4) {
+      rgba[i] = 40;
+      rgba[i + 1] = 110;
+      rgba[i + 2] = 70;
+      rgba[i + 3] = 255;
+    }
+
+    const makeKps = (tiltDx: number): Keypoint2D[] => {
+      const kps: Keypoint2D[] = Array.from({ length: 17 }, () => ({ x: 0.5, y: 0.5, score: 0.9 }));
+      kps[5] = { x: 0.36, y: 0.28, score: 0.92 }; // left_shoulder
+      kps[6] = { x: 0.64, y: 0.28 + tiltDx * 0.4, score: 0.92 }; // right_shoulder
+      kps[7] = { x: 0.28, y: 0.46, score: 0.85 }; // left_elbow
+      kps[8] = { x: 0.72, y: 0.46 + tiltDx * 0.4, score: 0.85 }; // right_elbow
+      kps[11] = { x: 0.36 + tiltDx, y: 0.68, score: 0.9 }; // left_hip
+      kps[12] = { x: 0.64 + tiltDx, y: 0.68 + tiltDx * 0.4, score: 0.9 }; // right_hip
+      return kps;
+    };
+
+    // Upright skater (< 8 deg lean) -> null strip so normal crops incur zero token overhead.
+    expect(buildRectifiedJerseyDetailStripRgba(rgba, width, height, makeKps(0))).toBeNull();
+
+    // Leaning skater (~28 deg torso lean) -> rectified detail strip matching crop width.
+    const tilted = buildRectifiedJerseyDetailStripRgba(
+      rgba,
+      width,
+      height,
+      makeKps(0.22),
+      { x1: 0.2, y1: 0.15, x2: 0.85, y2: 0.88 },
+    );
+    expect(tilted).not.toBeNull();
+    expect(tilted!.width).toBe(384);
+    expect(tilted!.height).toBeGreaterThan(32);
+    expect(tilted!.includedKinds).toContain("back_number");
+  });
+
+  it("is idempotent across incremental runs and lets later direct VLM reads override earlier partial deductions", () => {
+    const sharedBox = box(0.32, 0.22, 0.64, 0.86);
+    // Chunk 1: frame 0 has partial read ("8_" + "MA___NALD" -> #87 via Pass 0), frame 1 is unnumbered frontal.
+    const f0 = makePhoto("inc-0", {
+      burstId: "burst-inc",
+      burstIndex: 0,
+      burstSize: 3,
+      lastModified: 1_700_000_000_000,
+      layer2: makeLayer2({ primarySubjectBox: sharedBox, faceOrientation: "away" }),
+      layer3: makeEmptyLayer3({
+        detectedPlayers: [{ team: "Wildcats", jerseyNumber: null, confidence: 0.7, isPrimary: true }],
+        partialObservations: [
+          {
+            playerIndex: 0,
+            isPrimary: true,
+            team: "Wildcats",
+            partialDigits: "8_",
+            digitCountHint: 2,
+            nameplateText: "MA___NALD",
+            isGoalie: false,
+            confidence: 0.86,
+          },
+        ],
+      }),
+    });
+    const f1 = makePhoto("inc-1", {
+      burstId: "burst-inc",
+      burstIndex: 1,
+      burstSize: 3,
+      lastModified: 1_700_000_000_090,
+      layer2: makeLayer2({ primarySubjectBox: sharedBox, faceOrientation: "frontal" }),
+      layer3: makeEmptyLayer3({
+        detectedPlayers: [{ team: "Wildcats", jerseyNumber: null, confidence: 0.72, isPrimary: true }],
+      }),
+    });
+    const f2 = makePhoto("inc-2", {
+      burstId: "burst-inc",
+      burstIndex: 2,
+      burstSize: 3,
+      lastModified: 1_700_000_000_180,
+      layer2: makeLayer2({ primarySubjectBox: sharedBox, faceOrientation: "away" }),
+      layer3: null,
+    });
+
+    // Incremental run 1: f0 resolves to #87 (partial_deduction), f1 inherits #87 via Pass 1 tracklet.
+    const changed1 = propagateCrossFrameHockeyIdentities([f0, f1, f2], TEST_CONFIG, SAMPLE_ROSTER);
+    expect(changed1.map((p) => p.id).sort()).toEqual(["inc-0", "inc-1"]);
+    expect(f0.matchedPlayers[0]).toMatchObject({ jerseyNumber: "87", source: "partial_deduction" });
+    expect(f1.matchedPlayers[0]).toMatchObject({ jerseyNumber: "87", source: "partial_deduction" });
+
+    // Re-running with no changes is strictly idempotent (0 updates).
+    expect(propagateCrossFrameHockeyIdentities([f0, f1, f2], TEST_CONFIG, SAMPLE_ROSTER)).toEqual([]);
+
+    // Burst anchor selection: if #87 still lacks a confirmed read, f2 IS selected as an anchor;
+    // if #87 is already confirmed elsewhere, f2 is skipped.
+    expect(
+      selectBurstIdentityAnchorCandidates(
+        [f0, f1, f2],
+        TEST_CONFIG.targetTeamName,
+        SAMPLE_ROSTER,
+        4,
+        new Set(["87"]),
+      ).map((p) => p.id),
+    ).toEqual(["inc-2"]);
+    expect(
+      selectBurstIdentityAnchorCandidates(
+        [f0, f1, f2],
+        TEST_CONFIG.targetTeamName,
+        SAMPLE_ROSTER,
+        4,
+        new Set(["14"]),
+      ).map((p) => p.id),
+    ).toEqual([]);
+
+    // Chunk 2: f2 gets VLM-analyzed with a direct clean read of #88 (e.g. captaincy A + clean back number).
+    // Because f0/f1 were derived partial_deductions rather than direct reads, direct read #88 wins on f1!
+    f2.layer3 = makeEmptyLayer3({
+      detectedPlayers: [{ team: "Wildcats", jerseyNumber: "88", confidence: 0.96, isPrimary: true }],
+    });
+    propagateCrossFrameHockeyIdentities([f0, f1, f2], TEST_CONFIG, SAMPLE_ROSTER);
+    expect(f1.matchedPlayers[0]?.jerseyNumber).toBe("88");
+    expect(f1.matchedPlayers[0]?.source).toBe("burst_propagation");
+  });
+
+  it("parses optional nameplate and captaincy columns in editor CSV without polluting basic rows", () => {
+    const basic = parseEditorRosterCsv("team,jersey_number,player_name\nStars,7,\"Chen, Maya\"", "Stars");
+    expect(basic.errors).toEqual([]);
+    expect(basic.players).toEqual([{ team: "Stars", jerseyNumber: "7", playerName: "Chen, Maya" }]);
+
+    const rich = parseEditorRosterCsv(
+      "team,jersey_number,player_name,position,nameplate,captaincy\nWildcats,87,Riley MacDonald,F,MacDonald,A\nWildcats,14,Claire Desjardins,F,,Captain",
+      "Wildcats",
+    );
+    expect(rich.errors).toEqual([]);
+    expect(rich.players).toEqual([
+      {
+        team: "Wildcats",
+        jerseyNumber: "87",
+        playerName: "Riley MacDonald",
+        position: "F",
+        nameplate: "MACDONALD",
+        captaincy: "A",
+      },
+      {
+        team: "Wildcats",
+        jerseyNumber: "14",
+        playerName: "Claire Desjardins",
+        position: "F",
+        captaincy: "C",
+      },
+    ]);
   });
 });

@@ -76,19 +76,23 @@ export function currentStepIndex(p: PipelineProgress): number {
     case "layer3_vlm":
     case "roster_recovery":
       return 4;
-    default:
+    default: {
       if (!p.capturePaused && p.layer1Completed < p.totalDiscovered) return 0;
       if (p.layer2Completed < p.layer2Total) return 1;
       if (p.playerSharpTotal > 0 && p.playerSharpCompleted < p.playerSharpTotal) return 2;
+      const distinctTotal = p.distinctTotal ?? p.playerSharpSurvivors;
       if (
         p.distinctCompleted > 0 &&
-        p.distinctCompleted < (p.capturePaused ? p.layer1Completed : p.totalDiscovered)
+        distinctTotal > 0 &&
+        p.distinctCompleted < distinctTotal
       ) {
         return 3;
       }
       if (p.layer3Total > 0) return 4;
+      if (p.distinctCompleted > 0) return 3;
       if (p.playerSharpTotal > 0) return 2;
       return p.layer2Total > 0 ? 1 : 0;
+    }
   }
 }
 
@@ -104,11 +108,25 @@ export function summarizeFunnel(
   }
   const current = currentStepIndex(p);
   const captured = p.capturePaused ? p.layer1Completed : Math.max(p.totalDiscovered, photos.length);
-  // Use stage totals while the gallery is catching up to live progress.
-  if (p.phase === "layer2_player_sharp" || p.phase === "grouping_bursts") {
-    reached[0] = p.layer1Completed;
-    reached[1] = p.playerSharpTotal;
-    reached[2] = p.playerSharpSurvivors;
+
+  const poseLiveKept = p.poseSurvivors ?? (p.playerSharpTotal > 0 ? p.playerSharpTotal : p.layer2Completed);
+  const distinctTotal =
+    p.distinctTotal ??
+    (p.playerSharpSurvivors > 0
+      ? p.playerSharpSurvivors
+      : Math.max(p.distinctCompleted, p.distinctSurvivors + p.distinctDuplicates));
+
+  // Keep completed upstream steps monotonic while batched gallery snapshots catch up to live progress.
+  if (photos.length === 0 || p.phase !== "complete") {
+    reached[0] = Math.max(reached[0]!, p.layer1Completed);
+    reached[1] = Math.max(reached[1]!, poseLiveKept);
+    reached[2] = Math.max(reached[2]!, p.playerSharpSurvivors);
+    reached[3] = Math.max(reached[3]!, p.distinctSurvivors);
+    reached[4] = Math.max(reached[4]!, p.layer3Survivors ?? 0);
+    reached[5] = Math.max(reached[5]!, p.selectedCount);
+    for (let i = FUNNEL_STEPS.length - 2; i >= 0; i -= 1) {
+      reached[i] = Math.max(reached[i]!, reached[i + 1]!);
+    }
   }
 
   return FUNNEL_STEPS.map((id, i) => {
@@ -120,7 +138,7 @@ export function summarizeFunnel(
         status = "current";
       } else if (id === "player_sharp" && p.playerSharpTotal > 0 && p.playerSharpCompleted > 0) {
         status = "current";
-      } else if (id === "distinct" && p.distinctCompleted > 0) {
+      } else if (id === "distinct" && (p.distinctCompleted > 0 || (distinctTotal > 0 && p.distinctSurvivors + p.distinctDuplicates > 0))) {
         status = "current";
       } else if (
         id === "jersey" &&
@@ -132,17 +150,36 @@ export function summarizeFunnel(
     }
     const base = { id, status, done: null, total: null } as const;
     if (id === "captured") {
-      const reading = !p.capturePaused && (p.phase === "scanning" || p.phase === "paused");
-      return { ...base, kept: captured, dropped: null, done: reading ? p.layer1Completed : null, total: captured };
-    }
-    if (id === "distinct" && status === "current" && p.distinctCompleted > 0) {
+      const reading =
+        !p.capturePaused &&
+        status !== "done" &&
+        (p.phase === "scanning" || p.phase === "paused");
       return {
         ...base,
-        done: p.distinctCompleted,
+        kept: captured,
+        dropped: null,
+        done: reading ? p.layer1Completed : null,
         total: captured,
-        kept: p.distinctSurvivors,
-        dropped: p.distinctDuplicates,
       };
+    }
+    if (id === "pose") {
+      const progress =
+        p.layer2Total > 0
+          ? { done: p.layer2Completed, total: p.layer2Total }
+          : null;
+      if (status === "current" && progress) {
+        const hasPoseResult =
+          (p.poseSurvivors ?? 0) > 0 || p.layer2Completed > 0;
+        return {
+          ...base,
+          ...progress,
+          kept: hasPoseResult ? (p.poseSurvivors ?? p.layer2Completed) : null,
+          dropped: p.poseSkipped ?? null,
+        };
+      }
+      return status === "done"
+        ? { ...base, ...progress, kept: reached[i]!, dropped: reached[i - 1]! - reached[i]! }
+        : { ...base, ...progress, kept: null, dropped: null };
     }
     if (id === "player_sharp") {
       const progress =
@@ -154,22 +191,52 @@ export function summarizeFunnel(
           ...base,
           ...progress,
           kept: p.playerSharpSurvivors,
-          dropped: p.playerSharpCompleted - p.playerSharpSurvivors,
+          dropped: Math.max(0, p.playerSharpCompleted - p.playerSharpSurvivors),
         };
       }
       return status === "done"
         ? { ...base, ...progress, kept: reached[i]!, dropped: reached[i - 1]! - reached[i]! }
         : { ...base, ...progress, kept: null, dropped: null };
     }
-    const progress =
-      id === "pose" && p.layer2Total > 0
-        ? { done: p.layer2Completed, total: p.layer2Total }
-        : id === "jersey" && p.layer3Total > 0
+    if (id === "distinct") {
+      const progress =
+        distinctTotal > 0
+          ? { done: Math.min(p.distinctCompleted, distinctTotal), total: distinctTotal }
+          : null;
+      if (status === "current" && progress && p.distinctCompleted > 0) {
+        return {
+          ...base,
+          ...progress,
+          kept: p.distinctSurvivors,
+          dropped: p.distinctDuplicates,
+        };
+      }
+      return status === "done"
+        ? { ...base, ...progress, kept: reached[i]!, dropped: reached[i - 1]! - reached[i]! }
+        : { ...base, ...progress, kept: null, dropped: null };
+    }
+    if (id === "jersey") {
+      const progress =
+        p.layer3Total > 0
           ? { done: p.layer3Completed, total: p.layer3Total }
           : null;
+      if (status === "current" && progress) {
+        const hasLayer3Result =
+          (p.layer3Survivors ?? 0) > 0 || p.layer3Completed > 0;
+        return {
+          ...base,
+          ...progress,
+          kept: hasLayer3Result ? (p.layer3Survivors ?? p.layer3Completed) : null,
+          dropped: p.layer3Dropped ?? null,
+        };
+      }
+      return status === "done"
+        ? { ...base, ...progress, kept: reached[i]!, dropped: reached[i - 1]! - reached[i]! }
+        : { ...base, ...progress, kept: null, dropped: null };
+    }
     return status === "done"
-      ? { ...base, ...progress, kept: reached[i]!, dropped: reached[i - 1]! - reached[i]! }
-      : { ...base, ...progress, kept: null, dropped: null };
+      ? { ...base, kept: reached[i]!, dropped: reached[i - 1]! - reached[i]! }
+      : { ...base, kept: null, dropped: null };
   });
 }
 

@@ -792,6 +792,7 @@ button.platform-pill:hover {
   font-size: 0.6875rem;
 }
 
+.funnel__checked,
 .funnel__time {
   display: block;
 }
@@ -1229,8 +1230,18 @@ button.timeline__slot:focus-visible {
 }
 
 .range input,
-.range .hint {
+.range .hint,
+.range__ticks {
   grid-column: 1 / -1;
+}
+
+.range__ticks {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin-block: 2px 4px;
+  color: var(--text-2);
+  font-size: 0.625rem;
 }
 
 .range .hint {
@@ -2376,6 +2387,52 @@ button.timeline__slot:focus-visible {
 }
 
 .loupe__inspector h3 {
+  margin-block-end: 8px;
+}
+
+.loupe__crop-controls {
+  display: grid;
+  gap: 10px;
+  margin-block-end: 10px;
+}
+
+.loupe__crop-range {
+  margin-block-end: 0;
+}
+
+.loupe__crop-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.loupe__crop-presets button {
+  flex: 1 1 auto;
+  justify-content: center;
+  min-block-size: 26px;
+  padding: 2px 6px;
+  font-size: 0.75rem;
+}
+
+.loupe__crop-sublabel {
+  display: block;
+  color: var(--text-2);
+  font-size: 0.75rem;
+}
+
+.loupe__crop-ratio {
+  display: flex;
+  inline-size: 100%;
+}
+
+.loupe__crop-ratio button {
+  flex: 1 1 0;
+  justify-content: center;
+  padding-inline: 6px;
+  font-size: 0.75rem;
+}
+
+.loupe__crop-global {
   margin-block-end: 8px;
 }
 

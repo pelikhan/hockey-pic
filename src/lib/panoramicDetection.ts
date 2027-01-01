@@ -1486,15 +1486,23 @@ export function selectPanoramicVlmAnchor(photo: {
   layer2?: Layer2PoseAnalysis | null;
   panoramicAction?: PanoramicActionAnalysis | null;
   panoramicOverride?: PanoramicOperatorOverride;
-}): { box: BoundingBoxNormalized; jerseyColor: JerseyColor | null } | null {
+}): { box: BoundingBoxNormalized; jerseyColor: JerseyColor | null; detectionIndex?: number | null } | null {
   if (!isActivePanoramicPhoto(photo)) return null;
   const pano = photo.panoramicAction;
   if (!pano) return null;
   if (pano.perspective === "defensive" && pano.goalie) {
-    return { box: pano.goalie.box, jerseyColor: pano.goalie.jerseyColor ?? null };
+    return {
+      box: pano.goalie.box,
+      jerseyColor: pano.goalie.jerseyColor ?? null,
+      detectionIndex: pano.goalie.detectionIndex ?? null,
+    };
   }
   if (pano.perspective === "offensive" && pano.shooter) {
-    return { box: pano.shooter.box, jerseyColor: pano.shooter.jerseyColor ?? null };
+    return {
+      box: pano.shooter.box,
+      jerseyColor: pano.shooter.jerseyColor ?? null,
+      detectionIndex: pano.shooter.detectionIndex ?? null,
+    };
   }
   return null;
 }

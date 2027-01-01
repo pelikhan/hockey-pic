@@ -8,10 +8,12 @@ import {
 } from "react";
 import "./styles/studio.css";
 import {
+  DEFAULT_CROP_AGGRESSIVENESS,
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
   type BackgroundBlurMode,
+  type CropAggressiveness,
   type DiscoveredAsset,
   type EnhanceCropMode,
   type JerseyColor,
@@ -57,6 +59,7 @@ import { LearningSession } from "./learning/session";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
 import { computePhotoAutoCrop } from "./lib/smartCrop";
 import { evaluatePanoramicAction } from "./lib/panoramicDetection";
+import { propagateCrossFrameHockeyIdentities } from "./pipeline/identityPropagation";
 import { photosToSave } from "./lib/metadataSave";
 import { downloadPhotosImport } from "./lib/applePhotos";
 import {
@@ -74,6 +77,7 @@ import {
 import {
   assetAfterSave,
   clearAnalysis,
+  hasPreview,
   isPhotoBlurry,
   isProcessed,
   matchPhotoFiles,
@@ -143,22 +147,51 @@ function progressFromResults(photos: readonly PhotoRecord[]): PipelineProgress {
   const count = (has: (photo: PhotoRecord) => boolean) => photos.filter(has).length;
   const layer1Completed = count((p) => p.layer1 !== null);
   if (layer1Completed === 0) return createInitialProgress(photos.length);
-  const layer2Completed = count((p) => p.layer2 !== null);
+  const poseSurvivors = count((p) => hasPreview(p) && p.layer2 !== null);
+  const poseSkipped = count(
+    (p) => p.stageStatus !== "discovered" && (!hasPreview(p) || p.layer2 === null),
+  );
   const playerSharpCompleted = count((p) => p.layer2?.playerSharpnessChecked === true);
   const playerSharpSurvivors = count(
-    (p) => p.layer2?.playerSharpnessChecked === true && !isPhotoBlurry(p),
+    (p) => hasPreview(p) && p.layer2 !== null && !isPhotoBlurry(p),
   );
-  const layer3Completed = count((p) => p.layer3 !== null);
+  const distinctDuplicates = count(
+    (p) =>
+      hasPreview(p) &&
+      p.layer2 !== null &&
+      !isPhotoBlurry(p) &&
+      p.stageStatus === "burst_duplicate",
+  );
+  const distinctSurvivors = Math.max(0, playerSharpSurvivors - distinctDuplicates);
+  const distinctEvaluated = photos.some(
+    (p) => p.stageStatus === "burst_duplicate" || p.burstSize > 1 || p.layer3 !== null || p.selectedForGame,
+  );
+  const layer3Survivors = count(
+    (p) =>
+      hasPreview(p) &&
+      p.layer2 !== null &&
+      !isPhotoBlurry(p) &&
+      p.stageStatus !== "burst_duplicate" &&
+      p.layer3 !== null,
+  );
   return {
     ...createInitialProgress(photos.length),
     layer1Completed,
-    layer2Completed,
-    layer2Total: layer2Completed,
+    layer2Completed: poseSurvivors,
+    layer2Total: poseSurvivors,
+    poseSurvivors,
+    poseSkipped,
     playerSharpCompleted,
-    playerSharpTotal: playerSharpCompleted,
+    playerSharpTotal: poseSurvivors,
     playerSharpSurvivors,
-    layer3Completed,
-    layer3Total: layer3Completed,
+    distinctCompleted: distinctEvaluated ? playerSharpSurvivors : 0,
+    distinctTotal: playerSharpSurvivors,
+    distinctSurvivors: distinctEvaluated ? distinctSurvivors : 0,
+    distinctDuplicates: distinctEvaluated ? distinctDuplicates : 0,
+    layer3Completed: layer3Survivors,
+    layer3Total: layer3Survivors,
+    layer3Survivors,
+    layer3Dropped: layer3Survivors > 0 ? Math.max(0, distinctSurvivors - layer3Survivors) : undefined,
     selectedCount: count((p) => p.selectedForGame),
   };
 }
@@ -262,6 +295,9 @@ export function App() {
   const [enhancedFolder, setEnhancedFolder] = useState<FileSystemDirectoryHandle | null>(null);
   const [enhanceAfterRun, setEnhanceAfterRun] = useState(false);
   const [enhanceCropMode, setEnhanceCropMode] = useState<EnhanceCropMode>("original");
+  const [cropAggressiveness, setCropAggressiveness] = useState<CropAggressiveness>(
+    DEFAULT_CROP_AGGRESSIVENESS,
+  );
   const [backgroundBlur, setBackgroundBlur] = useState<BackgroundBlurMode>("off");
   const [pendingEnhancement, setPendingEnhancement] = useState<FileSystemDirectoryHandle | null>(null);
   const saveAbortRef = useRef<AbortController | null>(null);
@@ -300,11 +336,14 @@ export function App() {
     let active = true;
     void (async () => {
       let restoredCropMode: EnhanceCropMode = "original";
+      let restoredCropAggressiveness: CropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS;
       try {
         const settings = await loadUserSettings();
         if (!active) return;
         restoredCropMode = settings.enhanceCropMode ?? "original";
+        restoredCropAggressiveness = settings.cropAggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS;
         setEnhanceCropMode(restoredCropMode);
+        setCropAggressiveness(restoredCropAggressiveness);
         setBackgroundBlur(settings.backgroundBlur);
         setWeights(settings.scoringWeights);
         setPortfolioConfig(settings.portfolioConfig);
@@ -322,11 +361,20 @@ export function App() {
         if (!active || !latestMeta) return;
         const cachedPhotos = await loadSessionPhotos(latestMeta.id);
         if (!active || cachedPhotos.length === 0) return;
-        const hydratedPhotos = cachedPhotos.map((photo) =>
-          photo.layer2 && (!photo.autoCrop || photo.autoCrop.mode !== restoredCropMode)
-            ? { ...photo, autoCrop: computePhotoAutoCrop(photo, restoredCropMode) }
-            : photo,
-        );
+        const hydratedPhotos = cachedPhotos.map((photo) => {
+          const expectedMode =
+            restoredCropMode === "none" ? "none" : (photo.cropModeOverride ?? restoredCropMode);
+          return photo.layer2 &&
+            (!photo.autoCrop ||
+              photo.autoCrop.mode !== expectedMode ||
+              (photo.autoCrop.aggressiveness ?? DEFAULT_CROP_AGGRESSIVENESS) !==
+                restoredCropAggressiveness)
+            ? {
+                ...photo,
+                autoCrop: computePhotoAutoCrop(photo, restoredCropMode, restoredCropAggressiveness),
+              }
+            : photo;
+        });
         setSessionId(latestMeta.id);
         setSourceName(latestMeta.sourceFolderName || latestMeta.name);
         setPoseCorpusMeta({
@@ -656,6 +704,8 @@ export function App() {
         const nextSessionId = `card_${dirHandle.name}_${Date.now()}`;
         setSessionId(nextSessionId);
         setPoseCorpusMeta({});
+        memoryBlobsRef.current.thumbnails.clear();
+        memoryBlobsRef.current.previews.clear();
         for (const photo of discovered.initialPhotos) photo.sessionId = nextSessionId;
       }
       const reused = discovered.initialPhotos.filter(isProcessed).length;
@@ -867,6 +917,7 @@ export function App() {
         scoringWeights: weights,
         portfolioConfig,
         enhanceCropMode,
+        cropAggressiveness,
         signal: abortController.signal,
         pauseController: pauseCtrl.controller,
         onProgress: (nextProgress, pps) => {
@@ -963,6 +1014,7 @@ export function App() {
   }, [
     assetMap,
     connectSource,
+    cropAggressiveness,
     enhanceAfterRun,
     enhanceCropMode,
     enhancedFolder,
@@ -1030,15 +1082,36 @@ export function App() {
     void saveUserSettings({ portfolioConfig: next }).catch(() => {});
   }, []);
 
+  const recomputePhotoAutoCrops = useCallback(
+    (nextMode: EnhanceCropMode, nextAggressiveness: CropAggressiveness) => {
+      const changed: PhotoRecord[] = [];
+      const nextPhotos = allPhotosRef.current.map((photo) => {
+        if (!photo.layer2) return photo;
+        const autoCrop = computePhotoAutoCrop(photo, nextMode, nextAggressiveness);
+        const updated = { ...photo, autoCrop };
+        changed.push(updated);
+        return updated;
+      });
+      if (changed.length > 0) {
+        updatePhotos(nextPhotos);
+        void savePhotosBatch(changed).catch(() => {});
+      }
+    },
+    [updatePhotos],
+  );
+
   const handleResetControls = useCallback(() => {
     setWeights(DEFAULT_SCORING_WEIGHTS);
     setPortfolioConfig(DEFAULT_PORTFOLIO_CONFIG);
+    setCropAggressiveness(DEFAULT_CROP_AGGRESSIVENESS);
     void saveUserSettings({
       scoringWeights: DEFAULT_SCORING_WEIGHTS,
       portfolioConfig: DEFAULT_PORTFOLIO_CONFIG,
+      cropAggressiveness: DEFAULT_CROP_AGGRESSIVENESS,
     }).catch(() => {});
-    setPoliteAnnouncement("Scoring weights and player quotas reset to defaults.");
-  }, []);
+    recomputePhotoAutoCrops(enhanceCropMode, DEFAULT_CROP_AGGRESSIVENESS);
+    setPoliteAnnouncement("Scoring weights, player quotas, and crop aggressiveness reset to defaults.");
+  }, [enhanceCropMode, recomputePhotoAutoCrops]);
 
   const handleResetProcessing = useCallback(
     async ({ useDefaultScoring }: { useDefaultScoring: boolean }) => {
@@ -1060,6 +1133,10 @@ export function App() {
       void saveUserSettings({ pipelineConfig: config }).catch(() => {});
 
       const ids = new Set(activeGamePhotos.map((p) => p.id).filter((id) => files.has(id)));
+      for (const id of ids) {
+        memoryBlobsRef.current.thumbnails.delete(id);
+        memoryBlobsRef.current.previews.delete(id);
+      }
       const photos = allPhotosRef.current.map((p) => (ids.has(p.id) ? clearAnalysis(p) : p));
       updatePhotos(photos);
       setPoseCorpusMeta({});
@@ -1104,15 +1181,50 @@ export function App() {
     ],
   );
 
+  const repropagateActiveGameIdentities = useCallback(
+    (
+      sourcePhotos: PhotoRecord[],
+      activeIds: ReadonlySet<string>,
+      configForPass: PipelineConfig,
+      rosterForPass: RosterPlayer[],
+    ): { photos: PhotoRecord[]; propagatedIds: Set<string> } => {
+      const subset = sourcePhotos
+        .filter((p) => activeIds.has(p.id))
+        .map((p) => ({
+          ...p,
+          matchedPlayers: matchPhotoPlayers(p, rosterForPass, configForPass.targetTeamName),
+        }));
+      const changed = propagateCrossFrameHockeyIdentities(subset, configForPass, rosterForPass);
+      const propagatedIds = new Set(changed.map((p) => p.id));
+      const byId = new Map(subset.map((p) => [p.id, p]));
+      return {
+        photos: sourcePhotos.map((p) => byId.get(p.id) ?? p),
+        propagatedIds,
+      };
+    },
+    [],
+  );
+
   const handleSaveRoster = useCallback(
     (nextRoster: RosterPlayer[]) => {
       const nextEdits = withRosterEdit(rosterEdits, team, nextRoster);
+      suppressAutoPoseRefilterRef.current = false;
       setRosterEdits(nextEdits);
+      setPoseCorpusMeta({});
+      const activeIds = new Set(activeGamePhotos.map((p) => p.id));
+      const { photos: rematched } = repropagateActiveGameIdentities(
+        allPhotosRef.current,
+        activeIds,
+        pipelineConfig,
+        nextRoster,
+      );
+      updatePhotos(rematched);
+      void savePhotosBatch(rematched.filter((p) => activeIds.has(p.id))).catch(() => {});
       setRosterModalOpen(false);
       void saveUserSettings({ rosterEdits: nextEdits }).catch(() => {});
       setPoliteAnnouncement(`Saved the ${team.label} roster with ${nextRoster.length} players.`);
     },
-    [rosterEdits, team],
+    [activeGamePhotos, pipelineConfig, repropagateActiveGameIdentities, rosterEdits, team, updatePhotos],
   );
 
   const handleSelectTeam = useCallback(
@@ -1120,27 +1232,45 @@ export function App() {
       const next = TEAM_ROSTERS.find((t) => t.id === teamId);
       if (!next) return;
       const nextConfig = { ...pipelineConfig, targetTeamName: next.teamName };
+      const nextRoster = playersForTeam(next, rosterEdits);
       suppressAutoPoseRefilterRef.current = false;
       setPipelineConfig(nextConfig);
       setPoseCorpusMeta({});
+      const activeIds = new Set(activeGamePhotos.map((p) => p.id));
+      if (activeIds.size > 0) {
+        const { photos: rematched } = repropagateActiveGameIdentities(
+          allPhotosRef.current,
+          activeIds,
+          nextConfig,
+          nextRoster,
+        );
+        updatePhotos(rematched);
+      }
       // The player filter names a player of the previous team.
       setGalleryView((prev) => ({ ...prev, player: DEFAULT_GALLERY_VIEW.player }));
       void saveUserSettings({ pipelineConfig: nextConfig }).catch(() => {});
       setPoliteAnnouncement(
-        `Switched to ${next.label}, ${playersForTeam(next, rosterEdits).length} players.`,
+        `Switched to ${next.label}, ${nextRoster.length} players.`,
       );
     },
-    [pipelineConfig, rosterEdits],
+    [activeGamePhotos, pipelineConfig, repropagateActiveGameIdentities, rosterEdits, updatePhotos],
   );
 
   const handleSelectTeamJersey = useCallback(
     (jersey: JerseyColor | null) => {
       suppressAutoPoseRefilterRef.current = false;
+      setPoseCorpusMeta({});
       const ids = new Set(activeGamePhotos.map((p) => p.id));
-      const photos = allPhotosRef.current.map((p) =>
+      const jerseyUpdated = allPhotosRef.current.map((p) =>
         ids.has(p.id)
           ? withTeamJersey(p, jersey, roster, pipelineConfig.targetTeamName)
           : p,
+      );
+      const { photos } = repropagateActiveGameIdentities(
+        jerseyUpdated,
+        ids,
+        pipelineConfig,
+        roster,
       );
       updatePhotos(photos);
       const changed = photos.filter((p) => ids.has(p.id));
@@ -1174,7 +1304,15 @@ export function App() {
       setProgress((prev) => ({ ...prev, message }));
       setPoliteAnnouncement(message);
     },
-    [activeGamePhotos, pipelineConfig.targetTeamName, roster, sessionId, sourceName, updatePhotos],
+    [
+      activeGamePhotos,
+      pipelineConfig,
+      repropagateActiveGameIdentities,
+      roster,
+      sessionId,
+      sourceName,
+      updatePhotos,
+    ],
   );
 
   const applyHistoryStep = useCallback(
@@ -1194,7 +1332,7 @@ export function App() {
         const nextPhoto: PhotoRecord = { ...photo, panoramicAction };
         return {
           ...nextPhoto,
-          autoCrop: computePhotoAutoCrop(nextPhoto, enhanceCropMode),
+          autoCrop: computePhotoAutoCrop(nextPhoto, enhanceCropMode, cropAggressiveness),
         };
       });
       updatePhotos(photos);
@@ -1203,6 +1341,7 @@ export function App() {
       });
     },
     [
+      cropAggressiveness,
       enhanceCropMode,
       learning,
       photoByIdMap,
@@ -1279,20 +1418,18 @@ export function App() {
     (nextMode: EnhanceCropMode) => {
       setEnhanceCropMode(nextMode);
       void saveUserSettings({ enhanceCropMode: nextMode }).catch(() => {});
-      const changed: PhotoRecord[] = [];
-      const nextPhotos = allPhotosRef.current.map((photo) => {
-        if (!photo.layer2) return photo;
-        const autoCrop = computePhotoAutoCrop(photo, nextMode);
-        const updated = { ...photo, autoCrop };
-        changed.push(updated);
-        return updated;
-      });
-      if (changed.length > 0) {
-        updatePhotos(nextPhotos);
-        void savePhotosBatch(changed).catch(() => {});
-      }
+      recomputePhotoAutoCrops(nextMode, cropAggressiveness);
     },
-    [updatePhotos],
+    [cropAggressiveness, recomputePhotoAutoCrops],
+  );
+
+  const handleCropAggressivenessChange = useCallback(
+    (nextAggressiveness: CropAggressiveness) => {
+      setCropAggressiveness(nextAggressiveness);
+      void saveUserSettings({ cropAggressiveness: nextAggressiveness }).catch(() => {});
+      recomputePhotoAutoCrops(enhanceCropMode, nextAggressiveness);
+    },
+    [enhanceCropMode, recomputePhotoAutoCrops],
   );
 
   const handleBackgroundBlurChange = (mode: BackgroundBlurMode) => {
@@ -1386,6 +1523,7 @@ export function App() {
             assetMap: files,
             destination: enhance.destination,
             cropMode: enhanceCropMode,
+            cropAggressiveness,
             backgroundBlur,
           })
         : await client.saveMetadata({
@@ -1563,11 +1701,13 @@ export function App() {
         enhancedFolder={enhancedFolder?.name ?? null}
         enhanceAfterRun={enhanceAfterRun}
         enhanceCropMode={enhanceCropMode}
+        cropAggressiveness={cropAggressiveness}
         backgroundBlur={backgroundBlur}
         onBackgroundBlur={handleBackgroundBlurChange}
         onChooseEnhancedFolder={() => void chooseEnhancedFolder()}
         onEnhanceAfterRun={setEnhanceAfterRun}
         onEnhanceCropMode={handleEnhanceCropModeChange}
+        onCropAggressiveness={handleCropAggressivenessChange}
         onEnhanceNow={() => {
           if (enhancedFolder) void handleSave({ photos: rankedOutput.selectedPhotos, destination: enhancedFolder });
         }}
@@ -1668,8 +1808,11 @@ export function App() {
         <WeightControls
           weights={weights}
           portfolio={portfolioConfig}
+          enhanceCropMode={enhanceCropMode}
+          cropAggressiveness={cropAggressiveness}
           onWeightsChange={handleWeightsChange}
           onPortfolioChange={handlePortfolioChange}
+          onCropAggressivenessChange={handleCropAggressivenessChange}
           onReset={handleResetControls}
         />
 
@@ -1689,6 +1832,8 @@ export function App() {
           hasRanking={rankedOutput.photos.some((photo) => photo.layer1)}
           enhanceCropMode={enhanceCropMode}
           onEnhanceCropMode={handleEnhanceCropModeChange}
+          cropAggressiveness={cropAggressiveness}
+          onCropAggressiveness={handleCropAggressivenessChange}
         />
       </div>
 
@@ -1705,6 +1850,9 @@ export function App() {
           roster={roster}
           coverage={rankedOutput.rosterCoverage}
           history={historyControls}
+          enhanceCropMode={enhanceCropMode}
+          cropAggressiveness={cropAggressiveness}
+          onCropAggressiveness={handleCropAggressivenessChange}
           loadImage={(photo, kind) =>
             resolvePhotoDisplayBlob(photo, kind, null, memoryBlobsRef.current)
           }

@@ -1,19 +1,22 @@
-import type {
-  BackgroundBlurMode,
-  BurstSelectionPolicy,
-  ComputeWorkerRequest,
-  ComputeWorkerResponse,
-  DiscoveredAsset,
-  EnhancementPreviewOptions,
-  PhotoRecord,
-  PlayerPoseCorpus,
-  PortfolioConfig,
-  RankedGameOutput,
-  RosterPlayer,
-  SavedFile,
-  SaveProgress,
-  SaveSummary,
-  ScoringWeights,
+import {
+  DEFAULT_CROP_AGGRESSIVENESS,
+  type BackgroundBlurMode,
+  type BurstSelectionPolicy,
+  type ComputeWorkerRequest,
+  type ComputeWorkerResponse,
+  type CropAggressiveness,
+  type DiscoveredAsset,
+  type EnhanceCropMode,
+  type EnhancementPreviewOptions,
+  type PhotoRecord,
+  type PlayerPoseCorpus,
+  type PortfolioConfig,
+  type RankedGameOutput,
+  type RosterPlayer,
+  type SavedFile,
+  type SaveProgress,
+  type SaveSummary,
+  type ScoringWeights,
 } from "../types";
 import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
@@ -407,6 +410,7 @@ export class ComputeWorkerClient {
     assetMap,
     destination,
     cropMode = "original",
+    cropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
     backgroundBlur = "off",
     organizePanoramicSubfolders,
     signal,
@@ -414,7 +418,8 @@ export class ComputeWorkerClient {
   }: SaveOptions & {
     assetMap: ReadonlyMap<string, DiscoveredAsset>;
     destination: FileSystemDirectoryHandle;
-    cropMode?: import("../types").EnhanceCropMode;
+    cropMode?: EnhanceCropMode;
+    cropAggressiveness?: CropAggressiveness;
     backgroundBlur?: BackgroundBlurMode;
     organizePanoramicSubfolders?: boolean;
   }): Promise<SaveSummary> {
@@ -439,7 +444,7 @@ export class ComputeWorkerClient {
           const blurSubject = resolveBlurSubject(photo, backgroundBlur);
           const crop =
             cropMode !== "none" && !photo.disableAutoCrop
-              ? buildSmartCropInput(photo, cropMode)
+              ? buildSmartCropInput(photo, cropMode, cropAggressiveness)
               : undefined;
           const res = await client.send<
             Extract<ComputeWorkerResponse, { type: "enhance_pick_result" }>

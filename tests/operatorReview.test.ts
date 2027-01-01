@@ -11,6 +11,11 @@ import {
   type DroppableStepId,
 } from "../src/components/filterFunnel";
 import { LoupeModal, computeEnhanceClipPercent } from "../src/components/LoupeModal";
+import { WeightControls } from "../src/components/WeightControls";
+import {
+  DEFAULT_PORTFOLIO_CONFIG,
+  DEFAULT_SCORING_WEIGHTS,
+} from "../src/types";
 import {
   countByFilter,
   DEFAULT_GALLERY_VIEW,
@@ -21,6 +26,8 @@ import {
 import {
   applyEdits,
   autoCropEdit,
+  cropAdjustmentEdit,
+  cropModeOverrideEdit,
   decisionEdit,
   EMPTY_OPERATOR_HISTORY,
   livePhotoFields,
@@ -406,13 +413,25 @@ describe("filter funnel", () => {
       layer1Completed: 930,
       layer2Total: 125,
       layer2Completed: 123,
-      distinctCompleted: 420,
+      playerSharpTotal: 125,
+      playerSharpCompleted: 110,
+      playerSharpSurvivors: 85,
+      distinctTotal: 85,
+      distinctCompleted: 64,
+      distinctSurvivors: 40,
+      distinctDuplicates: 24,
     };
     for (const phase of ["layer2_pose", "paused"] as const) {
       const steps = summarizeFunnel([], { ...progress, phase });
       expect(steps[0]).toMatchObject({ kept: 930, status: "done", done: null });
       expect(steps[1]).toMatchObject({ status: "current", done: 123, total: 125 });
-      expect(steps[3]).toMatchObject({ status: "current", done: 420, total: 930 });
+      expect(steps[3]).toMatchObject({
+        status: "current",
+        done: 64,
+        total: 85,
+        kept: 40,
+        dropped: 24,
+      });
     }
   });
 
@@ -474,15 +493,33 @@ describe("filter funnel", () => {
       playerSharpTotal: 50,
       playerSharpCompleted: 26,
       playerSharpSurvivors: 20,
-      distinctCompleted: 24,
-      distinctSurvivors: 14,
-      distinctDuplicates: 10,
-      layer3Total: 40,
+      distinctTotal: 20,
+      distinctCompleted: 18,
+      distinctSurvivors: 12,
+      distinctDuplicates: 6,
+      layer3Total: 12,
+      layer3PlannedTotal: 12,
       layer3Completed: 6,
+      layer3Survivors: 6,
+      layer3Dropped: 0,
     });
     expect(streamedAction[0]).toMatchObject({ id: "captured", status: "current", done: 45, total: 100 });
-    expect(streamedAction[3]).toMatchObject({ id: "distinct", status: "current", done: 24, total: 100 });
-    expect(streamedAction[4]).toMatchObject({ id: "jersey", status: "current", done: 6, total: 40 });
+    expect(streamedAction[3]).toMatchObject({
+      id: "distinct",
+      status: "current",
+      done: 18,
+      total: 20,
+      kept: 12,
+      dropped: 6,
+    });
+    expect(streamedAction[4]).toMatchObject({
+      id: "jersey",
+      status: "current",
+      done: 6,
+      total: 12,
+      kept: 6,
+      dropped: 0,
+    });
 
     const pausedWithStreamedAction = summarizeFunnel([], {
       ...createInitialProgress(100),
@@ -492,13 +529,16 @@ describe("filter funnel", () => {
       layer2Completed: 30,
       playerSharpTotal: 50,
       playerSharpCompleted: 26,
-      distinctCompleted: 24,
-      layer3Total: 40,
+      playerSharpSurvivors: 20,
+      distinctTotal: 20,
+      distinctCompleted: 18,
+      layer3Total: 12,
       layer3Completed: 6,
+      layer3Survivors: 6,
     });
     expect(pausedWithStreamedAction[0]).toMatchObject({ id: "captured", status: "current" });
-    expect(pausedWithStreamedAction[3]).toMatchObject({ id: "distinct", status: "current" });
-    expect(pausedWithStreamedAction[4]).toMatchObject({ id: "jersey", status: "current", done: 6, total: 40 });
+    expect(pausedWithStreamedAction[3]).toMatchObject({ id: "distinct", status: "current", done: 18, total: 20 });
+    expect(pausedWithStreamedAction[4]).toMatchObject({ id: "jersey", status: "current", done: 6, total: 12, kept: 6 });
 
     // Interrupted/errored/paused mid-scan before Pose finishes any photo must keep Captured current
     // and Pose upcoming even though layer2Total is precomputed at scan start.
@@ -523,7 +563,8 @@ describe("filter funnel", () => {
       playerSharpTotal: 50,
       playerSharpCompleted: 30,
       playerSharpSurvivors: 22,
-      distinctCompleted: 40,
+      distinctTotal: 22,
+      distinctCompleted: 17,
       distinctSurvivors: 12,
       distinctDuplicates: 5,
     });
@@ -537,7 +578,12 @@ describe("filter funnel", () => {
       total: 50,
     });
     expect(playerSharpSteps[3]).toMatchObject({
-      id: "distinct", status: "current", kept: 12, dropped: 5, done: 40, total: 100,
+      id: "distinct",
+      status: "current",
+      kept: 12,
+      dropped: 5,
+      done: 17,
+      total: 22,
     });
     const grouping = summarizeFunnel([], {
       ...createInitialProgress(100),
@@ -692,6 +738,129 @@ describe("stored filter results", () => {
       left: "-50.0000%",
       top: "-40.0000%",
     });
+  });
+
+  it("supports undoable per-photo crop tightness and ratio overrides, and renders crop controls", () => {
+    let photos = [
+      photo("a", {
+        finalScore: 78,
+        faceEyeSubScore: 80,
+        movementSubScore: 70,
+        framingSubScore: 75,
+        editorialSubScore: 72,
+        layer1: { ...sharp, opticalMotionScore: 60 } as PhotoRecord["layer1"],
+        disableAutoCrop: true,
+        layer2: {
+          playerCount: 1,
+          primarySubjectBox: { x1: 0.35, y1: 0.3, x2: 0.65, y2: 0.78 },
+          jerseyCropBox: null,
+          eyeFocusBox: { x1: 0.45, y1: 0.34, x2: 0.55, y2: 0.42 },
+          primaryKeypoints: [],
+          otherPlayerBoxes: [],
+          faceEyeScore: 80,
+          eyesVisible: true,
+          faceOrientation: "frontal",
+          poseMovementScore: 70,
+          framingType: "whole_body",
+          framingScore: 75,
+          poseArchetype: "skating_stride",
+          playerSharpnessScore: 82,
+        },
+        autoCrop: {
+          applied: true,
+          reason: "applied",
+          profile: "full_body",
+          rect: { x1: 0.2, y1: 0.2, x2: 0.8, y2: 0.8 },
+          leadDirection: 0,
+          zoomFactor: 1.67,
+          aspectRatio: 1.5,
+          mode: "original",
+          aggressiveness: "balanced",
+        },
+      }),
+    ];
+    let history = EMPTY_OPERATOR_HISTORY;
+    const findById = (id: string) => photos.find((p) => p.id === id);
+    const keepPlayers = (p: PhotoRecord) => p.matchedPlayers;
+
+    // Adjusting tightness re-enables auto-crop on a previously disabled photo.
+    const step1 = recordEdits(history, findById, "Cropped tighter (+40%) on a.JPG", [
+      cropAdjustmentEdit(photos[0]!, 40),
+    ])!;
+    history = step1.history;
+    photos = applyEdits(photos, step1.edits, keepPlayers);
+    expect(photos[0]!.cropAdjustment).toBe(40);
+    expect(photos[0]!.disableAutoCrop).toBeUndefined();
+
+    // Ratio override persists across livePhotoFields and clearAnalysis.
+    const step2 = recordEdits(history, findById, "Allowed 4:5 portrait crop on a.JPG", [
+      cropModeOverrideEdit(photos[0]!, "adaptive"),
+    ])!;
+    history = step2.history;
+    photos = applyEdits(photos, step2.edits, keepPlayers);
+    expect(photos[0]!.cropModeOverride).toBe("adaptive");
+    expect(livePhotoFields(photo("a"), photos[0]!)).toMatchObject({
+      cropAdjustment: 40,
+      cropModeOverride: "adaptive",
+    });
+    expect(clearAnalysis(photos[0]!)).toMatchObject({
+      cropAdjustment: 40,
+      cropModeOverride: "adaptive",
+    });
+
+    // Undo restores previous state step-by-step.
+    const undo2 = undoEdits(history)!;
+    history = undo2.history;
+    photos = applyEdits(photos, undo2.edits, keepPlayers);
+    expect(photos[0]!.cropModeOverride).toBeUndefined();
+
+    const undo1 = undoEdits(history)!;
+    photos = applyEdits(photos, undo1.edits, keepPlayers);
+    expect(photos[0]!.cropAdjustment).toBeUndefined();
+    expect(photos[0]!.disableAutoCrop).toBe(true);
+
+    // LoupeModal renders per-photo crop controls and general aggressiveness selector.
+    const loupeHtml = renderToStaticMarkup(
+      createElement(LoupeModal, {
+        photos,
+        allPhotos: photos,
+        photoId: "a",
+        roster: [],
+        coverage: [],
+        history: { undoLabel: null, redoLabel: null, onUndo: () => {}, onRedo: () => {} },
+        enhanceCropMode: "original",
+        cropAggressiveness: "aggressive",
+        onCropAggressiveness: () => {},
+        loadImage: async () => null,
+        loadOriginal: async () => null,
+        onNavigate: () => {},
+        onReview: () => {},
+        isSaving: false,
+        onSave: () => {},
+        onClose: () => {},
+        onEdit: () => {},
+      }),
+    );
+    expect(loupeHtml).toContain("Crop less");
+    expect(loupeHtml).toContain("Crop more");
+    expect(loupeHtml).toContain("Crop tightness");
+    expect(loupeHtml).toContain("Framing ratio (this photo)");
+    expect(loupeHtml).toContain("General aggressiveness");
+
+    // WeightControls renders global crop aggressiveness slider.
+    const controlsHtml = renderToStaticMarkup(
+      createElement(WeightControls, {
+        weights: DEFAULT_SCORING_WEIGHTS,
+        portfolio: DEFAULT_PORTFOLIO_CONFIG,
+        enhanceCropMode: "original",
+        cropAggressiveness: "very_aggressive",
+        onWeightsChange: () => {},
+        onPortfolioChange: () => {},
+        onCropAggressivenessChange: () => {},
+      }),
+    );
+    expect(controlsHtml).toContain("Crop aggressiveness");
+    expect(controlsHtml).toContain("Very aggressive");
   });
 });
 
