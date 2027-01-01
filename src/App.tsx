@@ -141,6 +141,10 @@ import {
   runLayeredPipeline,
 } from "./pipeline/pipelineController";
 
+const subscribePendingReload = (onChange: () => void) =>
+  getSharedBackgroundClient().onPendingReloadChange(onChange);
+const getPendingReloadVersion = () => getSharedBackgroundClient().pendingReloadVersion;
+
 const EMPTY_RANKED_OUTPUT: RankedGameOutput = {
   photos: [],
   selectedPhotos: [],
@@ -1687,6 +1691,37 @@ export function App() {
     return () => window.removeEventListener("beforeunload", warn);
   }, [isSaving, writing, isImporting, logStatus.atRisk]);
 
+  // A new Service Worker build reloads the page; hold that reload while an import or run is active.
+  const reloadBlocked = isImporting || runInFlight || !pipelineStopped || isSaving || Boolean(writing);
+  const reloadBlockedRef = useRef(reloadBlocked);
+  const pendingUpdateVersion = useSyncExternalStore(
+    subscribePendingReload,
+    getPendingReloadVersion,
+    getPendingReloadVersion,
+  );
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
+  useEffect(() => {
+    const client = getSharedBackgroundClient();
+    client.setReloadBlocker(() => reloadBlockedRef.current);
+    return () => client.setReloadBlocker(null);
+  }, []);
+  useEffect(() => {
+    reloadBlockedRef.current = reloadBlocked;
+    if (pendingUpdateVersion && !reloadBlocked) {
+      getSharedBackgroundClient().applyPendingReload();
+    }
+  }, [pendingUpdateVersion, reloadBlocked]);
+  const updateReport = pendingUpdateVersion && pendingUpdateVersion !== dismissedUpdateVersion
+    ? {
+        title: "Update ready",
+        notes: [
+          isImporting
+            ? "A new version of the app is ready. The page will reload after the import finishes."
+            : "A new version of the app is ready. The page will reload after the current work finishes.",
+        ],
+      }
+    : null;
+
   const forecast = useMemo(
     () =>
       forecastRun({
@@ -2083,8 +2118,16 @@ export function App() {
         />
       ) : null}
 
-      {(importReport || exportReport) && (
+      {(importReport || exportReport || updateReport) && (
         <div className="notification-stack">
+          {updateReport && (
+            <NotificationToast
+              label="App update"
+              report={updateReport}
+              failed={false}
+              onDismiss={() => setDismissedUpdateVersion(pendingUpdateVersion)}
+            />
+          )}
           {importReport && (
             <NotificationToast
               label="Import Photos"

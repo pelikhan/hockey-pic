@@ -81,6 +81,9 @@ export class BackgroundServiceClient {
   private visibilityChangeHandler: (() => void) | null = null;
   private pageHideHandler: (() => void) | null = null;
   private disposed = false;
+  private reloadBlocker: (() => boolean) | null = null;
+  private pendingReload: string | null = null;
+  private readonly pendingReloadListeners = new Set<(version: string | null) => void>();
 
   constructor(options: BackgroundServiceClientOptions = {}) {
     this.swUrl = options.swUrl ?? "./sw.js";
@@ -265,14 +268,62 @@ export class BackgroundServiceClient {
       ) {
         const lastReloaded = sessionStorage.getItem(RELOAD_GUARD_KEY);
         if (lastReloaded !== backendVersion) {
-          sessionStorage.setItem(RELOAD_GUARD_KEY, backendVersion);
-          window.location.reload();
+          this.requestReload(backendVersion);
         }
       }
       return false;
     } catch {
       return true;
     }
+  }
+
+  /**
+   * Registers a check that returns true while the page has work that a reload would interrupt,
+   * such as an import or a run. Version-mismatch reloads wait until it returns false.
+   */
+  setReloadBlocker(isBlocked: (() => boolean) | null): void {
+    this.reloadBlocker = isBlocked;
+  }
+
+  /** The SW version the page is waiting to reload into, or null when no reload is pending. */
+  get pendingReloadVersion(): string | null {
+    return this.pendingReload;
+  }
+
+  onPendingReloadChange(listener: (version: string | null) => void): () => void {
+    this.pendingReloadListeners.add(listener);
+    return () => {
+      this.pendingReloadListeners.delete(listener);
+    };
+  }
+
+  /** Reloads now if a reload is pending and nothing blocks it. Returns true when it reloaded. */
+  applyPendingReload(): boolean {
+    if (!this.pendingReload || this.disposed || this.reloadBlocker?.()) return false;
+    const version = this.pendingReload;
+    this.setPendingReload(null);
+    this.reloadNow(version);
+    return true;
+  }
+
+  private requestReload(version: string): void {
+    if (this.reloadBlocker?.()) {
+      this.setPendingReload(version);
+      return;
+    }
+    this.setPendingReload(null);
+    this.reloadNow(version);
+  }
+
+  private reloadNow(version: string): void {
+    sessionStorage.setItem(RELOAD_GUARD_KEY, version);
+    window.location.reload();
+  }
+
+  private setPendingReload(version: string | null): void {
+    if (this.pendingReload === version) return;
+    this.pendingReload = version;
+    for (const listener of this.pendingReloadListeners) listener(version);
   }
 
   private attachLifecycleHooks(): void {
@@ -534,6 +585,8 @@ export class BackgroundServiceClient {
     this.localServer?.closeAll();
     this.localServer = null;
     this.progressListeners.clear();
+    this.pendingReloadListeners.clear();
+    this.reloadBlocker = null;
   }
 }
 

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BackgroundJobStore,
   BackgroundProcessorEngine,
@@ -281,5 +281,42 @@ describe("BackgroundServiceClient & gRPC end-to-end integration", () => {
     expect(buildCacheBustedSwUrl("./sw.js", "dev")).toBe("./sw.js");
     expect(isVersionInSync("2.0.0-abc", "2.0.0-abc")).toBe(true);
     expect(isVersionInSync("2.0.0-abc", "2.0.0-def")).toBe(false);
+  });
+
+  describe("version-mismatch reload", () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it("waits for blocking work to finish before reloading into a new SW version", async () => {
+      const reload = vi.fn();
+      const storage = new Map<string, string>();
+      vi.stubGlobal("window", { location: { reload } });
+      vi.stubGlobal("sessionStorage", {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+      });
+      const client = new BackgroundServiceClient({ forceLocalFallback: true });
+      const grpc = await client.ensureConnected();
+      const health = await grpc.healthCheck({});
+      grpc.healthCheck = async () => ({ ...health, serviceVersion: "next-build" });
+
+      let busy = true;
+      client.setReloadBlocker(() => busy);
+      const pending: (string | null)[] = [];
+      client.onPendingReloadChange((version) => pending.push(version));
+
+      expect(await client.verifyVersionSync()).toBe(false);
+      expect(reload).not.toHaveBeenCalled();
+      expect(client.pendingReloadVersion).toBe("next-build");
+      expect(client.applyPendingReload()).toBe(false);
+
+      busy = false;
+      expect(client.applyPendingReload()).toBe(true);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(client.pendingReloadVersion).toBeNull();
+      expect(pending).toEqual(["next-build", null]);
+      client.dispose();
+    });
   });
 });
