@@ -316,7 +316,7 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
       });
 
       expect(requests).toHaveLength(1);
-      expect(requests[0]).not.toHaveProperty("source.blurSubject");
+      expect(requests[0]).toHaveProperty("source.blurSubject.mode", "auto");
       expect(requests[0]).toMatchObject({
         type: "enhance_pick",
         organizePanoramicSubfolders: true,
@@ -336,12 +336,12 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
       });
 
       await client.enhancePicks({
-        photos: [photo], assetMap, cropMode: "none", backgroundBlur: true,
+        photos: [photo], assetMap, cropMode: "none", backgroundBlur: "on",
         destination: { name: "Prints" } as FileSystemDirectoryHandle,
         signal: new AbortController().signal, onProgress: () => {},
       });
       expect(requests[1]).not.toHaveProperty("source.crop");
-      expect(requests[1]).toMatchObject({ source: { blurSubject: { box } } });
+      expect(requests[1]).toMatchObject({ source: { blurSubject: { box, mode: "on" } } });
     } finally {
       client.terminate();
     }
@@ -408,7 +408,7 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
       const p3 = client.enhancePreviewLatest({
         blob: new Blob([new Uint8Array([3])]),
         cropRect: { x1: 0.1, y1: 0.1, x2: 0.9, y2: 0.9 },
-        blurSubject: { box: { x1: 0.3, y1: 0.2, x2: 0.7, y2: 0.8 }, keypoints: null, eyeFocusBox: null },
+        blurSubject: { mode: "auto", box: { x1: 0.3, y1: 0.2, x2: 0.7, y2: 0.8 }, keypoints: null, eyeFocusBox: null },
         maxDim: 2400,
       });
 

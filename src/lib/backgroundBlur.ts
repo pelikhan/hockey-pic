@@ -1,12 +1,14 @@
-import type { BlurSubject, BoundingBoxNormalized, PhotoRecord } from "../types";
+import type { BackgroundBlurMode, BlurSubject, BoundingBoxNormalized, PhotoRecord } from "../types";
 import { pointToSegmentDistPx, POSE_SKELETON_EDGES } from "./poseScoring";
+import { lumaAt } from "./teamJersey";
 
 function validBox(box: BoundingBoxNormalized | null | undefined): box is BoundingBoxNormalized {
   return !!box && box.x1 >= 0 && box.x1 < box.x2 && box.x2 <= 1 &&
     box.y1 >= 0 && box.y1 < box.y2 && box.y2 <= 1;
 }
 
-export function resolveBlurSubject(photo: PhotoRecord): BlurSubject | undefined {
+export function resolveBlurSubject(photo: PhotoRecord, mode: BackgroundBlurMode = "auto"): BlurSubject | undefined {
+  if (mode === "off") return;
   const pose = photo.layer2;
   if (!pose || !pose.playerCount || pose.framingType === "no_subject" || pose.fallbackReason) return;
   const subjects = pose.groupInteraction?.subjects;
@@ -14,10 +16,41 @@ export function resolveBlurSubject(photo: PhotoRecord): BlurSubject | undefined 
   const box = primary?.box ?? pose.primarySubjectBox;
   if (!validBox(box)) return;
   return {
+    mode,
     box,
     keypoints: primary ? primary.keypoints : pose.primaryKeypoints,
     eyeFocusBox: primary ? primary.eyeFocusBox : pose.eyeFocusBox,
   };
+}
+
+/** Look for pale ice/boards and distracting edges outside the player, not on a white jersey. */
+export function hasDetailedRinkBackground(
+  data: Uint8ClampedArray, width: number, height: number, box: BoundingBoxNormalized,
+): boolean {
+  const columns = Math.min(96, width);
+  const rows = Math.min(64, height);
+  const dx = Math.max(1, Math.round(width / 240));
+  const dy = Math.max(1, Math.round(height / 240));
+  let samples = 0, rink = 0, edges = 0;
+  for (let row = 0; row < rows; row++) {
+    const y = Math.floor((row + 0.5) * height / rows);
+    for (let col = 0; col < columns; col++) {
+      const x = Math.floor((col + 0.5) * width / columns);
+      if (x + dx >= width || y + dy >= height) continue;
+      if (x + dx >= box.x1 * width && x <= box.x2 * width &&
+          y + dy >= box.y1 * height && y <= box.y2 * height) continue;
+      const i = (y * width + x) * 4;
+      const luma = lumaAt(data, i);
+      const max = Math.max(data[i], data[i + 1], data[i + 2]);
+      const min = Math.min(data[i], data[i + 1], data[i + 2]);
+      samples++;
+      if (luma > 162 && min > max * 0.62) rink++;
+      if (Math.abs(luma - lumaAt(data, i + dx * 4)) > 24 ||
+          Math.abs(luma - lumaAt(data, i + dy * width * 4)) > 24) edges++;
+    }
+  }
+  // Skip tight portraits with little visible background and already smooth ice.
+  return samples >= columns * rows * 0.1 && rink >= samples * 0.2 && edges >= samples * 0.01;
 }
 
 /** Zero over the player, fading to one in the background. All distances use oriented pixels. */

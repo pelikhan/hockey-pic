@@ -599,7 +599,9 @@ describe("Enhanced picks", () => {
     const crop = { x1: 0.05, y1: 0.05, x2: 0.7, y2: 0.95 };
     const normal = pixels.slice();
     const metrics = enhanceFramePixels(normal, width, height, crop);
-    expect(enhanceFramePixels(pixels, width, height, crop, subject)).toEqual(metrics);
+    expect(enhanceFramePixels(pixels, width, height, crop, subject)).toEqual({
+      ...metrics, backgroundBlurApplied: true,
+    });
     const pair = (data: Uint8ClampedArray, x: number, y: number) => {
       const i = 4 * (Math.round(y * height) * width + Math.round(x * width));
       return data.slice(i, i + 8);
@@ -620,13 +622,37 @@ describe("Enhanced picks", () => {
     const pixels = new Uint8ClampedArray(100 * 100 * 4).fill(255);
     pixels.set([0, 0, 0], 5050 * 4);
     pixels.set([0, 0, 0], 101 * 4);
-    enhanceFramePixels(pixels, 100, 100, null, resolveBlurSubject(photo));
+    enhanceFramePixels(pixels, 100, 100, null, resolveBlurSubject(photo, "on"));
     expect(pixels[5050 * 4]).toBe(0);
     expect(pixels[101 * 4]).toBeGreaterThan(180);
     photo.layer2!.fallbackReason = "Pose model unavailable";
     expect(resolveBlurSubject(photo)).toBeUndefined();
     photo.layer2 = null;
     expect(resolveBlurSubject(photo)).toBeUndefined();
+  });
+
+  it("auto blurs busy boards but ignores smooth ice, jersey detail and dark non-rink scenes", () => {
+    const photo = makePhotoRecord({ id: "boards" });
+    const scene = (bright: number, busy: boolean) => {
+      const pixels = new Uint8ClampedArray(160 * 100 * 4);
+      for (let y = 0; y < 100; y++) {
+        for (let x = 0; x < 160; x++) {
+          const jersey = x >= 44 && x < 110 && y >= 20 && y < 80;
+          const ad = busy && y > 30 && y < 60 && x % 12 < 6;
+          const shade = jersey ? (x % 2 ? 255 : 10) : ad ? 20 : bright;
+          pixels.set([shade, shade, shade, 255], (y * 160 + x) * 4);
+        }
+      }
+      return pixels;
+    };
+    const auto = resolveBlurSubject(photo);
+    const boards = scene(215, true);
+    const disabled = boards.slice();
+    expect(enhanceFramePixels(boards, 160, 100, null, auto).backgroundBlurApplied).toBe(true);
+    expect(enhanceFramePixels(disabled, 160, 100, null, resolveBlurSubject(photo, "off")).backgroundBlurApplied).toBe(false);
+    expect(boards[(40 * 160 + 5) * 4]).toBeGreaterThan(disabled[(40 * 160 + 5) * 4]);
+    expect(enhanceFramePixels(scene(215, false), 160, 100, null, auto).backgroundBlurApplied).toBe(false);
+    expect(enhanceFramePixels(scene(95, true), 160, 100, null, auto).backgroundBlurApplied).toBe(false);
   });
 
   it("exports only picks in order, keeps existing files and stops between photos", async () => {
@@ -3616,8 +3642,8 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     await saveDirectoryHandle("source", mockDir.asHandle());
     expect((await loadDirectoryHandle("source"))?.name).toBe("EOS_DIGITAL");
 
-    expect((await loadUserSettings()).backgroundBlur).toBe(false);
-    await saveUserSettings({ backgroundBlur: true });
+    expect((await loadUserSettings()).backgroundBlur).toBe("auto");
+    await saveUserSettings({ backgroundBlur: "off" });
     const updatedSettings = await saveUserSettings({
       scoringWeights: {
         playerSharpness: 30,
@@ -3629,8 +3655,8 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     });
     expect(updatedSettings.scoringWeights.playerSharpness).toBe(30);
     expect((await loadUserSettings()).scoringWeights).toEqual(updatedSettings.scoringWeights);
-    expect((await loadUserSettings()).backgroundBlur).toBe(true);
-    await saveUserSettings({ backgroundBlur: false });
+    expect((await loadUserSettings()).backgroundBlur).toBe("off");
+    await saveUserSettings({ backgroundBlur: "auto" });
 
     await clearSession("sess-a");
     expect(await loadSessionPhotos("sess-a")).toEqual([]);

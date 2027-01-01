@@ -271,7 +271,8 @@ describe("Save and import actions", () => {
     expect(markup).toMatch(/<input type="checkbox" disabled=""/);
     const configured = header(report, "complete", 2, false, "Prints");
     expect(configured).toContain("Prints");
-    expect(configured).toMatch(/<input type="checkbox"\/> Background blur/);
+    expect(configured).toContain('value="auto" selected="">Auto (rink and boards)');
+    expect(configured).toContain('value="off">Off</option>');
     expect(configured).not.toContain('checked=""');
     const exportButton = (html: string) => html.match(/<button[^>]*><span>Export now /)?.[0];
     expect(exportButton(markup)).toContain('aria-disabled="true"');

@@ -5,7 +5,7 @@ import type {
   EnhancementSource,
   WhiteBalanceGains,
 } from "../types";
-import { blurBackground } from "./backgroundBlur";
+import { blurBackground, hasDetailedRinkBackground } from "./backgroundBlur";
 import { inspectPhotoContainer } from "./canonContainer";
 import { stripFinderPrefix, writeChunksToNewFile } from "./exporter";
 import {
@@ -175,11 +175,14 @@ export function enhanceFramePixels(
     }
   }
 
+  const backgroundBlurApplied = !!blurSubject && (blurSubject.mode === "on" ||
+    hasDetailedRinkBackground(data, width, height, blurSubject.box));
   const curve = buildToneCurve(histogram, samples);
   applyRebalance(data, whiteBalance, curve.scale);
-  if (blurSubject) blurBackground(data, width, height, blurSubject);
+  if (backgroundBlurApplied) blurBackground(data, width, height, blurSubject);
   return {
     whiteBalance,
+    backgroundBlurApplied,
     low: curve.low,
     median: curve.median,
     high: curve.high,

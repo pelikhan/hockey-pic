@@ -1,4 +1,5 @@
 import type {
+  BackgroundBlurMode,
   BurstSelectionPolicy,
   ComputeWorkerRequest,
   ComputeWorkerResponse,
@@ -405,7 +406,7 @@ export class ComputeWorkerClient {
     assetMap,
     destination,
     cropMode = "original",
-    backgroundBlur = false,
+    backgroundBlur = "auto",
     organizePanoramicSubfolders,
     signal,
     onProgress,
@@ -413,7 +414,7 @@ export class ComputeWorkerClient {
     assetMap: ReadonlyMap<string, DiscoveredAsset>;
     destination: FileSystemDirectoryHandle;
     cropMode?: import("../types").EnhanceCropMode;
-    backgroundBlur?: boolean;
+    backgroundBlur?: BackgroundBlurMode;
     organizePanoramicSubfolders?: boolean;
   }): Promise<SaveSummary> {
     signal.throwIfAborted();
@@ -434,7 +435,7 @@ export class ComputeWorkerClient {
           const original = asset?.primaryHandle ?? asset?.primaryFile;
           if (!asset || !original) throw new Error("Original not found. Reopen the source folder.");
           const { fileSize, lastModified } = asset;
-          const blurSubject = backgroundBlur ? resolveBlurSubject(photo) : undefined;
+          const blurSubject = resolveBlurSubject(photo, backgroundBlur);
           const crop =
             cropMode !== "none" && !photo.disableAutoCrop
               ? buildSmartCropInput(photo, cropMode)

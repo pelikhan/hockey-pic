@@ -75,6 +75,7 @@ import { readScopedLocalStorage, writeScopedLocalStorage } from "../lib/storage"
 import {
   GROUP_INTERACTION_CATEGORIES,
   type AutoCropResult,
+  type BackgroundBlurMode,
   type BlurSubject,
   type BoundingBoxNormalized,
   type GroupConfirmationState,
@@ -89,6 +90,7 @@ import {
   type SecondaryPlayerBox,
 } from "../types";
 import { ActionButton } from "./ActionButton";
+import { BackgroundBlurSelect } from "./BackgroundBlurSelect";
 import { blocksButtonKey, decisionGuard } from "./decisionGuard";
 import { HistoryControls, type OperatorHistoryControls } from "./HistoryControls";
 import { ModalDialog } from "./ModalDialog";
@@ -126,8 +128,8 @@ export interface LoupeModalProps {
   history: OperatorHistoryControls;
   loadImage: LoadPhotoImage;
   loadOriginal: (photo: PhotoRecord) => Promise<Blob | null>;
-  backgroundBlur?: boolean;
-  onBackgroundBlur?: (enabled: boolean) => void;
+  backgroundBlur?: BackgroundBlurMode;
+  onBackgroundBlur?: (mode: BackgroundBlurMode) => void;
   onNavigate: (photoId: string) => void;
   /** Starts a new review queue at its first photo. */
   onReview: (photoIds: string[]) => void;
@@ -590,7 +592,7 @@ export function LoupeModal({
   history,
   loadImage,
   loadOriginal,
-  backgroundBlur = false,
+  backgroundBlur = "auto",
   onBackgroundBlur,
   onNavigate,
   onReview,
@@ -661,7 +663,7 @@ export function LoupeModal({
   const shownId = photo && !finished ? photo.id : null;
   const original = useLoupeOriginal(finished ? undefined : photo, loadOriginal);
   const activeCrop = photo ? effectivePhotoAutoCrop(photo) : null;
-  const blurSubject = backgroundBlur && photo ? resolveBlurSubject(photo) : undefined;
+  const blurSubject = photo ? resolveBlurSubject(photo, backgroundBlur) : undefined;
   const enhanced = useEnhancedPreview(
     finished ? undefined : photo,
     enhancePreview,
@@ -1801,17 +1803,9 @@ export function LoupeModal({
             Preview export enhancements <kbd aria-hidden="true">E</kbd>
           </label>
           {onBackgroundBlur && (
-            <label className="review-advance">
-              <input
-                type="checkbox"
-                checked={backgroundBlur}
-                disabled={isSaving}
-                onChange={(event) => onBackgroundBlur(event.target.checked)}
-              />
-              Background blur for all picks
-            </label>
+            <BackgroundBlurSelect value={backgroundBlur} disabled={isSaving} onChange={onBackgroundBlur} />
           )}
-          {backgroundBlur && !blurSubject && (
+          {backgroundBlur !== "off" && !blurSubject && (
             <p>No reliable player detection. Blur skipped for this photo.</p>
           )}
           {enhancePreview && (
@@ -1841,6 +1835,12 @@ export function LoupeModal({
           )}
           {enhancedMetrics && (
             <dl className="facts">
+              {backgroundBlur === "auto" && blurSubject && (
+                <>
+                  <dt>Background blur</dt>
+                  <dd>{enhancedMetrics.backgroundBlurApplied ? "Applied" : "Skipped"}</dd>
+                </>
+              )}
               <dt>White balance</dt>
               <dd className="num">{formatWhiteBalanceSummary(enhancedMetrics.whiteBalance)}</dd>
               <dt>Contrast</dt>

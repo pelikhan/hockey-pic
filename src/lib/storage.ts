@@ -4,6 +4,7 @@ import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
+  type BackgroundBlurMode,
   type EnhanceCropMode,
   type ExportOptions,
   type PhotoRecord,
@@ -165,7 +166,7 @@ export interface UserSettingsRecord {
   exportOptions: ExportOptions;
   rosterEdits: RosterEdits;
   enhanceCropMode?: EnhanceCropMode;
-  backgroundBlur?: boolean;
+  backgroundBlur: BackgroundBlurMode;
   updatedAtMs: number;
 }
 
@@ -281,7 +282,7 @@ export function createDefaultUserSettings(): UserSettingsRecord {
     portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG },
     exportOptions: { ...DEFAULT_EXPORT_OPTIONS },
     rosterEdits: {},
-    backgroundBlur: false,
+    backgroundBlur: "auto",
     updatedAtMs: Date.now(),
   };
 }
@@ -471,6 +472,12 @@ export function restoreScoringWeights(saved: Partial<ScoringWeights> & { sharpne
   };
 }
 
+function restoreBackgroundBlur(value: unknown): BackgroundBlurMode {
+  if (value === "off" || value === false) return "off";
+  if (value === "on" || value === true) return "on";
+  return "auto";
+}
+
 export async function loadUserSettings(): Promise<UserSettingsRecord> {
   const defaults = createDefaultUserSettings();
   const settingsKey = scopedStorageKey("settings:default");
@@ -506,7 +513,7 @@ export async function loadUserSettings(): Promise<UserSettingsRecord> {
     },
     rosterEdits: stored.rosterEdits ?? migrateSingleRoster(stored.rosterCsv),
     enhanceCropMode: stored.enhanceCropMode ?? "original",
-    backgroundBlur: stored.backgroundBlur === true,
+    backgroundBlur: restoreBackgroundBlur(stored.backgroundBlur),
     updatedAtMs: stored.updatedAtMs ?? defaults.updatedAtMs,
   };
 }

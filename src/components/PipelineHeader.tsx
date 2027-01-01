@@ -12,9 +12,10 @@ import {
   Tag,
   Users,
 } from "lucide-react";
-import type { EnhanceCropMode, JerseyColor, PipelineProgress } from "../types";
+import type { BackgroundBlurMode, EnhanceCropMode, JerseyColor, PipelineProgress } from "../types";
 import type { PlatformGateReport } from "../lib/platformGate";
 import { ActionButton } from "./ActionButton";
+import { BackgroundBlurSelect } from "./BackgroundBlurSelect";
 import { CopyButton } from "./CopyButton";
 import { ModalDialog } from "./ModalDialog";
 import { PlatformStatusBar } from "./PlatformGateModal";
@@ -68,8 +69,8 @@ export interface PipelineHeaderProps {
   enhancedFolder: string | null;
   enhanceAfterRun: boolean;
   enhanceCropMode?: EnhanceCropMode;
-  backgroundBlur?: boolean;
-  onBackgroundBlur?: (enabled: boolean) => void;
+  backgroundBlur?: BackgroundBlurMode;
+  onBackgroundBlur?: (mode: BackgroundBlurMode) => void;
   onChooseEnhancedFolder: () => void;
   onEnhanceAfterRun: (enabled: boolean) => void;
   onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
@@ -346,14 +347,11 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             </p>
           )}
           {props.onBackgroundBlur && (
-            <p>
-              <label>
-                <input type="checkbox" checked={props.backgroundBlur ?? false} disabled={isSaving}
-                  onChange={(event) => props.onBackgroundBlur?.(event.target.checked)} />{" "}
-                Background blur
-              </label>{" "}
-              Keep the main player sharp. Skip blur if no player is detected.
-            </p>
+            <BackgroundBlurSelect
+              value={props.backgroundBlur ?? "auto"}
+              disabled={isSaving}
+              onChange={props.onBackgroundBlur}
+            />
           )}
           <p>
             <label>
