@@ -18,6 +18,7 @@ import {
   type SaveSummary,
   type ScoringWeights,
 } from "../types";
+import type { DetectedGameSession } from "../pipeline/gameSessions";
 import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
 import { resolveBlurSubject } from "./backgroundBlur";
@@ -36,6 +37,25 @@ interface SaveOptions {
   photos: PhotoRecord[];
   signal: AbortSignal;
   onProgress: (progress: SaveProgress, savedFile: SavedFile | null) => void;
+}
+
+function gameExportFolders(
+  picks: readonly PhotoRecord[],
+  games: readonly DetectedGameSession[],
+): ReadonlyMap<string, string> | undefined {
+  if (games.length < 2) return;
+  const pickIds = new Set(picks.map((photo) => photo.id));
+  const folders = new Map<string, string>();
+  let gameCount = 0;
+  for (const game of games) {
+    const ids = [...game.photoIds].filter((id) => pickIds.has(id));
+    if (ids.length === 0) continue;
+    gameCount++;
+    const folder = new Date(game.startTimeMs).toISOString().slice(0, 19)
+      .replace("T", "_").replaceAll(":", "-");
+    for (const id of ids) folders.set(id, folder);
+  }
+  return gameCount > 1 ? folders : undefined;
 }
 
 // Each full-size decode needs a bitmap, a canvas and a pixel buffer.
@@ -413,6 +433,8 @@ export class ComputeWorkerClient {
     photos,
     assetMap,
     destination,
+    games = [],
+    sourceDirectory,
     cropMode = "original",
     cropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
     backgroundBlur = "off",
@@ -422,6 +444,8 @@ export class ComputeWorkerClient {
   }: SaveOptions & {
     assetMap: ReadonlyMap<string, DiscoveredAsset>;
     destination: FileSystemDirectoryHandle;
+    games?: readonly DetectedGameSession[];
+    sourceDirectory?: FileSystemDirectoryHandle;
     cropMode?: EnhanceCropMode;
     cropAggressiveness?: CropAggressiveness;
     backgroundBlur?: BackgroundBlurMode;
@@ -429,6 +453,21 @@ export class ComputeWorkerClient {
   }): Promise<SaveSummary> {
     signal.throwIfAborted();
     const picks = selectPhotosForExportScope(photos, "selected_only");
+    const folders = gameExportFolders(picks, games);
+    const directories = new Map<string, Promise<FileSystemDirectoryHandle>>();
+    const getGameDirectory = (name: string) => {
+      let directory = directories.get(name);
+      if (!directory) {
+        directory = destination.getDirectoryHandle(name, { create: true }).then(async (dir) => {
+          if (sourceDirectory && (await sourceDirectory.resolve(dir)) !== null) {
+            throw new Error("Choose an output folder outside the source folder.");
+          }
+          return dir;
+        });
+        directories.set(name, directory);
+      }
+      return directory;
+    };
     const summary: SaveSummary = {
       enhancedFolder: destination.name, saved: 0, cropped: 0, panoramic: 0, unchanged: 0, skippedNoJpeg: 0,
       skippedOtherEdits: 0, failedFiles: [], stopped: false, error: null,
@@ -444,6 +483,7 @@ export class ComputeWorkerClient {
           const asset = assetMap.get(photo.id);
           const original = asset?.primaryHandle ?? asset?.primaryFile;
           if (!asset || !original) throw new Error("Original not found. Reopen the source folder.");
+          const target = folders ? await getGameDirectory(folders.get(photo.id) ?? "Unknown game") : destination;
           const { fileSize, lastModified } = asset;
           const blurSubject = resolveBlurSubject(photo, backgroundBlur);
           const crop =
@@ -455,7 +495,7 @@ export class ComputeWorkerClient {
           >((requestId) => ({
             type: "enhance_pick",
             requestId,
-            destination,
+            destination: target,
             ...(organizePanoramicSubfolders !== undefined ? { organizePanoramicSubfolders } : {}),
             source: {
               original,

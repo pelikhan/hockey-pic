@@ -1557,6 +1557,8 @@ export function App() {
             ...options,
             assetMap: files,
             destination: enhance.destination,
+            games: detectedGames,
+            sourceDirectory: dirHandle ?? undefined,
             cropMode: enhanceCropMode,
             cropAggressiveness,
             backgroundBlur,
