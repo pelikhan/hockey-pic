@@ -1,3 +1,5 @@
+import { isRawFileName } from "../lib/rawFormats";
+
 export interface ScannedPhotoEntry {
   /** Unique directory-scoped stem ID, e.g. "DCIM/101EOS7D/0Q2A0001" */
   id: string;
@@ -20,7 +22,7 @@ export interface DetectedGameSession {
   photoIds: Set<string>;
 }
 
-const PHOTO_EXT_RE = /\.(jpe?g|cr3|cr2)$/i;
+const PHOTO_EXT_RE = /\.(jpe?g)$/i;
 const MIN_VALID_PHOTO_BYTES = 8 * 1024; // Rejects 4 KB macOS AppleDouble ._ stubs
 
 /**
@@ -35,7 +37,7 @@ export function isValidCanonPhotoCandidate(
   if (!base || base.startsWith(".") || base.startsWith("._")) {
     return false;
   }
-  if (!PHOTO_EXT_RE.test(base)) {
+  if (!PHOTO_EXT_RE.test(base) && !isRawFileName(base)) {
     return false;
   }
   if (typeof sizeBytes === "number" && sizeBytes < MIN_VALID_PHOTO_BYTES) {

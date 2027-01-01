@@ -94,6 +94,7 @@ import {
   type BoundingBoxNormalized,
   type CropAggressiveness,
   type EnhanceCropMode,
+  type FullResolutionImage,
   type GroupConfirmationState,
   type GroupInteractionAnalysis,
   type GroupInteractionCategory,
@@ -149,7 +150,7 @@ export interface LoupeModalProps {
   cropAggressiveness?: CropAggressiveness;
   onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
   loadImage: LoadPhotoImage;
-  loadOriginal: (photo: PhotoRecord) => Promise<Blob | null>;
+  loadOriginal: (photo: PhotoRecord, signal: AbortSignal) => Promise<FullResolutionImage | null>;
   backgroundBlur?: BackgroundBlurMode;
   onBackgroundBlur?: (mode: BackgroundBlurMode) => void;
   onNavigate: (photoId: string) => void;
@@ -234,54 +235,45 @@ function useLoupeOriginal(
 ) {
   const [result, setResult] = useState<{
     photo: PhotoRecord;
-    original: (ImageSize & { url: string; blob: Blob }) | null;
+    original: FullResolutionImage | null;
+    error: string | null;
   } | null>(null);
 
   useEffect(() => {
     setResult(null);
     if (!photo) return;
-    let cancelled = false;
-    let url: string | undefined;
-    const image = new Image();
-    const release = () => {
-      image.removeAttribute("src");
-      if (url) URL.revokeObjectURL(url);
-      url = undefined;
-    };
+    const controller = new AbortController();
+    let decoded: FullResolutionImage | null = null;
 
     // Avoid starting full-size decodes for frames passed while holding an arrow key.
     const timer = window.setTimeout(async () => {
       try {
-        const blob = await loadOriginal(photo);
-        if (cancelled) return;
-        if (!blob) return setResult({ photo, original: null });
-        url = URL.createObjectURL(blob);
-        image.src = url;
-        await image.decode();
-        if (cancelled) return;
-        setResult({
-          photo,
-          original: { url, blob, width: image.naturalWidth, height: image.naturalHeight },
-        });
-      } catch {
-        // The card may have been removed or the browser may not support this image.
-        release();
-        if (!cancelled) setResult({ photo, original: null });
+        const image = await loadOriginal(photo, controller.signal);
+        if (controller.signal.aborted) {
+          image?.bitmap.close();
+          return;
+        }
+        decoded = image;
+        setResult({ photo, original: image, error: null });
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setResult({ photo, original: null, error: error instanceof Error ? error.message : String(error) });
+        }
       }
     }, ORIGINAL_DELAY_MS);
     return () => {
-      cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
-      release();
+      decoded?.bitmap.close();
     };
     // Reranking and operator edits replace the record but not the image.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [photo?.id, photo?.fingerprint, loadOriginal]);
 
   if (result && result.photo.id === photo?.id && result.photo.fingerprint === photo.fingerprint) {
-    return result.original;
+    return { original: result.original, error: result.error };
   }
-  return undefined;
+  return { original: undefined, error: null };
 }
 
 interface EnhancedLayerState {
@@ -778,7 +770,7 @@ export function LoupeModal({
   }, [stackKey]);
 
   const shownId = photo && !finished ? photo.id : null;
-  const original = useLoupeOriginal(finished ? undefined : photo, loadOriginal);
+  const { original, error: originalError } = useLoupeOriginal(finished ? undefined : photo, loadOriginal);
   const committedActiveCrop = photo ? effectivePhotoAutoCrop(photo) : null;
   const isDraggingCropAdj = Boolean(photo && cropAdjDraft?.photoId === photo.id);
   const previewCropAdjustment = photo
@@ -810,7 +802,7 @@ export function LoupeModal({
     committedActiveCrop?.rect ?? null,
     blurSubject,
     loadImage,
-    original?.blob ?? null,
+    original?.previewBlob ?? null,
   );
   const enhancedMetrics = enhanced?.metrics ?? null;
   const isShown =
@@ -1366,27 +1358,15 @@ export function LoupeModal({
             </div>
           ))}
           {original && (
-            <div className="loupe__photo" data-current="">
-              {showCropped && activeCrop ? (
-                (() => {
-                  const { frameStyle, imageStyle } = croppedImageStyles(activeCrop);
-                  return (
-                    <span className="photo-crop-stage">
-                      <span className="photo-crop" style={frameStyle}>
-                        <img
-                          className="photo-image photo-image--cropped"
-                          style={imageStyle}
-                          src={original.url}
-                          alt={photoAlt(photo)}
-                          draggable={false}
-                        />
-                      </span>
-                    </span>
-                  );
-                })()
-              ) : (
-                <img className="photo-image" src={original.url} alt={photoAlt(photo)} draggable={false} />
-              )}
+            <div className="loupe__photo" data-current="" data-full-resolution="">
+              <EnhancedCanvas
+                bitmap={original.bitmap}
+                width={original.width}
+                height={original.height}
+                alt={photoAlt(photo)}
+                crop={showCropped ? activeCrop : null}
+                clipPercent={0}
+              />
             </div>
           )}
           {enhanced && (
@@ -1478,6 +1458,15 @@ export function LoupeModal({
               </p>
             ) : null;
           })()}
+          <p className="muted" role="status" data-resolution-status="">
+            {original
+              ? `Full resolution: ${original.width} x ${original.height}`
+              : originalError
+                ? `Full-resolution image unavailable: ${originalError}. Showing preview.`
+                : original === undefined
+                  ? "Loading full resolution..."
+                  : "Full-resolution source unavailable. Showing preview."}
+          </p>
           {showCropped && activeCrop && (
             <p>
               Auto-crop · {cropProfileLabel(activeCrop.profile)} ·{" "}

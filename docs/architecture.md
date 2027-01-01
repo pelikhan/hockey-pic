@@ -50,6 +50,10 @@ Only one resident inference stage runs at a time.
 
 The compute worker handles SD-card scanning, burst grouping, live ranking, metadata updates, and optional enhanced JPEG export. It coalesces reranking work while sliders change so the UI remains responsive.
 
+RAW exports use a dedicated compute worker with a lazily loaded FlashRaw WASM decoder, without nested decoder threads. It develops full-resolution sensor pixels, applies the preview-selected normalized crop in that oriented pixel space, and writes JPEGs. Batches containing RAW files export serially; terminating their dedicated worker releases WASM memory. Embedded and paired JPEGs remain review/analysis sources only, never RAW export substitutes.
+
+The Loupe first shows the cached JPEG preview, then swaps in a worker-decoded, full-resolution bitmap for the active photo. RAW pairs use the sensor original for this upgrade too. Each request owns a disposable compute worker, terminated on completion or cancellation to release decoder memory. Navigation and close abort pending work, close transferred bitmaps and clear canvas backing stores; late results are closed rather than displayed. Only a 2400 px JPEG is retained alongside the active bitmap for enhancement controls. Full-resolution images are never put into the preview caches.
+
 ## Pipeline layers
 
 1. **Layer 0 — scan and pairing**
@@ -57,6 +61,7 @@ The compute worker handles SD-card scanning, burst grouping, live ranking, metad
    - Skips AppleDouble files and macOS metadata.
    - Pairs RAW and JPEG originals when both exist.
    - Reads only embedded previews and small headers for standalone RAW files.
+   - On-demand JPEG previews are extracted, oriented and resized in the compute worker, then cached asynchronously in IndexedDB by source path, size, modification time and requested resolution. Worker requests carry the page pathname to preserve repository-scoped storage on GitHub Pages.
    - Fingerprints files and checkpoints partial runs for fast resume.
 
 2. **Layer 1 — preview preparation**

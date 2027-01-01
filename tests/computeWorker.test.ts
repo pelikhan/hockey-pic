@@ -10,6 +10,7 @@ import {
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { handleComputeWorkerRequest } from "../src/workers/computeWorker";
 import type { WorkerLike } from "../src/pipeline/workerClient";
+import { resolveLoupeFullResolution } from "../src/pipeline/pipelineController";
 
 function makePhoto(id: string, captureTimeMs: number, quality: number): PhotoRecord {
   return {
@@ -73,6 +74,70 @@ function makePhoto(id: string, captureTimeMs: number, quality: number): PhotoRec
 }
 
 describe("ComputeWorkerClient off-main-thread execution", () => {
+  it("rejects a paired RAW that changed after scanning instead of displaying the wrong image", async () => {
+    const photo = makePhoto("changed", 1, 80);
+    const jpeg = new File(["jpeg"], photo.fileName);
+    const snapshot = new File(["original raw"], "changed.CR3", { lastModified: 1 });
+    const changed = new File(["changed raw data"], snapshot.name, { lastModified: 2 });
+    const asset = {
+      id: photo.id, stemKey: photo.stemKey, fileName: jpeg.name, relativePath: jpeg.name,
+      fileSize: jpeg.size, lastModified: jpeg.lastModified, primaryFile: jpeg,
+      rawFile: snapshot, rawFileName: snapshot.name,
+      rawHandle: { name: snapshot.name, getFile: async () => changed } as FileSystemFileHandle,
+    };
+    await expect(resolveLoupeFullResolution(photo, new Map([[photo.id, asset]])))
+      .rejects.toThrow("Original missing or changed");
+    const { rawFile: _rawFile, ...withoutSnapshot } = asset;
+    await expect(resolveLoupeFullResolution(photo, new Map([[photo.id, withoutSnapshot]])))
+      .rejects.toThrow("RAW source metadata missing");
+  });
+
+  it("decodes the paired RAW in a disposable Loupe worker and closes late bitmaps after cancellation", async () => {
+    const photo = makePhoto("loupe", 1, 80);
+    const jpeg = new File(["jpeg"], photo.fileName);
+    const raw = new File(["raw"], "loupe.CR3");
+    const assetMap = new Map([[photo.id, {
+      id: photo.id, stemKey: photo.stemKey, fileName: jpeg.name, relativePath: jpeg.name,
+      fileSize: jpeg.size, lastModified: jpeg.lastModified, primaryFile: jpeg, rawFile: raw,
+    }]]);
+    const requests: ComputeWorkerRequest[] = [];
+    const workers: WorkerLike[] = [];
+    const terminate = vi.fn();
+    vi.stubGlobal("Worker", class implements WorkerLike {
+      onmessage: WorkerLike["onmessage"] = null;
+      onerror: WorkerLike["onerror"] = null;
+      terminate = terminate;
+      constructor() { workers.push(this); }
+      postMessage(request: ComputeWorkerRequest) { requests.push(request); }
+    });
+    const bitmap = { close: vi.fn() };
+    try {
+      const controller = new AbortController();
+      const pending = resolveLoupeFullResolution(photo, assetMap, controller.signal);
+      const rejected = expect(pending).rejects.toThrow("terminated");
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      expect(requests[0]).toMatchObject({ type: "decode_original", file: raw, fileName: raw.name });
+      controller.abort();
+      await rejected;
+      expect(terminate).toHaveBeenCalledOnce();
+      workers[0].onmessage?.({ data: {
+        type: "decode_original_result", requestId: requests[0].requestId, ok: true, bitmap,
+      } });
+      expect(bitmap.close).toHaveBeenCalledOnce();
+
+      const completed = resolveLoupeFullResolution(photo, assetMap);
+      await vi.waitFor(() => expect(requests).toHaveLength(2));
+      workers[1].onmessage?.({ data: {
+        type: "decode_original_result", requestId: requests[1].requestId, ok: true,
+        bitmap, width: 6000, height: 4000, previewBlob: new Blob(),
+      } });
+      expect(await completed).toMatchObject({ bitmap, width: 6000, height: 4000 });
+      expect(terminate).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps one pick per worker, refills the first free worker and drains active writes on stop", async () => {
     vi.stubGlobal("navigator", { hardwareConcurrency: 16, deviceMemory: 4 });
     const photos = Array.from({ length: 20 }, (_, i) => ({

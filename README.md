@@ -14,6 +14,8 @@ The [social preview PNG](public/rinkrank-social.png) is sized for GitHub's repos
 
 On a card with multiple games, use **Games** to uncheck games you want to ignore. Select them again to include them; the selection lasts while the card is open.
 
+Before capture, the empty gallery shows up to four source previews from the selected game or games. These are samples, not ranked results.
+
 Open **Scoring controls** with the chevron to adjust scoring weights, the blur gate, auto-crop aggressiveness, or portfolio quotas. The pane starts collapsed, and closing it keeps your settings.
 
 Toggle **List view** for compact previews. Choose a **Sort** field and click **Ascending** or **Descending** to reverse the order. Check individual rows or **Select all** matching photos, including those offscreen, then apply a decision or star rating. **Undo** reverses the whole batch. Click a preview to open the Loupe.
@@ -56,7 +58,7 @@ For local debugging, filter the browser console for `[hockey-pic]` to see the or
 ## Main features
 
 - **Local-only analysis**: previews, pose detection, semantic ranking, and exported photos stay in the browser and on folders you choose.
-- **Five-stage ranking pipeline**: from Canon previews and technical filtering through pose, semantic scoring, and the Best photos of each game (200 by default).
+- **Five-stage ranking pipeline**: from camera JPEG previews and technical filtering through pose, semantic scoring, and the Best photos of each game (200 by default).
 - **Team filtering**: the team preset and your selected jersey color help prioritize your team's photos.
 - **Manual control**: favorites, exclusions, ratings, assignments, blur flags, and Loupe comparisons remain operator-controlled.
 - **Optional learning**: improve rankings from your own culling decisions using a local, private learning library.

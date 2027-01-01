@@ -446,12 +446,13 @@ export async function loadPhotoThumbnail(
 export async function saveAnalysisPreview(
   photoId: string,
   blob: Blob,
+  pathname?: string,
 ): Promise<void> {
   if (!hasIndexedDbSupport()) {
     memoryStore.analysisPreviews.set(photoId, blob);
     return;
   }
-  const db = await getStudioDb();
+  const db = await getStudioDb(pathname);
   await db.put("analysisPreviews", blob, photoId);
 }
 
@@ -476,11 +477,12 @@ export async function savePhotoPreviews(
 
 export async function loadAnalysisPreview(
   photoId: string,
+  pathname?: string,
 ): Promise<Blob | null> {
   if (!hasIndexedDbSupport()) {
     return memoryStore.analysisPreviews.get(photoId) ?? null;
   }
-  const db = await getStudioDb();
+  const db = await getStudioDb(pathname);
   return (await db.get("analysisPreviews", photoId)) ?? null;
 }
 
@@ -641,6 +643,9 @@ export async function clearSession(sessionId?: string): Promise<void> {
         memoryStore.analysisPreviews.delete(photoId);
       }
     }
+    for (const key of memoryStore.analysisPreviews.keys()) {
+      if (key.startsWith('["rendered-jpeg-v1",')) memoryStore.analysisPreviews.delete(key);
+    }
     return;
   }
 
@@ -679,6 +684,13 @@ export async function clearSession(sessionId?: string): Promise<void> {
     void photosStore.delete(photoId);
     void thumbsStore.delete(photoId);
     void previewsStore.delete(photoId);
+  }
+  // Rendered entries are source-keyed and may predate any saved photo record.
+  const prefix = '["rendered-jpeg-v1",';
+  let cursor = await previewsStore.openCursor(IDBKeyRange.bound(prefix, `${prefix}\uffff`));
+  while (cursor) {
+    await cursor.delete();
+    cursor = await cursor.continue();
   }
   await tx.done;
 }

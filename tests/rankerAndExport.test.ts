@@ -29,6 +29,7 @@ import {
 } from "../src/lib/roster";
 import { resolveBlurSubject } from "../src/lib/backgroundBlur";
 import {
+  enhancePick,
   enhanceFramePixels,
   formatWhiteBalanceSummary,
   injectOrientedExifApp1,
@@ -36,8 +37,9 @@ import {
   rebalancePixels,
   shadowGuardEyeBox,
 } from "../src/lib/enhancePicks";
-import { normalizedRectToPixelRect } from "../src/lib/smartCrop";
+import { computePhotoAutoCrop, normalizedRectToPixelRect } from "../src/lib/smartCrop";
 import { inspectPhotoContainer } from "../src/lib/canonContainer";
+import * as rawDecoder from "../src/lib/rawDecoder";
 import { hasOtherAppEdits } from "../src/lib/xmpCaptureTime";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { computePeakMomentScore, computePhotoScores, scoreAndRankAllPhotos, scoreAndRankGames } from "../src/lib/portfolioRanker";
@@ -559,6 +561,84 @@ class MockDirectoryHandle {
 /* ---------------- Test Suites ---------------- */
 
 describe("Enhanced picks", () => {
+  it("exports RAW sensor pixels even for JPEG pairs, and reports decoding failures without JPEG fallback", async () => {
+    const jpeg = new Uint8Array(buildSyntheticCanonJpeg({}).jpegBytes);
+    const raw = new File([new Uint8Array(32), jpeg], "IMG_0001.NEF", { lastModified: 123 });
+    const photo = makePhotoRecord({ id: "raw", fileName: raw.name, relativePath: raw.name, selectedForGame: true, selectionRank: 1 });
+    const asset = {
+      id: photo.id, stemKey: photo.stemKey, fileName: raw.name, relativePath: raw.name,
+      fileSize: raw.size, lastModified: raw.lastModified, primaryFile: raw, rawFile: raw,
+    };
+    const destination = new MockDirectoryHandle("Prints");
+    const pixels = new Uint8ClampedArray(60 * 40 * 4).fill(160);
+    const decode = vi.fn(async (_blob: Blob) => ({ width: 60, height: 40, close() {} }));
+    const dimensions: number[][] = [];
+    const readPixels = vi.fn((_x: number, _y: number, _width: number, _height: number) => ({ data: pixels }));
+    vi.stubGlobal("createImageBitmap", decode);
+    vi.stubGlobal("OffscreenCanvas", class {
+      width: number;
+      height: number;
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+        dimensions.push([width, height]);
+      }
+      getContext() {
+        return { setTransform() {}, drawImage() {}, getImageData: readPixels, putImageData() {} };
+      }
+      convertToBlob() { return new Blob([jpeg], { type: "image/jpeg" }); }
+    });
+    const rawDecode = vi.spyOn(rawDecoder, "decodeRawToSurface").mockImplementation(async () => {
+      const canvas = new OffscreenCanvas(6000, 4000);
+      return { canvas, ctx: canvas.getContext("2d")! };
+    });
+    const client = new ComputeWorkerClient();
+    const options = { photos: [photo], destination: destination.asHandle(), signal: new AbortController().signal, onProgress: vi.fn() };
+    try {
+      const result = await client.enhancePicks({ ...options, assetMap: new Map([[photo.id, asset]]) });
+      expect(result).toMatchObject({ saved: 1, failedFiles: [] });
+      expect(rawDecode).toHaveBeenLastCalledWith(raw);
+      expect(decode).not.toHaveBeenCalled();
+      expect(dimensions).toContainEqual([6000, 4000]);
+      expect(destination.files.has("R0001_IMG_0001.jpg")).toBe(true);
+
+      const pairedJpeg = new File([jpeg], "IMG_0001.JPG", { lastModified: 456 });
+      const pairedAsset = {
+        ...asset, fileName: pairedJpeg.name, primaryFile: pairedJpeg,
+        fileSize: pairedJpeg.size, lastModified: pairedJpeg.lastModified,
+      };
+      const paired = await client.enhancePicks({
+        ...options,
+        assetMap: new Map([[photo.id, pairedAsset]]),
+      });
+      expect(paired).toMatchObject({ saved: 1, failedFiles: [] });
+      expect(rawDecode).toHaveBeenLastCalledWith(raw);
+
+      const cropDecision = {
+        ...computePhotoAutoCrop(photo),
+        applied: true,
+        rect: { x1: 0.25, y1: 0.2, x2: 0.75, y2: 0.8 },
+      };
+      await enhancePick({
+        original: raw, fileSize: raw.size, lastModified: raw.lastModified, rank: 2, cropDecision,
+      }, destination.asHandle());
+      expect(readPixels).toHaveBeenCalledWith(1500, 800, 3000, 2400);
+      expect(dimensions).toContainEqual([3000, 2400]);
+
+      rawDecode.mockRejectedValueOnce(new Error("RAW sensor decoding failed."));
+      const failure = await client.enhancePicks({
+        ...options,
+        assetMap: new Map([[photo.id, pairedAsset]]),
+      });
+      expect(failure).toMatchObject({ saved: 0, failedFiles: [raw.name], error: "RAW sensor decoding failed." });
+      expect(decode).not.toHaveBeenCalled();
+    } finally {
+      client.terminate();
+      rawDecode.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   const eyes = { x1: 0.5, y1: 0.25, x2: 0.7, y2: 0.5 };
 
   function cageFrame(face: number, iceRows = 80) {
