@@ -713,7 +713,8 @@ describe("Enhanced picks", () => {
     expect(metrics.contrastStretched).toBe(false);
     expect(pixels[5050 * 4]).toBe(10);
     expect(pixels[(15 * 100 + 85) * 4]).toBe(10);
-    expect(pixels[(5 * 100 + 5) * 4]).toBeGreaterThan(150);
+    expect(pixels[(5 * 100 + 5) * 4]).toBeGreaterThan(100);
+    expect(pixels[(5 * 100 + 5) * 4]).toBeLessThan(200);
 
     portrait.layer2!.fallbackReason = "Pose model unavailable";
     expect(resolveBlurSubject(portrait)).toBeUndefined();

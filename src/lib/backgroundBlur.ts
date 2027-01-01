@@ -308,7 +308,7 @@ export function blurBackground(
   data: Uint8ClampedArray, width: number, height: number, subject: BlurSubject,
 ): void {
   if (!validBox(subject.box)) return;
-  const step = Math.ceil(Math.max(width, height) / 512);
+  const step = Math.ceil(Math.max(width, height) / 640);
   const w = Math.ceil(width / step);
   const h = Math.ceil(height / step);
 
@@ -344,9 +344,9 @@ export function blurBackground(
     }
   }
 
-  // Keep the blur subtle and optical rather than heavily Gaussian.
-  const sigma = Math.max(0.85, Math.max(w, h) * 0.0028);
-  const radius = Math.ceil(3 * sigma);
+  // Keep the blur radius small and subtle, like gentle optical defocus.
+  const sigma = Math.max(0.65, Math.max(w, h) * 0.0016);
+  const radius = Math.ceil(2.5 * sigma);
   const kernel = Array.from({ length: radius + 1 }, (_, i) => Math.exp(-0.5 * (i / sigma) ** 2));
   for (const horizontal of [true, false]) {
     const from = horizontal ? grid : temp;
