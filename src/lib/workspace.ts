@@ -274,7 +274,15 @@ export async function importPhotos({ workspace, source, assets, signal, onProgre
   let rows: ImportedFile[] = [];
   const saveRows = async () => {
     const batch = rows;
-    await withWorkspaceLock(workspace.id, () => appendJsonl(workspace.data, PHOTOS_FILE, batch));
+    try {
+      await withWorkspaceLock(workspace.id, () => appendJsonl(workspace.data, PHOTOS_FILE, batch));
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Could not record the copied photos in the workspace. Check the drive, then import them again. (${detail})`,
+        { cause: error },
+      );
+    }
     rows = [];
   };
 

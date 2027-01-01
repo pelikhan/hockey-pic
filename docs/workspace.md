@@ -18,7 +18,7 @@ After a page reload, the browser may ask for access to the folder again. Until y
 
 The workspace can be on any drive that your computer can write to, including an external one. Select an empty drive, or make a folder on it.
 
-- **Disconnect**: eject the drive before you unplug it. If it disconnects while you work, new decisions wait in this browser. Connect the drive and choose **Reconnect** or **Retry**.
+- **Disconnect**: eject the drive before you unplug it. If it disconnects while you work, new decisions wait in this browser. Connect the drive and choose **Reconnect** or **Retry**. If it disconnects during an import, import the same photos again to finish.
 - **Use another computer**: connect the drive and choose **Open Workspace**. Photos, decisions, ratings and exports are there. The analysis results are stored in the browser, so choose **Run** again to rank the photos on that computer.
 
 ## Folder layout

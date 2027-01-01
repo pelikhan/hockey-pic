@@ -718,8 +718,9 @@ export function App() {
     const isNewSession = workspaceSession
       ? !isSameWorkspace
       : matchPhotoFiles(known, discovered.assetMap).size === 0;
+    const nextSessionId = workspaceSession ??
+      (isNewSession ? `card_${dirHandle.name}_${Date.now()}` : sessionId);
     if (isNewSession) {
-      const nextSessionId = workspaceSession ?? `card_${dirHandle.name}_${Date.now()}`;
       setSessionId(nextSessionId);
       memoryBlobsRef.current.thumbnails.clear();
       memoryBlobsRef.current.previews.clear();
@@ -727,7 +728,7 @@ export function App() {
     }
     await saveDirectoryHandle("source_dir", dirHandle).catch(() => {});
     void getSharedBackgroundClient()
-      .notifyMediaReinserted(workspaceSession ?? sessionId, dirHandle, "source_dir")
+      .notifyMediaReinserted(nextSessionId, dirHandle, "source_dir")
       .catch(() => {});
     setSourceDirHandle(dirHandle);
     setSourceName(sourceLabel);

@@ -162,6 +162,21 @@ describe("photo workspace", () => {
     ]);
   });
 
+  it("says to import again when copies cannot be recorded, and then records them", async () => {
+    const { root, workspace } = await open();
+    const card = new MemoryDir("EOS");
+    card.add("DCIM/100CANON/IMG_0001.JPG", "one", GAME_1);
+    const list = new MemoryFile("photos.jsonl");
+    list.failWrites = true;
+    (root.children.get("data") as MemoryDir).children.set(list.name, list);
+    await expect(importAll(workspace, card)).rejects.toThrow(/import them again\. \(Disk is full\)/);
+
+    list.failWrites = false;
+    await importAll(workspace, card);
+    expect((root.children.get("games") as MemoryDir).paths()).toHaveLength(1);
+    expect(await manifest(workspace)).toMatchObject([{ originalTime: new Date(GAME_1).toISOString() }]);
+  });
+
   it("refuses to import from the workspace itself and stops when asked", async () => {
     const { root, workspace } = await open();
     await expect(importAll(workspace, root.children.get("games") as MemoryDir)).rejects.toThrow("outside the workspace");
