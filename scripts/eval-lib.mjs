@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -257,5 +257,82 @@ export async function decodeLocalImage(filePath, maxDim = 768) {
     height: raw.height,
     fileSize: stat.size,
     mtimeMs: stat.mtimeMs,
+  };
+}
+
+let evalLabelsModulePromise = null;
+async function loadEvalLabelsModule() {
+  if (!evalLabelsModulePromise) {
+    registerSrcTsHooks();
+    evalLabelsModulePromise = import("../src/lib/evalLabels.ts");
+  }
+  return evalLabelsModulePromise;
+}
+
+/**
+ * Reads an EvalPhotoLabel stored in a JPEG's EXIF UserComment (tag 0x9286).
+ * Reads only the JPEG header prefix (starting at 128 KB, expanding up to 4 MB
+ * only if the header exceeds 128 KB) so scanning thousands of photos is fast.
+ */
+export async function readExifEvalLabel(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext !== ".jpg" && ext !== ".jpeg") return null;
+  const { readEvalLabelFromJpegPrefix } = await loadEvalLabelsModule();
+  const stat = statSync(filePath);
+  if (stat.size < 4) return null;
+
+  const MAX_HEADER_BYTES = 4 * 1024 * 1024;
+  const fd = openSync(filePath, "r");
+  try {
+    let readLen = Math.min(stat.size, 131_072);
+    while (readLen <= stat.size) {
+      const isComplete = readLen >= stat.size;
+      const buf = Buffer.allocUnsafe(readLen);
+      const bytesRead = readSync(fd, buf, 0, readLen, 0);
+      const slice = new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
+      const result = readEvalLabelFromJpegPrefix(slice, isComplete);
+      if (result.status === "ok") return result.label;
+      if (
+        result.status === "invalid" ||
+        isComplete ||
+        readLen >= MAX_HEADER_BYTES
+      ) {
+        return null;
+      }
+      readLen = Math.min(
+        stat.size,
+        Math.min(MAX_HEADER_BYTES, Math.max(readLen * 2, result.minRequiredBytes)),
+      );
+    }
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Scans `rootDir` (or a caller-supplied list of absolute file paths) and loads
+ * all EXIF-embedded EvalPhotoLabels. Returns `{ entries, labelsByRelPath, summary }`.
+ */
+export async function loadEvalLabelsFromDir(rootDir, files = null) {
+  const { summarizeEvalLabels } = await loadEvalLabelsModule();
+  const root = path.resolve(rootDir);
+  const targets = files ?? collectImageFiles(root);
+  const entries = [];
+  const labelsByRelPath = new Map();
+
+  for (const filePath of targets) {
+    const relativePath = path.relative(root, filePath).split(path.sep).join("/");
+    const label = await readExifEvalLabel(filePath);
+    entries.push({ filePath, relativePath, label });
+    if (label) {
+      labelsByRelPath.set(relativePath, label);
+    }
+  }
+
+  return {
+    entries,
+    labelsByRelPath,
+    summary: summarizeEvalLabels(entries),
   };
 }

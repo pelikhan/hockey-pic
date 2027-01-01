@@ -64,6 +64,7 @@ export interface PipelineHeaderProps {
   teamJersey: JerseyColor | "mixed" | null;
   onSelectTeamJersey: (jersey: JerseyColor | null) => void;
   onOpenFolder: () => void;
+  onOpenLabelling?: () => void;
   onRun: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -295,6 +296,16 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         >
           Open SD Card / Folder
         </ActionButton>
+        {props.onOpenLabelling && (
+          <ActionButton
+            icon={<Tag size={16} />}
+            disabledReason={openReason}
+            title="Select an eval photo suite folder to label good/bad photos directly in EXIF"
+            onClick={props.onOpenLabelling}
+          >
+            Labelling Mode
+          </ActionButton>
+        )}
       </div>
 
       <div className="app-header__actions" role="group" aria-label="Pipeline">

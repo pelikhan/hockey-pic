@@ -2,10 +2,11 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { collectImageFiles, formatMarkdownTable, formatNumber, quantile, registerSrcTsHooks, stratifiedSample } from "./eval-lib.mjs";
+import { collectImageFiles, formatMarkdownTable, formatNumber, loadEvalLabelsFromDir, quantile, registerSrcTsHooks, stratifiedSample } from "./eval-lib.mjs";
 
 registerSrcTsHooks();
 const { DEFAULT_PIPELINE_CONFIG, DEFAULT_PORTFOLIO_CONFIG } = await import("../src/types.ts");
+const { toOffBalanceLabelsMap } = await import("../src/lib/evalLabels.ts");
 const {
   evaluateOffBalance,
   offBalanceCue,
@@ -18,7 +19,7 @@ const { isPhotoBlurry } = await import("../src/lib/photoAnalysis.ts");
 
 const usage = `node scripts/eval-off-balance.mjs --dir <photos> [--limit 120]
   [--pose-only] [--pose-model <id>] [--refine <id|none>] [--min-sharpness <n>]
-  [--rtmo-onnx <640px-model.onnx>] [--labels <labels.json>] [--json <report.json>]`;
+  [--rtmo-onnx <640px-model.onnx>] [--labels <labels.json> | --exif-labels] [--json <report.json>]`;
 
 const ACTION_VETOES = new Set(["goalie_save", "celebration", "battle", "shooting"]);
 
@@ -257,7 +258,9 @@ async function main() {
     refine: { type: "string" },
     "min-sharpness": { type: "string" },
     "rtmo-onnx": { type: "string" },
-    labels: { type: "string" }, json: { type: "string" }, help: { type: "boolean" },
+    labels: { type: "string" },
+    "exif-labels": { type: "boolean", default: false },
+    json: { type: "string" }, help: { type: "boolean" },
   } });
   if (args.help) return console.log(usage);
   const limit = Number(args.limit);
@@ -268,7 +271,13 @@ async function main() {
   if (!Number.isFinite(minSharpnessGate) || minSharpnessGate < 0) throw new Error(usage);
   const files = stratifiedSample(collectImageFiles(args.dir), limit, args.dir);
   if (!files.length) throw new Error("No supported images found.");
-  const labels = args.labels ? JSON.parse(readFileSync(args.labels, "utf8")) : {};
+  let labels = {};
+  if (args.labels) {
+    labels = JSON.parse(readFileSync(args.labels, "utf8"));
+  } else if (args["exif-labels"]) {
+    const loaded = await loadEvalLabelsFromDir(args.dir, files);
+    labels = toOffBalanceLabelsMap(loaded.entries);
+  }
   if (!labels || Array.isArray(labels) || typeof labels !== "object" ||
     Object.values(labels).some(v => !["off_balance", "controlled", "unsafe"].includes(v))) {
     throw new Error("Expected relative image paths mapped to off_balance, controlled or unsafe.");
@@ -341,7 +350,9 @@ async function main() {
     },
     ...summarize(rows, poseOnly, { minSharpnessGate }),
   };
-  if (args.labels && !report.labeled) throw new Error("No labels matched the sample.");
+  if ((args.labels || args["exif-labels"]) && !report.labeled) {
+    throw new Error("No labels matched the sample.");
+  }
   const summaryKeys = [
     "mode", "pose", "refine", "minSharpnessGate", "sampled", "withPlayers",
     "candidates", "possibleContact", "poses", "matches", "withheld", "gates", "timing", "labeled",

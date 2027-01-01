@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,11 +7,13 @@ import test from "node:test";
 import {
   collectImageFiles,
   formatMarkdownTable,
+  loadEvalLabelsFromDir,
   mean,
   median,
   parseCliArgs,
   pearsonCorrelation,
   quantile,
+  readExifEvalLabel,
   registerSrcTsHooks,
   stratifiedSample,
 } from "./eval-lib.mjs";
@@ -159,3 +162,100 @@ test("off-balance labeled metrics break down misses and unsafe matches by framin
   assert.equal(report.byPose.no_candidate.falsePositives, 0);
   assert.equal(report.byPose.no_candidate.recall, 0);
 });
+
+test("readExifEvalLabel and loadEvalLabelsFromDir extract EXIF labels from JPEGs", async () => {
+  registerSrcTsHooks();
+  const { createEvalLabel, writeEvalLabelToJpegBytes } = await import("../src/lib/evalLabels.ts");
+
+  const minimalJpeg = new Uint8Array([
+    0xff, 0xd8,
+    0xff, 0xe0, 0x00, 0x10,
+    0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+    0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0xaa, 0xbb, 0xff, 0xd9,
+  ]);
+
+  const goodLabel = createEvalLabel("good", {
+    rating: 5,
+    tags: ["sharp_face", "peak_action"],
+    jersey: "19",
+    notes: "Clean action shot",
+    updatedAt: "2026-04-02T10:00:00.000Z",
+  });
+  const badLabel = createEvalLabel("bad", {
+    rating: 1,
+    tags: ["blurry"],
+    updatedAt: "2026-04-02T10:01:00.000Z",
+  });
+
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "hockey-exif-labels-"));
+  try {
+    mkdirSync(path.join(tmp, "game1"));
+    const goodPath = path.join(tmp, "game1", "IMG_0001.JPG");
+    const badPath = path.join(tmp, "game1", "IMG_0002.JPG");
+    const unlabeledPath = path.join(tmp, "game1", "IMG_0003.JPG");
+
+    writeFileSync(goodPath, writeEvalLabelToJpegBytes(minimalJpeg, goodLabel).bytes);
+    writeFileSync(badPath, writeEvalLabelToJpegBytes(minimalJpeg, badLabel).bytes);
+    writeFileSync(unlabeledPath, minimalJpeg);
+
+    // JPEG with >131 KB of APP2 segments containing decoy 0xFF 0xDA bytes before SOS
+    const decoyChunk = new Uint8Array(65_000);
+    decoyChunk[0] = 0xff;
+    decoyChunk[1] = 0xe2;
+    decoyChunk[2] = ((65_000 - 2) >> 8) & 0xff;
+    decoyChunk[3] = (65_000 - 2) & 0xff;
+    decoyChunk[100] = 0xff;
+    decoyChunk[101] = 0xda;
+    const largeHeaderJpeg = Buffer.concat([
+      Buffer.from([0xff, 0xd8]),
+      Buffer.from(decoyChunk),
+      Buffer.from(decoyChunk),
+      Buffer.from(decoyChunk),
+      Buffer.from(minimalJpeg.subarray(2)),
+    ]);
+    const largeHeaderPath = path.join(tmp, "game1", "IMG_LARGE_HDR.JPG");
+    writeFileSync(largeHeaderPath, writeEvalLabelToJpegBytes(new Uint8Array(largeHeaderJpeg), goodLabel).bytes);
+
+    assert.deepEqual(await readExifEvalLabel(goodPath), goodLabel);
+    assert.deepEqual(await readExifEvalLabel(badPath), badLabel);
+    assert.equal(await readExifEvalLabel(unlabeledPath), null);
+    assert.deepEqual(await readExifEvalLabel(largeHeaderPath), goodLabel);
+    rmSync(largeHeaderPath);
+
+    const loaded = await loadEvalLabelsFromDir(tmp);
+    assert.equal(loaded.entries.length, 3);
+    assert.equal(loaded.summary.total, 3);
+    assert.equal(loaded.summary.labeled, 2);
+    assert.equal(loaded.summary.unlabeled, 1);
+    assert.deepEqual(loaded.summary.verdicts, { good: 1, bad: 1, maybe: 0 });
+    assert.deepEqual(
+      loaded.entries.map((r) => [r.relativePath, r.label?.verdict ?? null]),
+      [
+        ["game1/IMG_0001.JPG", "good"],
+        ["game1/IMG_0002.JPG", "bad"],
+        ["game1/IMG_0003.JPG", null],
+      ],
+    );
+    assert.equal(loaded.labelsByRelPath.get("game1/IMG_0001.JPG")?.jersey, "19");
+
+    // Verify CLI script end-to-end (privacy-safe Markdown + --json)
+    const mdOut = execFileSync(process.execPath, ["scripts/read-eval-labels.mjs", "--dir", tmp], {
+      encoding: "utf8",
+    });
+    assert.match(mdOut, /Total images\s*\|\s*3/);
+    assert.match(mdOut, /Labeled \(EXIF\)\s*\|\s*2/);
+    assert.ok(!mdOut.includes("IMG_0001.JPG"));
+
+    const jsonOut = JSON.parse(
+      execFileSync(process.execPath, ["scripts/read-eval-labels.mjs", "--dir", tmp, "--json"], {
+        encoding: "utf8",
+      }),
+    );
+    assert.equal(jsonOut.summary.labeled, 2);
+    assert.equal(jsonOut.labels["game1/IMG_0001.JPG"].verdict, "good");
+    assert.equal(jsonOut.labels["game1/IMG_0002.JPG"].tags[0], "blurry");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+

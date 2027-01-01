@@ -3,6 +3,7 @@ export * from "./decisionGuard";
 export * from "./filterFunnel";
 export * from "./FunnelTelemetry";
 export * from "./HistoryControls";
+export * from "./LabellingWorkspace";
 export * from "./LiveAnnouncer";
 export * from "./LoupeModal";
 export * from "./ModalDialog";
