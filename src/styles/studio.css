@@ -5,29 +5,30 @@
  *   .studio > PipelineHeader, FunnelTelemetry,
  *             .studio__body > (WeightControls, PhotoGrid)
  *
- * Against --surface-3, the lightest surface, --text-1 is 13.5:1; --text-2 and
- * the status colors exceed 7:1, and --control-line exceeds 6:1.
+ * Against --surface-3, the lightest base surface, --text-1 and --text-2
+ * exceed 10:1 and --control-line exceeds 6:1.
  */
 
 :root {
   color-scheme: dark;
 
-  --surface-0: #070b10;
-  --surface-1: #0d141d;
-  --surface-2: #141f2a;
-  --surface-3: #1d2b38;
+  --surface-0: #040609;
+  --surface-1: #090e16;
+  --surface-2: #0e1623;
+  --surface-3: #142033;
+  --control-hover: #1a3250;
 
   --text-1: #f5f8fc;
   --text-2: #c5d2df;
-  --text-on-accent: #06222f;
+  --text-on-accent: #071523;
 
-  --line: rgb(255 255 255 / 0.13);
-  --line-specular: rgb(255 255 255 / 0.2);
-  --control-line: #a1b0bf;
+  --line: rgb(120 166 222 / 0.22);
+  --line-specular: rgb(120 166 222 / 0.38);
+  --control-line: #78a6de;
 
-  --accent: #8bdcff;
-  --accent-strong: #b6eaff;
-  --accent-soft: rgb(139 220 255 / 0.15);
+  --accent: #73b5ff;
+  --accent-strong: #a6d1ff;
+  --accent-soft: rgb(115 181 255 / 0.16);
   --pass: #7be8b0;
   --warn: #ffda7d;
   --fail: #ffaaa5;
@@ -72,8 +73,8 @@
 
 @media (color-gamut: p3) {
   :root {
-    --accent: color(display-p3 0.57 0.87 1);
-    --accent-strong: color(display-p3 0.72 0.92 1);
+    --accent: color(display-p3 0.51 0.7 1);
+    --accent-strong: color(display-p3 0.68 0.82 1);
     --pass: color(display-p3 0.53 0.92 0.7);
     --warn: color(display-p3 1 0.85 0.49);
     --fail: color(display-p3 1 0.68 0.65);
@@ -84,9 +85,9 @@
   :root {
     --text-1: #fff;
     --text-2: #dbe2ea;
-    --line: rgb(255 255 255 / 0.38);
-    --line-specular: rgb(255 255 255 / 0.5);
-    --control-line: #b9c4d1;
+    --line: rgb(170 207 255 / 0.38);
+    --line-specular: rgb(170 207 255 / 0.5);
+    --control-line: #c4ddff;
   }
 }
 
@@ -243,7 +244,7 @@ kbd {
   flex-direction: column;
   block-size: 100dvh;
   overflow: hidden;
-  background: radial-gradient(ellipse at 50% 0%, #102333, transparent 70%), var(--surface-0);
+  background: radial-gradient(ellipse at 50% 0%, #0b1626, transparent 70%), var(--surface-0);
 }
 
 .studio__body {
@@ -295,7 +296,7 @@ kbd {
 }
 
 .button:hover {
-  background: #28394a;
+  background: var(--control-hover);
 }
 
 .button--primary {
@@ -310,7 +311,7 @@ kbd {
 }
 
 .button--primary kbd {
-  border-color: rgb(6 34 47 / 0.45);
+  border-color: color-mix(in srgb, var(--text-on-accent) 45%, transparent);
   background: transparent;
   color: inherit;
 }
@@ -740,7 +741,7 @@ input[type="range"]::-webkit-slider-thumb {
   gap: 10px 16px;
   padding: 10px 16px;
   border-block-end: 1px solid var(--line-specular);
-  background: linear-gradient(105deg, #172f42, var(--surface-1) 65%);
+  background: linear-gradient(105deg, var(--surface-3), var(--surface-1) 65%);
   backdrop-filter: blur(20px) saturate(180%);
 }
 
@@ -2591,7 +2592,7 @@ details[open] > .controls__toggle svg {
 
 .loupe__player-submit:hover:not(:disabled),
 .loupe__player-clear:hover {
-  background: #2d3642;
+  background: var(--control-hover);
   color: var(--text-1);
 }
 
