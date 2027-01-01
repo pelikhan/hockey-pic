@@ -10,6 +10,8 @@ Hockey Pic Studio is a browser-based culling and ranking tool for youth hockey p
 4. Set the team's jersey color, then click **Run**.
 5. Review the gallery or Loupe, mark favorites and exclusions, and save metadata to the originals.
 
+Use the gallery's **Assigned** filter to show only photos with a manually assigned or automatically matched player from your team.
+
 For a desktop, Apple Silicon macOS is recommended. WebGPU and the required browser APIs must be available.
 
 ## Main features

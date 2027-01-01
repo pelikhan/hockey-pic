@@ -547,6 +547,7 @@ export function PhotoGrid({
     { value: "panoramic", label: "Panoramic" },
     { value: "off_balance", label: "Off balance" },
     { value: "all", label: "All Ranked" },
+    { value: "assigned", label: "Assigned" },
     { value: "favorites", label: "Favorites" },
     { value: "rejected", label: "Blurry / Rejected" },
   ];

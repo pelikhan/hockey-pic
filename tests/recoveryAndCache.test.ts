@@ -134,6 +134,25 @@ function makePhoto(
   };
 }
 
+describe("Assigned gallery filter", () => {
+  it("counts and shows manual assignments and target-team matches, but not unassigned photos", () => {
+    const manual = { ...makePhoto("manual"), manualJerseyNumber: "14" };
+    const detected = makePhoto("detected", { jerseyNumber: "7" });
+    const opponent = makePhoto("opponent", { jerseyNumber: "14" });
+    opponent.matchedPlayers[0]!.isTargetTeam = false;
+    const photos = [manual, detected, opponent, makePhoto("unassigned")];
+    const view = { ...DEFAULT_GALLERY_VIEW, filter: "assigned" } as const;
+
+    expect(filterAndSortPhotos(photos, view).map((p) => p.id)).toEqual(["manual", "detected"]);
+    expect(countByFilter(photos).assigned).toBe(2);
+
+    const player = "sno-king 14uaa::14";
+    expect(filterAndSortPhotos(photos, { ...view, player }).map((p) => p.id)).toEqual(["manual"]);
+    expect(countByFilter(photos, player).assigned).toBe(1);
+    expect(countByFilter(photos, "unassigned").assigned).toBe(0);
+  });
+});
+
 describe("Off balance", () => {
   function slip(id: string, injury = 5, foul = 5) {
     const photo = makePhoto(id, { hasLayer3: true, jerseyNumber: "9" });
