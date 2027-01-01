@@ -109,14 +109,20 @@ test("off-balance evaluation separates raw pose recall from safety-screened matc
       layer3: { actions: [], siglipMoments: { offBalance: { lossOfControl, injury: 3, foul } } },
     },
   });
-  const rows = [sample("off_balance", 5), sample("unsafe", 80), sample("controlled", 5, 12), sample(undefined, 4)];
+  const rows = [sample("off_balance", 5), sample("unsafe", 85), sample("controlled", 5, 12), sample(undefined, 80)];
   const raw = summarize(rows, true);
   assert.equal(raw.matches, null);
+  assert.equal(raw.gates, null);
+  assert.equal(raw.siglipStats, null);
   assert.equal(raw.labeled.unsafeMatches, 1);
   assert.equal(raw.labeled.precision, 1 / 3);
   const screened = summarize(rows, false);
   assert.equal(screened.matches.fall, 2);
   assert.equal(screened.withheld, 1);
+  assert.equal(screened.gates.candidateFoulReview, 1);
+  assert.equal(screened.gates.candidateLowLossOfControl, 1);
+  assert.equal(screened.gates.matched, 2);
+  assert.equal(screened.siglipStats.all.foulPass, 3);
   assert.equal(screened.labeled.unsafeMatches, 0);
   assert.equal(screened.labeled.precision, 1);
   assert.equal(screened.labeled.recall, 1);
