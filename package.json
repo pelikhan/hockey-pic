@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:fast": "HOCKEY_PIC_FAST_TESTS=1 vitest run --config vitest.fast.config.ts",
     "test:full": "vitest run",
+    "test:raw": "node --test tests/canonRaw.browser.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -6,6 +6,7 @@ import type {
   PhotoRecord,
 } from "../types";
 import { inspectPhotoContainer } from "./canonContainer";
+import { isRawFileName } from "./rawFormats";
 import { measuredPlayerSharpness } from "./photoAnalysis";
 import { normalizeJerseyNumber } from "./roster";
 import { prepareMetadataPacket } from "./prepareMetadata";
@@ -1084,8 +1085,7 @@ function isJpegExtension(fileName: string): boolean {
 }
 
 function isRawExtension(fileName: string): boolean {
-  const lower = fileName.toLowerCase();
-  return lower.endsWith(".cr3") || lower.endsWith(".cr2");
+  return isRawFileName(fileName);
 }
 
 function formatPlayerFolderName(player: MatchedPlayer): string {
@@ -1564,7 +1564,7 @@ async function extractEmbeddedJpegBlobFromRaw(
   try {
     const container = await inspectPhotoContainer(rawBlob, rawName);
     if (
-      (container.kind === "cr3" || container.kind === "cr2") &&
+      (container.kind === "cr3" || container.kind === "cr2" || container.kind === "raw") &&
       container.previewByteLength >= 32 &&
       container.previewByteLength < rawBlob.size
     ) {
@@ -1715,7 +1715,7 @@ async function resolveSourceJpegBlobAndMeta(
     }
   }
 
-  // RAW-only (.CR3 / .CR2): slice embedded full-resolution Canon preview JPEG via Blob.slice()
+  // RAW-only: slice the embedded camera JPEG preview.
   const rawSource = await resolveSourceRawBlobAndMeta(photo, asset, sourceRoot);
   if (rawSource) {
     const previewBlob = await extractEmbeddedJpegBlobFromRaw(

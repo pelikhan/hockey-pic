@@ -4,6 +4,7 @@ import { scoreAndRankAllPhotos, scoreAndRankGames } from "../lib/portfolioRanker
 import { createEnhancedPreview, enhancePick } from "../lib/enhancePicks";
 import { isSameFile } from "../lib/photoAnalysis";
 import { photoIdentity } from "../learning/identity";
+import { renderJpegPreview } from "../lib/renderPreview";
 
 
 /**
@@ -18,6 +19,13 @@ export async function handleComputeWorkerRequest(
 ): Promise<void> {
   try {
     switch (request.type) {
+      case "render_preview": {
+        const blob = await renderJpegPreview(
+          request.file, request.fileName, request.cacheKey, request.pathname, request.maxDim, request.persistToIdb,
+        );
+        emit({ type: "render_preview_result", requestId: request.requestId, ok: true, blob });
+        return;
+      }
       case "scan_directory": {
         let lastEmittedCount = 0;
         let lastEmitAt = 0;

@@ -57,6 +57,7 @@ The compute worker handles SD-card scanning, burst grouping, live ranking, metad
    - Skips AppleDouble files and macOS metadata.
    - Pairs RAW and JPEG originals when both exist.
    - Reads only embedded previews and small headers for standalone RAW files.
+   - On-demand JPEG previews are extracted, oriented and resized in the compute worker, then cached asynchronously in IndexedDB by source path, size, modification time and requested resolution. Worker requests carry the page pathname to preserve repository-scoped storage on GitHub Pages.
    - Fingerprints files and checkpoints partial runs for fast resume.
 
 2. **Layer 1 — preview preparation**

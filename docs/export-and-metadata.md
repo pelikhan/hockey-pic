@@ -28,6 +28,12 @@ Over the Loupe photo, scroll up to zoom in and down to return to fit. Scroll lef
 
 Output names include the Best rank (or overall rank for photos outside Best) and source photo name, for example `R0001_IMG_1234.jpg`. RAW+JPEG pairs use the JPEG. RAW-only picks use the embedded camera JPEG.
 
+Supported RAW extensions are CR3, CR2, DNG, NEF, NRW, ARW, RAF, ORF, RW2, PEF and SRW. RAW-only photos require an embedded JPEG preview. Export processes that JPEG at its native resolution, without the analysis preview's size limit; it does not develop sensor data or upscale a smaller embedded preview. Some cameras or RAW settings embed only a small JPEG, or none at all.
+
+On-demand JPEG previews are prepared in a background worker and cached asynchronously in IndexedDB. Resized previews and native-resolution RAW previews have separate cache entries; changing the source file's size or modification time invalidates its entry. Exports still read the original file, not the preview cache.
+
+Non-persistent diagnostic runs do not read or write this cache. Clearing a saved session also clears the on-demand preview cache; other sessions can regenerate their previews as needed.
+
 When the picks span multiple detected games, Export Photos writes each game's picks to its own subfolder, named by its start time in UTC (`YYYY-MM-DD_HH-mm-ss`, for example `2026-01-17_18-30-00`). The names sort chronologically and distinguish games played on the same day. Picks without a detected game go into `Unknown game` in a multi-game export. Single-game exports write directly to the chosen folder.
 
 With **All games** selected, each game is ranked on its own, so **Photos per game** applies to every game. Three games with a target of 200 give about 600 picks. Ranks restart at 1 in each game, so each game folder starts at `R0001`. The **Best** tab, the funnel target and the Export Photos dialog show the total and the number of games.

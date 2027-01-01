@@ -1,5 +1,5 @@
-import { inspectPhotoContainer } from "../lib/canonContainer";
-import { orientEmbeddedJpeg } from "../lib/imageMetrics";
+import { isRawFileName } from "../lib/rawFormats";
+import { getSharedComputeWorkerClient } from "../lib/computeWorkerClient";
 import {
   loadAnalysisPreview,
   loadPhotoThumbnail,
@@ -224,21 +224,18 @@ export async function resolveAssetBlob(
 
 /**
  * Extracts a browser/worker-decodable image blob from an original file.
- * Standard JPEGs/PNGs/WebPs return directly; Canon `.CR2`/`.CR3` containers
+ * Standard JPEGs/PNGs/WebPs return directly; RAW containers
  * extract and EXIF-orient their embedded JPEG preview so callers never pass
  * raw camera container bytes into `<img>` or `createImageBitmap`.
  */
 export async function extractDisplaySafeBlob(
   file: Blob,
   fileName: string,
+  sourceIdentity?: string,
 ): Promise<Blob | null> {
-  if (file.type === "image/jpeg" || !/\.cr[23]$/i.test(fileName)) return file;
-  const { previewBlob, previewHasOwnOrientation, exif } =
-    await inspectPhotoContainer(file, fileName);
-  if (previewBlob.type !== "image/jpeg") return null;
-  return !previewHasOwnOrientation && exif.orientation > 1
-    ? orientEmbeddedJpeg(previewBlob, exif.orientation)
-    : previewBlob;
+  if (!isRawFileName(fileName)) return file;
+  const sourceKey = sourceIdentity ?? JSON.stringify([fileName, file.size, file instanceof File ? file.lastModified : null]);
+  return getSharedComputeWorkerClient().renderPreview(file, fileName, sourceKey);
 }
 
 export function readLruBlob(
@@ -404,7 +401,10 @@ export class PreviewPipelineStore {
     if (!asset) return null;
     const raw = await resolveAssetBlob(asset);
     if (!raw) return null;
-    return extractDisplaySafeBlob(raw, fileNameHint ?? asset.fileName);
+    const sourceKey = JSON.stringify([asset.relativePath, asset.fileSize, asset.lastModified]);
+    return getSharedComputeWorkerClient().renderPreview(
+      raw, fileNameHint ?? asset.fileName, sourceKey, 768, this.persistToIdb,
+    );
   }
 }
 

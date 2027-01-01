@@ -558,6 +558,53 @@ class MockDirectoryHandle {
 /* ---------------- Test Suites ---------------- */
 
 describe("Enhanced picks", () => {
+  it("exports a RAW-only photo using its full-size embedded JPEG, and reports missing previews", async () => {
+    const jpeg = new Uint8Array(buildSyntheticCanonJpeg({}).jpegBytes);
+    const raw = new File([new Uint8Array(32), jpeg], "IMG_0001.NEF", { lastModified: 123 });
+    const photo = makePhotoRecord({ id: "raw", fileName: raw.name, relativePath: raw.name, selectedForGame: true, selectionRank: 1 });
+    const asset = {
+      id: photo.id, stemKey: photo.stemKey, fileName: raw.name, relativePath: raw.name,
+      fileSize: raw.size, lastModified: raw.lastModified, primaryFile: raw, rawFile: raw,
+    };
+    const destination = new MockDirectoryHandle("Prints");
+    const pixels = new Uint8ClampedArray(60 * 40 * 4).fill(160);
+    const decode = vi.fn(async (_blob: Blob) => ({ width: 60, height: 40, close() {} }));
+    const dimensions: number[][] = [];
+    vi.stubGlobal("createImageBitmap", decode);
+    vi.stubGlobal("OffscreenCanvas", class {
+      width: number;
+      height: number;
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+        dimensions.push([width, height]);
+      }
+      getContext() {
+        return { setTransform() {}, drawImage() {}, getImageData: () => ({ data: pixels }), putImageData() {} };
+      }
+      convertToBlob() { return new Blob([jpeg], { type: "image/jpeg" }); }
+    });
+    const client = new ComputeWorkerClient();
+    const options = { photos: [photo], destination: destination.asHandle(), signal: new AbortController().signal, onProgress: vi.fn() };
+    try {
+      const result = await client.enhancePicks({ ...options, assetMap: new Map([[photo.id, asset]]) });
+      expect(result).toMatchObject({ saved: 1, failedFiles: [] });
+      expect(decode.mock.calls[0]![0].type).toBe("image/jpeg");
+      expect(dimensions).toContainEqual([60, 40]);
+      expect(destination.files.has("R0001_IMG_0001.jpg")).toBe(true);
+
+      const missing = new File([new Uint8Array(100)], raw.name, { lastModified: 123 });
+      const failure = await client.enhancePicks({
+        ...options,
+        assetMap: new Map([[photo.id, { ...asset, primaryFile: missing, fileSize: missing.size }]]),
+      });
+      expect(failure).toMatchObject({ saved: 0, failedFiles: [raw.name], error: "RAW file has no embedded JPEG preview." });
+    } finally {
+      client.terminate();
+      vi.unstubAllGlobals();
+    }
+  });
+
   const eyes = { x1: 0.5, y1: 0.25, x2: 0.7, y2: 0.5 };
 
   function cageFrame(face: number, iceRows = 80) {

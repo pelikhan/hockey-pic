@@ -4,6 +4,69 @@ import test from "node:test";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 
+test("JPEG previews render in a worker and survive client recreation in IndexedDB", async (t) => {
+  const server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
+  await server.listen();
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const url = server.resolvedUrls.local[0];
+  await page.route(`${url}preview-worker-test`, (route) => route.fulfill({
+    contentType: "text/html", body: "<title>Worker preview test</title>",
+  }));
+  await page.goto(`${url}preview-worker-test`);
+  const result = await page.evaluate(async () => {
+    const { ComputeWorkerClient } = await import("/src/lib/computeWorkerClient.ts");
+    const { getStudioDb, clearSession } = await import("/src/lib/storage.ts");
+    const canvas = document.createElement("canvas");
+    canvas.width = 1200;
+    canvas.height = 800;
+    canvas.getContext("2d").fillRect(0, 0, canvas.width, canvas.height);
+    const jpeg = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg"));
+    const raw = new File([new Uint8Array(64), jpeg], "sample.NEF", { lastModified: 1 });
+    const originalGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = () => { throw new Error("Rendering on main thread"); };
+    const client = new ComputeWorkerClient();
+    let restored;
+    try {
+      const first = await client.renderPreview(raw, raw.name, "sample-v1", 600);
+      client.terminate();
+      restored = new ComputeWorkerClient();
+      const second = await restored.renderPreview(new Blob(["not an image"]), raw.name, "sample-v1", 600);
+      const bitmap = await createImageBitmap(second);
+      const db = await getStudioDb();
+      const key = JSON.stringify(["rendered-jpeg-v1", location.pathname, "sample-v1", 600]);
+      const persisted = await db.get("analysisPreviews", key);
+      const changed = await restored.renderPreview(new Blob(["not an image"]), raw.name, "sample-v2", 600);
+      const uncached = await restored.renderPreview(raw, raw.name, "uncached", 600, false);
+      const uncachedKey = JSON.stringify(["rendered-jpeg-v1", location.pathname, "uncached", 600]);
+      const skippedCache = await db.get("analysisPreviews", uncachedKey);
+      const bypassed = await restored.renderPreview(new Blob(["not an image"]), raw.name, "sample-v1", 600, false);
+      const dimensions = [bitmap.width, bitmap.height];
+      bitmap.close();
+      await clearSession("preview-session");
+      const afterClear = await db.get("analysisPreviews", key);
+      return {
+        dimensions, type: first.type, persisted: persisted.size, size: second.size, changed,
+        uncachedType: uncached.type, skippedCache, bypassed, afterClear,
+      };
+    } finally {
+      client.terminate();
+      restored?.terminate();
+      HTMLCanvasElement.prototype.getContext = originalGetContext;
+    }
+  });
+  assert.deepEqual(result.dimensions, [600, 400]);
+  assert.equal(result.type, "image/jpeg");
+  assert.equal(result.persisted, result.size);
+  assert.equal(result.changed, null);
+  assert.equal(result.uncachedType, "image/jpeg");
+  assert.equal(result.skippedCache, undefined);
+  assert.equal(result.bypassed, null);
+  assert.equal(result.afterClear, undefined);
+});
+
 test("Loupe wheel zoom and horizontal comparison work independently", async (t) => {
   const server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
   await server.listen();

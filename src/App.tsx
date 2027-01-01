@@ -576,7 +576,7 @@ export function App() {
       setProgress({
         ...createInitialProgress(0),
         phase: "scanning",
-        message: `Scanning "${dirHandle.name}" for Canon JPG/CR3/CR2 files...`,
+        message: `Scanning "${dirHandle.name}" for photos...`,
         startedAtMs: Date.now(),
       });
 

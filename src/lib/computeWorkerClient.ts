@@ -194,6 +194,9 @@ export class ComputeWorkerClient {
     const request = buildRequest(requestId);
     const worker = this.ensureWorker();
     if (!worker) {
+      if (request.type === "render_preview" && typeof document !== "undefined") {
+        throw new Error("JPEG preview rendering requires a Web Worker.");
+      }
       return this.runDirect<T>(request, callbacks);
     }
 
@@ -210,6 +213,7 @@ export class ComputeWorkerClient {
         // Handle non-cloneable test mocks gracefully without failing callers
         if (
           err instanceof Error &&
+          request.type !== "render_preview" &&
           (err.name === "DataCloneError" || /could not be cloned/i.test(err.message))
         ) {
           void this.runDirect<T>(request, callbacks).then(resolve, reject);
@@ -218,6 +222,15 @@ export class ComputeWorkerClient {
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
+  }
+
+  async renderPreview(file: Blob, fileName: string, sourceKey: string, maxDim?: number, persistToIdb = true): Promise<Blob | null> {
+    const pathname = globalThis.location?.pathname ?? "/";
+    const cacheKey = JSON.stringify(["rendered-jpeg-v1", pathname, sourceKey, maxDim ?? "original"]);
+    const result = await this.send<Extract<ComputeWorkerResponse, { type: "render_preview_result" }>>(
+      (requestId) => ({ type: "render_preview", requestId, file, fileName, cacheKey, pathname, maxDim, persistToIdb }),
+    );
+    return result.blob;
   }
 
   async scanDirectory(

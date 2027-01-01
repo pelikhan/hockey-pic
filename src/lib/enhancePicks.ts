@@ -9,6 +9,7 @@ import type {
 } from "../types";
 import { blurBackground, hasDetailedRinkBackground } from "./backgroundBlur";
 import { inspectPhotoContainer } from "./canonContainer";
+import { isRawFileName } from "./rawFormats";
 import { stripFinderPrefix, writeChunksToNewFile } from "./exporter";
 import {
   createCanvasSurface,
@@ -495,6 +496,9 @@ async function enhancedJpeg(
     throw new Error("Original missing or changed. Reopen the source folder.");
   }
   const { previewBlob, previewHasOwnOrientation, exif } = await inspectPhotoContainer(file, file.name);
+  if (isRawFileName(file.name) && previewBlob.type !== "image/jpeg") {
+    throw new Error("RAW file has no embedded JPEG preview.");
+  }
   const { canvas, ctx } = await drawOrientedImage(previewBlob, previewHasOwnOrientation ? 1 : exif.orientation);
   try {
     // Measure rink neutrals on the full frame before any tight crop removes the ice surface.

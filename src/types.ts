@@ -3,7 +3,7 @@
  * All pipeline layers, Web Workers, storage, ranker, and UI components conform to these types.
  */
 
-export type SupportedContainerKind = "jpeg" | "cr3" | "cr2" | "png" | "webp" | "heic";
+export type SupportedContainerKind = "jpeg" | "cr3" | "cr2" | "raw" | "png" | "webp" | "heic";
 
 export type HockeyAction =
   | "skating"
@@ -1239,7 +1239,7 @@ export interface ExportOptions {
   embedXmpInJpeg: boolean;         // Losslessly inject APP1 XMP keywords/rating/score into written JPEGs
   createByPlayerFolders: boolean;  // Also populate 02_By-Player/#14_Player-Name/ Finder folders
   includeRaw: boolean;             // Copy paired .CR3/.CR2 RAW files alongside JPEGs
-  includeJpeg: boolean;            // Write modified/tagged .JPG (or extracted Canon RAW preview .JPG)
+  includeJpeg: boolean;            // Write modified/tagged .JPG (or extracted RAW preview .JPG)
   writeXmpSidecars: boolean;       // Write .xmp sidecars alongside RAW/JPEG
   writeCsvManifest: boolean;       // Write Finder-friendly ranked-manifest.csv
   renameWithRankAndPlayer: boolean; // Prefix filenames with R0001_S96_#14-Name_action_ for Finder Sort-by-Name
@@ -1558,6 +1558,16 @@ export interface EnhancementMetrics {
 
 export type ComputeWorkerRequest =
   | {
+      type: "render_preview";
+      requestId: string;
+      file: Blob;
+      fileName: string;
+      cacheKey: string;
+      pathname: string;
+      maxDim?: number;
+      persistToIdb?: boolean;
+    }
+  | {
       type: "scan_directory";
       requestId: string;
       dirHandle: FileSystemDirectoryHandle;
@@ -1602,6 +1612,12 @@ export type ComputeWorkerRequest =
     } & EnhancementPreviewOptions);
 
 export type ComputeWorkerResponse =
+  | {
+      type: "render_preview_result";
+      requestId: string;
+      ok: true;
+      blob: Blob | null;
+    }
   | {
       type: "scan_progress";
       requestId: string;

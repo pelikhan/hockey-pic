@@ -1618,5 +1618,7 @@ export async function resolveLoupeOriginal(
   if (!asset && assetMap.size > 0) return null;
   const file = asset ? await resolveAssetBlob(asset) : await readRestoredOriginal(photo);
   if (!file) return null;
-  return extractDisplaySafeBlob(file, photo.fileName);
+  return extractDisplaySafeBlob(file, photo.fileName, JSON.stringify([
+    photo.relativePath, file.size, file instanceof File ? file.lastModified : photo.lastModified, photo.fingerprint,
+  ]));
 }
