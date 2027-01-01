@@ -57,25 +57,23 @@ export function isRosterForward(player: Pick<RosterPlayer, "position">): boolean
 // 1. Partial Jersey Digit Pattern Parsing & Roster Scoring
 // ---------------------------------------------------------------------------
 
-export type ParsedPartialDigitPattern =
+export type SinglePartialDigitPattern =
   | { kind: "exact"; number: string }
   | { kind: "alternatives"; numbers: string[] }
   | { kind: "prefix"; digit: string; requireTwoDigits: boolean }
   | { kind: "suffix"; digit: string; requireTwoDigits: boolean }
-  | { kind: "contains"; digit: string; requireTwoDigits: boolean }
+  | { kind: "contains"; digit: string; requireTwoDigits: boolean };
+
+export type ParsedPartialDigitPattern =
+  | SinglePartialDigitPattern
+  | { kind: "combo"; patterns: SinglePartialDigitPattern[] }
   | { kind: "none" };
 
-/**
- * Parses a raw partial jersey pattern string (e.g. "8_", "_6", "1?", "14 or 19", "14/19")
- * combined with optional occlusion-side and digit-count metadata.
- */
-export function parsePartialDigitPattern(
-  raw: string | null | undefined,
+function parseSinglePartialDigitPattern(
+  cleaned: string,
   occludedSide?: PartialIdentityObservation["occludedSide"],
   digitCountHint?: 1 | 2 | null,
-): ParsedPartialDigitPattern {
-  if (!raw) return { kind: "none" };
-  const cleaned = raw.trim().replace(/^#+/, "").trim();
+): SinglePartialDigitPattern | { kind: "none" } {
   if (!cleaned) return { kind: "none" };
 
   // Explicit alternatives: "14 or 19", "14/19", "14, 19"
@@ -153,6 +151,50 @@ export function parsePartialDigitPattern(
   return { kind: "none" };
 }
 
+/**
+ * Parses a raw partial jersey pattern string (e.g. "8_", "_6", "1?", "14 or 19", "14/19",
+ * or combined partial views from the same player like "1_ + _6", "1 and 6", "1_, _6")
+ * combined with optional occlusion-side and digit-count metadata.
+ */
+export function parsePartialDigitPattern(
+  raw: string | null | undefined,
+  occludedSide?: PartialIdentityObservation["occludedSide"],
+  digitCountHint?: 1 | 2 | null,
+): ParsedPartialDigitPattern {
+  if (!raw) return { kind: "none" };
+  const cleaned = raw.trim().replace(/^#+/, "").trim();
+  if (!cleaned) return { kind: "none" };
+
+  // Combined partial digits from two locations on the same player:
+  // - explicit conjunctions: "1_ + _6", "1 and 6", "1_ & _6", "_6; 1_"
+  // - comma-separated partial wildcard patterns: "1_, _6", "_6, 1_"
+  const hasExplicitConjunction = /\s*(?:\band\b|\+|&|;)\s*/i.test(cleaned);
+  const hasWildcardCommaCombo = cleaned.includes(",") && /[_?*xX]/.test(cleaned);
+  if (hasExplicitConjunction || hasWildcardCommaCombo) {
+    const splitter = hasExplicitConjunction
+      ? /\s*(?:\band\b|\+|&|;|,)\s*/i
+      : /\s*,\s*/;
+    const rawParts = cleaned
+      .split(splitter)
+      .map((part) => part.trim().replace(/^#+/, "").trim())
+      .filter((part) => part.length > 0);
+    if (rawParts.length >= 2) {
+      const subPatterns: SinglePartialDigitPattern[] = [];
+      for (const part of rawParts) {
+        const sub = parseSinglePartialDigitPattern(part, undefined, 2);
+        if (sub.kind !== "none") {
+          subPatterns.push(sub);
+        }
+      }
+      if (subPatterns.length >= 2) {
+        return { kind: "combo", patterns: subPatterns };
+      }
+    }
+  }
+
+  return parseSinglePartialDigitPattern(cleaned, occludedSide, digitCountHint);
+}
+
 const DIGIT_CONFUSIONS: Record<string, readonly string[]> = {
   "0": ["8", "6", "9"],
   "1": ["7", "4"],
@@ -178,28 +220,16 @@ export interface PartialDigitScoreResult {
   pattern: ParsedPartialDigitPattern;
 }
 
-/**
- * Scores every player on the target roster against a partial jersey-digit observation,
- * taking into account occluded side, digit-count hints, and skater/goalie role.
- */
-export function scorePartialDigitCandidates(
+function scoreSinglePartialDigitPattern(
+  pattern: SinglePartialDigitPattern,
   obs: Pick<
     PartialIdentityObservation,
-    "partialDigits" | "occludedSide" | "digitCountHint" | "isGoalie" | "confidence"
+    "occludedSide" | "isGoalie" | "confidence"
   >,
   roster: readonly RosterPlayer[],
-): PartialDigitScoreResult {
-  const pattern = parsePartialDigitPattern(
-    obs.partialDigits,
-    obs.occludedSide,
-    obs.digitCountHint,
-  );
+): { logScores: Map<string, number>; hardMatches: Set<string> } {
   const logScores = new Map<string, number>();
   const hardMatches = new Set<string>();
-  if (pattern.kind === "none" || roster.length === 0) {
-    return { logScores, hardMatches, pattern };
-  }
-
   const conf = clamp01(obs.confidence || 0.7);
   const strongMatch = 1.6 + 2.4 * conf; // ~3.3..4.0
   const softSecondaryMatch = 1.0 + 1.4 * conf; // e.g. 1-digit match when side is occluded
@@ -294,7 +324,74 @@ export function scorePartialDigitCandidates(
     }
   }
 
-  return { logScores, hardMatches, pattern };
+  return { logScores, hardMatches };
+}
+
+/**
+ * Scores every player on the target roster against a partial jersey-digit observation,
+ * taking into account occluded side, digit-count hints, combined partial digits, and skater/goalie role.
+ */
+export function scorePartialDigitCandidates(
+  obs: Pick<
+    PartialIdentityObservation,
+    "partialDigits" | "occludedSide" | "digitCountHint" | "isGoalie" | "confidence"
+  >,
+  roster: readonly RosterPlayer[],
+): PartialDigitScoreResult {
+  const pattern = parsePartialDigitPattern(
+    obs.partialDigits,
+    obs.occludedSide,
+    obs.digitCountHint,
+  );
+  if (pattern.kind === "none" || roster.length === 0) {
+    return { logScores: new Map<string, number>(), hardMatches: new Set<string>(), pattern };
+  }
+
+  if (pattern.kind !== "combo") {
+    const res = scoreSinglePartialDigitPattern(pattern, obs, roster);
+    return { ...res, pattern };
+  }
+
+  // Combined partial digits from two locations on the same player (e.g. "1_ + _6" or "1 and 6"):
+  // intersect hardMatches and sum log-likelihoods across sub-patterns.
+  const combineSubPatterns = (subs: readonly SinglePartialDigitPattern[]) => {
+    const logScores = new Map<string, number>();
+    let intersectedHard: Set<string> | null = null;
+    for (const sub of subs) {
+      const subRes = scoreSinglePartialDigitPattern(sub, obs, roster);
+      for (const [num, score] of subRes.logScores.entries()) {
+        logScores.set(num, (logScores.get(num) ?? 0) + score);
+      }
+      if (intersectedHard === null) {
+        intersectedHard = new Set(subRes.hardMatches);
+      } else {
+        const next = new Set<string>();
+        for (const num of intersectedHard) {
+          if (subRes.hardMatches.has(num)) next.add(num);
+        }
+        intersectedHard = next;
+      }
+    }
+    return { logScores, hardMatches: intersectedHard ?? new Set<string>() };
+  };
+
+  const strict = combineSubPatterns(pattern.patterns);
+  if (strict.hardMatches.size > 0) {
+    return { ...strict, pattern };
+  }
+
+  // Fallback when wildcard side was flipped on one of the partial views (e.g. "6_, 1_" for #16):
+  // re-score each single-digit sub-pattern as unordered "contains" within a 2-digit roster number.
+  const containsFallback: SinglePartialDigitPattern[] = [];
+  for (const sub of pattern.patterns) {
+    if (sub.kind === "prefix" || sub.kind === "suffix" || sub.kind === "contains") {
+      containsFallback.push({ kind: "contains", digit: sub.digit, requireTwoDigits: true });
+    } else {
+      return { ...strict, pattern };
+    }
+  }
+  const relaxed = combineSubPatterns(containsFallback);
+  return { ...(relaxed.hardMatches.size > 0 ? relaxed : strict), pattern };
 }
 
 // ---------------------------------------------------------------------------
