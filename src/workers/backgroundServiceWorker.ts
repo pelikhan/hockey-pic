@@ -16,9 +16,11 @@ import {
   SW_BUILD_VERSION,
   SW_CACHE_NAME,
   SW_MSG_ACTIVATED,
+  SW_MSG_RESET,
   SW_MSG_RESUME,
   SW_MSG_SKIP_WAITING,
 } from "../background/swVersion";
+import { closeBackgroundJobsDatabase } from "../background/jobStore";
 import { createSwLogger } from "../background/swLogger";
 
 const log = createSwLogger("lifecycle");
@@ -181,6 +183,16 @@ sw.addEventListener("message", (event) => {
       const skipPromise = sw.skipWaiting();
       if (typeof msgEvent.waitUntil === "function") {
         msgEvent.waitUntil(skipPromise);
+      }
+      return;
+    }
+    if (msgType === SW_MSG_RESET) {
+      log.warn("message:reset_requested");
+      engine.dispose();
+      grpcServer.closeAll();
+      const closePromise = closeBackgroundJobsDatabase();
+      if (typeof msgEvent.waitUntil === "function") {
+        msgEvent.waitUntil(closePromise);
       }
       return;
     }

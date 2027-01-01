@@ -546,6 +546,13 @@ export function getSharedBackgroundClient(): BackgroundServiceClient {
   return sharedBackgroundClient;
 }
 
+export function disposeSharedBackgroundClient(): void {
+  if (sharedBackgroundClient) {
+    sharedBackgroundClient.dispose();
+    sharedBackgroundClient = null;
+  }
+}
+
 /**
  * Non-blocking app-boot initializer for the background Service Worker.
  */

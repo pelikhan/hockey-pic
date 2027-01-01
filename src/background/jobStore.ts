@@ -115,8 +115,7 @@ function getBgDb(): Promise<IDBPDatabase<BackgroundJobsDbSchema>> {
   return dbPromise;
 }
 
-export async function deleteBackgroundJobsDatabase(blocked: () => void): Promise<void> {
-  bgDbDeleted = true;
+export async function closeBackgroundJobsDatabase(): Promise<void> {
   if (dbPromise) {
     try {
       const db = await dbPromise;
@@ -126,6 +125,11 @@ export async function deleteBackgroundJobsDatabase(blocked: () => void): Promise
     }
     dbPromise = null;
   }
+}
+
+export async function deleteBackgroundJobsDatabase(blocked: () => void): Promise<void> {
+  bgDbDeleted = true;
+  await closeBackgroundJobsDatabase();
   if (hasIndexedDb()) {
     await deleteDB(BG_JOBS_DB_NAME, { blocked });
   }

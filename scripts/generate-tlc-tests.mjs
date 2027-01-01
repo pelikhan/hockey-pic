@@ -229,4 +229,11 @@ for (const scenario of SCENARIOS) {
 
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(outFile, JSON.stringify({ generatedBy: "TLC", traces: generatedTraces }, null, 2) + "\n");
+
+// Remove temporary *_TTrace_* files written by TLC next to the spec
+for (const entry of fs.readdirSync(tlaDir)) {
+  if (entry.includes("_TTrace_")) {
+    fs.rmSync(path.join(tlaDir, entry), { force: true });
+  }
+}
 console.log(`\nWrote ${generatedTraces.length} TLC-generated traces to ${path.relative(repoRoot, outFile)}`);

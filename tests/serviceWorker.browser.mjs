@@ -254,3 +254,63 @@ test("Durable Service Worker job persists across full page reload and handles OP
   );
   assert.equal(cancelled.state, "JOB_STATE_CANCELLED");
 });
+
+test("Emergency ?reset=1 wipes Service Worker, caches, and corrupted IndexedDB jobs cleanly", {
+  timeout: 60_000,
+}, async (t) => {
+  const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const page = await context.newPage();
+
+  const baseUrl = server.resolvedUrls.local[0];
+  await page.goto(baseUrl);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    await caches.open("hockeypic-corrupt-cache-test");
+  });
+
+  // Create a durable job in IndexedDB via the active Service Worker
+  const enqueued = await callSwUnaryRpc(
+    page,
+    "/hockeypic.background.v1.BackgroundProcessorService/EnqueueJob",
+    {
+      sessionId: "corrupt-session",
+      items: [
+        {
+          photoId: "corrupt-1",
+          sessionId: "corrupt-session",
+          fileName: "BAD.JPG",
+          relativePath: "BAD.JPG",
+          fileSize: 512,
+          lastModified: 1_700_000_000_000,
+          stage: "PROCESSING_STAGE_CAPTURE_METRICS",
+          requiresMedia: true,
+        },
+      ],
+    },
+  );
+  assert.ok(enqueued.job.jobId);
+
+  // Trigger emergency reset via ?reset=1 and wait for redirect back to clean URL
+  await page.goto(`${baseUrl}?reset=1`);
+  await page.waitForFunction(() => !window.location.search.includes("reset=1"), null, {
+    timeout: 15_000,
+  });
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+
+  // Verify old cache is gone and no jobs remain in the fresh database
+  const remainingCaches = await page.evaluate(async () => await caches.keys());
+  assert.equal(remainingCaches.includes("hockeypic-corrupt-cache-test"), false);
+
+  const jobsAfterReset = await callSwUnaryRpc(
+    page,
+    "/hockeypic.background.v1.BackgroundProcessorService/ListJobs",
+    {},
+  );
+  assert.equal(jobsAfterReset.jobs.length, 0);
+});
