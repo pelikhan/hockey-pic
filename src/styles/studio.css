@@ -669,6 +669,7 @@ input[type="range"]::-webkit-slider-thumb {
 
 .app-header__links {
   display: flex;
+  align-items: center;
   gap: 10px;
   font-size: 0.75rem;
 }
