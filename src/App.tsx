@@ -1421,7 +1421,6 @@ export function App() {
         modelFailures={progress.modelFailures}
         modelLoads={progress.modelLoads}
         isSaving={isSaveBusy}
-        sourceName={sourceName}
         photoCount={activeGamePhotos.length}
         organization={SNOKING_ORGANIZATION}
         detectedGames={headerDetectedGames}
