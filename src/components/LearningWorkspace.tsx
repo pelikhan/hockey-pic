@@ -87,7 +87,7 @@ export function LearningWorkspace(props: Props) {
   const backgroundActivity = working ? activity : pending > 0 ? syncStatus : "";
   const open = () => {
     setView("Setup");
-    void session.reload();
+    if (!error) void session.reload();
   };
   const switchView = (page: "Setup" | "Library" | "Review") => {
     focusView.current = true;

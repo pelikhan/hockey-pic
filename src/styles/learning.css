@@ -5,8 +5,7 @@
   flex-wrap: wrap;
 }
 
-.text-button.learning-trigger {
-  font-size: 0.75rem;
+.learning-trigger {
   cursor: pointer;
 }
 

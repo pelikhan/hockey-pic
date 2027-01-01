@@ -36,12 +36,27 @@ const WEIGHTS: Array<{ key: keyof ScoringWeights; label: string; hint: string }>
 const QUOTAS: Array<{
   key: "targetCount" | "maxPerBurst";
   label: string;
+  hint: string;
   min: number;
   max: number;
   step: number;
 }> = [
-  { key: "targetCount", label: "Photos per game", min: 1, max: 2000, step: 10 },
-  { key: "maxPerBurst", label: "Maximum per burst", min: 1, max: 20, step: 1 },
+  {
+    key: "targetCount",
+    label: "Photos per game",
+    hint: "Target number of Best photos selected per game",
+    min: 1,
+    max: 2000,
+    step: 10,
+  },
+  {
+    key: "maxPerBurst",
+    label: "Maximum per burst",
+    hint: "Limit how many frames from one rapid-fire burst can enter Best",
+    min: 1,
+    max: 20,
+    step: 1,
+  },
 ];
 
 const fill = (value: number) => ({ "--fill": `${value}%` }) as CSSProperties;
@@ -204,6 +219,7 @@ export function WeightControls({
 /** Typing commits on Enter or blur, so "200" does not re-rank for "2" and "20". */
 function NumberStepper({
   label,
+  hint,
   value,
   min,
   max,
@@ -211,6 +227,7 @@ function NumberStepper({
   onCommit,
 }: {
   label: string;
+  hint: string;
   value: number;
   min: number;
   max: number;
@@ -251,6 +268,7 @@ function NumberStepper({
           min={min}
           max={max}
           value={draft}
+          aria-describedby={`${id}-hint`}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => commit(typed())}
           onKeyDown={(e) => {
@@ -270,6 +288,9 @@ function NumberStepper({
           <Plus size={14} />
         </button>
       </div>
+      <p id={`${id}-hint`} className="hint">
+        {hint}
+      </p>
     </div>
   );
 }
