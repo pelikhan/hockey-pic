@@ -70,7 +70,7 @@ export interface PipelineHeaderProps {
   onPause: () => void;
   onResume: () => void;
   onCancel: () => void;
-  /** False until a photo has filter results. */
+  /** False until a photo has filter results or operator edits. */
   canReset: boolean;
   onOpenReset: () => void;
   onOpenRoster: () => void;
@@ -315,7 +315,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
         <ActionButton
           icon={<RotateCcw size={14} />}
           aria-haspopup="dialog"
-          disabledReason={busy ?? (props.canReset ? null : "Nothing has been processed yet.")}
+          disabledReason={busy ?? (props.canReset ? null : "Nothing to reset yet.")}
           onClick={props.onOpenReset}
         >
           Reset
