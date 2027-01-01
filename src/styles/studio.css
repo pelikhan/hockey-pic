@@ -654,9 +654,12 @@ input[type="range"]::-webkit-slider-thumb {
 
 .app-header__github {
   display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 2px;
   border-radius: var(--radius-s);
   color: var(--text-2);
+  font-size: 0.75rem;
 }
 
 .app-header__github:hover,
