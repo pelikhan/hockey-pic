@@ -10,6 +10,7 @@ import type {
 import { blurBackground, hasDetailedRinkBackground } from "./backgroundBlur";
 import { inspectPhotoContainer } from "./canonContainer";
 import { isRawFileName } from "./rawFormats";
+import { decodeRawForExport } from "./rawDecoder";
 import { stripFinderPrefix, writeChunksToNewFile } from "./exporter";
 import {
   createCanvasSurface,
@@ -495,17 +496,17 @@ async function enhancedJpeg(
   if (!isSameFile(source, { fileSize: file.size, lastModified: file.lastModified })) {
     throw new Error("Original missing or changed. Reopen the source folder.");
   }
-  const { previewBlob, previewHasOwnOrientation, exif } = await inspectPhotoContainer(file, file.name);
-  if (isRawFileName(file.name) && previewBlob.type !== "image/jpeg") {
-    throw new Error("RAW file has no embedded JPEG preview.");
-  }
-  const { canvas, ctx } = await drawOrientedImage(previewBlob, previewHasOwnOrientation ? 1 : exif.orientation);
+  const surface = isRawFileName(file.name)
+    ? await decodeRawForExport(file)
+    : await inspectPhotoContainer(file, file.name).then(({ previewBlob, previewHasOwnOrientation, exif }) =>
+      drawOrientedImage(previewBlob, previewHasOwnOrientation ? 1 : exif.orientation));
+  const { canvas, ctx } = surface;
   try {
     // Measure rink neutrals on the full frame before any tight crop removes the ice surface.
     const fullFrame = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const decision = source.crop
+    const decision = source.cropDecision ?? (source.crop
       ? computeSmartCrop(source.crop, canvas.width, canvas.height)
-      : null;
+      : null);
 
     if (decision?.applied) {
       const crop = normalizedRectToPixelRect(

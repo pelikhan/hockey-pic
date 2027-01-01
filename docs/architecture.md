@@ -50,6 +50,8 @@ Only one resident inference stage runs at a time.
 
 The compute worker handles SD-card scanning, burst grouping, live ranking, metadata updates, and optional enhanced JPEG export. It coalesces reranking work while sliders change so the UI remains responsive.
 
+RAW exports use a dedicated compute worker with a lazily loaded FlashRaw WASM decoder, without nested decoder threads. It develops full-resolution sensor pixels, applies the preview-selected normalized crop in that oriented pixel space, and writes JPEGs. Batches containing RAW files export serially; terminating their dedicated worker releases WASM memory. Embedded and paired JPEGs remain review/analysis sources only, never RAW export substitutes.
+
 ## Pipeline layers
 
 1. **Layer 0 — scan and pairing**

@@ -228,6 +228,7 @@ export interface EnhancementSource {
   lastModified: number;
   rank: number;
   crop?: SmartCropInput;
+  cropDecision?: AutoCropResult;
   blurSubject?: BlurSubject;
   eyeBox?: BoundingBoxNormalized | null;
 }

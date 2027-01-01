@@ -62,6 +62,7 @@ for (const fixture of fixtures) {
       const { scanFileList } = await import("/src/lib/sdScanner.ts");
       const { ComputeWorkerClient } = await import("/src/lib/computeWorkerClient.ts");
       const { getStudioDb } = await import("/src/lib/storage.ts");
+      const { computePhotoAutoCrop, normalizedRectToPixelRect } = await import("/src/lib/smartCrop.ts");
       const blob = await (await fetch("/camera-original")).blob();
       const file = new File([blob], fixture.name, { lastModified: 1 });
       const assets = await scanFileList([file]);
@@ -80,14 +81,43 @@ for (const fixture of fixtures) {
         const cached = await db.get("analysisPreviews", cacheKey);
         const root = await navigator.storage.getDirectory();
         const destination = await root.getDirectoryHandle(fixture.kind, { create: true });
-        const exported = await client.enhancePicks({
-          photos: [{ id: assets[0].id, fileName: file.name, selectionRank: 1 }],
-          assetMap: new Map([[assets[0].id, assets[0]]]),
+        // Remove the full-size JPEG so an embedded-preview export cannot pass this test.
+        const sensorOnly = new File([
+          file.slice(0, inspection.previewByteOffset),
+          new Uint8Array(inspection.previewByteLength),
+          file.slice(inspection.previewByteOffset + inspection.previewByteLength),
+        ], file.name, { lastModified: file.lastModified });
+        const pairedPreviewCanvas = new OffscreenCanvas(48, 32);
+        pairedPreviewCanvas.getContext("2d").fillRect(0, 0, 48, 32);
+        const pairedJpeg = new File([await pairedPreviewCanvas.convertToBlob({ type: "image/jpeg" })],
+          file.name.replace(/\.[^.]+$/, ".JPG"), { lastModified: 2 });
+        const pairedAssets = await scanFileList([sensorOnly, pairedJpeg]);
+        const photo = {
+          id: pairedAssets[0].id, fileName: pairedJpeg.name, selectionRank: 1,
+          exif: inspection.exif,
+          layer1: { width: 768, height: 512 },
+          layer2: {
+            playerCount: 1, framingType: "whole_body", eyesVisible: false,
+            primarySubjectBox: { x1: 0.42, y1: 0.35, x2: 0.58, y2: 0.72 },
+            primaryKeypoints: Array.from({ length: 17 }, (_, i) => {
+              const points = {
+                0: [0.51, 0.40], 1: [0.49, 0.39], 2: [0.52, 0.39],
+                5: [0.45, 0.46], 6: [0.55, 0.46], 11: [0.47, 0.57],
+                12: [0.53, 0.57], 15: [0.46, 0.70], 16: [0.54, 0.70],
+              };
+              const point = points[i];
+              return point ? { x: point[0], y: point[1], score: 0.95 } : { x: 0, y: 0, score: 0 };
+            }),
+          },
+        };
+        const options = {
+          photos: [photo],
+          assetMap: new Map([[photo.id, pairedAssets[0]]]),
           destination,
-          cropMode: "none",
           signal: new AbortController().signal,
           onProgress() {},
-        });
+        };
+        const exported = await client.enhancePicks({ ...options, cropMode: "none" });
         if (exported.error) throw new Error(exported.error);
         const outputName = `R0001_${file.name.replace(/\.[^.]+$/, "")}.jpg`;
         const output = await (await destination.getFileHandle(outputName)).getFile();
@@ -95,6 +125,15 @@ for (const fixture of fixtures) {
         const decoded = await createImageBitmap(output);
         const outputDimensions = [decoded.width, decoded.height];
         decoded.close();
+        const decision = computePhotoAutoCrop(photo, "original");
+        if (!decision.applied) throw new Error(`The Canon crop regression must select a crop: ${decision.reason}`);
+        const pixels = normalizedRectToPixelRect(decision.rect, ...outputDimensions);
+        const cropped = await client.enhancePicks({ ...options, cropMode: "original" });
+        if (cropped.error) throw new Error(cropped.error);
+        const croppedOutput = await (await destination.getFileHandle(outputName.replace(/\.jpg$/, "-2.jpg"))).getFile();
+        const croppedBitmap = await createImageBitmap(croppedOutput);
+        const croppedDimensions = [croppedBitmap.width, croppedBitmap.height];
+        croppedBitmap.close();
         return {
           assetCount: assets.length, rawFileName: assets[0].rawFileName,
           kind: inspection.kind, model: inspection.exif.cameraModel,
@@ -102,6 +141,8 @@ for (const fixture of fixtures) {
           cachedSize: cached.size, previewSize: preview.size,
           saved: exported.saved, outputDimensions,
           outputExif: outputInspection.exif,
+          pairedPrimary: pairedAssets[0].fileName, cropped: cropped.cropped,
+          croppedDimensions, expectedCropDimensions: [pixels.sw, pixels.sh],
         };
       } finally {
         client.terminate();
@@ -120,5 +161,10 @@ for (const fixture of fixtures) {
     assert.equal(result.outputExif.orientation, 1);
     assert.equal(result.outputExif.width, 6720);
     assert.equal(result.outputExif.height, 4480);
+    assert.match(result.pairedPrimary, /\.JPG$/);
+    assert.equal(result.cropped, 1);
+    assert.deepEqual(result.croppedDimensions, result.expectedCropDimensions);
+    assert.ok(result.croppedDimensions[0] < result.outputDimensions[0]);
+    assert.ok(result.croppedDimensions[0] > result.previewDimensions[0]);
   });
 }

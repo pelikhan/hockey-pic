@@ -10,7 +10,7 @@ Export Photos writes the photos that the gallery shows: the current tab (for exa
 
 Export Photos writes only when **Export now** is clicked. It does not run automatically after a run.
 
-Up to three local workers:
+Up to three local workers (one dedicated worker for batches containing RAW files to bound memory use):
 
 - decode and correct each photo
 - estimate neutral white balance from the ice
@@ -26,9 +26,9 @@ Over the Loupe photo, scroll up to zoom in and down to return to fit. Scroll lef
 
 **Background blur** defaults to **Off**. It only activates on single-player portrait face closeups (`portrait_closeup` with a visible face) and applies a subtle defocus while keeping detected players, bulky hockey gear, and sticks sharp. In **Export Photos** or the Loupe preview pane (separately from color balancing), choose **Auto** to soften bright rink/board backgrounds or **On** to apply it on eligible portrait face closeups. The choice is remembered for all picks, even with auto-crop off. The Loupe shows whether blur was applied or skipped.
 
-Output names include the Best rank (or overall rank for photos outside Best) and source photo name, for example `R0001_IMG_1234.jpg`. RAW+JPEG pairs use the JPEG. RAW-only picks use the embedded camera JPEG.
+Output names include the Best rank (or overall rank for photos outside Best) and source photo name, for example `R0001_IMG_1234.jpg`. RAW+JPEG pairs use the RAW original for export, not the paired JPEG.
 
-Supported RAW extensions are CR3, CR2, DNG, NEF, NRW, ARW, RAF, ORF, RW2, PEF and SRW. RAW-only photos require an embedded JPEG preview. Export processes that JPEG at its native resolution, without the analysis preview's size limit; it does not develop sensor data or upscale a smaller embedded preview. Some cameras or RAW settings embed only a small JPEG, or none at all.
+Supported RAW extensions are CR3, CR2, DNG, NEF, NRW, ARW, RAF, ORF, RW2, PEF and SRW. Reviewing RAW-only photos requires an embedded JPEG preview. Export instead develops the full-resolution sensor data locally with FlashRaw, using the camera's white balance, default image crop and orientation before applying the rink corrections. The crop selected on the JPEG preview is retained in normalized, upright image coordinates and mapped to the developed RAW's full-resolution pixels. Export never upscales a JPEG preview or substitutes one for missing or corrupt sensor data: unsupported or damaged RAW files report an export error.
 
 On-demand JPEG previews are prepared in a background worker and cached asynchronously in IndexedDB. Resized previews and native-resolution RAW previews have separate cache entries; changing the source file's size or modification time invalidates its entry. Exports still read the original file, not the preview cache.
 

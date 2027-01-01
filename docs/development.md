@@ -27,7 +27,10 @@ The files are mirrored in the
 [sample archive's v1 release](https://github.com/tellodaniel/revelraw-sample-raw-files/releases/tag/v1);
 its README documents their CC0 provenance. Subsequent runs reuse the local files
 and recheck their checksums. These browser tests verify native 6720×4480 JPEG
-extraction and export, resized worker rendering, and IndexedDB persistence.
+extraction, resized worker rendering, and IndexedDB persistence. Export checks remove the
+full-size embedded JPEG and pair the RAW with a tiny synthetic JPEG, proving that exports
+develop the original sensor data. They also verify that preview-selected crops map onto
+full-resolution output dimensions.
 They run separately from the fast suite to avoid downloading camera files in
 ordinary unit-test runs. RAW files are never committed.
 
