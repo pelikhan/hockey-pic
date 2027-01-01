@@ -6,7 +6,7 @@ Learning is optional and local. It uses your culling decisions to rank future ph
 
 Before the next game:
 
-1. Open **Learning** beside the phase status and enable **Record my culling decisions**.
+1. Select **Learning: Off** to the right of the photo gallery filters and enable **Record my culling decisions**. The same control shows the current learning status.
 2. Run analysis and cull normally.
 3. Use favorites, exclusions, ratings, burst comparisons, and Loupe decisions consistently.
 
@@ -32,7 +32,7 @@ Extracted features are optional. Numerical ranking and culling decisions do not 
 
 ## Review and weak labels
 
-The **Review** view can queue photos for additional decisions. It also keeps random audit frames separate from intentional keeps and rejects.
+Open **Learning → Worth another look** while recording to queue photos for additional decisions. The **Review** view also keeps random audit frames separate from intentional keeps and rejects.
 
 Confirming a suggested selection records an optional weak positive. Completing review makes open games eligible for training without adding labels.
 

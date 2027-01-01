@@ -1,4 +1,3 @@
-.learning-controls,
 .learning-row {
   display: flex;
   align-items: center;
@@ -6,8 +5,14 @@
   flex-wrap: wrap;
 }
 
-.learning-controls {
-  overflow-wrap: anywhere;
+.text-button.learning-trigger {
+  margin-inline-start: auto;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.learning-trigger:not(:hover) {
+  color: var(--text-2);
 }
 
 .sheet.sheet--learning {

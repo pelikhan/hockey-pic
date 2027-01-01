@@ -8,6 +8,7 @@ import { predictGame } from "../learning/predictions";
 import { DEFAULT_BUDGET, type ReviewItem } from "../learning/ranking";
 import type { PersonalModel } from "../learning/registry";
 import type { LearningSession, Settings } from "../learning/session";
+import { LiveAnnouncer } from "./LiveAnnouncer";
 import { ModalDialog } from "./ModalDialog";
 import { PhotoImage } from "./PhotoImage";
 import type { LoadPhotoImage } from "./photoPresentation";
@@ -76,11 +77,21 @@ export function LearningWorkspace(props: Props) {
   const { settings, pending, progress, error, folder, writing, status } = state;
   const activity = error || (progress === "Refresh" ? "Loading learning data…" : progress) ||
     (writing ? "Saving in this browser…" : status === "Refresh complete" ? "" : status);
+  const recordingStatus = settings.collect
+    ? `Recording${settings.mode === "off" ? "" : ` · Ranking ${settings.mode}`}`
+    : "Off";
+  const working = !!progress || writing > 0;
+  const headerStatus = error ? "Needs attention" : working ? "Working…" : pending > 0 ? "Sync pending" : recordingStatus;
   const syncStatus = pending === 0 ? "No changes to sync." :
     `${pending.toLocaleString()} ${pending === 1 ? "change" : "changes"} to sync.`;
-  const open = (page: "Setup" | "Review") => {
+  const backgroundActivity = working ? activity : pending > 0 ? syncStatus : "";
+  const open = () => {
+    setView("Setup");
+    if (!error) void session.reload();
+  };
+  const switchView = (page: "Setup" | "Library" | "Review") => {
+    focusView.current = true;
     setView(page);
-    void session.reload();
   };
   useLayoutEffect(() => {
     if (!focusView.current) return;
@@ -89,13 +100,13 @@ export function LearningWorkspace(props: Props) {
   }, [setup]);
 
   return <>
-    <div className="learning-controls" role="group" aria-label="Photo learning">
-      <button type="button" className="button" aria-haspopup="dialog" onClick={() => open("Setup")}>Learning</button>
-      <span>{settings.collect ? `Recording · Ranking ${settings.mode}` : "Off"}</span>
-      {settings.collect && <button type="button" className="button" aria-haspopup="dialog" onClick={() => open("Review")}>Worth another look</button>}
-      {!view && (error || progress || writing > 0 || pending > 0) &&
-        <span className={error ? "text-fail" : "muted"} role="status">{error || progress || writing ? activity : syncStatus}</span>}
-    </div>
+    <button type="button" className="text-button learning-trigger" aria-haspopup="dialog" onClick={open}>
+      Learning: {headerStatus}
+    </button>
+    <LiveAnnouncer
+      politeMessage={view || error ? "" : backgroundActivity}
+      assertiveMessage={!view ? error : ""}
+    />
     {view && <ModalDialog title="Learning" className={`sheet--learning${setup ? " sheet--learning-setup" : ""}`}
       onClose={() => setView(null)}
       description="Learn from the photos you mark as favorites or reject."
@@ -107,10 +118,10 @@ export function LearningWorkspace(props: Props) {
           <button className="button" onClick={session.cancel}>Stop</button>}
         {error && <button className="button" onClick={session.reload}>Refresh</button>}
       </div>}
-      footer={<button className="button" onClick={() => {
-        focusView.current = true;
-        setView(setup ? "Library" : "Setup");
-      }}>{setup ? "More learning tools" : "Back to setup"}</button>}>
+      footer={setup ? <>
+        {settings.collect && <button className="button" onClick={() => switchView("Review")}>Worth another look</button>}
+        <button className="button" onClick={() => switchView("Library")}>More learning tools</button>
+      </> : <button className="button" onClick={() => switchView("Setup")}>Back to setup</button>}>
       {setup ? <div className="stack">
         <section className="learning-card">
           <h3 ref={setupStart} tabIndex={-1}>Recording</h3>
@@ -124,8 +135,11 @@ export function LearningWorkspace(props: Props) {
           {folder ? <>
             <p><strong>{folder}</strong> · {syncStatus}</p>
             <p className="hint">Sync to copy your changes to this folder before clearing browser data.</p>
-          </> : <p className="hint">Learning data stays in this browser until you choose a folder.
-            Use a private folder outside your camera card.</p>}
+          </> : <>
+            {pending > 0 && <p>{syncStatus}</p>}
+            <p className="hint">Learning data stays in this browser until you choose a folder.
+              Use a private folder outside your camera card.</p>
+          </>}
           <div className="learning-row">
             {folder
               ? <button className="button button--primary" disabled={!!progress} onClick={() => session.storage("sync", props.source)}>Sync now</button>

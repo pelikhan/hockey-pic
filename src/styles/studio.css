@@ -1485,6 +1485,15 @@ details[open] > .controls__toggle svg {
   padding: 10px 16px 6px;
 }
 
+.gallery__filters {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  min-inline-size: 0;
+}
+
 .gallery__tools {
   display: flex;
   flex-wrap: wrap;
