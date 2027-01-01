@@ -42,7 +42,9 @@ function database() {
       records.createIndex("training", "training");
       db.createObjectStore("state");
     },
-    blocking(_current, _next, event) {
+    blocking(_current, next, event) {
+      // A null version means another tab is deleting the database; never recreate it here.
+      if (next === null) deleted = true;
       (event.target as IDBDatabase).close();
       connection = undefined;
     },

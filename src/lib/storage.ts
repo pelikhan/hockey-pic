@@ -215,7 +215,9 @@ export function getStudioDb(
         }
       },
       // Another tab upgrading or deleting the database must not wait for this one.
-      blocking(_current, _next, event) {
+      blocking(_current, next, event) {
+        // A null version means another tab is deleting the database; never recreate it here.
+        if (next === null) studioDbDeleted = true;
         (event.target as IDBDatabase).close();
         dbPromises.delete(dbName);
       },
