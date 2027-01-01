@@ -60,8 +60,8 @@ import {
   ACTION_CHUNK_SIZE,
   CAPTURE_CHUNK_SIZE,
   CaptureOutputChunker,
-  ChunkChannel,
   computeFocusChunkSize,
+  createPreviewPhaseQueue,
   createPreviewStageNode,
   DistinctOutputChunker,
   extractDisplaySafeBlob,
@@ -74,6 +74,7 @@ import {
   partitionIntoChunks,
   PhaseCoordinator,
   PhaseCounter,
+  PhaseQueue,
   PoseOutputChunker,
   PreviewPipelineStore,
   resolveAssetBlob,
@@ -704,15 +705,19 @@ export async function runLayeredPipeline(
 
     let captureDone = pendingLayer1.length === 0;
     let poseDone = captureDone && captureChunker.expectedPoseTotal === 0;
-
-    const activePreDistinctPhase = (): PipelineProgress["phase"] => {
-      if (!captureDone) return "scanning";
-      if (!poseDone) return "layer2_pose";
-      return "layer2_player_sharp";
-    };
+    let focusDone = poseDone && pendingCachedFocus.length === 0;
+    let distinctDone = false;
 
     const ocrModelId = pipelineConfig.jerseyOcrModelId?.trim() || "";
     const ocrEnabled = Boolean(ocrModelId) && roster.length > 0;
+
+    const activeGraphPhase = (): PipelineProgress["phase"] => {
+      if (!captureDone) return "scanning";
+      if (!poseDone) return "layer2_pose";
+      if (!focusDone) return "layer2_player_sharp";
+      if (!distinctDone) return "grouping_bursts";
+      return ocrEnabled ? "layer3_jersey_ocr" : "layer3_siglip";
+    };
     const jerseyOcrAttemptedIds = new Set<string>();
     let jerseyOcrStreamQueued = 0;
     let jerseyOcrStreamCompleted = 0;
@@ -792,7 +797,7 @@ export async function runLayeredPipeline(
       clearModelDownload = false,
     ) => {
       if (resuming) return;
-      const phase = activePreDistinctPhase();
+      const phase = activeGraphPhase();
       const speedMatchesPhase =
         (phase === "scanning" && stage === "capture") ||
         (phase === "layer2_pose" && stage === "pose") ||
@@ -816,8 +821,17 @@ export async function runLayeredPipeline(
           `Layer 2 pose: ${l2Done.toLocaleString()} / ${l2Total.toLocaleString()} · Player sharp: ${psCompleted.toLocaleString()} / ${psTotal.toLocaleString()}`,
           "pose",
         );
-      } else {
+      } else if (phase === "layer2_player_sharp") {
         message = `Player sharp: ${psCompleted.toLocaleString()} / ${psTotal.toLocaleString()} (${focusCounter.kept.toLocaleString()} kept)`;
+      } else if (phase === "grouping_bursts") {
+        message = "Choosing distinct photos from each burst...";
+      } else if (phase === "layer3_jersey_ocr") {
+        message = `Fast jersey OCR: ${jerseyOcrStreamCompleted.toLocaleString()} / ${Math.max(jerseyOcrStreamCompleted, jerseyOcrStreamQueued - jerseyOcrStreamRetracted).toLocaleString()}`;
+      } else {
+        message = withModelProblem(
+          `Scoring action and portraits: ${actionStreamCompleted.toLocaleString()} / ${Math.max(actionStreamCompleted, actionStreamQueued - actionStreamRetracted).toLocaleString()}`,
+          "siglip",
+        );
       }
       emitProgress(
         {
@@ -1147,40 +1161,39 @@ export async function runLayeredPipeline(
       return true;
     };
 
-    // Bounded channels connect Capture -> Pose -> Player Sharp with backpressure so
-    // in-memory previewBlobs stay small even on 10,000+ photo cards. Downstream channels
-    // (Focus -> Distinct -> Action) carry only lightweight PhotoRecord references (zero
-    // blobs) so slow SigLIP loading or scoring never backpressure-stalls upstream stages.
-    const captureToPoseChannel = new ChunkChannel<PhotoChunkItem[]>(2);
+    // Separate dedicated per-phase queues decouple every stage's execution and completion:
+    // - Capture, Pose, Player Sharp, Distinct, and Jersey OCR / Action each pull from their
+    //   own `PhaseQueue` so completing (or pausing) Capture never stops or drops downstream work.
+    // - Preview-carrying queues (`poseQueue`, `playerSharpQueue`) keep only a tiny inline Blob
+    //   window in RAM and evict excess inline references to `PreviewPipelineStore` (LRU + IDB),
+    //   so upstream stages never block on slower downstream models even on 10,000+ photo cards.
+    // - Multi-producer queues (`distinctQueue`) track every upstream producer explicitly and
+    //   close only once ALL upstream producers have finished and every queued chunk is drained.
     const focusChunkSize = computeFocusChunkSize(metricsPool.size);
-    const poseToFocusChannel = new ChunkChannel<PhotoChunkItem[]>(0);
-    const focusToDistinctChannel = new ChunkChannel<PhotoRecord[]>(Number.MAX_SAFE_INTEGER);
-    const distinctToActionChannel = new ChunkChannel<PhotoRecord[]>(Number.MAX_SAFE_INTEGER);
+    const poseQueue = createPreviewPhaseQueue("pose");
+    const playerSharpQueue = createPreviewPhaseQueue("player_sharp");
+    const distinctQueue = new PhaseQueue<PhotoRecord[]>({ name: "distinct" });
+    const downstreamQueue = new PhaseQueue<PhotoRecord[]>({
+      name: ocrEnabled ? "jersey_ocr" : "action",
+    });
+
+    const captureToPose = poseQueue.openProducer("capture");
+    const captureToDistinct = distinctQueue.openProducer("capture");
+    const poseToFocus = playerSharpQueue.openProducer("pose");
+    const poseToDistinct = distinctQueue.openProducer("pose");
+    const focusToDistinct = distinctQueue.openProducer("player_sharp");
+    const distinctToDownstream = downstreamQueue.openProducer("distinct");
+
     const focusChunker = new FocusOutputChunker(
       workingPhotos,
       pipelineConfig.burstGapMs,
       pipelineConfig.burstHashSplitDistance,
     );
 
-    const pendingCapturePushes: CaptureWindowGroupingResult[] = [];
     const backfilledPoseIds = new Set<string>();
-    let capturePushDrain: Promise<void> | null = null;
-    const drainCapturePushes = async (activeSignal: AbortSignal) => {
-      try {
-        while (pendingCapturePushes.length > 0) {
-          const { selected, skipped } = pendingCapturePushes.shift()!;
-          // Unposed frames still participate in time/hash continuity and burst metadata.
-          if (skipped.length) await focusToDistinctChannel.push(skipped, activeSignal);
-          if (selected.length) await captureToPoseChannel.push(selected, activeSignal);
-        }
-      } finally {
-        capturePushDrain = null;
-      }
-    };
-    const pushReadyCaptureWindows = (
+    const enqueueReadyCaptureWindows = (
       groupedWindows: readonly CaptureWindowGroupingResult[],
-      activeSignal: AbortSignal,
-    ): Promise<void> => {
+    ): void => {
       const nextPlannedPose = cachedPoses.length + captureChunker.expectedPoseTotal;
       for (const grouped of groupedWindows) {
         const reclaimed = grouped.reclaimedFromSkipped ?? 0;
@@ -1195,18 +1208,18 @@ export async function runLayeredPipeline(
           poseCounter.addQueued(freshSelected);
         }
         poseCounter.addGatedDropped(grouped.skipped.length);
-        if (grouped.selected.length || grouped.skipped.length) {
-          pendingCapturePushes.push(grouped);
+        // Unposed frames still participate in time/hash continuity and burst metadata.
+        if (grouped.skipped.length > 0) {
+          captureToDistinct.enqueue(grouped.skipped);
+        }
+        if (grouped.selected.length > 0) {
+          captureToPose.enqueue(grouped.selected);
         }
       }
       poseCounter.setPlannedTotal(nextPlannedPose);
       focusCounter.setPlannedTotal(
         Math.max(focusCounter.queued, nextPlannedPose - getPoseWorkerDropped()),
       );
-      if (pendingCapturePushes.length > 0 && !capturePushDrain) {
-        capturePushDrain = drainCapturePushes(activeSignal);
-      }
-      return capturePushDrain ?? Promise.resolve();
     };
 
     const captureJobs: Array<{ windowIndex: number; photo: PhotoRecord }> = [];
@@ -1225,15 +1238,12 @@ export async function runLayeredPipeline(
     > = {
       id: "capture",
       source: partitionIntoChunks(captureJobs, 1),
-      output: captureToPoseChannel,
+      output: captureToPose,
       lanes: Math.max(1, Math.min(metricsPool.size * 2, captureJobs.length)),
       shouldStop: () => pauseController.isCapturePaused(),
-      onBeforeStart: async (ctx) => {
+      onBeforeStart: () => {
         // Emit any already-captured leading windows immediately so Pose starts on resume.
-        await pushReadyCaptureWindows(
-          captureChunker.drainReadyWindows(syncOperatorEdits),
-          ctx.signal,
-        );
+        enqueueReadyCaptureWindows(captureChunker.drainReadyWindows(syncOperatorEdits));
       },
       processChunk: async (chunk, ctx) => {
         const job = chunk.items[0]!;
@@ -1288,7 +1298,7 @@ export async function runLayeredPipeline(
           previewBlob,
           syncOperatorEdits,
         );
-        await pushReadyCaptureWindows(groupedWindows, ctx.signal);
+        enqueueReadyCaptureWindows(groupedWindows);
 
         if (pauseController.isPaused()) await ctx.waitToDispatch();
         await coordinator.maybeFlushCheckpoints();
@@ -1307,29 +1317,29 @@ export async function runLayeredPipeline(
           progress = { ...progress, capturePaused: true };
           params.onCapturePaused?.(workingPhotos.map((photo) => ({ ...photo })));
         }
-        captureDone = true;
-        const trailing = pushReadyCaptureWindows(
+        enqueueReadyCaptureWindows(
           captureChunker.finishCapture(syncOperatorEdits, deferredIds),
-          ctx.signal,
         );
+        captureToDistinct.close();
+        captureToPose.close();
+        captureDone = true;
         if (!resuming) {
           coordinator.meterFor("pose").reset();
           emitPreDistinctProgress("pose");
         }
         // Keep unread records in the saved session so Capture can resume after a reload.
         if (deferred.length > 0) await persistCheckpoint(deferred);
-        await trailing;
         throwIfAborted(ctx.signal);
       },
     };
 
-    // Stage 2: Pose & Eyes — pulls Capture chunks as they arrive, runs serialized WebGPU
-    // pose inference, and groups outputs via PoseOutputChunker for Player Sharp.
+    // Stage 2: Pose & Eyes — pulls Capture chunks from its dedicated `poseQueue`,
+    // runs serialized WebGPU pose inference, and enqueues Player Sharp chunks without blocking.
     const poseChunker = new PoseOutputChunker(focusChunkSize);
     const poseStage: PhaseStageSpec<PhotoChunkItem, PhotoChunkItem> = {
       id: "pose",
-      source: captureToPoseChannel,
-      output: poseToFocusChannel,
+      source: poseQueue,
+      output: poseToFocus,
       lanes: 1,
       releaseChunk: (items) => previewStore.releaseChunkPreviews(items),
       processChunk: async (chunk, ctx) => {
@@ -1382,12 +1392,12 @@ export async function runLayeredPipeline(
 
           if (!photo.layer2 || photo.layer2.playerSharpnessChecked) {
             if (!backfilledPoseIds.has(photo.id)) {
-              await focusToDistinctChannel.push([photo], ctx.signal);
+              poseToDistinct.enqueue([photo]);
             }
           } else {
             const readyFocusChunk = poseChunker.add(
               { photo, previewBlob },
-              poseToFocusChannel.hasWaitingConsumer,
+              playerSharpQueue.hasWaitingConsumer,
             );
             if (readyFocusChunk) {
               await ctx.emit([...readyFocusChunk.items]);
@@ -1396,10 +1406,10 @@ export async function runLayeredPipeline(
         }
 
         // Flush any partial Pose group at chunk boundary when Player Sharp is waiting
-        // or no next Capture chunk is buffered yet, avoiding unnecessary idle gaps.
+        // or no next Capture chunk is queued yet, avoiding unnecessary idle gaps.
         if (
           poseChunker.bufferedCount > 0 &&
-          (poseToFocusChannel.hasWaitingConsumer || captureToPoseChannel.bufferedCount === 0)
+          (playerSharpQueue.hasWaitingConsumer || poseQueue.pendingCount === 0)
         ) {
           const flushed = poseChunker.flush();
           if (flushed) {
@@ -1412,6 +1422,8 @@ export async function runLayeredPipeline(
         if (trailing) {
           await ctx.emit([...trailing.items]);
         }
+        poseToDistinct.close();
+        poseToFocus.close();
         throwIfAborted(ctx.signal);
         poseDone = true;
         if (!resuming) {
@@ -1422,7 +1434,7 @@ export async function runLayeredPipeline(
     };
 
     // Stage 3: Player Sharp — runs any resumed cached-pose focus chunks directly first
-    // (without stalling Pose), then pulls Pose chunks concurrently across the CPU pool.
+    // (without stalling Pose), then drains its dedicated `playerSharpQueue` across the CPU pool.
     const processFocusItems = async (
       items: readonly PhotoChunkItem[],
       activeSignal: AbortSignal,
@@ -1467,8 +1479,8 @@ export async function runLayeredPipeline(
 
     const playerSharpStage: PhaseStageSpec<PhotoChunkItem, PhotoRecord> = {
       id: "player_sharp",
-      source: poseToFocusChannel,
-      output: focusToDistinctChannel,
+      source: playerSharpQueue,
+      output: focusToDistinct,
       lanes: 1,
       releaseChunk: (items) => previewStore.releaseChunkPreviews(items),
       onBeforeStart: async (ctx) => {
@@ -1489,6 +1501,14 @@ export async function runLayeredPipeline(
       },
       processChunk: async (chunk, ctx) => {
         await processFocusItems(chunk.items, ctx.signal, ctx.emit, ctx.speedMeter);
+      },
+      onAfterDrain: async (ctx) => {
+        focusToDistinct.close();
+        throwIfAborted(ctx.signal);
+        focusDone = true;
+        if (!resuming) {
+          emitPreDistinctProgress("focus");
+        }
       },
     };
 
@@ -1566,13 +1586,12 @@ export async function runLayeredPipeline(
       }
     };
 
-    // Stage 4: Distinct — groups chronological bursts as Player Sharp finishes and
-    // streams completed scene finalist chunks immediately to Jersey OCR (when enabled)
-    // or directly to Action (when no roster/OCR is configured).
+    // Stage 4: Distinct — drains its dedicated multi-producer `distinctQueue` and
+    // streams completed scene finalist chunks into the downstream phase's queue.
     const distinctStage: PhaseStageSpec<PhotoRecord, PhotoRecord> = {
       id: "distinct",
-      source: focusToDistinctChannel,
-      output: distinctToActionChannel,
+      source: distinctQueue,
+      output: distinctToDownstream,
       lanes: 1,
       processChunk: async (chunk, ctx) => {
         for (const readyChunk of focusChunker.addChunks(chunk.items)) {
@@ -1600,6 +1619,29 @@ export async function runLayeredPipeline(
             ctx.signal,
             ctx.emit,
           );
+        }
+        distinctToDownstream.close();
+        distinctDone = true;
+        const hasPendingDownstream = ocrEnabled
+          ? jerseyOcrStreamQueued > jerseyOcrStreamCompleted + jerseyOcrStreamRetracted
+          : actionStreamQueued > actionStreamCompleted + actionStreamRetracted;
+        if (!resuming && hasPendingDownstream) {
+          emitProgress({
+            phase: activeGraphPhase(),
+            ...poseAndFocusCounts(),
+            distinctCompleted: getDistinctCompleted(),
+            distinctTotal: getDistinctTotal(),
+            distinctSurvivors,
+            distinctDuplicates,
+            ...jerseyOcrStreamCounts(),
+            ...actionStreamCounts(),
+            message: ocrEnabled
+              ? `Fast jersey OCR: ${jerseyOcrStreamCompleted.toLocaleString()} / ${Math.max(jerseyOcrStreamCompleted, jerseyOcrStreamQueued - jerseyOcrStreamRetracted).toLocaleString()}`
+              : withModelProblem(
+                  `Scoring action and portraits: ${actionStreamCompleted.toLocaleString()} / ${Math.max(actionStreamCompleted, actionStreamQueued - actionStreamRetracted).toLocaleString()}`,
+                  "siglip",
+                ),
+          });
         }
       },
     };
@@ -1633,11 +1675,11 @@ export async function runLayeredPipeline(
       }
     };
 
-    // Stage 5A (streamed): Fast Jersey OCR (Florence-2) — consumes completed scene chunks
-    // released by Distinct ahead of Action so players are identified early.
+    // Stage 5A (streamed): Fast Jersey OCR (Florence-2) — drains its dedicated queue
+    // ahead of Action so players are identified early.
     const streamedJerseyOcrNode = createPreviewStageNode({
       id: "jersey_ocr",
-      source: distinctToActionChannel,
+      source: downstreamQueue,
       previewStore,
       prefetchBufferSize: 1,
       lanes: 1,
@@ -1653,7 +1695,10 @@ export async function runLayeredPipeline(
             !needsJerseyRead(item.photo, portfolioConfig.minSharpnessGate)
           ) {
             jerseyOcrStreamRetracted += 1;
-            emitProgress({ ...jerseyOcrStreamCounts() });
+            emitProgress({
+              ...(distinctDone ? { phase: "layer3_jersey_ocr" as const } : {}),
+              ...jerseyOcrStreamCounts(),
+            });
             continue;
           }
           jerseyOcrAttemptedIds.add(item.photo.id);
@@ -1666,14 +1711,30 @@ export async function runLayeredPipeline(
             if (!hadVlmAnalyzed && item.photo.layer3?.vlmAnalyzed) {
               jerseyOcrResolvedCount += 1;
             }
-            emitProgress({
-              ...jerseyOcrStreamCounts(),
-              modelDownloadPercent: null,
-              activeModelLabel: null,
-            });
+            const liveOcrTotal = Math.max(
+              jerseyOcrStreamCompleted,
+              jerseyOcrStreamQueued - jerseyOcrStreamRetracted,
+            );
+            emitProgress(
+              {
+                ...(distinctDone
+                  ? {
+                      phase: "layer3_jersey_ocr" as const,
+                      message: `Fast jersey OCR: ${jerseyOcrStreamCompleted.toLocaleString()} / ${liveOcrTotal.toLocaleString()}`,
+                    }
+                  : {}),
+                ...jerseyOcrStreamCounts(),
+                modelDownloadPercent: null,
+                activeModelLabel: null,
+              },
+              distinctDone ? ctx.speedMeter.add(jerseyOcrStreamCompleted) : undefined,
+            );
           } else {
             jerseyOcrStreamRetracted += 1;
-            emitProgress({ ...jerseyOcrStreamCounts() });
+            emitProgress({
+              ...(distinctDone ? { phase: "layer3_jersey_ocr" as const } : {}),
+              ...jerseyOcrStreamCounts(),
+            });
           }
           if (pauseController.isPaused()) await ctx.waitToDispatch();
           await coordinator.maybeFlushCheckpoints();
@@ -1684,11 +1745,11 @@ export async function runLayeredPipeline(
       },
     });
 
-    // Stage 5B (streamed when OCR is disabled): Action Scoring (SigLIP) — consumes completed
-    // scene chunks released by Distinct with 1-chunk-ahead preview prefetching.
+    // Stage 5B (streamed when OCR is disabled): Action Scoring (SigLIP) — drains its
+    // dedicated queue with 1-chunk-ahead preview prefetching.
     const streamedActionNode = createPreviewStageNode({
       id: "action",
-      source: distinctToActionChannel,
+      source: downstreamQueue,
       previewStore,
       prefetchBufferSize: 1,
       lanes: 1,
@@ -1706,14 +1767,33 @@ export async function runLayeredPipeline(
             if (!hadActionScore && item.photo.layer3?.siglipActionScore != null) {
               layer3SurvivorsCount += 1;
             }
-            emitProgress({
-              ...actionStreamCounts(),
-              modelDownloadPercent: null,
-              activeModelLabel: null,
-            });
+            const liveActionTotal = Math.max(
+              actionStreamCompleted,
+              actionStreamQueued - actionStreamRetracted,
+            );
+            emitProgress(
+              {
+                ...(distinctDone
+                  ? {
+                      phase: "layer3_siglip" as const,
+                      message: withModelProblem(
+                        `Scoring action and portraits: ${actionStreamCompleted.toLocaleString()} / ${liveActionTotal.toLocaleString()}`,
+                        "siglip",
+                      ),
+                    }
+                  : {}),
+                ...actionStreamCounts(),
+                modelDownloadPercent: null,
+                activeModelLabel: null,
+              },
+              distinctDone ? ctx.speedMeter.add(actionStreamCompleted) : undefined,
+            );
           } else {
             actionStreamRetracted += 1;
-            emitProgress({ ...actionStreamCounts() });
+            emitProgress({
+              ...(distinctDone ? { phase: "layer3_siglip" as const } : {}),
+              ...actionStreamCounts(),
+            });
           }
           if (pauseController.isPaused()) await ctx.waitToDispatch();
           await coordinator.maybeFlushCheckpoints();
@@ -1731,12 +1811,7 @@ export async function runLayeredPipeline(
       ],
       coordinator,
       {
-        channels: [
-          captureToPoseChannel,
-          poseToFocusChannel,
-          focusToDistinctChannel,
-          distinctToActionChannel,
-        ],
+        channels: [poseQueue, playerSharpQueue, distinctQueue, downstreamQueue],
       },
     );
 
