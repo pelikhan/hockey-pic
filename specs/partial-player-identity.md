@@ -127,6 +127,7 @@ Canon bursts capture consecutive frames about 100 ms apart in continuous drive a
    - Compensated IoU and normalized centroid distance,
    - Scale continuity ($\max(h_a, h_b) / \min(h_a, h_b) \le 1.65$),
    - Non-face pose handedness veto (`poseConsistencyCompatible`).
+   - Reject geometry-only matches when either endpoint has another feasible candidate within 0.15 association-cost units; begin a new tracklet rather than propagate identity through an ambiguous crossing.
 4. **Tracklet Evidence Intersection:**
    - Combine all confirmed reads and partial observations belonging to tracklet $T_m$.
    - Example: Frame 0 observes `8_` on $T_m$ (`{8, 86, 87, 88}`); Frame 3 observes `_7` on $T_m$ (`{17, 77, 87}`). Log-likelihood summation over $T_m$ intersects them cleanly to `#87` — even when another skater `#16` is tracked concurrently on $T_n$ in the same burst!

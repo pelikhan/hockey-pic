@@ -19,7 +19,7 @@
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
-    "flashraw": "0.7.3",
+    "flashraw": "0.7.1",
     "idb": "^8.0.2",
     "lucide-react": "^0.542.0",
     "react": "^19.1.1",
