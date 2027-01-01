@@ -18,6 +18,7 @@ import {
   measuredPlayerSharpness,
   isPhotoBlurry,
 } from "./photoAnalysis";
+import { resolveCaptureTime } from "./captureTime";
 import {
   getTargetTeamRoster,
   isConfirmedMatch,
@@ -786,7 +787,7 @@ function assignTimelineBuckets(photos: PhotoRecord[]): Map<string, number> {
   const withTime = photos
     .map((p, idx) => ({
       id: p.id,
-      time: p.exif.captureTimeMs ?? null,
+      time: resolveCaptureTime(p).timestampMs,
       fileName: p.fileName,
       idx,
     }))
@@ -1136,7 +1137,7 @@ export function selectGamePortfolio(
   for (const p of workingPhotos) {
     if (selectedIds.has(p.id) && isActivePanoramicPhoto(p)) {
       selectedPanoramicFrames.push({
-        captureMs: p.exif.captureTimeMs ?? p.lastModified,
+        captureMs: resolveCaptureTime(p).timestampMs ?? 0,
         phaseGroup: panoPhaseGroup(p),
       });
     }
@@ -1212,7 +1213,7 @@ export function selectGamePortfolio(
       } else if (selectedPanoramicFrames.length >= maxSoftPano) {
         panoramicAdjustment -= 4.0;
       }
-      const candMs = cand.exif.captureTimeMs ?? cand.lastModified;
+      const candMs = resolveCaptureTime(cand).timestampMs ?? 0;
       const candPhase = panoPhaseGroup(cand);
       const samePlayDuplicate = selectedPanoramicFrames.some(
         (prev) =>
@@ -1374,7 +1375,7 @@ export function selectGamePortfolio(
       markSelected(chosen, "top_ranked");
       if (isActivePanoramicPhoto(chosen)) {
         selectedPanoramicFrames.push({
-          captureMs: chosen.exif.captureTimeMs ?? chosen.lastModified,
+          captureMs: resolveCaptureTime(chosen).timestampMs ?? 0,
           phaseGroup: panoPhaseGroup(chosen),
         });
       }

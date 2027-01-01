@@ -29,6 +29,13 @@ flowchart LR
 - calculate perceptual hashes
 - estimate player sharpness after pose detection
 
+The Canon metadata reader records the selected EXIF timestamp's source, original
+text, fractional precision, and offset when present. Original, digitized, and
+general EXIF dates use only their corresponding subsecond and offset tags.
+Dates without an offset are represented on a timezone-independent camera-local
+timeline, not converted using the computer's timezone. Legacy cached records
+may contain only `captureTimeMs`.
+
 ### Inference worker
 
 The serialized `InferenceWorker` runs WebGPU models:

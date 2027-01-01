@@ -65,6 +65,12 @@ export async function handleComputeWorkerRequest(
           request.minSharpnessGate !== undefined
             ? { minSharpnessGate: request.minSharpnessGate }
             : undefined,
+          {
+            mode: request.burstDetectionMode,
+            cadenceMultiplier: request.cadenceMultiplier,
+            minimumBurstGapMs: request.minimumBurstGapMs,
+            maximumBurstGapMs: request.maximumBurstGapMs,
+          },
         );
         emit({
           type: "assign_bursts_result",

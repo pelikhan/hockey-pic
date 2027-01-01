@@ -120,7 +120,6 @@ export function detectGameSessions<T extends ScannedPhotoEntry>(
     };
   });
 }
-
 /**
  * Picks the best default game session on a multi-game SD card:
  * defaults to the most recent session with >= 100 photos (or the largest session).
@@ -146,97 +145,4 @@ function formatGameTimestamp(ms: number): string {
     hour: "numeric",
     minute: "2-digit",
   });
-}
-
-/**
- * Computes Hamming distance between two 16-hex-character (64-bit) dHash strings.
- */
-export function dHashHammingDistance(hashA: string, hashB: string): number {
-  if (!hashA || !hashB || hashA.length !== hashB.length) {
-    return 64;
-  }
-  let dist = 0;
-  for (let i = 0; i < hashA.length; i += 1) {
-    const a = parseInt(hashA[i], 16);
-    const b = parseInt(hashB[i], 16);
-    if (Number.isNaN(a) || Number.isNaN(b)) return 64;
-    let xor = a ^ b;
-    while (xor > 0) {
-      dist += xor & 1;
-      xor >>= 1;
-    }
-  }
-  return dist;
-}
-
-export interface BurstClusterCandidate {
-  id: string;
-  captureTimeMs: number;
-  relativePath: string;
-  dHashHex?: string;
-}
-
-/**
- * Groups high-speed continuous bursts (e.g. Canon EOS 7D Mark II 10 fps) into
- * `burstGroupId`s using capture timestamp proximity and optional perceptual dHash
- * continuity so camera pans to a new player start a fresh burst cluster.
- */
-export function assignBurstGroupIds<T extends BurstClusterCandidate>(
-  photos: readonly T[],
-  burstWindowMs = 450,
-  maxDHashDistance = 18,
-): Map<string, { burstGroupId: string; burstIndex: number; burstSize: number }> {
-  const sorted = [...photos].sort((a, b) => {
-    if (a.captureTimeMs !== b.captureTimeMs) {
-      return a.captureTimeMs - b.captureTimeMs;
-    }
-    return a.relativePath.localeCompare(b.relativePath);
-  });
-
-  const clusters: T[][] = [];
-  let current: T[] = [];
-
-  for (const item of sorted) {
-    if (current.length === 0) {
-      current.push(item);
-      continue;
-    }
-    const prev = current[current.length - 1];
-    const dt = Math.abs(item.captureTimeMs - prev.captureTimeMs);
-    const withinTime = dt <= burstWindowMs;
-    const withinVisual =
-      !item.dHashHex ||
-      !prev.dHashHex ||
-      dHashHammingDistance(item.dHashHex, prev.dHashHex) <= maxDHashDistance;
-
-    // Note: Canon JPEG EXIF DateTimeOriginal without SubSecTime has 1,000ms granularity.
-    // When two sequential filenames share the exact same second (dt === 0) and similar dHash,
-    // they belong to the same 10fps burst!
-    if (withinTime && withinVisual && current.length < 16) {
-      current.push(item);
-    } else {
-      clusters.push(current);
-      current = [item];
-    }
-  }
-  if (current.length > 0) {
-    clusters.push(current);
-  }
-
-  const assignments = new Map<
-    string,
-    { burstGroupId: string; burstIndex: number; burstSize: number }
-  >();
-  clusters.forEach((cluster, idx) => {
-    const burstGroupId = `burst_${String(idx + 1).padStart(4, "0")}`;
-    cluster.forEach((photo, burstIndex) => {
-      assignments.set(photo.id, {
-        burstGroupId,
-        burstIndex,
-        burstSize: cluster.length,
-      });
-    });
-  });
-
-  return assignments;
 }

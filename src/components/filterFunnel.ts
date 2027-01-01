@@ -1,4 +1,5 @@
 import { hasPreview, isPhotoBlurry, measuredPlayerSharpness } from "../lib/photoAnalysis";
+import { resolveCaptureTime } from "../lib/captureTime";
 import type { PhotoRecord, PipelineProgress } from "../types";
 
 export const FUNNEL_STEPS = [
@@ -334,7 +335,7 @@ export interface TimeRange {
 }
 
 export const captureTime = (photo: PhotoRecord): number =>
-  photo.exif.captureTimeMs ?? photo.lastModified;
+  resolveCaptureTime(photo).timestampMs ?? 0;
 
 export interface TimelineBucket extends TimeRange {
   captured: number;

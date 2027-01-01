@@ -82,8 +82,31 @@ export type SelectionReason =
   | "excluded_wrong_team"
   | "excluded_manual";
 
+export type CaptureTimeSource =
+  | "exif_original"
+  | "exif_digitized"
+  | "xmp_original"
+  | "preserved_original"
+  | "exif_datetime"
+  | "filesystem"
+  | "unknown";
+
+export interface CaptureTime {
+  timestampMs: number | null;
+  source: CaptureTimeSource;
+  precisionMs: number | null;
+  confidence: "high" | "medium" | "low" | "unknown";
+  originalValue?: string;
+  subsecondValue?: string;
+  utcOffsetMinutes?: number;
+  preservedSource?: CaptureTimeSource;
+  originalFileModifiedTimeMs?: number;
+}
+
 export interface ExifMetadata {
   captureTimeMs: number | null;
+  captureTime?: CaptureTime;
+  timestampConflictMs?: number;
   exposureTimeSec: number | null;
   shutterLabel: string | null;
   fNumber: number | null;
@@ -1056,6 +1079,10 @@ export interface PipelineConfig {
   teamDescriptions: string[];
   burstGapMs: number;            // Default 450
   burstHashSplitDistance: number; // Default 14
+  burstDetectionMode?: "timestamp" | "adaptive";
+  cadenceMultiplier?: number;
+  minimumBurstGapMs?: number;
+  maximumBurstGapMs?: number;
   maxSurvivorsPerSubBurst: number; // Default 2
   burstSelectionPolicy?: BurstSelectionPolicy; // Default "distinct-v1"
   maxVlmCandidates: number;      // Shared jersey read limit, including recovery (default 450)
@@ -1111,6 +1138,10 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   ],
   burstGapMs: 450,
   burstHashSplitDistance: 28,
+  burstDetectionMode: "timestamp",
+  cadenceMultiplier: 2.5,
+  minimumBurstGapMs: 150,
+  maximumBurstGapMs: 600,
   maxSurvivorsPerSubBurst: 2,
   burstSelectionPolicy: "distinct-v1",
   maxVlmCandidates: 450,
@@ -1282,6 +1313,7 @@ export interface SavedFile {
   photoId: string;
   fileSize: number;
   lastModified: number;
+  captureTime?: CaptureTime;
 }
 
 export interface SaveProgress {
@@ -1625,6 +1657,10 @@ export type ComputeWorkerRequest =
       photos: PhotoRecord[];
       burstGapMs: number;
       burstHashSplitDistance: number;
+      burstDetectionMode?: PipelineConfig["burstDetectionMode"];
+      cadenceMultiplier?: number;
+      minimumBurstGapMs?: number;
+      maximumBurstGapMs?: number;
       maxSurvivorsPerSubBurst: number;
       burstSelectionPolicy?: BurstSelectionPolicy;
       minSharpnessGate?: number;

@@ -580,6 +580,92 @@ function createHockeyRgbaFrame(options: {
 /* ---------------- Test Suites ---------------- */
 
 describe("canonContainer — Fast Fingerprint & Binary Container Inspection", () => {
+  it("pairs EXIF dates with their own subsecond and offset tags", () => {
+    const makeTiff = (entries: Array<[number, string]>): ArrayBuffer => {
+      const encoder = new TextEncoder();
+      const encoded = entries.map(([, value]) => encoder.encode(`${value}\0`));
+      const dataStart = 8 + 2 + entries.length * 12 + 4;
+      const buffer = new ArrayBuffer(dataStart + encoded.reduce((sum, value) => sum + value.length, 0));
+      const view = new DataView(buffer);
+      const bytes = new Uint8Array(buffer);
+      bytes.set([0x49, 0x49]);
+      view.setUint16(2, 42, true);
+      view.setUint32(4, 8, true);
+      view.setUint16(8, entries.length, true);
+      let dataOffset = dataStart;
+      entries.forEach(([tag], index) => {
+        const pos = 10 + index * 12;
+        const value = encoded[index]!;
+        view.setUint16(pos, tag, true);
+        view.setUint16(pos + 2, 2, true);
+        view.setUint32(pos + 4, value.length, true);
+        if (value.length <= 4) {
+          bytes.set(value, pos + 8);
+        } else {
+          view.setUint32(pos + 8, dataOffset, true);
+          bytes.set(value, dataOffset);
+          dataOffset += value.length;
+        }
+      });
+      return buffer;
+    };
+
+    const original = parseTiffExifBuffer(makeTiff([
+      [0x9003, "2026:12:31 18:42:12"],
+      [0x9291, "08"],
+      [0x9011, "+05:30"],
+      [0x9292, "99"],
+      [0x9012, "-04:00"],
+    ]));
+    expect(original.captureTime).toEqual({
+      timestampMs: Date.UTC(2026, 11, 31, 13, 12, 12, 80),
+      source: "exif_original",
+      precisionMs: 10,
+      confidence: "high",
+      originalValue: "2026:12:31 18:42:12",
+      subsecondValue: "08",
+      utcOffsetMinutes: 330,
+    });
+    expect(original.captureTimeMs).toBe(original.captureTime?.timestampMs);
+
+    const digitized = parseTiffExifBuffer(makeTiff([
+      [0x9004, "2026:12:31 18:42:12"],
+      [0x9291, "99"],
+      [0x9011, "+05:30"],
+      [0x9292, "0008"],
+      [0x9012, "-04:00"],
+    ]));
+    expect(digitized.captureTime).toMatchObject({
+      timestampMs: Date.UTC(2026, 11, 31, 22, 42, 12),
+      source: "exif_digitized",
+      precisionMs: 0.1,
+      subsecondValue: "0008",
+      utcOffsetMinutes: -240,
+    });
+
+    const unpaired = parseTiffExifBuffer(makeTiff([
+      [0x9003, "2026:12:31 18:42:12"],
+      [0x9292, "99"],
+      [0x9010, "+05:30"],
+    ]));
+    expect(unpaired.captureTime).toEqual({
+      timestampMs: Date.UTC(2026, 11, 31, 18, 42, 12),
+      source: "exif_original",
+      precisionMs: 1000,
+      confidence: "high",
+      originalValue: "2026:12:31 18:42:12",
+    });
+
+    const invalidOriginal = parseTiffExifBuffer(makeTiff([
+      [0x9003, "2026:02:31 18:42:12"],
+      [0x9004, "2026:03:01 18:42:12"],
+    ]));
+    expect(invalidOriginal.captureTime).toMatchObject({
+      source: "exif_digitized",
+      timestampMs: Date.UTC(2026, 2, 1, 18, 42, 12),
+      precisionMs: 1000,
+    });
+  });
   it("computes fast fingerprints reading only first 4KB and last 4KB slices", async () => {
     const bigPayload = new Uint8Array(128 * 1024);
     bigPayload.fill(0x33);

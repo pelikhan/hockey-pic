@@ -2,10 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  assignBurstGroupIds,
   buildDirectoryScopedPhotoId,
   detectGameSessions,
-  dHashHammingDistance,
   isValidCanonPhotoCandidate,
   pickDefaultGameSession,
   type ScannedPhotoEntry,
@@ -81,33 +79,6 @@ describe("Canon EOS_DIGITAL game session & burst clustering", () => {
     expect(sessions[1].photoCount).toBe(2);
     expect(sessions[1].firstRelativePath).toBe("DCIM/101EOS7D/0Q2A7038.JPG");
     expect(sessions[1].lastRelativePath).toBe("DCIM/102EOS7D/0Q2A0001.JPG");
-  });
-
-  it("splits bursts when dHash diverges even within the same second", () => {
-    expect(dHashHammingDistance("0000000000000000", "000000000000000f")).toBe(4);
-    const map = assignBurstGroupIds([
-      {
-        id: "1",
-        captureTimeMs: 1000,
-        relativePath: "100EOS7D/0Q2A0001.JPG",
-        dHashHex: "0f0f0f0f0f0f0f0f",
-      },
-      {
-        id: "2",
-        captureTimeMs: 1100,
-        relativePath: "100EOS7D/0Q2A0002.JPG",
-        dHashHex: "0f0f0f0f0f0f0f0e",
-      },
-      {
-        id: "3",
-        captureTimeMs: 1200,
-        relativePath: "100EOS7D/0Q2A0003.JPG",
-        dHashHex: "f0f0f0f0f0f0f0f0", // camera panned to totally different scene
-      },
-    ]);
-    expect(map.get("1")?.burstGroupId).toBe(map.get("2")?.burstGroupId);
-    expect(map.get("2")?.burstSize).toBe(2);
-    expect(map.get("3")?.burstGroupId).not.toBe(map.get("1")?.burstGroupId);
   });
 
   it("cleanly detects the real games on /Volumes/EOS_DIGITAL/DCIM when mounted", () => {

@@ -1,6 +1,8 @@
 import { hammingDistanceHex } from "../lib/imageMetrics";
 import { hasPreview, isPhotoBlurry } from "../lib/photoAnalysis";
 import { getEffectiveTimestampMs } from "../lib/sdScanner";
+import { orderCapturePhotos } from "../lib/captureTime";
+import { describeBurstBoundary, type BurstConfig } from "../lib/burstReconstruction";
 import {
   DEFAULT_PIPELINE_CONFIG,
   type PhotoRecord,
@@ -712,8 +714,9 @@ export class FocusOutputChunker {
     photos: readonly PhotoRecord[],
     private readonly burstGapMs: number,
     private readonly burstHashSplitDistance = DEFAULT_PIPELINE_CONFIG.burstHashSplitDistance,
+    private readonly burstConfig: BurstConfig = {},
   ) {
-    this.ordered = [...photos].sort((a, b) => getEffectiveTimestampMs(a) - getEffectiveTimestampMs(b));
+    this.ordered = orderCapturePhotos(photos);
   }
 
   /** Unread jobs cannot have advanced the cursor, but can precede cached results. */
@@ -730,9 +733,13 @@ export class FocusOutputChunker {
       let sceneGap = false;
       if (this.cursor > this.start) {
         const prev = this.ordered[this.cursor - 1]!;
-        const timeGap = Math.abs(time - getEffectiveTimestampMs(prev)) > this.burstGapMs;
-        sceneGap = isWideSceneTransition(prev, curr, this.burstHashSplitDistance);
-        if (timeGap || sceneGap) {
+        const boundary = describeBurstBoundary(prev, curr, {
+          ...this.burstConfig,
+          burstGapMs: this.burstGapMs,
+          maxHashDistance: this.burstHashSplitDistance,
+        });
+        sceneGap = !boundary.sameBurst && isWideSceneTransition(prev, curr, this.burstHashSplitDistance);
+        if (!boundary.sameBurst) {
           this.lastGap = this.cursor;
           this.lastGapIsScene = sceneGap;
         }

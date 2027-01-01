@@ -7,6 +7,7 @@ import type {
   ScoringWeights,
 } from "../types";
 import { formatFinderFileName } from "../lib/exporter";
+import { compareCaptureOrder } from "../lib/captureTime";
 import { scoreAndRankAllPhotos } from "../lib/portfolioRanker";
 import { normalizeJerseyNumber } from "../lib/roster";
 import { matchPhotoPlayers } from "../lib/teamJersey";
@@ -104,9 +105,7 @@ function comparePhotos(
     case "movement":
       return (a.movementSubScore - b.movementSubScore) * dir;
     case "capture_time": {
-      const ta = a.exif.captureTimeMs ?? a.lastModified;
-      const tb = b.exif.captureTimeMs ?? b.lastModified;
-      return (ta - tb) * dir;
+      return compareCaptureOrder(a, b) * dir;
     }
     case "file_name":
       return a.fileName.localeCompare(b.fileName) * dir;

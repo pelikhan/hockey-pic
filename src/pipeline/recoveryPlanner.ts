@@ -1,4 +1,5 @@
 import type { PhotoRecord, RosterCoverageSummary } from "../types";
+import { compareCaptureOrder } from "../lib/captureTime";
 import { effectiveExposureScore, hasPreview, measuredPlayerSharpness, isPhotoBlurry } from "../lib/photoAnalysis";
 import { isConfirmedMatch } from "../lib/roster";
 import { isMainPlayerOpponentByJersey } from "../lib/teamJersey";
@@ -351,11 +352,7 @@ export function selectRecoveryCandidates(
   if (missing.some((c) => c.missingBody)) lackingFramings.add("whole_body");
 
   // Spread recovery across 8 temporal game buckets (warmups + 3 periods) so different line shifts are sampled
-  const chronological = [...uninspected].sort((a, b) => {
-    const ta = a.exif.captureTimeMs ?? a.lastModified;
-    const tb = b.exif.captureTimeMs ?? b.lastModified;
-    return ta - tb;
-  });
+  const chronological = [...uninspected].sort(compareCaptureOrder);
 
   const bucketCount = Math.min(8, chronological.length);
   const buckets: PhotoRecord[][] = Array.from({ length: bucketCount }, () => []);

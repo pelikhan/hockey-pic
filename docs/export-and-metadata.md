@@ -17,6 +17,16 @@ No metadata is written to RAW or CR3/CR2 files. Saving also updates JPEGs that w
 
 The save worker replaces only the metadata block at the start of the file. A file whose metadata has conflicting edits from another application is skipped and reported instead of overwritten.
 
+The browser File System Access API cannot restore the operating system's file
+modification time after writing. The application refreshes the current file time
+for change detection; it is not the capture time or metadata-update time.
+Before saving a JPEG without a reliable camera capture date, Hockey Pic stores
+the best available original time, its source and precision, and the original
+file modification time in the versioned XMP namespace
+`https://github.com/pelikhan/hockey-pic/ns/1.0/`. Existing camera XMP dates
+are retained. Camera EXIF capture dates take precedence over inferred times.
+Keep backups of original photographs.
+
 ## Export Photos
 
 Open **Export Photos → Choose output folder** and select a folder outside the source folder.

@@ -10,6 +10,7 @@ import type {
   RosterPlayer,
 } from "../types";
 import { isPhotoBlurry } from "./photoAnalysis";
+import { resolveCaptureTime } from "./captureTime";
 import {
   findRosterPlayer,
   isConfirmedMatch,
@@ -212,22 +213,8 @@ function boxArea(box: BoundingBoxNormalized): number {
 }
 
 function captureTimeMs(photo: PhotoRecord): number | null {
-  if (
-    typeof photo.exif.captureTimeMs === "number" &&
-    Number.isFinite(photo.exif.captureTimeMs)
-  ) {
-    return photo.exif.captureTimeMs;
-  }
-  if (
-    typeof photo.cameraLastModified === "number" &&
-    Number.isFinite(photo.cameraLastModified)
-  ) {
-    return photo.cameraLastModified;
-  }
-  if (Number.isFinite(photo.lastModified) && photo.lastModified > 0) {
-    return photo.lastModified;
-  }
-  return null;
+  const time = resolveCaptureTime(photo);
+  return time.source === "filesystem" && time.timestampMs === 0 ? null : time.timestampMs;
 }
 
 function isGoalieRosterPosition(position?: string | null): boolean {

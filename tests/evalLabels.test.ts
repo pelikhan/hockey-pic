@@ -337,6 +337,7 @@ describe("EXIF eval label binary read/write", () => {
       tags: ["sharp_face"],
       updatedAt: "2026-04-01T12:20:00.000Z",
     });
+
     const r1 = await writeEvalLabelToFileHandle(mock.handle, label1);
     expect(r1.modified).toBe(true);
     expect(r1.strategy).toBe("header_splice");
@@ -353,6 +354,26 @@ describe("EXIF eval label binary read/write", () => {
     expect(r2.strategy).toBe("in_place_exif_patch");
     expect(mock.writeCalls[1]?.keepExistingData).toBe(true);
     expect(readEvalLabelFromJpegBytes(mock.getBytes())).toEqual(label2);
+  });
+
+  it("preserves the original filesystem time through labelling and reimport", async () => {
+    const mock = createMockFileHandle(buildMinimalJpegWithoutExif());
+    const first = createEvalLabel("good", { rating: 5, updatedAt: "2026-04-01T12:20:00.000Z" });
+    await writeEvalLabelToFileHandle(mock.handle, first);
+    const afterFirst = await mock.handle.getFile();
+    const inspection = await inspectPhotoContainer(afterFirst, afterFirst.name);
+    expect(inspection.exif.captureTime).toMatchObject({
+      timestampMs: 1_700_000_000_000,
+      source: "preserved_original",
+      preservedSource: "filesystem",
+    });
+    expect(afterFirst.lastModified).toBe(1_700_000_001_000);
+    const second = createEvalLabel("bad", { rating: 1, updatedAt: "2026-04-01T12:21:00.000Z" });
+    await writeEvalLabelToFileHandle(mock.handle, second);
+    const reopened = await mock.handle.getFile();
+    expect((await inspectPhotoContainer(reopened, reopened.name)).exif.captureTime)
+      .toEqual(inspection.exif.captureTime);
+    expect(extractSosTail(new Uint8Array(await reopened.arrayBuffer()))).toEqual(FAKE_SOS_SCAN);
   });
 });
 

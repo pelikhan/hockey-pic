@@ -233,6 +233,10 @@ export class ComputeWorkerClient {
     photos: PhotoRecord[];
     burstGapMs: number;
     burstHashSplitDistance: number;
+    burstDetectionMode?: "timestamp" | "adaptive";
+    cadenceMultiplier?: number;
+    minimumBurstGapMs?: number;
+    maximumBurstGapMs?: number;
     maxSurvivorsPerSubBurst: number;
     burstSelectionPolicy?: BurstSelectionPolicy;
     minSharpnessGate?: number;

@@ -11,27 +11,12 @@ import {
   updateJpegMetadataInPlace,
 } from "./exporter";
 import { isSameFile } from "./photoAnalysis";
+import { prepareMetadataPacket } from "./prepareMetadata";
+import { hasOtherAppEdits } from "./xmpCaptureTime";
+
+export { hasOtherAppEdits } from "./xmpCaptureTime";
 
 const MAX_FAILURES_IN_A_ROW = 3;
-
-const STRUCTURE_PREFIXES = new Set(["xmlns", "xml", "x", "rdf"]);
-/** What cameras write themselves. Replacing these loses no edits. */
-const CAMERA_PROPERTIES = new Set([
-  "xmp:Rating",
-  "xmp:CreatorTool",
-  "xmp:CreateDate",
-  "xmp:ModifyDate",
-  "xmp:MetadataDate",
-]);
-
-/** Saving replaces the whole XMP packet, which would delete the edits of another app. */
-export function hasOtherAppEdits(xmp: string): boolean {
-  if (xmp.includes('x:xmptk="Hockey Pic Studio')) return false;
-  return Array.from(xmp.matchAll(/[<\s]([\w-]+):([\w-]+)/g)).some(
-    ([, prefix, name]) =>
-      !STRUCTURE_PREFIXES.has(prefix!) && !CAMERA_PROPERTIES.has(`${prefix}:${name}`),
-  );
-}
 
 /** The selection, plus photos saved earlier whose files still say that they are selected. */
 export const photosToSave = (photos: readonly PhotoRecord[]): PhotoRecord[] =>
@@ -52,19 +37,26 @@ async function saveFile(
   const header = await inspectJpegHeaderFromBlob(file);
   if (!header.ok) throw new Error("The file is not a readable JPEG.");
   const decoder = new TextDecoder();
-  const hasEdits = header.layout.existingXmpSegments.some(({ xmlOffset, segEnd }) =>
-    hasOtherAppEdits(decoder.decode(header.headerBytes.subarray(xmlOffset, segEnd))),
-  );
+  const packets = header.layout.existingXmpSegments.map(({ xmlOffset, segEnd }) =>
+    decoder.decode(header.headerBytes.subarray(xmlOffset, segEnd)));
+  const hasEdits = packets.some(hasOtherAppEdits);
   if (hasEdits) return { result: "otherEdits", savedFile: null };
 
-  const update = await updateJpegMetadataInPlace(handle, generateXmpPacket(photo, true));
+  const prepared = await prepareMetadataPacket(photo, file, generateXmpPacket(photo, true), packets);
+  if (!prepared) return { result: "otherEdits", savedFile: null };
+  const update = await updateJpegMetadataInPlace(handle, prepared.packet);
   if (update.strategy === "unsupported") {
     throw new Error("The metadata does not fit in this file.");
   }
   const after = await handle.getFile();
   return {
     result: update.modified ? "saved" : "unchanged",
-    savedFile: { photoId: photo.id, fileSize: after.size, lastModified: after.lastModified },
+    savedFile: {
+      photoId: photo.id,
+      fileSize: after.size,
+      lastModified: after.lastModified,
+      ...(prepared.captureTime ? { captureTime: prepared.captureTime } : {}),
+    },
   };
 }
 
