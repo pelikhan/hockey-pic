@@ -39,6 +39,7 @@ import {
   fuseGroupSemanticsAndTeam,
   withAppliedGroupRankingBonus,
 } from "./groupInteraction";
+import { assessPrimaryOcclusion } from "./primaryOcclusion";
 import { analyzeScoreboardBacktracking } from "./scoreboardBacktrack";
 
 const HIGH_INTENSITY_ACTIONS = new Set<HockeyAction>([
@@ -313,6 +314,9 @@ export function computePhotoScores(
     }
   }
   let portraitActionBoost = 0;
+  // A main player sliced by the frame edge, head hidden or buried behind another player.
+  const occlusion = assessPrimaryOcclusion(layer2);
+  frameBase -= 30 * occlusion.severity;
   if (
     layer3?.actions?.includes("portrait") &&
     layer3.siglipPortraitScore !== null &&
@@ -416,7 +420,10 @@ export function computePhotoScores(
   // zero at 15% coverage to 18 points at 40% without changing the gate.
   const obstruction = layer1?.foregroundObstructionRatio ?? 0;
   const obstructionPenalty = 18 * Math.min(1, Math.max(0, (obstruction - 0.15) / 0.25));
-  const adjustedComposite = clamp100(rawComposite - softnessPenalty - obstructionPenalty);
+  const occlusionPenalty = 18 * occlusion.severity;
+  const adjustedComposite = clamp100(
+    rawComposite - softnessPenalty - obstructionPenalty - occlusionPenalty,
+  );
 
   // Empty rink / dasher-board ad / QR-code shots detected with zero players by Layer 2
   // should never outrank real player photos (unless manually picked or player-tagged).
