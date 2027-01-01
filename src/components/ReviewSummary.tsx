@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { ChevronLeft, FolderOutput, ListChecks, SkipForward } from "lucide-react";
+import { ChevronLeft, ListChecks, SkipForward } from "lucide-react";
 import { operatorVerdict } from "../lib/operatorEdits";
 import type { PhotoRecord } from "../types";
 import { ActionButton } from "./ActionButton";
@@ -10,8 +10,6 @@ export interface ReviewSummaryProps {
   onReview: (photoIds: string[]) => void;
   onReviewUndecided: () => void;
   onBack: () => void;
-  isSaving: boolean;
-  onSave: () => void;
 }
 
 const photosText = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "photo" : "photos"}`;
@@ -23,8 +21,6 @@ export function ReviewSummary({
   onReview,
   onReviewUndecided,
   onBack,
-  isSaving,
-  onSave,
 }: ReviewSummaryProps) {
   const verdicts = { auto: 0, pick: 0, reject: 0, blurry: 0, wrong_team: 0 };
   for (const photo of queue) verdicts[operatorVerdict(photo)] += 1;
@@ -62,7 +58,7 @@ export function ReviewSummary({
           <dd>{undecided}</dd>
         </div>
         <div>
-          <dt>Selected in the game</dt>
+          <dt>Best in the game</dt>
           <dd>{selectedCount}</dd>
         </div>
       </dl>
@@ -95,20 +91,6 @@ export function ReviewSummary({
             Go to First Undecided
           </ActionButton>
         )}
-        <ActionButton
-          variant={unseen.length > 0 ? "default" : "primary"}
-          icon={<FolderOutput size={16} />}
-          disabledReason={
-            isSaving
-              ? "Wait for saving to finish."
-              : selectedCount === 0
-                ? "No photos are selected."
-                : null
-          }
-          onClick={onSave}
-        >
-          Update EXIF
-        </ActionButton>
         <ActionButton
           icon={<ChevronLeft size={16} />}
           shortcut="←"

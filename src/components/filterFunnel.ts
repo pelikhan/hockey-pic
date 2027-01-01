@@ -19,7 +19,7 @@ export const FUNNEL_LABELS: Record<FunnelStepId, string> = {
   player_sharp: "Player Sharp",
   distinct: "Distinct",
   action: "Action",
-  selected: "Selected",
+  selected: "Best",
 };
 
 export interface FunnelStep {

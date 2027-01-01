@@ -1225,7 +1225,7 @@ export interface WebGpuCapabilityReport {
 export type FinderWriteMode =
   | "organized_folder"   // Writes 01_Top-200_Ranked/ + 02_By-Player/ into chosen local folder
   | "flat_ranked"        // Writes flat Finder-sortable R0001_S96_... files into chosen local folder
-  | "in_place_subfolder" // Writes Selected-Top-200/ + By-Player/ directly inside opened source folder (readwrite)
+  | "in_place_subfolder" // Writes Best/ + By-Player/ directly inside opened source folder (readwrite)
   | "in_place_rename";   // Modifies JPEGs with embedded XMP & renames [R0001_S96_#14]_ORIG in-place in local folder
 
 export type ExportScope =
@@ -1585,6 +1585,8 @@ export type ComputeWorkerRequest =
       roster: RosterPlayer[];
       portfolioConfig: PortfolioConfig;
       targetTeamName: string;
+      /** Photo IDs per game; each game gets its own portfolio. */
+      gameGroups?: string[][];
     }
   | {
       type: "enhance_pick";
@@ -1597,18 +1599,7 @@ export type ComputeWorkerRequest =
       type: "enhance_preview";
       requestId: string;
       blob: Blob;
-    } & EnhancementPreviewOptions)
-  | {
-      type: "save_metadata";
-      requestId: string;
-      photos: PhotoRecord[];
-      assets: DiscoveredAsset[];
-    }
-  | {
-      /** Stops the save with this id after the current file. Has no response. */
-      type: "cancel_save";
-      requestId: string;
-    };
+    } & EnhancementPreviewOptions);
 
 export type ComputeWorkerResponse =
   | {
@@ -1635,12 +1626,6 @@ export type ComputeWorkerResponse =
       ranked: RankedGameOutput;
     }
   | {
-      type: "save_progress";
-      requestId: string;
-      progress: SaveProgress;
-      savedFile: SavedFile | null;
-    }
-  | {
       type: "enhance_pick_result";
       requestId: string;
       ok: true;
@@ -1655,12 +1640,6 @@ export type ComputeWorkerResponse =
       width: number;
       height: number;
       metrics: EnhancementMetrics;
-    }
-  | {
-      type: "save_metadata_result";
-      requestId: string;
-      ok: true;
-      summary: SaveSummary;
     }
   | {
       type: "compute_error";

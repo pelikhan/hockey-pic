@@ -1,12 +1,10 @@
 import type { ComputeWorkerRequest, ComputeWorkerResponse } from "../types";
 import { assignBursts, scanDirectoryHandle } from "../lib/sdScanner";
-import { scoreAndRankAllPhotos } from "../lib/portfolioRanker";
-import { saveMetadataToOriginals } from "../lib/metadataSave";
+import { scoreAndRankAllPhotos, scoreAndRankGames } from "../lib/portfolioRanker";
 import { createEnhancedPreview, enhancePick } from "../lib/enhancePicks";
 import { isSameFile } from "../lib/photoAnalysis";
 import { photoIdentity } from "../learning/identity";
 
-const activeSaves = new Map<string, AbortController>();
 
 /**
  * Dedicated background compute worker keeping directory scanning (14k+ SD card files),
@@ -81,13 +79,22 @@ export async function handleComputeWorkerRequest(
       }
 
       case "score_and_rank": {
-        const ranked = scoreAndRankAllPhotos(
-          request.photos,
-          request.weights,
-          request.roster,
-          request.portfolioConfig,
-          request.targetTeamName,
-        );
+        const ranked = request.gameGroups && request.gameGroups.length > 1
+          ? scoreAndRankGames(
+            request.photos,
+            request.gameGroups,
+            request.weights,
+            request.roster,
+            request.portfolioConfig,
+            request.targetTeamName,
+          )
+          : scoreAndRankAllPhotos(
+            request.photos,
+            request.weights,
+            request.roster,
+            request.portfolioConfig,
+            request.targetTeamName,
+          );
         emit({
           type: "score_and_rank_result",
           requestId: request.requestId,
@@ -132,30 +139,6 @@ export async function handleComputeWorkerRequest(
         return;
       }
 
-      case "save_metadata": {
-        const { requestId } = request;
-        const controller = new AbortController();
-        activeSaves.set(requestId, controller);
-        try {
-          const assetMap = new Map(request.assets.map((asset) => [asset.id, asset]));
-          const summary = await saveMetadataToOriginals({
-            photos: request.photos,
-            assetMap,
-            signal: controller.signal,
-            onProgress: (progress, savedFile) =>
-              emit({ type: "save_progress", requestId, progress, savedFile }),
-          });
-          emit({ type: "save_metadata_result", requestId, ok: true, summary });
-        } finally {
-          activeSaves.delete(requestId);
-        }
-        return;
-      }
-
-      case "cancel_save":
-        activeSaves.get(request.requestId)?.abort();
-        return;
-
       default: {
         const exhaustive: never = request;
         const unknownReq = exhaustive as { requestId?: string };
@@ -198,11 +181,6 @@ if (
     (event: MessageEvent<ComputeWorkerRequest>) => {
       const request = event.data;
       if (!request || typeof request !== "object" || !("type" in request)) {
-        return;
-      }
-      if (request.type === "cancel_save") {
-        // Must not wait in the queue behind the save that it stops.
-        activeSaves.get(request.requestId)?.abort();
         return;
       }
       queue = queue.then(() =>

@@ -80,7 +80,10 @@ export interface PhotoGridProps {
   photos: readonly PhotoRecord[];
   view: GalleryView;
   onViewChange: (view: GalleryView) => void;
+  /** Total target across the games in scope. */
   targetCount: number;
+  /** Games ranked separately, each with its own portfolio. */
+  gameCount?: number;
   loadImage: LoadPhotoImage;
   /** `orderedIds` is the visible order; pass it to the Loupe for previous and next. */
   onOpenPhoto: (photoId: string, orderedIds: string[]) => void;
@@ -230,6 +233,7 @@ export function PhotoGrid({
   view,
   onViewChange,
   targetCount,
+  gameCount = 1,
   loadImage,
   onOpenPhoto,
   onEdit,
@@ -543,7 +547,12 @@ export function PhotoGrid({
   }, [visible.length, filter, time]);
 
   const filters: Array<{ value: GalleryTab; label: string }> = [
-    { value: "selected", label: `Selected (~${targetCount})` },
+    {
+      value: "selected",
+      label: gameCount > 1
+        ? `Best (~${targetCount.toLocaleString("en-US")}, ${gameCount} games)`
+        : `Best (~${targetCount.toLocaleString("en-US")})`,
+    },
     { value: "panoramic", label: "Panoramic" },
     { value: "off_balance", label: "Off balance" },
     { value: "all", label: "All Ranked" },
@@ -768,7 +777,7 @@ export function PhotoGrid({
                 : !hasRanking
                   ? "Press Run. The best photos appear here while the filters work, and you can start choosing at once."
                   : filter === "favorites" && counts.favorites === 0 && !time
-                  ? "Press F or click the heart on a photo. Favorites are always selected."
+                  ? "Press F or click the heart on a photo. Favorites always count as Best."
                   : filter === "off_balance" && counts.off_balance === 0 && !time
                   ? "No clear slips or falls found. For older results, use Reset, then Run to check these photos."
                   : "Change the filter, time, or search."}

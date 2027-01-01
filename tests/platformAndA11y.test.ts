@@ -197,16 +197,17 @@ describe("platform gate", () => {
 describe("Funnel telemetry", () => {
   const render = (
     progress: Partial<PipelineProgress>,
-    state: Partial<Pick<FunnelTelemetryProps, "captureResumeQueued" | "captureResumeBlocked">> = {},
+    state: Partial<Pick<FunnelTelemetryProps, "captureResumeQueued" | "captureResumeBlocked" | "photos">> = {},
   ) => renderToStaticMarkup(createElement(FunnelTelemetry, {
     progress: { ...createInitialProgress(48), layer1Completed: 12, ...progress },
     onPauseCapture: vi.fn(), onResumeCapture: vi.fn(),
-    captureResumeQueued: false, captureResumeBlocked: null, ...state,
+    captureResumeQueued: false, captureResumeBlocked: null,
     captureLimit: "48", captureLimitMin: 1, captureLimitMax: 48, captureLimitError: null,
     captureLimitDisabled: false, onCaptureLimitChange: vi.fn(),
     targetCount: 8, forecast: null, photos: [], recentPhotos: [],
     loadImage: vi.fn(), onOpenRecent: vi.fn(),
     filter: "all", onFilterChange: vi.fn(), timeRange: null, onTimeRangeChange: vi.fn(),
+    ...state,
   }));
 
   it("shows one visible model download percentage and exposes it on the progress bar", () => {
@@ -241,6 +242,22 @@ describe("Funnel telemetry", () => {
     expect(markup).toMatch(/<label for="[^"]+">Process up to<\/label>/);
     expect(markup).toMatch(/type="number" min="1" max="48" step="1"[^>]*value="48"/);
     expect(markup.indexOf("Process up to")).toBeGreaterThan(markup.indexOf("</button>"));
+    expect(markup).toContain('class="funnel__stages" role="list">');
+  });
+
+  it("collapses the pipeline cards and photo details together after a completed run", () => {
+    const photos = [{ layer1: { exposureScore: 80 }, exif: {} } as PhotoRecord];
+    const complete = render({ phase: "complete" }, { photos });
+    expect(complete).toMatch(/aria-expanded="false" aria-controls="(\S+)-stages \1-details"/);
+    expect(complete).toContain('class="icon-button" aria-label="Show details"');
+    expect(complete).toContain('class="funnel__stages" role="list" hidden=""');
+    expect(complete).toContain('class="funnel__details" hidden=""');
+
+    const running = render({ phase: "layer2_pose" }, { photos });
+    expect(running).toContain('aria-expanded="true"');
+    expect(running).toContain('class="icon-button" aria-label="Hide details"');
+    expect(running).toContain('class="funnel__stages" role="list">');
+    expect(running).toContain('class="funnel__details">');
   });
 });
 
@@ -254,7 +271,7 @@ describe("Save and import actions", () => {
     expect(render(0)).toContain("Estimating finish time...");
     const finishAtMs = new Date(2026, 0, 2, 15, 45, 33).getTime();
     const midway = render(100, { secondsLeft: 120, finishAtMs });
-    expect(midway).toContain("Enhancing 100 of 200");
+    expect(midway).toContain("Exporting 100 of 200");
     expect(midway).toMatch(/role="progressbar"[^>]*aria-valuenow="50"/);
     expect(midway).toContain("About 2 min left · Finish around 3:45 PM");
     const last = render(199, { secondsLeft: 3, finishAtMs });
@@ -262,16 +279,16 @@ describe("Save and import actions", () => {
     expect(last).toContain('aria-valuenow="99"');
   });
 
-  const header = (platformReport: PlatformGateReport, phase: PipelineHeaderProps["phase"], selectedCount = 2, isSaving = false, enhancedFolder: string | null = null) => {
+  const header = (platformReport: PlatformGateReport, phase: PipelineHeaderProps["phase"], exportCount = 2, isSaving = false, enhancedFolder: string | null = null, exportGameCount = 1) => {
     const noop = vi.fn();
     return renderToStaticMarkup(createElement(PipelineHeader, {
-      platformReport, phase, selectedCount, isSaving, photoCount: 10,
+      platformReport, phase, exportCount, exportGameCount, isSaving, photoCount: 10,
       organization: SNOKING_ORGANIZATION, teamJersey: null, canReset: true,
       onSelectTeamJersey: noop, onOpenFolder: noop, onRun: noop,
       onPause: noop, onResume: noop, onCancel: noop, onOpenReset: noop,
-      onSave: noop, onOpenDiagnostics: noop,
-      enhancedFolder, enhanceAfterRun: false, onChooseEnhancedFolder: noop,
-      onEnhanceAfterRun: noop, onEnhanceNow: noop, onBackgroundBlur: noop,
+      onOpenDiagnostics: noop,
+      enhancedFolder, onChooseEnhancedFolder: noop,
+      onEnhanceNow: noop, onBackgroundBlur: noop,
     }));
   };
 
@@ -308,30 +325,24 @@ describe("Save and import actions", () => {
     }
   });
 
-  it("requires a destination and an explicit opt-in to enhance picks", async () => {
+  it("requires a destination to export and has no Update EXIF or automatic export", async () => {
     const report = await runPlatformPreflight(chromeScope());
     const markup = header(report, "complete");
-    expect(markup).toMatch(/<input type="checkbox" disabled=""/);
+    expect(markup).not.toContain('type="checkbox"');
+    expect(markup).not.toMatch(/Update EXIF|Meta\+E|automatically/);
     const configured = header(report, "complete", 2, false, "Prints");
     expect(configured).toContain("Prints");
     expect(configured).toContain('value="off" selected="">Off</option>');
     expect(configured).toContain('value="auto">Auto (portrait face closeups on rink)');
-    expect(configured).not.toContain('checked=""');
     const exportButton = (html: string) => html.match(/<button[^>]*><span>Export now /)?.[0];
     expect(exportButton(markup)).toContain('aria-disabled="true"');
     expect(exportButton(configured)).not.toContain('aria-disabled="true"');
     expect(exportButton(header(report, "complete", 0, false, "Prints"))).toContain('aria-disabled="true"');
-  });
-
-  it("allows saving a selection during analysis or pause, but not during a folder switch or another save", async () => {
-    const platformReport = await runPlatformPreflight(chromeScope());
-    const saveButton = (phase: PipelineHeaderProps["phase"], selectedCount = 2, isSaving = false) =>
-      header(platformReport, phase, selectedCount, isSaving).match(/<button[^>]*aria-keyshortcuts="Meta\+E"[^>]*>/)?.[0];
-    expect(saveButton("layer2_pose")).not.toContain('aria-disabled="true"');
-    expect(saveButton("paused")).not.toContain('aria-disabled="true"');
-    expect(saveButton("grouping_bursts", 0)).toContain('aria-disabled="true"');
-    expect(saveButton("layer3_siglip", 2, true)).toContain('aria-disabled="true"');
-    expect(saveButton("scanning")).toContain('aria-disabled="true"');
+    expect(configured).not.toContain("own subfolder");
+    const multiGame = header(report, "complete", 600, false, "Prints", 3);
+    expect(multiGame).toMatch(/600 photos shown in the gallery\s*from 3 games/);
+    expect(multiGame).toContain("Each game&#x27;s picks go into their own subfolder");
+    expect(multiGame).toMatch(/Export now \(600 photos, 3 games\)/);
   });
 
   it("offers only Export Photos without Finder Tags or Apple Photos on any platform", async () => {

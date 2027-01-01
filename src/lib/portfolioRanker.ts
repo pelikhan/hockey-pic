@@ -1619,3 +1619,87 @@ export function scoreAndRankAllPhotos(
   };
   return result;
 }
+
+/**
+ * Ranks each game on its own so every game gets its own portfolio of
+ * `portfolioConfig.targetCount` picks. Ranks restart at 1 in each game, matching
+ * the per-game export folders. Photos outside every game are ranked together.
+ */
+export function scoreAndRankGames(
+  photos: PhotoRecord[],
+  gameGroups: readonly (readonly string[])[],
+  weights: ScoringWeights,
+  roster: RosterPlayer[],
+  portfolioConfig: PortfolioConfig,
+  targetTeamName: string,
+): RankedGameOutput {
+  const groupOf = new Map<string, number>();
+  gameGroups.forEach((ids, index) => {
+    for (const id of ids) if (!groupOf.has(id)) groupOf.set(id, index);
+  });
+  const buckets: PhotoRecord[][] = gameGroups.map(() => []);
+  const ungrouped: PhotoRecord[] = [];
+  for (const photo of photos) {
+    const index = groupOf.get(photo.id);
+    if (index === undefined) ungrouped.push(photo);
+    else buckets[index]!.push(photo);
+  }
+  if (ungrouped.length) buckets.push(ungrouped);
+  const groups = buckets.filter((bucket) => bucket.length > 0);
+  if (groups.length <= 1) {
+    return scoreAndRankAllPhotos(photos, weights, roster, portfolioConfig, targetTeamName);
+  }
+
+  const outputs = groups.map((group) =>
+    scoreAndRankAllPhotos(group, weights, roster, portfolioConfig, targetTeamName));
+  const coverage = new Map<string, RosterCoverageSummary>();
+  for (const output of outputs) {
+    for (const row of output.rosterCoverage) {
+      const key = row.player.jerseyNumber;
+      const prev = coverage.get(key);
+      if (!prev) {
+        coverage.set(key, { ...row });
+        continue;
+      }
+      const best = (row.bestScore ?? -Infinity) > (prev.bestScore ?? -Infinity) ? row : prev;
+      const selectedCount = prev.selectedCount + row.selectedCount;
+      const missingPortraits = Math.min(prev.missingPortraits, row.missingPortraits);
+      const missingBody = Math.min(prev.missingBody, row.missingBody);
+      coverage.set(key, {
+        ...prev,
+        selectedCount,
+        missingPortraits,
+        missingBody,
+        candidateCount: prev.candidateCount + row.candidateCount,
+        bestScore: best.bestScore,
+        bestPhotoId: best.bestPhotoId,
+        status: selectedCount === 0
+          ? "missing"
+          : prev.status === "met" || row.status === "met" ? "met" : "partial",
+      });
+    }
+  }
+  const underrepresented = new Map<string, RosterPlayer>();
+  for (const output of outputs) {
+    for (const player of output.underrepresentedPlayers) {
+      if (!underrepresented.has(player.jerseyNumber)) underrepresented.set(player.jerseyNumber, player);
+    }
+  }
+  const comparisons = outputs.flatMap((output) => output.learningComparison ? [output.learningComparison] : []);
+  const merged: RankedGameOutput = {
+    photos: outputs.flatMap((output) => output.photos),
+    selectedPhotos: outputs.flatMap((output) => output.selectedPhotos),
+    rosterCoverage: [...coverage.values()],
+    underrepresentedPlayers: [...underrepresented.values()],
+  };
+  if (comparisons.length) {
+    merged.learningComparison = {
+      baselineCovered: Math.max(...comparisons.map((c) => c.baselineCovered)),
+      personalizedCovered: Math.max(...comparisons.map((c) => c.personalizedCovered)),
+      eligiblePlayers: Math.max(...comparisons.map((c) => c.eligiblePlayers)),
+      comparisonMs: comparisons.reduce((sum, c) => sum + c.comparisonMs, 0),
+      preservedBaseline: comparisons.some((c) => c.preservedBaseline),
+    };
+  }
+  return merged;
+}

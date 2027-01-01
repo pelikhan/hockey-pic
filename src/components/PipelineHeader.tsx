@@ -1,6 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import {
-  FileDown,
   Github,
   HardDrive,
   ImagePlus,
@@ -53,7 +52,10 @@ export interface PipelineHeaderProps {
   /** Name of the opened folder or card, for example "EOS_DIGITAL". */
   sourceName?: string | null;
   photoCount: number;
-  selectedCount: number;
+  /** Photos that the gallery shows with its current filter; Export Photos writes these. */
+  exportCount: number;
+  /** Games with at least one photo in `exportCount`. */
+  exportGameCount?: number;
   organization: { name: string; url: string };
   /** Games found on the opened card. The picker appears when there are two or more. */
   detectedGames?: DetectedGame[];
@@ -72,15 +74,12 @@ export interface PipelineHeaderProps {
   /** False until a photo has filter results or operator edits. */
   canReset: boolean;
   onOpenReset: () => void;
-  onSave: () => void;
   enhancedFolder: string | null;
-  enhanceAfterRun: boolean;
   enhanceCropMode?: EnhanceCropMode;
   cropAggressiveness?: CropAggressiveness;
   backgroundBlur?: BackgroundBlurMode;
   onBackgroundBlur?: (mode: BackgroundBlurMode) => void;
   onChooseEnhancedFolder: () => void;
-  onEnhanceAfterRun: (enabled: boolean) => void;
   onEnhanceCropMode?: (mode: EnhanceCropMode) => void;
   onCropAggressiveness?: (aggressiveness: CropAggressiveness) => void;
   onEnhanceNow: () => void;
@@ -91,7 +90,9 @@ export interface PipelineHeaderProps {
 }
 
 export function PipelineHeader(props: PipelineHeaderProps) {
-  const { platformReport, phase, isSaving, photoCount, selectedCount, detectedGames = [] } = props;
+  const { platformReport, phase, isSaving, photoCount, exportCount, detectedGames = [] } = props;
+  const exportGameCount = props.exportGameCount ?? 1;
+  const exportPhotos = `${exportCount.toLocaleString("en-US")} ${exportCount === 1 ? "photo" : "photos"}`;
   const publishedCommit = import.meta.env.VITE_PUBLISHED_COMMIT_SHA;
   const shortCommit = publishedCommit?.slice(0, 7);
   const githubLabel = publishedCommit
@@ -123,20 +124,19 @@ export function PipelineHeader(props: PipelineHeaderProps) {
   const runReason = isStopped
     ? saving ?? (photoCount === 0 ? "Open a card or folder first." : props.runBlocked ?? null)
     : null;
-  const saveReason =
+  const exportReason =
     fsBlocked ??
     saving ??
     (phase === "scanning"
       ? "Wait for the folder to open."
-      : selectedCount === 0
-        ? "No photos are selected yet."
+      : exportCount === 0
+        ? "The gallery shows no photos. Change the filter first."
         : null);
 
   const handleShortcut = useLatestCallback((event: globalThis.KeyboardEvent) => {
     if (!event.metaKey || event.shiftKey || event.altKey || event.ctrlKey) return;
     const actions: Record<string, [string | null, () => void]> = {
       o: [openReason, props.onOpenFolder],
-      e: [saveReason, props.onSave],
     };
     const action = actions[event.key.toLowerCase()];
     if (!action) return;
@@ -326,35 +326,35 @@ export function PipelineHeader(props: PipelineHeaderProps) {
 
       <div className="app-header__actions" role="group" aria-label="Save">
         <ActionButton
-          icon={<FileDown size={16} />}
-          shortcut="⌘E"
-          aria-keyshortcuts="Meta+E"
-          disabledReason={saveReason}
-          title={!saveReason && isActive ? "Save the current selection. Rankings may still change." : undefined}
-          onClick={props.onSave}
-        >
-          Update EXIF
-        </ActionButton>
-        <ActionButton
           icon={<ImagePlus size={16} />}
           popoverTarget={enhanceId}
           disabledReason={openReason}
-          title={props.enhanceAfterRun ? `After Run, export to "${props.enhancedFolder}"` : undefined}
         >
-          {props.enhanceAfterRun ? "Export Photos: On" : "Export Photos"}
+          Export Photos
         </ActionButton>
         <section id={enhanceId} popover="auto" className="finder-help" aria-label="Export Photos">
           <h2>Export Photos</h2>
           <p>
-            Auto-crop around the player, then balance rink colors and contrast on selected photos
-            only. Full-size processing can take several minutes. Originals stay unchanged.
+            Saves edited copies of the {exportPhotos} shown in the gallery
+            {exportGameCount > 1 ? ` from ${exportGameCount} games` : ""}: cropped around the player,
+            with rink colors and contrast balanced. Change the gallery filter to export other photos.
+            Originals stay unchanged. Full-size processing can take several minutes.
           </p>
-          <p>Choose a folder outside the source. RAW-only picks use the camera’s embedded JPEG.</p>
+          <p className="field">
+            <span className="field__label">Output folder</span>
+            <span>
+              <ActionButton onClick={props.onChooseEnhancedFolder} disabledReason={openReason}>
+                {props.enhancedFolder ? "Change folder" : "Choose output folder"}
+              </ActionButton>{" "}
+              <strong>{props.enhancedFolder ?? "None chosen"}</strong>
+            </span>
+          </p>
           <p>
-            <ActionButton onClick={props.onChooseEnhancedFolder} disabledReason={openReason}>
-              {props.enhancedFolder ? "Change folder" : "Choose output folder"}
-            </ActionButton>{" "}
-            <strong>{props.enhancedFolder}</strong>
+            Choose a folder outside the source.{" "}
+            {exportGameCount > 1
+              ? "Each game's picks go into their own subfolder, named by the game's start time (for example 2026-01-17_18-30-00). "
+              : ""}
+            RAW-only picks use the camera’s embedded JPEG.
           </p>
           {props.onEnhanceCropMode && (
             <p className="field">
@@ -400,16 +400,10 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             />
           )}
           <p>
-            <label>
-              <input type="checkbox" checked={props.enhanceAfterRun} disabled={!!enhanceReason}
-                onChange={(event) => props.onEnhanceAfterRun(event.target.checked)} />{" "}
-              Export automatically after each Run
-            </label>
-          </p>
-          <p>
-            <ActionButton variant="primary" disabledReason={enhanceReason ?? saveReason}
+            <ActionButton variant="primary" disabledReason={enhanceReason ?? exportReason}
               onClick={props.onEnhanceNow} popoverTarget={enhanceId} popoverTargetAction="hide">
-              Export now ({selectedCount.toLocaleString("en-US")} selected)
+              Export now ({exportPhotos}
+              {exportGameCount > 1 ? `, ${exportGameCount} games` : ""})
             </ActionButton>{" "}
             <ActionButton popoverTarget={enhanceId} popoverTargetAction="hide">Close</ActionButton>
           </p>

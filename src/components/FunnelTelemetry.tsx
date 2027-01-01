@@ -9,7 +9,6 @@ import {
   PauseCircle,
 } from "lucide-react";
 import type { PhotoRecord, PipelineProgress } from "../types";
-import { ActionButton } from "./ActionButton";
 import {
   bucketByCaptureTime,
   FUNNEL_LABELS,
@@ -43,7 +42,10 @@ export interface FunnelTelemetryProps {
   captureLimitError: string | null;
   captureLimitDisabled: boolean;
   onCaptureLimitChange: (value: string) => void;
+  /** Total target across the games in scope. */
   targetCount: number;
+  /** Games ranked separately, each with its own portfolio. */
+  gameCount?: number;
   /** Measured rate of the current layer. */
   photosPerSecond?: number | null;
   /** Time that the rest of the run needs. */
@@ -125,6 +127,7 @@ export function FunnelTelemetry({
   captureLimitDisabled,
   onCaptureLimitChange,
   targetCount,
+  gameCount = 1,
   photosPerSecond,
   forecast,
   photos,
@@ -157,10 +160,11 @@ export function FunnelTelemetry({
     </button>
   ) : canPauseCapture ? <PauseCaptureButton onPause={onPauseCapture} /> : null;
 
-  // Open during a run and closed after it, unless the operator chose otherwise.
+  // Keep the setup controls visible before photo details are available.
   const [choice, setChoice] = useState<boolean | null>(null);
   const hasDetails = recentPhotos.length > 0 || photos.some((photo) => photo.layer1);
-  const expanded = hasDetails && (choice ?? (isRunning || isPaused));
+  const expanded = choice ?? (!hasDetails || isRunning || isPaused);
+  const detailsLabel = expanded ? "Hide details" : "Show details";
 
   return (
     <section className="funnel" aria-labelledby="funnel-heading">
@@ -217,20 +221,22 @@ export function FunnelTelemetry({
             First estimate. It improves as each step runs. Model downloads are extra.
           </p>
         )}
-        {hasDetails && (
-          <ActionButton
-            className="button--small"
-            icon={expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        {(hasDetails || choice !== null) && (
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={detailsLabel}
+            title={detailsLabel}
             aria-expanded={expanded}
-            aria-controls={`${id}-details`}
+            aria-controls={`${id}-stages ${id}-details`}
             onClick={() => setChoice(!expanded)}
           >
-            {expanded ? "Hide details" : "Show details"}
-          </ActionButton>
+            {expanded ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
+          </button>
         )}
       </div>
 
-      <ol className="funnel__stages" role="list">
+      <ol id={`${id}-stages`} className="funnel__stages" role="list" hidden={!expanded}>
         {steps.map((step) => (
           <Step
             key={step.id}
@@ -238,6 +244,7 @@ export function FunnelTelemetry({
             secondsLeft={stepSeconds(step, forecast)}
             captured={steps[0]!.kept ?? 0}
             targetCount={targetCount}
+            gameCount={gameCount}
             isRunning={isRunning}
             isPaused={isPaused}
             isError={p.phase === "error"}
@@ -288,7 +295,7 @@ export function FunnelTelemetry({
       )}
 
       <div id={`${id}-details`} className="funnel__details" hidden={!expanded}>
-        {expanded && (
+        {hasDetails && expanded && (
           <>
             {recentPhotos.length > 0 && (
               <RecentPhotos
@@ -332,6 +339,7 @@ function Step({
   captureAction,
   captureLimitControl,
   targetCount,
+  gameCount,
   isRunning,
   isPaused,
   isError,
@@ -345,6 +353,7 @@ function Step({
   captureAction: ReactNode;
   captureLimitControl: ReactNode;
   targetCount: number;
+  gameCount: number;
   isRunning: boolean;
   isPaused: boolean;
   isError: boolean;
@@ -400,7 +409,7 @@ function Step({
       </button>
       <span className="funnel__note num">
         {id === "captured" ? (
-          remaining > 0 ? `Paused · ${fmt(remaining)} left` : !showsWork && "in this game"
+          remaining > 0 ? `Paused · ${fmt(remaining)} left` : !showsWork && (gameCount > 1 ? `in ${gameCount} games` : "in this game")
         ) : step.dropped !== null && step.dropped > 0 && step.status === "done" ? (
           <button
             type="button"
@@ -415,7 +424,9 @@ function Step({
         ) : step.dropped !== null && step.dropped > 0 ? (
           `${fmt(step.dropped)} ${DROPPED_TEXT[id]}`
         ) : showsWork ? null : step.id === "selected" ? (
-          `target ${fmt(targetCount)}`
+          gameCount > 1
+            ? `target ${fmt(targetCount)} (${gameCount} games)`
+            : `target ${fmt(targetCount)}`
         ) : (
           " "
         )}
@@ -615,7 +626,7 @@ function Timeline({
         <h3>Game timeline</h3>
         <span className="timeline__key timeline__key--captured">Captured</span>
         <span className="timeline__key timeline__key--sharp">Player sharp</span>
-        <span className="timeline__key timeline__key--selected">Selected (own scale)</span>
+        <span className="timeline__key timeline__key--selected">Best (own scale)</span>
         {maxBursts > 0 && (
           <span
             className="timeline__key timeline__key--bursts"
@@ -673,7 +684,7 @@ function Timeline({
           if (b.captured === 0) {
             return [gap, <span key={i} className="timeline__slot">{bars}</span>];
           }
-          const label = `${formatTimeRange(b)}: ${fmt(b.captured)} captured, ${fmt(b.sharp)} with sharp players, ${fmt(b.selected)} selected${maxBursts > 0 ? `, ${fmt(b.bursts)} ${b.bursts === 1 ? "burst" : "bursts"}` : ""}`;
+          const label = `${formatTimeRange(b)}: ${fmt(b.captured)} captured, ${fmt(b.sharp)} with sharp players, ${fmt(b.selected)} best${maxBursts > 0 ? `, ${fmt(b.bursts)} ${b.bursts === 1 ? "burst" : "bursts"}` : ""}`;
           const chosen = isChosen(b);
           return [gap, (
             <button

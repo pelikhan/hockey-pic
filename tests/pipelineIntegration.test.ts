@@ -1255,7 +1255,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     const ascii = Buffer.from(firstBytes.subarray(0, 4096)).toString("latin1");
     expect(ascii).toContain("http://ns.adobe.com/xap/1.0/");
     expect(ascii).toContain("Rank-0001");
-    expect(ascii).toContain("Selected-Top-200");
+    expect(ascii).not.toContain("Selected-Top-200");
     expect(ascii).toContain('xmp:Rating="5"');
   });
 
