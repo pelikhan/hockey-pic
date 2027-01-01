@@ -3740,6 +3740,11 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     expect((await loadDirectoryHandle("source"))?.name).toBe("EOS_DIGITAL");
 
     expect((await loadUserSettings()).backgroundBlur).toBe("off");
+    await saveUserSettings({ pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, burstGapMs: 450 } });
+    expect((await loadUserSettings()).pipelineConfig.burstGapMs).toBe(800);
+    await saveUserSettings({ pipelineConfig: { ...DEFAULT_PIPELINE_CONFIG, burstGapMs: 600 } });
+    expect((await loadUserSettings()).pipelineConfig.burstGapMs).toBe(600);
+    await saveUserSettings({ pipelineConfig: DEFAULT_PIPELINE_CONFIG });
     await saveUserSettings({ backgroundBlur: "auto" });
     const updatedSettings = await saveUserSettings({
       scoringWeights: {

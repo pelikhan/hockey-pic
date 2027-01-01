@@ -71,21 +71,53 @@ subject or the action cut. Gaps that are physically unambiguous (at or below one
 continuous-drive interval, or several seconds) can be labelled from timing; judge
 everything in between from the pictures.
 
-**First result.** One complete 2,056-frame Canon EOS 7D Mark II game (JPEG,
-1/100 s subseconds, 10 fps) was labelled this way: 681 boundaries between
-120 ms and 3 s from the pictures, the rest from timing. Tuned on that same game,
-so not a held-out result:
+**Results.** The default `burstGapMs` was raised from 450 to 800 ms on this
+evidence. Canon EOS 7D Mark II JPEGs, 1/100 s subseconds, 10 fps.
+
+*Tuning game* — one complete 2,056-frame game: all 681 boundaries between
+120 ms and 3 s labelled from the pictures, the rest from timing.
 
 | Policy | Bursts | Boundary F1 | Visual-only F1 | Frame-pair F1 | Exact bursts |
 |---|---:|---:|---:|---:|---:|
-| `timestamp` (450 ms) | 461 | 0.77 | 0.54 | 0.78 | 0.61 |
+| `timestamp@450` (old default) | 461 | 0.77 | 0.54 | 0.78 | 0.61 |
 | `adaptive` (≈250 ms) | 747 | 0.58 | 0.34 | 0.50 | 0.42 |
-| `timestamp@800` | 324 | 0.88 | 0.70 | 0.90 | 0.70 |
+| `timestamp@800` (default) | 324 | 0.88 | 0.70 | 0.90 | 0.70 |
 | `timestamp@1000` | 301 | 0.88 | 0.69 | 0.91 | 0.69 |
 
-Both current policies split tracked plays at half-press taps; the adaptive
-cadence cap does so most. Confirm a longer gap on other games before changing
-the default.
+*Held-out check* — a separate 9,999-frame card covering four sessions: a random
+sample (seed 101) of 96 boundaries between 120 ms and 3 s, 13 of them splits.
+Partial labels, so only the visual stratum is meaningful:
+
+| Policy | Visual precision | Visual recall | Visual F1 | False-split rate |
+|---|---:|---:|---:|---:|
+| `timestamp@450` | 0.34 | 1.00 | 0.51 | 0.30 |
+| `adaptive` | 0.17 | 1.00 | 0.29 | 0.76 |
+| `timestamp@800` | 0.73 | 0.85 | 0.79 | 0.05 |
+| `timestamp@1000` | 0.85 | 0.85 | 0.85 | 0.02 |
+
+The adaptive cadence cap splits tracked plays at nearly every half-press tap.
+Longer gaps merge more frames per burst, so fewer survive the per-burst limit;
+watch gallery yield when changing the gap again.
+
+### Building burst-boundary labels
+
+```sh
+node scripts/burst-labels.mjs pairs --dir /path/to/game --out /private/pairs.json
+python3 scripts/burst-contact-sheets.py --dir /path/to/game --pairs /private/pairs.json \
+  --min 120 --max 3000 [--sample 96 --seed 1] --out /private/sheets
+node scripts/burst-labels.mjs build --pairs /private/pairs.json \
+  --visual /private/labels.txt --out /private/boundaries.json [--partial]
+```
+
+`pairs` lists adjacent frames in capture order with their gap and prints a gap
+histogram. The contact-sheet renderer (Pillow) shows each ambiguous pair with
+its index and gap; write one `<index> S` (same play) or `<index> D` (different
+play) line per pair, `#` for comments. `build` labels the remaining pairs from
+timing (`--same-max 120` ms same burst, `--split-min 3000` ms split) and fails if
+an ambiguous pair is unlabelled unless `--partial` leaves it out. Outputs are
+never overwritten and must stay outside the repository; the Canon EOS 7D Mark II
+records no usable in-camera burst sequence number, so labels cannot come from
+the MakerNote.
 
 ### Pose model, Stage-2 ViTPose calibration & dtype parity benchmark
 

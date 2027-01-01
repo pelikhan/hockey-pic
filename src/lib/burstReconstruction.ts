@@ -75,7 +75,7 @@ export function describeBurstBoundary(
   if (gap === null || gap < 0) return { sameBurst: false, reason: "missing_time", uncertain: true };
   const threshold = mode === "adaptive" && cadenceMs !== null
     ? Math.max(config.minimumBurstGapMs ?? 150, Math.min(config.maximumBurstGapMs ?? 600, cadenceMs * (config.cadenceMultiplier ?? 2.5)))
-    : config.burstGapMs ?? 450;
+    : config.burstGapMs ?? 800;
   const precise = hasPreciseCaptureTime(previous) && hasPreciseCaptureTime(current);
   if (precise) {
     return { sameBurst: gap <= threshold, reason: gap <= threshold ? "continuous_time" : "time_gap", uncertain: false };

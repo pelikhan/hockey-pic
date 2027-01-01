@@ -531,6 +531,8 @@ function restoreBackgroundBlur(value: unknown): BackgroundBlurMode {
   return "off";
 }
 
+const LEGACY_BURST_GAP_MS = 450;
+
 export async function loadUserSettings(): Promise<UserSettingsRecord> {
   const defaults = createDefaultUserSettings();
   const settingsKey = scopedStorageKey("settings:default");
@@ -551,6 +553,9 @@ export async function loadUserSettings(): Promise<UserSettingsRecord> {
     pipelineConfig: {
       ...defaults.pipelineConfig,
       ...(stored.pipelineConfig ?? {}),
+      // 450 ms was the previous default; it split half-press taps into separate bursts.
+      ...(stored.pipelineConfig?.burstGapMs === LEGACY_BURST_GAP_MS
+        ? { burstGapMs: defaults.pipelineConfig.burstGapMs } : {}),
       teamDescriptions: stored.pipelineConfig?.teamDescriptions
         ? [...stored.pipelineConfig.teamDescriptions]
         : defaults.pipelineConfig.teamDescriptions,

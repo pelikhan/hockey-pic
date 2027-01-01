@@ -117,7 +117,7 @@ $$P(X_i = r \mid E) = \sum_{\pi : \pi_i = r} P(\pi \mid E)$$
 
 ## 5. Multi-Player Burst Tracklets & Cross-Frame Partial Fusion
 
-Canon bursts capture consecutive frames 25–450 ms apart. Instead of collapsing an entire burst to one unanimous jersey number:
+Canon bursts capture consecutive frames about 100 ms apart in continuous drive and up to 800 ms apart between half-press taps. Instead of collapsing an entire burst to one unanimous jersey number:
 
 1. **Box Collection:** Extract all non-referee target-compatible player boxes per frame from `primarySubjectBox`, `candidatePoses`, `groupInteraction.subjects`, and `otherPlayerBoxes`.
 2. **Camera-Pan Compensation:** Between consecutive burst frames $t \to t+1$, estimate global camera pan $(\Delta x, \Delta y)$ as the median displacement of matched high-confidence box pairs (falling back to `(0, 0)` on single-box frames).
