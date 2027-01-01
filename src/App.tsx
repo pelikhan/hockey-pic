@@ -78,6 +78,7 @@ import {
   assetAfterSave,
   clearAnalysis,
   hasPreview,
+  hasResettableData,
   isPhotoBlurry,
   isProcessed,
   matchPhotoFiles,
@@ -1147,6 +1148,7 @@ export function App() {
       }
       const photos = allPhotosRef.current.map((p) => (ids.has(p.id) ? clearAnalysis(p) : p));
       updatePhotos(photos);
+      updateHistory(EMPTY_OPERATOR_HISTORY);
       setPoseCorpusMeta({});
       setRecentPhotos([]);
       setGalleryView(DEFAULT_GALLERY_VIEW);
@@ -1185,6 +1187,7 @@ export function App() {
       reportSourceProblem,
       sessionId,
       team.teamName,
+      updateHistory,
       updatePhotos,
     ],
   );
@@ -1700,7 +1703,7 @@ export function App() {
         onPause={handlePause}
         onResume={handleResume}
         onCancel={handleCancel}
-        canReset={activeGamePhotos.some(isProcessed)}
+        canReset={activeGamePhotos.some(hasResettableData)}
         onOpenReset={() => setResetModalOpen(true)}
         onOpenRoster={() => setRosterModalOpen(true)}
         onSave={() => {
@@ -1886,7 +1889,7 @@ export function App() {
 
       {resetModalOpen ? (
         <ResetModal
-          processedCount={activeGamePhotos.filter(isProcessed).length}
+          processedCount={activeGamePhotos.filter(hasResettableData).length}
           hasCustomScoring={hasCustomScoring}
           onReset={(options) => {
             void handleResetProcessing(options);

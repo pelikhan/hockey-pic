@@ -44,6 +44,8 @@ import {
 import { resolvePhotoPlayers } from "../src/lib/roster";
 import {
   clearAnalysis,
+  hasOperatorEdits,
+  hasResettableData,
   isProcessed,
   matchPhotoFiles,
   withLatestAnalysis,
@@ -630,7 +632,7 @@ describe("stored filter results", () => {
   const layer3 = { vlmAnalyzed: true, detectedPlayers: [] } as unknown as PhotoRecord["layer3"];
   const player = { jerseyNumber: "4", isTargetTeam: true } as PhotoRecord["matchedPlayers"][number];
 
-  it("clears results but keeps what the operator decided", () => {
+  it("clears all filter results and operator data including player assignments", () => {
     const processed = photo("a", {
       stageStatus: "layer3_scored",
       layer1: sharp,
@@ -639,19 +641,72 @@ describe("stored filter results", () => {
       selectedForGame: true,
       operatorDecision: "reject",
       operatorBlurry: true,
+      operatorWrongTeam: false,
+      starRating: 4,
       manualJerseyNumber: "7",
+      manualPlayerName: "Marin W",
+      disableAutoCrop: true,
+      cropAdjustment: 30,
+      cropModeOverride: "adaptive",
+      disableGroupAutoCrop: true,
+      panoramicOverride: { status: "confirmed" },
+      scoreboardAnchor: { eventId: "sb-1", confidence: 90 } as unknown as PhotoRecord["scoreboardAnchor"],
+      scoreboardBacktrack: { eventId: "sb-1", anchorPhotoId: "sb-1" } as unknown as PhotoRecord["scoreboardBacktrack"],
+      scoreboardOverride: "confirmed",
+      manualGroupCategory: "group_celebration",
+      manualExcludedSubjectIds: ["p2"],
+      manualPrimarySubjectId: "p1",
+      exceptionalGroup: true,
     });
     const cleared = clearAnalysis(processed);
     expect(isProcessed(processed)).toBe(true);
+    expect(hasResettableData(processed)).toBe(true);
     expect(isProcessed(cleared)).toBe(false);
+    expect(hasOperatorEdits(cleared)).toBe(false);
+    expect(hasResettableData(cleared)).toBe(false);
     expect(cleared).toMatchObject({
+      stageStatus: "discovered",
       layer1: null,
+      layer2: null,
       layer3: null,
+      autoCrop: null,
+      panoramicAction: null,
+      panoramicOverride: undefined,
+      scoreboardAnchor: null,
+      scoreboardBacktrack: null,
+      scoreboardOverride: undefined,
       matchedPlayers: [],
+      manualJerseyNumber: null,
+      manualPlayerName: null,
+      operatorDecision: "auto",
+      operatorBlurry: undefined,
+      operatorWrongTeam: undefined,
+      starRating: 0,
+      disableAutoCrop: undefined,
+      cropAdjustment: undefined,
+      cropModeOverride: undefined,
+      disableGroupAutoCrop: undefined,
+      manualGroupCategory: undefined,
+      manualExcludedSubjectIds: undefined,
+      manualPrimarySubjectId: undefined,
+      exceptionalGroup: undefined,
       selectedForGame: false,
-      manualJerseyNumber: "7",
     });
-    expect(operatorVerdict(cleared)).toBe("blurry");
+    expect(operatorVerdict(cleared)).toBe("auto");
+
+    // Even an unprocessed photo with only a manual player assignment is resettable and cleared.
+    const assignedOnly = photo("b", {
+      stageStatus: "discovered",
+      manualJerseyNumber: "4",
+      manualPlayerName: "Lauren M",
+    });
+    expect(isProcessed(assignedOnly)).toBe(false);
+    expect(hasOperatorEdits(assignedOnly)).toBe(true);
+    expect(hasResettableData(assignedOnly)).toBe(true);
+    const clearedAssigned = clearAnalysis(assignedOnly);
+    expect(clearedAssigned.manualJerseyNumber).toBeNull();
+    expect(clearedAssigned.manualPlayerName).toBeNull();
+    expect(hasResettableData(clearedAssigned)).toBe(false);
   });
 
   it("does not take a file with the same name from another card", () => {
@@ -715,12 +770,12 @@ describe("stored filter results", () => {
     photos = applyEdits(photos, disableStep!.edits, keepPlayers);
     expect(photos[0]!.disableAutoCrop).toBe(true);
 
-    // Preserved across pipeline worker merges & clearAnalysis (while autoCrop resets).
+    // Preserved across pipeline worker merges, and cleared on reset.
     const merged = { ...photo("a", { autoCrop: crop }), ...livePhotoFields(photo("a"), photos[0]!) };
     expect(merged.disableAutoCrop).toBe(true);
     const cleared = clearAnalysis(photos[0]!);
     expect(cleared.autoCrop).toBeNull();
-    expect(cleared.disableAutoCrop).toBe(true);
+    expect(cleared.disableAutoCrop).toBeUndefined();
 
     // Undo / redo cleanly restores disableAutoCrop.
     const undone = undoEdits(history)!;
@@ -794,7 +849,7 @@ describe("stored filter results", () => {
     expect(photos[0]!.cropAdjustment).toBe(40);
     expect(photos[0]!.disableAutoCrop).toBeUndefined();
 
-    // Ratio override persists across livePhotoFields and clearAnalysis.
+    // Ratio override persists across livePhotoFields and clears on reset.
     const step2 = recordEdits(history, findById, "Allowed 4:5 portrait crop on a.JPG", [
       cropModeOverrideEdit(photos[0]!, "adaptive"),
     ])!;
@@ -806,8 +861,8 @@ describe("stored filter results", () => {
       cropModeOverride: "adaptive",
     });
     expect(clearAnalysis(photos[0]!)).toMatchObject({
-      cropAdjustment: 40,
-      cropModeOverride: "adaptive",
+      cropAdjustment: undefined,
+      cropModeOverride: undefined,
     });
 
     // Undo restores previous state step-by-step.

@@ -3,6 +3,30 @@ import type { DiscoveredAsset, PhotoRecord, SavedFile } from "../types";
 export const isProcessed = (photo: PhotoRecord): boolean => photo.stageStatus !== "discovered";
 export const hasPreview = (photo: PhotoRecord): boolean => !!photo.layer1 && photo.stageStatus !== "error";
 
+export function hasOperatorEdits(photo: PhotoRecord): boolean {
+  return (
+    photo.operatorDecision !== "auto" ||
+    Boolean(photo.operatorBlurry) ||
+    Boolean(photo.operatorWrongTeam) ||
+    photo.starRating !== 0 ||
+    photo.manualJerseyNumber !== null ||
+    photo.manualPlayerName !== null ||
+    Boolean(photo.disableAutoCrop) ||
+    (photo.cropAdjustment !== undefined && photo.cropAdjustment !== 0) ||
+    photo.cropModeOverride !== undefined ||
+    Boolean(photo.disableGroupAutoCrop) ||
+    photo.panoramicOverride !== undefined ||
+    photo.scoreboardOverride !== undefined ||
+    photo.manualGroupCategory !== undefined ||
+    (photo.manualExcludedSubjectIds !== undefined && photo.manualExcludedSubjectIds.length > 0) ||
+    photo.manualPrimarySubjectId !== undefined ||
+    Boolean(photo.exceptionalGroup)
+  );
+}
+
+export const hasResettableData = (photo: PhotoRecord): boolean =>
+  isProcessed(photo) || hasOperatorEdits(photo);
+
 /** Keep the frame score when pose pixels are unavailable, including on resumed sessions. */
 export function effectiveExposureScore(photo: PhotoRecord): number | null {
   const frame = photo.layer1?.exposureScore;
@@ -49,7 +73,7 @@ export function isPhotoBlurry(
   return minSharpnessGate !== undefined && sharp !== null && sharp < minSharpnessGate;
 }
 
-/** Removes everything the filters found. The operator's decisions and assignments stay. */
+/** Clears all filter results and operator data so the photo starts fresh. */
 export function clearAnalysis(photo: PhotoRecord): PhotoRecord {
   return {
     ...photo,
@@ -61,10 +85,29 @@ export function clearAnalysis(photo: PhotoRecord): PhotoRecord {
     layer1: null,
     layer2: null,
     layer3: null,
-    panoramicAction: null,
     autoCrop: null,
+    panoramicAction: null,
+    panoramicOverride: undefined,
+    scoreboardAnchor: null,
+    scoreboardBacktrack: null,
+    scoreboardOverride: undefined,
     matchedPlayers: [],
     poseInference: undefined,
+    personalization: undefined,
+    manualJerseyNumber: null,
+    manualPlayerName: null,
+    operatorDecision: "auto",
+    operatorBlurry: undefined,
+    operatorWrongTeam: undefined,
+    disableAutoCrop: undefined,
+    cropAdjustment: undefined,
+    cropModeOverride: undefined,
+    disableGroupAutoCrop: undefined,
+    manualGroupCategory: undefined,
+    manualExcludedSubjectIds: undefined,
+    manualPrimarySubjectId: undefined,
+    exceptionalGroup: undefined,
+    starRating: 0,
     sharpnessSubScore: 0,
     faceEyeSubScore: 0,
     movementSubScore: 0,

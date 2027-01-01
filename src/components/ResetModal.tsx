@@ -16,7 +16,7 @@ export function ResetModal({ processedCount, hasCustomScoring, onReset, onClose 
   return (
     <ModalDialog
       title="Reset processing?"
-      description={`This clears the filter results of ${processedCount.toLocaleString("en-US")} photos, so the next run checks every photo again with the current filters.`}
+      description={`This clears all filter results, favorites, exclusions, blurry flags, stars, player assignments, and crop overrides for ${processedCount.toLocaleString("en-US")} photos, so the next run starts fresh.`}
       onClose={onClose}
       footer={
         <>
@@ -32,8 +32,8 @@ export function ResetModal({ processedCount, hasCustomScoring, onReset, onClose 
       }
     >
       <p>
-        Your favorites, exclusions, blurry flags, stars, and player assignments stay. The photo files
-        are not changed. You need the card or folder with the original photos.
+        The original photo files on your card or folder are not changed. You need the card or
+        folder with the original photos to run again.
       </p>
       {hasCustomScoring && (
         <label className="check">
