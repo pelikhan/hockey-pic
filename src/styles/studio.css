@@ -669,7 +669,7 @@ input[type="range"]::-webkit-slider-thumb {
   z-index: 20;
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px 16px;
   padding: 10px 16px;
   border-block-end: 1px solid var(--line-specular);
@@ -756,6 +756,8 @@ input[type="range"]::-webkit-slider-thumb {
 
 .app-header__organization {
   flex-wrap: wrap;
+  min-block-size: 30px;
+  align-content: center;
 }
 
 .app-header__organization a {
