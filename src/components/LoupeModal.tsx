@@ -292,6 +292,7 @@ function cropRectKey(rect: BoundingBoxNormalized | null): string {
 function useEnhancedPreview(
   photo: PhotoRecord | undefined,
   enabled: boolean,
+  colorBalance: boolean,
   cropRect: BoundingBoxNormalized | null,
   blurSubject: BlurSubject | undefined,
   loadImage: LoadPhotoImage,
@@ -300,7 +301,7 @@ function useEnhancedPreview(
   const [state, setState] = useState<EnhancedLayerState | null>(null);
   const stateRef = useRef<EnhancedLayerState | null>(null);
   const eyeBox = shadowGuardEyeBox(photo?.layer2);
-  const enhancementKey = JSON.stringify([cropRectKey(cropRect), cropRectKey(eyeBox), blurSubject]);
+  const enhancementKey = JSON.stringify([colorBalance, cropRectKey(cropRect), cropRectKey(eyeBox), blurSubject]);
   const photoId = photo?.id ?? null;
   const fingerprint = photo?.fingerprint ?? null;
 
@@ -351,6 +352,7 @@ function useEnhancedPreview(
             blob: originalBlob,
             cropRect,
             blurSubject,
+            colorBalance,
             eyeBox,
             maxDim: 2400,
           });
@@ -377,6 +379,7 @@ function useEnhancedPreview(
           blob: previewBlob,
           cropRect,
           blurSubject,
+          colorBalance,
           eyeBox,
           maxDim: 2048,
         });
@@ -624,7 +627,7 @@ export function LoupeModal({
   onCropAggressiveness,
   loadImage,
   loadOriginal,
-  backgroundBlur = "auto",
+  backgroundBlur = "off",
   onBackgroundBlur,
   onNavigate,
   onReview,
@@ -718,8 +721,10 @@ export function LoupeModal({
     ? (previewAutoCrop?.applied ? previewAutoCrop : null)
     : committedActiveCrop;
   const blurSubject = photo ? resolveBlurSubject(photo, backgroundBlur) : undefined;
+  const previewActive = enhancePreview || Boolean(blurSubject);
   const enhanced = useEnhancedPreview(
     finished ? undefined : photo,
+    previewActive,
     enhancePreview,
     committedActiveCrop?.rect ?? null,
     blurSubject,
@@ -769,7 +774,7 @@ export function LoupeModal({
   const canAdjustCrop = Boolean(layer2 && enhanceCropMode !== "none");
   const canToggleAutoCrop = Boolean(autoCrop?.applied || photo.disableAutoCrop);
   const showCropped = cropPreview && !(zoomed && layer2?.eyeFocusBox) && activeCrop !== null;
-  const showEnhanced = enhancePreview && enhanced !== null;
+  const showEnhanced = previewActive && enhanced !== null;
   const cropOutputDims = (() => {
     if (!autoCrop?.applied) return null;
     const full = resolveOrientedFullDimensions(photo.exif, layer1);
@@ -1247,10 +1252,14 @@ export function LoupeModal({
         )}
         <div className="loupe__badges">
           {original === null && natural && <p>Preview only</p>}
-          {enhancePreview && !(isShown && !natural) && (
+          {previewActive && !(isShown && !natural) && (
             <p className="loupe__enhance-badge">
               <Sparkles size={13} aria-hidden="true" />
-              Enhanced preview
+              {enhancePreview && blurSubject
+                ? "Enhanced preview"
+                : enhancePreview
+                  ? "Color balance preview"
+                  : "Background blur preview"}
             </p>
           )}
           {player?.isManual && (
@@ -1423,11 +1432,30 @@ export function LoupeModal({
             shortcut="E"
             aria-keyshortcuts="E"
             aria-pressed={enhancePreview}
-            title="Preview export color balance, contrast and optional background blur"
+            title="Preview export color balance and contrast"
             onClick={toggleEnhancePreview}
           >
             Enhance preview
           </ActionButton>
+          {onBackgroundBlur && (
+            <ActionButton
+              icon={<Droplet size={16} />}
+              aria-pressed={backgroundBlur !== "off"}
+              disabledReason={isSaving ? "Wait for export to finish before changing background blur." : null}
+              title="Cycle background blur mode (Off, Auto, On) for portrait face closeups"
+              onClick={() => {
+                const nextMode: BackgroundBlurMode =
+                  backgroundBlur === "off" ? "auto" : backgroundBlur === "auto" ? "on" : "off";
+                onBackgroundBlur(nextMode);
+              }}
+            >
+              {backgroundBlur === "off"
+                ? "Blur: Off"
+                : backgroundBlur === "auto"
+                  ? "Blur: Auto"
+                  : "Blur: On"}
+            </ActionButton>
+          )}
           <ActionButton
             icon={<SquareDashed size={16} />}
             shortcut="O"
@@ -2066,9 +2094,9 @@ export function LoupeModal({
             <BackgroundBlurSelect value={backgroundBlur} disabled={isSaving} onChange={onBackgroundBlur} />
           )}
           {backgroundBlur !== "off" && !blurSubject && (
-            <p>No reliable player detection. Blur skipped for this photo.</p>
+            <p>Only single-player portrait face closeups support background blur. Skipped for this photo.</p>
           )}
-          {enhancePreview && (
+          {previewActive && (
             <div className="loupe__compare-presets" role="group" aria-label="Before and after view">
               <button
                 type="button"
@@ -2095,28 +2123,32 @@ export function LoupeModal({
           )}
           {enhancedMetrics && (
             <dl className="facts">
-              {backgroundBlur === "auto" && blurSubject && (
+              {backgroundBlur !== "off" && blurSubject && (
                 <>
                   <dt>Background blur</dt>
                   <dd>{enhancedMetrics.backgroundBlurApplied ? "Applied" : "Skipped"}</dd>
                 </>
               )}
-              <dt>White balance</dt>
-              <dd className="num">{formatWhiteBalanceSummary(enhancedMetrics.whiteBalance)}</dd>
-              <dt>Contrast</dt>
-              <dd className="num">
-                {enhancedMetrics.contrastStretched
-                  ? `${enhancedMetrics.low}–${enhancedMetrics.high} → ${Math.round(enhancedMetrics.black)}–${Math.round(enhancedMetrics.white)}`
-                  : "Unchanged (flat range)"}
-              </dd>
-              <dt>Midtone lift</dt>
-              <dd className="num">
-                {enhancedMetrics.gamma < 0.995
-                  ? `γ ${enhancedMetrics.gamma.toFixed(2)}`
-                  : "None"}
-              </dd>
-              <dt>Tone region</dt>
-              <dd>{activeCrop ? "Active auto-crop" : "Full frame"}</dd>
+              {enhancePreview && (
+                <>
+                  <dt>White balance</dt>
+                  <dd className="num">{formatWhiteBalanceSummary(enhancedMetrics.whiteBalance)}</dd>
+                  <dt>Contrast</dt>
+                  <dd className="num">
+                    {enhancedMetrics.contrastStretched
+                      ? `${enhancedMetrics.low}–${enhancedMetrics.high} → ${Math.round(enhancedMetrics.black)}–${Math.round(enhancedMetrics.white)}`
+                      : "Unchanged (flat range)"}
+                  </dd>
+                  <dt>Midtone lift</dt>
+                  <dd className="num">
+                    {enhancedMetrics.gamma < 0.995
+                      ? `γ ${enhancedMetrics.gamma.toFixed(2)}`
+                      : "None"}
+                  </dd>
+                  <dt>Tone region</dt>
+                  <dd>{activeCrop ? "Active auto-crop" : "Full frame"}</dd>
+                </>
+              )}
             </dl>
           )}
         </section>

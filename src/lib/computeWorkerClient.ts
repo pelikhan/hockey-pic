@@ -411,7 +411,7 @@ export class ComputeWorkerClient {
     destination,
     cropMode = "original",
     cropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
-    backgroundBlur = "auto",
+    backgroundBlur = "off",
     organizePanoramicSubfolders,
     signal,
     onProgress,
