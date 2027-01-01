@@ -56,7 +56,7 @@ The compute worker handles SD-card scanning, burst grouping, live ranking, metad
 2. **Layer 1 — preview preparation**
    - Reads and caches 768 px or smaller previews through the shared `PreviewPipelineStore` (in-memory LRU, IndexedDB cache, single-use chunk handoff, and Canon container-safe JPEG fallback).
    - Calculates exposure, motion, and perceptual hashes.
-   - Prioritizes favorites and promising technical candidates for pose analysis.
+   - Queues every readable, non-rejected photo for pose analysis; the semantic candidate budget does not limit pose coverage.
 
 3. **Layer 2 — pose and framing**
    - Detects players and key points across pipelined chunks coordinated by `PhaseCoordinator` and conserved `PhaseCounter` telemetry.
@@ -65,6 +65,7 @@ The compute worker handles SD-card scanning, burst grouping, live ranking, metad
    - Groups burst candidates and protects favorites from duplicate limits.
 
 4. **Layer 3 — semantic reranking and player resolution**
+   - Waits for Capture, Pose & Eyes, Player Sharp, and Distinct to drain, then runs Florence-2 jersey OCR on selected candidates before SigLIP. OCR requires WebGPU and reports failures instead of falling back to CPU/WASM.
    - Uses SigLIP to score action and aesthetic qualities.
    - Uses Qwen for targeted jersey, partial-cue, and captaincy reads on selected candidates, appending upright-rectified jersey/nameplate/sleeve detail strips when skater keypoints indicate torso tilt.
    - Propagates identities idempotently across same-frame teammate exclusion, pan-compensated burst tracklets, and active goalie backfill while counting confirmed and resolved matches toward roster coverage.

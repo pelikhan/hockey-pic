@@ -14,7 +14,7 @@ import {
   type RosterPlayer,
   type ScoringWeights,
 } from "../types";
-import { layer2Limit, MAX_RECOVERY_PHOTOS } from "../lib/timeForecast";
+import { MAX_RECOVERY_PHOTOS } from "../lib/timeForecast";
 import {
   getSharedComputeWorkerClient,
   type ComputeWorkerClient,
@@ -633,8 +633,6 @@ export async function runLayeredPipeline(
         getEffectiveTimestampMs(a) - getEffectiveTimestampMs(b) ||
         a.relativePath.localeCompare(b.relativePath),
     );
-    const layer2Cap = layer2Limit(workingPhotos.length, pipelineConfig, portfolioConfig);
-
     const applyPlayerGate = (photo: PhotoRecord) => {
       const blurry = isPhotoBlurry(photo, portfolioConfig.minSharpnessGate);
       photo.stageStatus = blurry ? "rejected_blur" : photo.layer3 ? "layer3_scored" : "layer2_scored";
@@ -657,7 +655,7 @@ export async function runLayeredPipeline(
 
     const captureChunker = new CaptureOutputChunker(
       workingPhotos,
-      layer2Cap,
+      workingPhotos.length,
       CAPTURE_CHUNK_SIZE,
     );
 
@@ -1511,7 +1509,7 @@ export async function runLayeredPipeline(
     };
 
     // Stage 4: Distinct — drains its dedicated multi-producer `distinctQueue` on the CPU
-    // compute worker without starting downstream GPU models until Pose & Eyes completes.
+    // compute worker. Downstream GPU models wait for this entire graph and burst reconciliation.
     const distinctStage: PhaseStageSpec<PhotoRecord, never> = {
       id: "distinct",
       source: distinctQueue,
@@ -2133,7 +2131,7 @@ export async function runLayeredPipeline(
     const metCount = finalRanked.rosterCoverage.filter((c) => c.status === "met").length;
     const totalRoster = finalRanked.rosterCoverage.length;
     const notice = coverageNotice(finalRanked.rosterCoverage);
-    const problems = (["pose", "siglip"] as const)
+    const problems = (["pose", "siglip", "jersey_ocr"] as const)
       .map(describeModelProblem)
       .filter((text) => text.length > 0);
     if (vlmError && unread > 0) {

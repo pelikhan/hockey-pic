@@ -44,13 +44,13 @@ describe("time forecast", () => {
     const result = forecast({ phase: "scanning", layer1Completed: 4112 })!;
     expect(result.seconds).toEqual({
       previews: 1000,
-      pose: 135,
-      playerSharp: 54,
+      pose: 1411.2,
+      playerSharp: 564.48,
       jerseyOcr: 90,
       action: 90,
       jersey: 1040,
     });
-    expect(result.totalSeconds).toBe(2220);
+    expect(result.totalSeconds).toBe(2631.2);
     expect(result.isRough).toBe(false);
   });
 

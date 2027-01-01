@@ -17,9 +17,6 @@ const TYPICAL_SPEEDS: Record<TimedStage, number> = {
   jersey: 0.25,
 };
 
-export const layer2Limit = (total: number, config: PipelineConfig, portfolio: PortfolioConfig) =>
-  Math.min(total, Math.max(config.maxVlmCandidates * 3, portfolio.targetCount * 6));
-
 const STAGE_OF_PHASE: Partial<Record<PipelineProgress["phase"], TimedStage>> = {
   scanning: "previews",
   layer2_pose: "pose",
@@ -81,12 +78,14 @@ export function forecastRun({
   if (at < 0 || photos.length === 0) return null;
 
   let measured = 0;
+  let poseCandidates = 0;
   let posed = 0;
   let playerSharpChecked = 0;
   let scored = 0;
   let read = 0;
   for (const photo of photos) {
     if (photo.layer1) measured += 1;
+    if (photo.operatorDecision !== "reject" || photo.layer2) poseCandidates += 1;
     if (photo.layer2) posed += 1;
     if (photo.layer2?.playerSharpnessChecked) playerSharpChecked += 1;
     if (photo.layer3 && photo.layer3.siglipActionScore !== null) scored += 1;
@@ -96,7 +95,7 @@ export function forecastRun({
   const poseTotal =
     at > 1 || (!isBeforeRun && rawPoseTotal > 0)
       ? rawPoseTotal
-      : layer2Limit(photos.length, config, portfolio);
+      : poseCandidates;
   const rawPlayerSharpTotal = p.playerSharpPlannedTotal ?? p.playerSharpTotal;
   const playerSharpTotal =
     at > 2 || (!isBeforeRun && rawPlayerSharpTotal > 0) ? rawPlayerSharpTotal : poseTotal;

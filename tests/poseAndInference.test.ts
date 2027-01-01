@@ -2211,7 +2211,49 @@ describe("Inference stack environment & worker protocol", () => {
       expect(florenceSpy).toHaveBeenCalledTimes(2);
       // Both attempts must target WebGPU — never silently falling back to CPU/WASM while Pose occupied VRAM.
       expect(requestedDevices).toEqual(["webgpu", "webgpu"]);
+      for (const [, options] of florenceSpy.mock.calls) {
+        expect(options?.session_options?.extra).toMatchObject({
+          session: { disable_cpu_ep_fallback: "1" },
+        });
+      }
       expect(ocr.semantic.detectedPlayers.some((p) => p.jerseyNumber === "14")).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      await probeWebGpuCapabilities();
+      await unloadAllModels();
+    }
+  });
+
+  it.each([false, true])("fails Florence-2 OCR without CPU fallback (WebGPU available: %s)", async (gpuAvailable) => {
+    await unloadAllModels();
+    vi.stubGlobal("navigator", gpuAvailable ? {
+      gpu: {
+        requestAdapter: vi.fn().mockResolvedValue({
+          features: new Set(),
+          limits: { maxBufferSize: 4 * 1024 ** 3 },
+        }),
+      },
+    } : {});
+    await probeWebGpuCapabilities();
+    vi.spyOn(RawImage, "fromBlob").mockResolvedValue(
+      new RawImage(new Uint8ClampedArray(64 * 64 * 3).fill(120), 64, 64, 3),
+    );
+    const processor = vi.spyOn(AutoProcessor, "from_pretrained").mockResolvedValue({} as never);
+    vi.spyOn(AutoTokenizer, "from_pretrained").mockResolvedValue({} as never);
+    const model = vi.spyOn(Florence2ForConditionalGeneration, "from_pretrained")
+      .mockRejectedValue(new Error("WebGPU buffer allocation failed"));
+
+    try {
+      await expect(runJerseyOcrInference(
+        new Blob(),
+        { x1: 0.25, y1: 0.3, x2: 0.55, y2: 0.6 },
+        null,
+        DEFAULT_PIPELINE_CONFIG,
+        [],
+      )).rejects.toThrow(gpuAvailable ? "WebGPU buffer allocation failed" : "Jersey OCR requires WebGPU");
+      expect(model.mock.calls.map(([, options]) => options?.device)).toEqual(gpuAvailable ? ["webgpu"] : []);
+      expect(processor).toHaveBeenCalledTimes(gpuAvailable ? 1 : 0);
     } finally {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
