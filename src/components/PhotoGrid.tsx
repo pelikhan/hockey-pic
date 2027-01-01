@@ -664,6 +664,8 @@ export const PhotoGrid = memo(function PhotoGrid({
     { value: "favorites", label: "Favorites" },
     { value: "rejected", label: "Blurry / Rejected" },
   ];
+  const reviewStatus = reviewProgress(photos);
+  const activeReviewFilterCount = review?.length ?? 0;
 
   return (
     <main id="photo-gallery-main" className="gallery" tabIndex={-1} aria-labelledby={`${id}-h`}>
@@ -671,21 +673,6 @@ export const PhotoGrid = memo(function PhotoGrid({
         Photo gallery
       </h2>
       <div className="gallery__toolbar">
-        <div className="review-filters" role="group" aria-label="Human review filters">
-          <button type="button" aria-pressed={!review?.length} onClick={() => onViewChange({ ...view, review: [] })}>All review states</button>
-          {([
-            ["unreviewed", "AI-only / unreviewed"], ["reviewed", "Human-reviewed"],
-            ["corrected", "Human-corrected"], ["flagged", "Flagged"],
-          ] as const).map(([value, label]) => (
-            <label key={value}><input type="checkbox" checked={review?.includes(value) ?? false} onChange={(event) =>
-              onViewChange({ ...view, review: event.target.checked
-                ? [...(review ?? []), value]
-                : review?.filter((item: ReviewFilter) => item !== value) })
-            } />{label}</label>
-          ))}
-          <span>{reviewProgress(photos).reviewed}/{photos.length} human reviewed</span>
-          {resumeReview && <ActionButton onClick={resumeReview}>{resumeLabel ?? "Resume review"}</ActionButton>}
-        </div>
         <div className="gallery__filters">
           <div className="segmented" role="group" aria-label="Show">
             {filters.map(({ value, label }) => (
@@ -712,6 +699,30 @@ export const PhotoGrid = memo(function PhotoGrid({
               </Tooltip>
             ))}
           </div>
+          <details className="gallery__review">
+            <summary>
+              Review
+              {activeReviewFilterCount > 0 && (
+                <span className="num gallery__review-count">{activeReviewFilterCount}</span>
+              )}
+              <span className="num gallery__review-progress">
+                {reviewStatus.reviewed}/{photos.length} reviewed
+              </span>
+            </summary>
+            <div className="review-filters" role="group" aria-label="Human review filters">
+              {([
+                ["unreviewed", "AI-only / unreviewed"], ["reviewed", "Human-reviewed"],
+                ["corrected", "Human-corrected"], ["flagged", "Flagged"],
+              ] as const).map(([value, label]) => (
+                <label key={value}><input type="checkbox" checked={review?.includes(value) ?? false} onChange={(event) =>
+                  onViewChange({ ...view, review: event.target.checked
+                    ? [...(review ?? []), value]
+                    : review?.filter((item: ReviewFilter) => item !== value) })
+                } />{label}</label>
+              ))}
+              {resumeReview && <ActionButton onClick={resumeReview}>{resumeLabel ?? "Resume review"}</ActionButton>}
+            </div>
+          </details>
           {filter === "off_balance" && (
             <span className="muted">
               Possible slips and falls. Check for injuries or fouls before sharing.
