@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import test from "node:test";
+import { chromium } from "playwright-core";
+import { preview } from "vite";
+
+test("Doctor reuses Studio's folder, explains blockers, and reports bursts", {
+  timeout: 420_000,
+}, async t => {
+  const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1200, height: 1050 } });
+  await page.goto(server.resolvedUrls.local[0]);
+  const doctor = page.getByRole("button", { name: "Doctor", exact: true });
+  const screenshots = process.env.DOCTOR_SCREENSHOTS_DIR;
+  await doctor.click();
+  const dialog = page.getByRole("dialog", { name: "Pipeline Doctor" });
+  const run = dialog.getByRole("button", { name: "Run pipeline" });
+  const batch = dialog.getByRole("region", { name: "Test batch" });
+  const preflight = dialog.getByRole("region", { name: "Prerequisite checks" });
+  const disclosure = preflight.locator("summary");
+  const recheck = preflight.getByRole("button", { name: "Recheck prerequisites" });
+  const gpu = preflight.getByRole("listitem").filter({ hasText: "WebGPU hardware acceleration" });
+  await preflight.getByRole("status").filter({ hasText: /passed/i }).waitFor();
+  assert.equal(await recheck.isVisible(), false);
+  await disclosure.press("Enter");
+  await gpu.getByText("Passed", { exact: true }).waitFor();
+  await batch.getByRole("status").filter({ hasText: "Close Doctor and open a photo folder in Studio" }).waitFor();
+  assert.equal(await run.isDisabled(), true);
+  if (screenshots) await dialog.screenshot({ path: join(screenshots, "doctor-in-app-blocked.png") });
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(await doctor.evaluate(el => el === document.activeElement), true);
+
+  // Use a real, persistable directory handle without opening the native picker.
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const folder = await root.getDirectoryHandle("Synthetic rink", { create: true });
+    const canvas = document.createElement("canvas");
+    canvas.width = 320;
+    canvas.height = 200;
+    const ctx = canvas.getContext("2d");
+    for (let index = 0; index < 6; index++) {
+      ctx.fillStyle = "#ced9e8";
+      ctx.fillRect(0, 0, 320, 200);
+      ctx.strokeStyle = "#a94444";
+      ctx.strokeRect(15, 15, 290, 170);
+      ctx.fillStyle = "#233149";
+      ctx.fillRect(130 + index, index < 3 ? 60 : 110, 22, 12);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg"));
+      const handle = await folder.getFileHandle(`sample-${index + 1}.jpg`, { create: true });
+      const stream = await handle.createWritable();
+      await stream.write(blob);
+      await stream.close();
+    }
+    // Supply known timestamps in the scan response because OPFS can't set mtime.
+    window.showDirectoryPicker = async () => folder;
+    const createWorker = window.Worker;
+    window.Worker = class extends createWorker {
+      set onmessage(handler) {
+        super.onmessage = event => {
+          if (event.data?.type === "scan_directory_result" && event.data.ok) {
+            for (const asset of event.data.assets) {
+              const index = Number(/^sample-(\d+)\.jpg$/.exec(asset.fileName)?.[1]) - 1;
+              if (!Number.isFinite(index) || !asset.primaryFile) continue;
+              const lastModified = Date.UTC(2025, 0, 1) + (index < 3 ? 0 : 4000) + (index % 3) * 700;
+              const file = new File([asset.primaryFile], asset.fileName, { type: asset.primaryFile.type, lastModified });
+              Object.assign(asset, { lastModified, primaryFile: file, jpegFile: file });
+            }
+          }
+          handler?.(event);
+        };
+      }
+    };
+  });
+  await page.getByRole("button", { name: /Open SD Card \/ Folder/ }).click();
+  await page.getByText(/Found 6 photos in/).first().waitFor();
+  await doctor.click();
+  await batch.getByText("Studio folder: Synthetic rink", { exact: true }).waitFor();
+  await preflight.getByRole("status").filter({ hasText: "All required checks passed" }).waitFor();
+  assert.equal(await run.isEnabled(), true);
+  assert.equal(await recheck.isVisible(), false);
+  if (screenshots) await dialog.screenshot({ path: join(screenshots, "doctor-prerequisites-collapsed.png") });
+  await disclosure.click();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "gpu", { value: undefined, configurable: true });
+  });
+  await recheck.click();
+  await gpu.getByText("Failed", { exact: true }).waitFor();
+  await preflight.getByRole("status").filter({ hasText: "Required checks failed" }).waitFor();
+  await batch.getByRole("status").filter({ hasText: "A required browser check failed" }).waitFor();
+  assert.equal(await run.isDisabled(), true);
+
+  await page.evaluate(() => {
+    Reflect.deleteProperty(navigator, "gpu");
+    Object.defineProperty(window, "showDirectoryPicker", { value: undefined, configurable: true });
+  });
+  await recheck.click();
+  await gpu.getByText("Passed", { exact: true }).waitFor();
+  await preflight.getByRole("listitem").filter({ hasText: "File System Access" })
+    .getByText("Warning", { exact: true }).waitFor();
+  assert.equal(await run.isEnabled(), true);
+  if (screenshots) await preflight.screenshot({ path: join(screenshots, "doctor-prerequisites-expanded.png") });
+  await disclosure.click();
+  await preflight.getByRole("status").filter({ hasText: "Passed with warnings" }).waitFor();
+  assert.equal(await recheck.isVisible(), false);
+
+  await run.click();
+  const cancel = batch.getByRole("button", { name: "Cancel run" });
+  await cancel.waitFor();
+  const spacing = await batch.evaluate(el => {
+    const description = el.querySelector("p.muted").getBoundingClientRect();
+    const [run, cancel] = [...el.querySelectorAll("button")].map(button => button.getBoundingClientRect());
+    return { above: run.top - description.bottom, between: cancel.left - run.right };
+  });
+  assert.ok(spacing.above >= 12 && spacing.between >= 8, JSON.stringify(spacing));
+  if (screenshots) await batch.screenshot({ path: join(screenshots, "doctor-running-controls.png") });
+  const bursts = dialog.getByRole("region", { name: "Burst results" });
+  await bursts.getByText("2 multi-frame bursts · 2 groups", { exact: false }).waitFor({ timeout: 100_000 });
+  assert.equal(await bursts.getByRole("row").count(), 7);
+  assert.match(await bursts.getByRole("row").filter({ hasText: "sample-6.jpg" }).innerText(), /\+1400 ms/);
+  const phases = dialog.getByRole("region", { name: "Pipeline phases" });
+  assert.match(await phases.getByRole("listitem").filter({ hasText: "Capture" }).innerText(), /6 processed/);
+  assert.match(await phases.getByRole("listitem").filter({ hasText: "Portfolio ranking" }).innerText(), /6 processed/);
+  assert.match(await phases.getByRole("listitem").filter({ hasText: "Roster recovery" }).innerText(), /No photos processed/);
+  await phases.getByRole("listitem").filter({ hasText: "Panoramic verification" })
+    .getByText("Focus worker processed", { exact: false }).waitFor({ timeout: 200_000 });
+  const ocr = phases.getByRole("listitem").filter({ hasText: "Jersey OCR (Florence-2)" });
+  await ocr.getByText(/^(passed|failed)$/).waitFor({ timeout: 250_000 });
+  const recovery = phases.getByRole("listitem").filter({ hasText: "Roster recovery" });
+  await recovery.getByText(/recovery planner|Needs pose data/).waitFor({ timeout: 250_000 });
+  const outcomes = await phases.getByRole("listitem").allTextContents();
+  console.log("Doctor phase outcomes:", outcomes.join("\n"));
+  assert.equal(await batch.getByRole("alert").count(), 0);
+  if (screenshots) {
+    await batch.screenshot({ path: join(screenshots, "doctor-in-app-controls.png") });
+    await phases.screenshot({ path: join(screenshots, "doctor-in-app-phases.png") });
+    await bursts.screenshot({ path: join(screenshots, "doctor-in-app-bursts.png") });
+  }
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByText(/Found 6 photos in/).first().waitFor();
+});

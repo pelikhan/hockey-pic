@@ -42,6 +42,23 @@ The hosted Linux runner uses Chrome's SwiftShader software WebGPU adapter, not a
 
 ### Run Florence on the target device
 
+For an end-to-end spot check, open your photo folder in Studio, then open
+**Doctor** from the Studio header and click **Run pipeline**. Doctor uses the
+open folder, settings, and roster without leaving Studio. It processes up to
+24 photos in filename order, pairs RAW and JPEG files, and limits the
+model-heavy passes to four candidates. Use consecutive originals to see burst timing.
+Doctor checks browser support, secure context, hardware WebGPU, 16-bit shaders,
+and worker and storage APIs. The **Prerequisite checks** section shows its
+status while collapsed; expand it to see fixes or recheck the browser.
+Doctor explains what is blocking a run next to the button and reports which
+phases ran normally, then uses one preview to
+check workers that the batch did not exercise. A worker probe confirms that
+the operation can run, not that it found a player or read a jersey correctly.
+Doctor does not save a Studio session or write to the photos.
+
+With Chrome installed, run `npm run build && node --test tests/doctor.browser.mjs`
+to check the Doctor page with a synthetic six-frame, two-burst batch.
+
 Install Google Chrome and Node 22.18+ and run these commands from the checkout in a desktop session:
 
 ```bash

@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -56,6 +58,7 @@ import { linkedPhoto } from "./components/galleryLink";
 import { useGalleryLink } from "./components/useGalleryLink";
 import { useLatestCallback } from "./components/useLatestCallback";
 import { LearningWorkspace, LearningDetails } from "./components/LearningWorkspace";
+import { ModalDialog } from "./components/ModalDialog";
 import { LearningSession } from "./learning/session";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
 import { computePhotoAutoCrop } from "./lib/smartCrop";
@@ -143,6 +146,7 @@ const ALL_GAMES_ID = "__all_games__";
 const RECENT_PHOTO_COUNT = 10;
 const PROGRESS_INTERVAL_MS = 200;
 const STAGE_SPEEDS_KEY = "stage-speeds";
+const DoctorPage = lazy(() => import("./components/DoctorPage"));
 
 function progressFromResults(photos: readonly PhotoRecord[]): PipelineProgress {
   const count = (has: (photo: PhotoRecord) => boolean) => photos.filter(has).length;
@@ -209,6 +213,7 @@ export function App() {
   const { report: platformReport, isChecking: isCheckingPlatform, recheck } =
     usePlatformGate();
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [doctorOpen, setDoctorOpen] = useState(false);
 
   const [sessionId, setSessionId] = useState<string>(() => `session_${Date.now()}`);
   const [sourceName, setSourceName] = useState<string | null>(null);
@@ -1777,6 +1782,8 @@ export function App() {
           if (enhancedFolder) void handleSave({ photos: rankedOutput.selectedPhotos, destination: enhancedFolder });
         }}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
+        onOpenDoctor={() => setDoctorOpen(true)}
+        doctorBlocked={busy || runInFlight || isSaveBusy ? "Wait for Studio to finish its current operation." : null}
       />
 
       {missingGame || linkedFingerprint ? (
@@ -1966,7 +1973,18 @@ export function App() {
         />
       ) : null}
 
-      {platformReport ? (
+      {doctorOpen ? (
+        <ModalDialog title="Pipeline Doctor" className="sheet--doctor" onClose={() => setDoctorOpen(false)}>
+          <Suspense fallback={<p role="status">Opening Doctor…</p>}>
+            <DoctorPage studio={{
+              handle: sourceDirHandle,
+              assets: assetMap,
+              settings: { pipelineConfig, scoringWeights: weights, portfolioConfig, enhanceCropMode, cropAggressiveness, roster },
+              platform: { report: platformReport, isChecking: isCheckingPlatform, recheck },
+            }} />
+          </Suspense>
+        </ModalDialog>
+      ) : platformReport ? (
         <PlatformGateModal
           report={platformReport}
           isChecking={isCheckingPlatform}

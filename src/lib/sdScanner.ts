@@ -118,6 +118,10 @@ function makeAssetId(stemKey: string): string {
   return `asset_${stemKey.replace(/[^a-z0-9/_-]+/gi, "_")}`;
 }
 
+export function comparePhotoPaths(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+}
+
 async function resolveHandleFileSafe(
   handle: FileSystemFileHandle | undefined,
 ): Promise<File | undefined> {
@@ -191,12 +195,7 @@ async function finalizePairedEntries(
 
   await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
-  assets.sort((a, b) =>
-    a.relativePath.localeCompare(b.relativePath, undefined, {
-      numeric: true,
-      sensitivity: "base",
-    }),
-  );
+  assets.sort((a, b) => comparePhotoPaths(a.relativePath, b.relativePath));
 
   return assets;
 }
@@ -262,6 +261,7 @@ function registerCandidateInPairMap(
 export async function scanDirectoryHandle(
   dirHandle: FileSystemDirectoryHandle,
   onProgress?: (count: number) => void,
+  sample?: { maxPhotos: number; signal: AbortSignal },
 ): Promise<DiscoveredAsset[]> {
   const pairMap = new Map<string, PendingPairEntry>();
 
@@ -284,6 +284,7 @@ export async function scanDirectoryHandle(
     };
 
     for await (const [entryName, entryHandle] of iterateEntries()) {
+      sample?.signal.throwIfAborted();
       if (shouldSkipEntryName(entryName)) {
         continue;
       }
@@ -305,6 +306,15 @@ export async function scanDirectoryHandle(
   };
 
   await walkDirectory(dirHandle, "");
+  if (sample) {
+    sample.signal.throwIfAborted();
+    // Pair and order filenames before opening any files, so only the small sample is read.
+    const path = (entry: PendingPairEntry) => (entry.raster ?? entry.raw)!.relativePath;
+    const first = [...pairMap.values()]
+      .sort((a, b) => comparePhotoPaths(path(a), path(b)))
+      .slice(0, sample.maxPhotos);
+    return finalizePairedEntries(new Map(first.map(entry => [entry.stemKey, entry])));
+  }
   return finalizePairedEntries(pairMap);
 }
 

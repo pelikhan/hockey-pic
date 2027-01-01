@@ -2239,7 +2239,7 @@ export async function runJerseyOcrInference(
       if (decision.resolved) {
         recordConfirmedActiveGoalie(decision.semantic, config, rosterHint);
       }
-      return decision;
+      return { ...decision, inferenceRan: true };
     }
 
     const plans = planJerseyOcrRois(
@@ -2303,7 +2303,7 @@ export async function runJerseyOcrInference(
         });
         if (earlyDecision.resolved) {
           recordConfirmedActiveGoalie(earlyDecision.semantic, config, rosterHint);
-          return earlyDecision;
+          return { ...earlyDecision, inferenceRan: true };
         }
       }
     }
@@ -2320,7 +2320,7 @@ export async function runJerseyOcrInference(
     if (decision.resolved) {
       recordConfirmedActiveGoalie(decision.semantic, config, rosterHint);
     }
-    return decision;
+    return { ...decision, inferenceRan: true };
   });
 }
 
