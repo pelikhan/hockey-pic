@@ -897,6 +897,8 @@ export interface Layer3SemanticAnalysis {
   siglipPromptVersion?: number;
   /** Set when the SigLIP model could not run and the three scores are a pixel estimate. */
   siglipFallbackReason?: string | null;
+  /** Includes successful OCR checks that did not resolve a jersey number. */
+  jerseyOcrChecked?: boolean;
   vlmAnalyzed: boolean;
   detectedPlayers: DetectedJerseyPlayer[];
   /** Structured partial jersey-digit, nameplate, and captaincy observations for roster narrowing & exclusion. */
@@ -1147,6 +1149,16 @@ export interface RankedGameOutput {
   };
 }
 
+export interface ModelLoadDiagnostic {
+  stage: "jersey_ocr" | "siglip";
+  state: "loading" | "ready" | "failed";
+  precision: "fp16" | "fp32";
+  attempt: number;
+  elapsedMs: number;
+  filesLoaded: number;
+  filesStarted: number;
+}
+
 export interface PipelineProgress {
   phase:
     | "idle"
@@ -1193,6 +1205,8 @@ export interface PipelineProgress {
   jerseyOcrPlannedTotal?: number;
   /** Photos where Jersey OCR resolved a confirmed roster player number. */
   jerseyOcrResolved?: number;
+  /** Layer 3 counters now track jersey verification rather than Action, including during pause. */
+  verifyingJerseys?: boolean;
   layer3Completed: number;
   layer3Total: number;
   /** Expected Action finalist budget for full-run time forecasts while Distinct is open. */
@@ -1204,6 +1218,8 @@ export interface PipelineProgress {
   selectedCount: number;
   modelDownloadPercent: number | null;
   activeModelLabel: string | null;
+  modelFailures?: Partial<Record<"jersey_ocr" | "siglip", string>>;
+  modelLoads?: Partial<Record<ModelLoadDiagnostic["stage"], ModelLoadDiagnostic>>;
   startedAtMs: number | null;
   elapsedMs: number;
   errorDetail?: string;
@@ -1517,6 +1533,7 @@ export type InferenceWorkerResponse =
     }
   | {
       type: "model_progress";
+      load?: ModelLoadDiagnostic;
       modelId: string;
       percent: number;
       statusText: string;

@@ -10,7 +10,7 @@ function readRepoFile(...segments: string[]): string {
 }
 
 describe("GitHub Actions CI, Pages deployment, and test-tier config", () => {
-  const workflowFiles = ["ci.yml", "deploy-pages.yml"] as const;
+  const workflowFiles = ["ci.yml", "deploy-pages.yml", "florence-browser.yml"] as const;
 
   it("pins every GitHub Action to a full 40-char commit SHA with version comments", () => {
     const usesRegex = /^\s*-?\s*uses:\s*([^\s#]+)(?:\s+#\s*(\S+))?/gm;
@@ -110,6 +110,6 @@ describe("GitHub Actions CI, Pages deployment, and test-tier config", () => {
 
   it("contains only expected workflow files under .github/workflows", () => {
     const files = fs.readdirSync(workflowsDir).sort();
-    expect(files).toEqual(["ci.yml", "deploy-pages.yml"]);
+    expect(files).toEqual(workflowFiles);
   });
 });

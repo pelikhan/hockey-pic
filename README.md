@@ -14,6 +14,10 @@ Use the gallery's **Assigned** filter to show only photos with a manually assign
 
 For a desktop, Apple Silicon macOS is recommended. WebGPU and the required browser APIs must be available.
 
+If Jersey OCR or Action fails, choose **Report an issue** before starting another run. Review the diagnostics, then open the GitHub draft and add reproduction steps. The report includes the full commit SHA embedded when the website was built. No issue is submitted automatically. Keep photos, player information and paths out of public reports.
+
+For local debugging, filter the browser console for `[hockey-pic]` to see the original WebGPU load error, model and adapter settings. A failed download can occur before GPU initialization.
+
 ## Main features
 
 - **Local-only analysis**: previews, pose detection, semantic ranking, and selected-photo metadata stay in the browser and on folders you choose.

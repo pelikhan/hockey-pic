@@ -6,8 +6,8 @@ export const FUNNEL_STEPS = [
   "pose",
   "player_sharp",
   "distinct",
-  "jersey_ocr",
   "action",
+  "jersey_ocr",
   "selected",
 ] as const;
 export type FunnelStepId = (typeof FUNNEL_STEPS)[number];
@@ -45,10 +45,8 @@ export function funnelDepth(photo: PhotoRecord): number {
   if (!hasPreview(photo) || !photo.layer2) return 0;
   if (isPhotoBlurry(photo)) return 1;
   if (photo.stageStatus === "burst_duplicate") return 2;
-  if (photo.layer3 && photo.layer3.siglipActionScore !== null) {
-    return 5;
-  }
-  return 4;
+  if (photo.layer3?.jerseyOcrChecked || photo.layer3?.vlmAnalyzed) return 5;
+  return photo.layer3?.siglipActionScore != null ? 4 : 3;
 }
 
 /** Includes photos that continued on to later steps. */
@@ -78,9 +76,9 @@ export function currentStepIndex(p: PipelineProgress): number {
       return 2;
     case "grouping_bursts":
       return 3;
-    case "layer3_jersey_ocr":
-      return 4;
     case "layer3_siglip":
+      return 4;
+    case "layer3_jersey_ocr":
     case "layer3_vlm":
     case "roster_recovery":
       return 5;
@@ -96,8 +94,8 @@ export function currentStepIndex(p: PipelineProgress): number {
       ) {
         return 3;
       }
-      if (p.layer3Total > 0) return 5;
-      if ((p.jerseyOcrTotal ?? 0) > 0) return 4;
+      if (p.verifyingJerseys || (p.jerseyOcrTotal ?? 0) > 0) return 5;
+      if (p.layer3Total > 0) return 4;
       if (p.distinctCompleted > 0) return 3;
       if (p.playerSharpTotal > 0) return 2;
       return p.layer2Total > 0 ? 1 : 0;
@@ -131,8 +129,8 @@ export function summarizeFunnel(
     reached[1] = Math.max(reached[1]!, poseLiveKept);
     reached[2] = Math.max(reached[2]!, p.playerSharpSurvivors);
     reached[3] = Math.max(reached[3]!, p.distinctSurvivors);
-    reached[4] = Math.max(reached[4]!, p.jerseyOcrCompleted ?? 0);
-    reached[5] = Math.max(reached[5]!, p.layer3Survivors ?? 0);
+    reached[4] = Math.max(reached[4]!, p.layer3Survivors ?? 0);
+    reached[5] = Math.max(reached[5]!, p.jerseyOcrCompleted ?? 0);
     reached[6] = Math.max(reached[6]!, p.selectedCount);
     for (let i = FUNNEL_STEPS.length - 2; i >= 0; i -= 1) {
       reached[i] = Math.max(reached[i]!, reached[i + 1]!);
@@ -270,6 +268,9 @@ export function summarizeFunnel(
         : { ...base, ...progress, kept: null, dropped: null };
     }
     if (id === "jersey_ocr") {
+      if (status === "current" && (p.verifyingJerseys || p.phase === "layer3_vlm" || p.phase === "roster_recovery")) {
+        return { ...base, done: p.layer3Completed, total: p.layer3Total, kept: reached[i]!, dropped: null };
+      }
       const ocrDone = p.jerseyOcrCompleted ?? 0;
       const ocrTotal = p.jerseyOcrTotal ?? 0;
       const plannedTotal = Math.max(ocrTotal, p.jerseyOcrPlannedTotal ?? 0);
@@ -303,7 +304,7 @@ export function summarizeFunnel(
     if (id === "action") {
       const plannedTotal = Math.max(p.layer3Total, p.layer3PlannedTotal ?? 0);
       const progress =
-        p.layer3Total > 0
+        p.layer3Total > 0 && status !== "done"
           ? { done: p.layer3Completed, total: status === "current" ? plannedTotal : p.layer3Total }
           : null;
       if (status === "current" && progress) {

@@ -1,0 +1,42 @@
+name: Florence browser integration
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/florence-browser.yml"
+      - "tests/florence.browser.mjs"
+      - "src/lib/inferenceStack.ts"
+      - "src/lib/jerseyOcr.ts"
+      - "src/lib/modelCache.ts"
+      - "src/workers/inferenceWorker.ts"
+      - "src/types.ts"
+      - "vite.config.ts"
+      - "package*.json"
+
+permissions: {}
+
+concurrency:
+  group: florence-browser-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  florence:
+    name: Chrome WebGPU (SwiftShader)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci --ignore-scripts --no-audit
+      - run: npm run test:florence:device

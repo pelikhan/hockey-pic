@@ -26,6 +26,7 @@ import type {
   Keypoint2D,
   Layer2PoseAnalysis,
   Layer3SemanticAnalysis,
+  ModelLoadDiagnostic,
   PipelineConfig,
   PoseDetection,
   RosterPlayer,
@@ -89,12 +90,23 @@ export function configureTransformersEnv(): void {
   }
 }
 
+const fetchModelFile = env.fetch;
+env.fetch = async (input, init) => {
+  try {
+    return await fetchModelFile(input, init);
+  } catch (cause) {
+    const url = new URL(input, globalThis.location?.href);
+    throw new Error(`Failed to fetch ${url.hostname}/${url.pathname.split("/").pop()}`, { cause });
+  }
+};
+
 configureTransformersEnv();
 
 export type ModelProgressCallback = (
   modelId: string,
   percent: number,
   statusText: string,
+  load?: ModelLoadDiagnostic,
 ) => void;
 
 export const SIGLIP_PROMPT_VERSION = 5;
@@ -645,7 +657,7 @@ export async function probeWebGpuCapabilities(): Promise<WebGpuCapabilityReport>
     const report: WebGpuCapabilityReport = {
       webgpuAvailable: false,
       fp16Supported: false,
-      adapterDescription: "WebGPU unavailable (WASM fallback)",
+      adapterDescription: "WebGPU unavailable",
       maxBufferSizeMb: null,
     };
     cachedCapabilities = report;
@@ -661,7 +673,7 @@ export async function probeWebGpuCapabilities(): Promise<WebGpuCapabilityReport>
       const report: WebGpuCapabilityReport = {
         webgpuAvailable: false,
         fp16Supported: false,
-        adapterDescription: "No compatible WebGPU adapter found (WASM fallback)",
+        adapterDescription: "No compatible WebGPU adapter found",
         maxBufferSizeMb: null,
       };
       cachedCapabilities = report;
@@ -707,7 +719,7 @@ export async function probeWebGpuCapabilities(): Promise<WebGpuCapabilityReport>
     const report: WebGpuCapabilityReport = {
       webgpuAvailable: false,
       fp16Supported: false,
-      adapterDescription: `WebGPU probe failed (${detail}); using WASM fallback`,
+      adapterDescription: `WebGPU probe failed (${detail})`,
       maxBufferSizeMb: null,
     };
     cachedCapabilities = report;
@@ -1300,54 +1312,79 @@ export async function buildCachedSiglipTextBank(
   }
 }
 
-async function loadSiglipSessionOnce(
+async function loadWebGpuModel<T>(
+  stage: ModelLoadDiagnostic["stage"],
   modelId: string,
-  onProgress?: ModelProgressCallback,
-  allowCpuFallback = true,
-): Promise<SiglipModelSession> {
+  onProgress: ModelProgressCallback | undefined,
+  load: (options: {
+    device: "webgpu";
+    progress_callback?: ProgressCallback;
+    session_options: { executionProviders: ["webgpu"] };
+  }, precision: "fp16" | "fp32") => Promise<T>,
+): Promise<T> {
+  const key = modelFailureKey(stage, modelId);
+  const priorError = failedModelLoads.get(key);
+  if (priorError !== undefined) throw new Error(priorError);
+
+  const label = stage === "siglip" ? "Action" : "Jersey OCR";
   const caps = await getCapabilities();
-  const progress_callback = createProgressBridge(modelId, onProgress);
+  const precision: ModelLoadDiagnostic["precision"] = caps.fp16Supported ? "fp16" : "fp32";
+  const context = { modelId, precision, ...caps, transformers: env.version, runtime: env.backends.onnx.versions };
+  const started = performance.now();
+  let attemptNumber = 0;
+  const files = new Set<string>();
+  const loaded = new Set<string>();
+  const diagnostic = (state: ModelLoadDiagnostic["state"]): ModelLoadDiagnostic => ({
+    stage, state, precision, attempt: attemptNumber,
+    elapsedMs: Math.round(performance.now() - started),
+    filesLoaded: loaded.size, filesStarted: files.size,
+  });
+  const attempt = async () => {
+    attemptNumber++;
+    files.clear();
+    loaded.clear();
+    onProgress?.(modelId, 0, `Starting ${label} WebGPU load`, diagnostic("loading"));
+    if (!caps.webgpuAvailable) throw new Error(`${label} requires WebGPU; CPU fallback is disabled.`);
+    const forward = createProgressBridge(modelId, (id, percent, text) =>
+      onProgress?.(id, percent, text, diagnostic("loading")));
+    console.info(`[hockey-pic] ${label} WebGPU load started`, context, diagnostic("loading"));
+    const session = await load({
+      device: "webgpu",
+      progress_callback(info) {
+        if (info.status === "initiate" || info.status === "done") {
+          files.add(info.file);
+          if (info.status === "done") loaded.add(info.file);
+          console.debug(`[hockey-pic] ${label} ${info.status}: ${info.file}`, diagnostic("loading"));
+        }
+        forward?.(info);
+      },
+      // ORT assigns some shape operations to the host even in a WebGPU session.
+      // Banning those nodes prevents Florence from initializing at all.
+      session_options: { executionProviders: ["webgpu"] },
+    }, precision);
+    const ready = diagnostic("ready");
+    console.info(`[hockey-pic] ${label} WebGPU session ready`, ready);
+    onProgress?.(modelId, 100, `${label} WebGPU session ready`, ready);
+    return session;
+  };
 
-  if (caps.webgpuAvailable) {
+  try {
     try {
-      const classifier = await pipeline(
-        "zero-shot-image-classification",
-        modelId,
-        {
-          device: "webgpu",
-          dtype: caps.fp16Supported ? "fp16" : "fp32",
-          progress_callback,
-        },
-      );
-      capSiglipTokenizerLength(classifier);
-      const fastTextBank = await buildCachedSiglipTextBank(classifier);
-      return { modelId, device: "webgpu", classifier, fastTextBank };
+      return await attempt();
     } catch (err) {
-      if (!allowCpuFallback) throw err;
-      // Fall through to CPU/WASM
+      if (!caps.webgpuAvailable || !hasOtherResidentSessions(stage) || isLikelyNetworkOrNotFoundError(err)) throw err;
+      console.warn(`[hockey-pic] ${label} WebGPU load failed; freeing other models and retrying`, context, err);
+      await unloadOtherSessions(stage);
+      return await attempt();
     }
+  } catch (err) {
+    const failed = diagnostic("failed");
+    console.error(`[hockey-pic] ${label} WebGPU load failed`, context, failed, err);
+    const message = `${label} WebGPU load (${precision}): ${err instanceof Error ? err.message : String(err)}`;
+    failedModelLoads.set(key, message);
+    onProgress?.(modelId, 100, message, failed);
+    throw new Error(message, { cause: err });
   }
-
-  const cpuDevice = defaultCpuFallbackDevice();
-  const classifier = await pipeline(
-    "zero-shot-image-classification",
-    modelId,
-    {
-      device: cpuDevice,
-      dtype: "q8",
-      progress_callback,
-    },
-  ).catch(() =>
-    pipeline("zero-shot-image-classification", modelId, {
-      device: cpuDevice,
-      dtype: "fp32",
-      progress_callback,
-    }),
-  );
-  capSiglipTokenizerLength(classifier);
-  const fastTextBank = await buildCachedSiglipTextBank(classifier);
-
-  return { modelId, device: cpuDevice, classifier, fastTextBank };
 }
 
 async function ensureSiglipSession(
@@ -1358,77 +1395,14 @@ async function ensureSiglipSession(
     return siglipSession;
   }
 
-  const failKey = modelFailureKey("siglip", modelId);
-  const priorError = failedModelLoads.get(failKey);
-  if (priorError !== undefined) {
-    throw new Error(priorError);
-  }
-
   await unloadSiglipSession();
-
-  const canEvictOthers = hasOtherResidentSessions("siglip");
-  try {
-    siglipSession = await loadSiglipSessionOnce(modelId, onProgress, !canEvictOthers);
-    return siglipSession;
-  } catch (err) {
-    if (
-      canEvictOthers &&
-      !isLikelyNetworkOrNotFoundError(err)
-    ) {
-      await unloadOtherSessions("siglip");
-      try {
-        siglipSession = await loadSiglipSessionOnce(modelId, onProgress, true);
-        return siglipSession;
-      } catch (retryErr) {
-        const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
-        failedModelLoads.set(failKey, msg);
-        onProgress?.(modelId, 100, "Unavailable — using fallback");
-        throw retryErr;
-      }
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    failedModelLoads.set(failKey, msg);
-    onProgress?.(modelId, 100, "Unavailable — using fallback");
-    throw err;
-  }
-}
-
-async function loadJerseyOcrSessionOnce(
-  modelId: string,
-  onProgress?: ModelProgressCallback,
-): Promise<JerseyOcrModelSession> {
-  const caps = await getCapabilities();
-  if (!caps.webgpuAvailable) throw new Error("Jersey OCR requires WebGPU; CPU fallback is disabled.");
-
-  const gpuOptions = {
-    device: "webgpu",
-    progress_callback: createProgressBridge(modelId, onProgress),
-    session_options: { extra: { session: { disable_cpu_ep_fallback: "1" } } },
-  } as const;
-
-  if (modelId.toLowerCase().includes("florence-2")) {
-    const [processor, tokenizer] = await Promise.all([
-      AutoProcessor.from_pretrained(modelId, { progress_callback: gpuOptions.progress_callback }),
-      AutoTokenizer.from_pretrained(modelId, { progress_callback: gpuOptions.progress_callback }),
-    ]);
-
-    const model = await Florence2ForConditionalGeneration.from_pretrained(modelId, {
-      ...gpuOptions,
-      dtype: {
-        embed_tokens: caps.fp16Supported ? "fp16" : "fp32",
-        vision_encoder: caps.fp16Supported ? "fp16" : "fp32",
-        encoder_model: "q4",
-        decoder_model_merged: "q4",
-      },
-    });
-    return { kind: "florence2", modelId, model, processor, tokenizer };
-  }
-
-  const recognizer = await pipeline("image-to-text", modelId, {
-    ...gpuOptions,
-    dtype: caps.fp16Supported ? "fp16" : "fp32",
+  siglipSession = await loadWebGpuModel<SiglipModelSession>("siglip", modelId, onProgress, async (options, dtype) => {
+    const classifier = await pipeline("zero-shot-image-classification", modelId, { ...options, dtype });
+    capSiglipTokenizerLength(classifier);
+    const fastTextBank = await buildCachedSiglipTextBank(classifier);
+    return { modelId, device: options.device, classifier, fastTextBank };
   });
-  return { kind: "image_to_text", modelId, recognizer };
+  return siglipSession;
 }
 
 async function ensureJerseyOcrSession(
@@ -1438,40 +1412,31 @@ async function ensureJerseyOcrSession(
   if (jerseyOcrSession && jerseyOcrSession.modelId === modelId) {
     return jerseyOcrSession;
   }
-
-  const failKey = modelFailureKey("jersey_ocr", modelId);
-  const priorError = failedModelLoads.get(failKey);
-  if (priorError !== undefined) {
-    throw new Error(priorError);
-  }
-
   await unloadJerseyOcrSession();
-
-  const canEvictOthers = hasOtherResidentSessions("jersey_ocr");
-  try {
-    jerseyOcrSession = await loadJerseyOcrSessionOnce(modelId, onProgress);
-    return jerseyOcrSession;
-  } catch (err) {
-    if (
-      canEvictOthers &&
-      !isLikelyNetworkOrNotFoundError(err)
-    ) {
-      await unloadOtherSessions("jersey_ocr");
-      try {
-        jerseyOcrSession = await loadJerseyOcrSessionOnce(modelId, onProgress);
-        return jerseyOcrSession;
-      } catch (retryErr) {
-        const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
-        failedModelLoads.set(failKey, msg);
-        onProgress?.(modelId, 100, "Unavailable — falling back to VLM");
-        throw retryErr;
+  jerseyOcrSession = await loadWebGpuModel<JerseyOcrModelSession>(
+    "jersey_ocr", modelId, onProgress, async (options, dtype) => {
+      if (!modelId.toLowerCase().includes("florence-2")) {
+        const recognizer = await pipeline("image-to-text", modelId, { ...options, dtype });
+        return { kind: "image_to_text", modelId, recognizer };
       }
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    failedModelLoads.set(failKey, msg);
-    onProgress?.(modelId, 100, "Unavailable — falling back to VLM");
-    throw err;
-  }
+      const { progress_callback } = options;
+      const [processor, tokenizer] = await Promise.all([
+        AutoProcessor.from_pretrained(modelId, { progress_callback }),
+        AutoTokenizer.from_pretrained(modelId, { progress_callback }),
+      ]);
+      const model = await Florence2ForConditionalGeneration.from_pretrained(modelId, {
+        ...options,
+        dtype: {
+          embed_tokens: dtype,
+          vision_encoder: dtype,
+          encoder_model: "q4",
+          decoder_model_merged: "q4",
+        },
+      });
+      return { kind: "florence2", modelId, model, processor, tokenizer };
+    },
+  );
+  return jerseyOcrSession;
 }
 
 async function loadVlmSessionOnce(

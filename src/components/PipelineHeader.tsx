@@ -27,9 +27,9 @@ import { BackgroundBlurSelect } from "./BackgroundBlurSelect";
 import { CopyButton } from "./CopyButton";
 import { ModalDialog } from "./ModalDialog";
 import { PlatformStatusBar } from "./PlatformGateModal";
+import { GITHUB_REPO_URL, ReportIssue } from "./ReportIssue";
 import { useLatestCallback } from "./useLatestCallback";
 
-export const GITHUB_REPO_URL = "https://github.com/pelikhan/hockey-pic";
 export const PRIVACY_URL = "./privacy.html";
 
 const MPB_SEARCH_PROMPT = `Search MPB US (https://www.mpb.com/en-us/) for these exact used items:
@@ -48,6 +48,8 @@ export interface PipelineHeaderProps {
   platformReport: PlatformGateReport | null;
   isCheckingPlatform?: boolean;
   phase: PipelineProgress["phase"];
+  modelFailures?: PipelineProgress["modelFailures"];
+  modelLoads?: PipelineProgress["modelLoads"];
   isSaving: boolean;
   /** Name of the opened folder or card, for example "EOS_DIGITAL". */
   sourceName?: string | null;
@@ -204,6 +206,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">
             Privacy
           </a>
+          <ReportIssue report={platformReport} phase={phase} modelFailures={props.modelFailures} modelLoads={props.modelLoads} />
         </nav>
         {showGear && (
           <ModalDialog title="Photographic gear" onClose={() => setShowGear(false)}>

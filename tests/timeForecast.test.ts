@@ -89,8 +89,8 @@ describe("time forecast", () => {
     expect(captureBottleneck.seconds.playerSharp).toBeCloseTo(4.4, 5);
     expect(captureBottleneck.stageLeftSeconds.pose).toBe(492);
     expect(captureBottleneck.stageLeftSeconds.playerSharp).toBe(492);
-    expect(captureBottleneck.stageLeftSeconds.jerseyOcr).toBe(492 + captureBottleneck.seconds.jerseyOcr);
-    expect(captureBottleneck.stageLeftSeconds.action).toBe(
+    expect(captureBottleneck.stageLeftSeconds.action).toBe(492 + captureBottleneck.seconds.action);
+    expect(captureBottleneck.stageLeftSeconds.jerseyOcr).toBe(
       492 + captureBottleneck.seconds.jerseyOcr + captureBottleneck.seconds.action,
     );
     expect(captureBottleneck.stageLeftSeconds.jersey).toBe(
@@ -151,6 +151,7 @@ describe("time forecast", () => {
       jerseyOcrCompleted: 100,
     } as const;
     expect(forecast(ocr)!.seconds.jerseyOcr).toBe(20);
+    expect(forecast(ocr)!.seconds.action).toBe(0);
     expect(forecast(ocr)!.seconds.previews).toBe(0);
     expect(forecast(ocr)!.seconds.pose).toBe(0);
     expect(forecast(ocr)!.seconds.playerSharp).toBe(0);

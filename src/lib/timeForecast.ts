@@ -67,8 +67,8 @@ export function forecastRun({
     "layer2_pose",
     "layer2_player_sharp",
     "grouping_bursts",
-    "layer3_jersey_ocr",
     "layer3_siglip",
+    "layer3_jersey_ocr",
     "layer3_vlm",
     "roster_recovery",
     "layer4_ranking",
@@ -114,24 +114,24 @@ export function forecastRun({
     !isBeforeRun && at <= 2 ? Math.max(playerSharpChecked, p.playerSharpCompleted) : playerSharpChecked;
   const rawJerseyOcrCompleted = p.jerseyOcrCompleted ?? 0;
   const rawJerseyOcrTotal = p.jerseyOcrPlannedTotal ?? p.jerseyOcrTotal ?? 0;
-  const jerseyOcrDone = !isBeforeRun && at <= 4 ? Math.max(read, rawJerseyOcrCompleted) : read;
+  const jerseyOcrDone = !isBeforeRun && at <= 5 ? Math.max(read, rawJerseyOcrCompleted) : read;
   const jerseyOcrTotal = !ocrEnabled
     ? 0
-    : at === 4
+    : at === 5
       ? (p.jerseyOcrTotal ?? 0)
       : !isBeforeRun && rawJerseyOcrTotal > 0
         ? rawJerseyOcrTotal
         : Math.min(finalists, Math.max(0, playerSharpTotal - read));
-  const actionDone = !isBeforeRun && at <= 5 ? Math.max(scored, p.layer3Completed) : scored;
+  const actionDone = !isBeforeRun && at <= 4 ? Math.max(scored, p.layer3Completed) : scored;
   const rawActionTotal = p.layer3PlannedTotal ?? p.layer3Total;
   const actionTotal =
-    at === 5 ? p.layer3Total : !isBeforeRun && rawActionTotal > 0 ? rawActionTotal : finalists;
+    at === 4 ? p.layer3Total : !isBeforeRun && rawActionTotal > 0 ? rawActionTotal : finalists;
   const work: Record<TimedStage, number> = {
     previews: left(0, photos.length, p.layer1Completed, measured),
     pose: left(1, poseTotal, p.layer2Completed, poseDone),
     playerSharp: left(2, playerSharpTotal, p.playerSharpCompleted, focusDone),
-    jerseyOcr: ocrEnabled ? left(4, jerseyOcrTotal, rawJerseyOcrCompleted, jerseyOcrDone) : 0,
-    action: left(5, actionTotal, p.layer3Completed, actionDone),
+    action: left(4, actionTotal, p.layer3Completed, actionDone),
+    jerseyOcr: ocrEnabled ? left(5, jerseyOcrTotal, rawJerseyOcrCompleted, jerseyOcrDone) : 0,
     // Recovery is conditional. Once verification starts, use only the active queue.
     jersey: at < 6 ? jerseyLimit : at <= 7 ? Math.max(0, p.layer3Total - p.layer3Completed) : 0,
   };
@@ -145,16 +145,17 @@ export function forecastRun({
   // Capture, Pose, and Player Sharp run concurrently via chunks before the Distinct barrier;
   // only the slowest pre-Distinct stage adds to the total before sequential Layer 3 passes.
   const preDistinctSeconds = Math.max(seconds.previews, seconds.pose, seconds.playerSharp);
-  const afterJerseyOcrSeconds = preDistinctSeconds + seconds.jerseyOcr;
+  const afterActionSeconds = preDistinctSeconds + seconds.action;
+  const afterJerseyOcrSeconds = afterActionSeconds + seconds.jerseyOcr;
+  const totalSeconds = afterJerseyOcrSeconds + seconds.jersey;
   const stageLeftSeconds: Record<TimedStage, number> = {
     previews: seconds.previews,
     pose: Math.max(seconds.previews, seconds.pose),
     playerSharp: preDistinctSeconds,
     jerseyOcr: seconds.jerseyOcr > 0 ? afterJerseyOcrSeconds : 0,
-    action: seconds.action > 0 ? afterJerseyOcrSeconds + seconds.action : 0,
-    jersey: seconds.jersey > 0 ? afterJerseyOcrSeconds + seconds.action + seconds.jersey : 0,
+    action: seconds.action > 0 ? afterActionSeconds : 0,
+    jersey: seconds.jersey > 0 ? totalSeconds : 0,
   };
-  const totalSeconds = afterJerseyOcrSeconds + seconds.action + seconds.jersey;
   return { totalSeconds, seconds, stageLeftSeconds, isRough };
 }
 

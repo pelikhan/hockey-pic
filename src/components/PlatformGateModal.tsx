@@ -16,6 +16,7 @@ import { clearBrowserData } from "../lib/clearBrowserData";
 import { ActionButton } from "./ActionButton";
 import { CopyButton } from "./CopyButton";
 import { ModalDialog } from "./ModalDialog";
+import { ReportIssue } from "./ReportIssue";
 
 const STATUS_TEXT: Record<PlatformCheckStatus, string> = {
   pass: "Passed",
@@ -72,7 +73,7 @@ export function PlatformGateModal({
       statusMessage={isChecking ? "Checking this browser." : summary}
       footer={
         <>
-          {!isBlocking && <ClearDatabasesButton busy={storageBusy || isChecking} />}
+          {isBlocking ? <ReportIssue report={report} phase="idle" /> : <ClearDatabasesButton busy={storageBusy || isChecking} />}
           <ActionButton
             variant="primary"
             icon={

@@ -4,6 +4,7 @@ import type {
 } from "../types";
 import {
   probeWebGpuCapabilities,
+  type ModelProgressCallback,
   runJerseyOcrInference,
   runPoseInference,
   runSiglipEmbeddings,
@@ -20,12 +21,13 @@ export async function handleInferenceWorkerRequest(
   request: InferenceWorkerRequest,
   emit: (response: InferenceWorkerResponse) => void,
 ): Promise<void> {
-  const onProgress = (modelId: string, percent: number, statusText: string) => {
+  const onProgress: ModelProgressCallback = (modelId, percent, statusText, load) => {
     emit({
       type: "model_progress",
       modelId,
       percent,
       statusText,
+      load,
     });
   };
 

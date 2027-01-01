@@ -2212,11 +2212,30 @@ describe("Inference stack environment & worker protocol", () => {
       // Both attempts must target WebGPU — never silently falling back to CPU/WASM while Pose occupied VRAM.
       expect(requestedDevices).toEqual(["webgpu", "webgpu"]);
       for (const [, options] of florenceSpy.mock.calls) {
-        expect(options?.session_options?.extra).toMatchObject({
-          session: { disable_cpu_ep_fallback: "1" },
-        });
+        expect(options?.session_options?.executionProviders).toEqual(["webgpu"]);
       }
       expect(ocr.semantic.detectedPlayers.some((p) => p.jerseyNumber === "14")).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      await probeWebGpuCapabilities();
+      await unloadAllModels();
+    }
+  });
+
+  it("preserves the WebGPU load error for Action instead of attempting a CPU model", async () => {
+    await unloadAllModels();
+    vi.stubGlobal("navigator", {});
+    await probeWebGpuCapabilities();
+    vi.spyOn(RawImage, "fromBlob").mockResolvedValue(
+      new RawImage(new Uint8ClampedArray(64 * 64 * 3), 64, 64, 3),
+    );
+    const progress = vi.fn();
+    try {
+      const scores = await runSiglipZeroShot(new Blob(), DEFAULT_PIPELINE_CONFIG.siglipModelId, progress);
+      expect(scores.siglipFallbackReason).toContain("Action requires WebGPU");
+      expect(progress).toHaveBeenCalledWith(DEFAULT_PIPELINE_CONFIG.siglipModelId, 100, scores.siglipFallbackReason,
+        expect.objectContaining({ stage: "siglip", state: "failed", attempt: 1 }));
     } finally {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();

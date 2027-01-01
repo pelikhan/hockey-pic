@@ -407,7 +407,8 @@ async function runCoverageFixture({
     pauseController: createPauseController().controller,
     onProgress: (p) => progress.push(p),
     onRankedSnapshot: (ranked) => {
-      if (progress.at(-1)?.phase === "layer3_siglip") {
+      const phase = progress.at(-1)?.phase;
+      if (phase === "layer3_jersey_ocr" || phase === "layer3_siglip") {
         provisional = ranked;
         events.push("provisional");
       }
@@ -430,7 +431,9 @@ describe("Final jersey coverage", () => {
   it("checks provisional picks first, stops at coverage, and reuses the results on rerun", async () => {
     const run = await runCoverageFixture({ read: (n) => ({ number: n === 1 ? "14" : "88" }) });
     expect(run.events).toEqual(["provisional", "read", "read"]);
-    expect(run.provisional!.photos.every((p) => p.layer3?.siglipActionScore === 84 && !p.layer3.vlmAnalyzed)).toBe(true);
+    expect(run.provisional!.photos.every((p) =>
+      p.layer3?.siglipActionScore === 84 && p.layer3.jerseyOcrChecked && !p.layer3.vlmAnalyzed,
+    )).toBe(true);
     expect(run.provisional!.selectedPhotos.map((p) => p.id)).toEqual(expect.arrayContaining(run.reads));
     expect(run.progress.filter((p) => p.phase === "layer3_vlm").at(-1))
       .toMatchObject({ layer3Completed: 2, layer3Total: 2 });
@@ -846,7 +849,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
   });
 
-  it("runs fast Jersey OCR strictly after Pose & Eyes and ahead of Action without GPU interleaving", async () => {
+  it("runs Jersey OCR only after Action scoring has drained", async () => {
     const params = await syntheticRun(36);
     const maxBudget = 6;
     const sceneHashes = [
@@ -951,7 +954,6 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       },
     });
 
-    // GPU phases execute in strict non-interleaved order: Pose -> Jersey OCR -> Action (SigLIP) [-> VLM].
     expect(captureAtFirstOcr).toBe(36);
     expect(progressAtFirstOcr).toMatchObject({
       layer2Completed: 36,
@@ -959,26 +961,28 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       distinctCompleted: progressAtFirstOcr?.distinctTotal,
     });
     expect(progressAtFirstOcr?.distinctCompleted).toBeGreaterThan(0);
-    expect(firstOcrOrder).toBeGreaterThan(0);
-    expect(firstSiglipOrder).toBeGreaterThan(firstOcrOrder);
+    expect(firstSiglipOrder).toBeGreaterThan(0);
+    expect(firstOcrOrder).toBeGreaterThan(firstSiglipOrder);
+    expect(progressAtFirstOcr?.layer3Completed).toBe(progressAtFirstOcr?.layer3Total);
+    expect(progressAtFirstOcr?.layer3Completed).toBeGreaterThan(0);
     expect(gpuModelRuns.slice(0, 3)).toEqual([
       "run_layer2_pose",
-      "run_layer3_jersey_ocr",
       "run_layer3_siglip",
+      "run_layer3_jersey_ocr",
     ]);
     // No GPU model may ever appear twice (zero model-switch interleaving).
     expect(new Set(gpuModelRuns).size).toBe(gpuModelRuns.length);
     expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
   });
 
-  it("never interleaves GPU phases (Pose -> Jersey OCR -> Action -> VLM) even when OCR is slow and VLM recovery runs", async () => {
+  it("never interleaves GPU phases (Pose -> Action -> Jersey OCR -> VLM) even when OCR is slow and VLM recovery runs", async () => {
     const params = await syntheticRun(24);
     const gpuTransitions: string[] = [];
     let poseDispatched = 0;
     let poseCompleted = 0;
-    let ocrStartedBeforeAllPosesDone = false;
-    let siglipStartedBeforeOcrDone = false;
-    let vlmStartedBeforeSiglipDone = false;
+    let siglipStartedBeforeAllPosesDone = false;
+    let ocrStartedBeforeSiglipDone = false;
+    let vlmStartedBeforeOcrDone = false;
     let ocrDispatched = 0;
     let ocrCompleted = 0;
     let siglipDispatched = 0;
@@ -1035,16 +1039,16 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
               if (req.type === "run_layer2_pose") {
                 poseDispatched += 1;
               } else if (req.type === "run_layer3_jersey_ocr") {
-                if (poseCompleted < poseDispatched) ocrStartedBeforeAllPosesDone = true;
+                if (siglipCompleted < siglipDispatched) ocrStartedBeforeSiglipDone = true;
                 ocrDispatched += 1;
                 // Simulate slower Florence-2 OCR; must never stall or interleave with Pose.
                 setTimeout(() => base.postMessage(raw), 5);
                 return;
               } else if (req.type === "run_layer3_siglip") {
-                if (ocrCompleted < ocrDispatched) siglipStartedBeforeOcrDone = true;
+                if (poseCompleted < poseDispatched) siglipStartedBeforeAllPosesDone = true;
                 siglipDispatched += 1;
               } else if (req.type === "run_layer3_vlm") {
-                if (siglipCompleted < siglipDispatched) vlmStartedBeforeSiglipDone = true;
+                if (ocrCompleted < ocrDispatched) vlmStartedBeforeOcrDone = true;
               }
               base.postMessage(raw);
             },
@@ -1055,14 +1059,14 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     });
 
     expect(peakGpu).toBe(1);
-    expect(ocrStartedBeforeAllPosesDone).toBe(false);
-    expect(siglipStartedBeforeOcrDone).toBe(false);
-    expect(vlmStartedBeforeSiglipDone).toBe(false);
+    expect(siglipStartedBeforeAllPosesDone).toBe(false);
+    expect(ocrStartedBeforeSiglipDone).toBe(false);
+    expect(vlmStartedBeforeOcrDone).toBe(false);
     // Each GPU model phase runs exactly once in contiguous order with zero model-switch thrashing.
     expect(gpuTransitions).toEqual([
       "run_layer2_pose",
-      "run_layer3_jersey_ocr",
       "run_layer3_siglip",
+      "run_layer3_jersey_ocr",
       "run_layer3_vlm",
     ]);
     expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
@@ -1108,7 +1112,10 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
         },
       },
       onProgress: (p) => {
-        if (p.phase === "complete") finalMessage = p.message;
+        if (p.phase === "complete") {
+          finalMessage = p.message;
+          expect(p.modelFailures?.jersey_ocr).toBe("simulated florence2 OOM");
+        }
         if (p.phase === "layer3_jersey_ocr" || (p.jerseyOcrTotal ?? 0) > 0) {
           ocrProgress.push({
             done: p.jerseyOcrCompleted ?? 0,
@@ -1731,12 +1738,11 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       },
     });
 
-    // Each model must see every photo in one pass: fast Jersey OCR runs ahead of Action,
-    // and Qwen3-VL runs last only for unresolved finalists.
+    // Qwen3-VL runs last only for unresolved finalists.
     expect(modelOrder).toEqual([
       "run_layer2_pose",
-      "run_layer3_jersey_ocr",
       "run_layer3_siglip",
+      "run_layer3_jersey_ocr",
       "run_layer3_vlm",
     ]);
 
@@ -2369,8 +2375,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       "layer2_pose",
       "layer2_player_sharp",
       "grouping_bursts",
-      "layer3_jersey_ocr",
       "layer3_siglip",
+      "layer3_jersey_ocr",
     ]);
 
     // Every posed photo was measured by the Player Sharp worker using pose keypoints
@@ -2949,7 +2955,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
   });
 
-  it("completes Capture ahead of deep multi-window queues and drains Pose, Player Sharp, Distinct, Jersey OCR, and Action", async () => {
+  it("completes Capture ahead of deep multi-window queues and drains Pose, Player Sharp, Distinct, Action, and Jersey OCR", async () => {
     // 60 photos = 5 Capture windows of 12 (exceeds old capacity-2 captureToPoseChannel).
     const params = await syntheticRun(60);
     const previewReads = vi.spyOn(params.hooks.memoryBlobs.previews, "get");

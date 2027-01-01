@@ -14,6 +14,7 @@ import type {
   MetricsWorkerPlayerSharpSuccess,
   MetricsWorkerRequest,
   MetricsWorkerResponse,
+  ModelLoadDiagnostic,
   PipelineConfig,
   RosterPlayer,
   SiglipEmbeddingRequest,
@@ -390,6 +391,7 @@ export class InferenceWorkerClient {
       modelId: string,
       percent: number,
       statusText: string,
+      load?: ModelLoadDiagnostic,
     ) => void,
     private readonly timeoutMs = 240_000,
   ) {}
@@ -407,7 +409,7 @@ export class InferenceWorkerClient {
       const msg = event.data as InferenceWorkerResponse | undefined;
       if (!msg) return;
       if (msg.type === "model_progress") {
-        this.onModelProgress?.(msg.modelId, msg.percent, msg.statusText);
+        this.onModelProgress?.(msg.modelId, msg.percent, msg.statusText, msg.load);
         return;
       }
       const active = this.inFlight;

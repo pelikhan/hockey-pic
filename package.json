@@ -12,6 +12,8 @@
     "test": "vitest run",
     "test:fast": "HOCKEY_PIC_FAST_TESTS=1 vitest run --config vitest.fast.config.ts",
     "test:full": "vitest run",
+    "test:florence": "node --test tests/florence.browser.mjs",
+    "test:florence:device": "vite build && npm run test:florence",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -29,6 +31,7 @@
     "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.15.1",
+    "playwright-core": "1.66.1",
     "typescript": "^5.9.2",
     "typescript-eslint": "^8.77.1-alpha.6",
     "vite": "^7.1.4",

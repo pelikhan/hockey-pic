@@ -342,7 +342,7 @@ describe("filter funnel", () => {
     subjectSharpnessScore: 26,
     playerFocusQuality: "back_focused",
   } as PhotoRecord["layer2"];
-  const semantic = { actions: [], caption: "" } as unknown as PhotoRecord["layer3"];
+  const semantic = { actions: [], caption: "", siglipActionScore: 80 } as unknown as PhotoRecord["layer3"];
   const photos = [
     photo("missingPreview", { stageStatus: "error", layer1: sharp }),
     photo("unreadable", { stageStatus: "error" }),
@@ -374,8 +374,8 @@ describe("filter funnel", () => {
       ["duplicate", "playerBlurry", "posed", "checked", "chosen"],
       ["duplicate", "posed", "checked", "chosen"],
       ["posed", "checked", "chosen"],
-      ["posed", "checked", "chosen"],
       ["checked", "chosen"],
+      ["chosen"],
       ["chosen"],
     ];
     for (const [i, { id, kept }] of steps.entries()) {
@@ -398,11 +398,11 @@ describe("filter funnel", () => {
       "pose",
       "player_sharp",
       "distinct",
-      "jersey_ocr",
       "action",
+      "jersey_ocr",
       "selected",
     ]);
-    expect(steps.map((s) => s.kept)).toEqual([8, 5, 4, 3, 3, 2, 1]);
+    expect(steps.map((s) => s.kept)).toEqual([8, 5, 4, 3, 2, 1, 1]);
     for (const id of FUNNEL_STEPS.slice(1) as DroppableStepId[]) {
       const listed = filterAndSortPhotos(photos, {
         ...DEFAULT_GALLERY_VIEW,
@@ -415,6 +415,19 @@ describe("filter funnel", () => {
       filter: "dropped:player_sharp",
     });
     expect(playerBlurryList.map((p) => p.id)).toEqual(["playerBlurry"]);
+  });
+
+  it("keeps Action complete during jersey reads, including paused verification without fast OCR", () => {
+    const progress = {
+      ...createInitialProgress(8),
+      layer1Completed: 8,
+      layer3Total: 4,
+      layer3Completed: 2,
+      layer3Survivors: 6,
+    };
+    const steps = summarizeFunnel([], { ...progress, phase: "paused", verifyingJerseys: true });
+    expect(steps[4]).toMatchObject({ id: "action", status: "done", kept: 6 });
+    expect(steps[5]).toMatchObject({ id: "jersey_ocr", status: "current", done: 2, total: 4 });
   });
 
   it("counts just the captured subset while the remaining stages run or pause", () => {
@@ -515,7 +528,7 @@ describe("filter funnel", () => {
       jerseyOcrCompleted: 6,
       jerseyOcrResolved: 4,
     });
-    expect(streamedJerseyOcr[4]).toMatchObject({
+    expect(streamedJerseyOcr[5]).toMatchObject({
       id: "jersey_ocr",
       status: "current",
       done: 6,
@@ -524,7 +537,7 @@ describe("filter funnel", () => {
       dropped: null,
       resolved: 4,
     });
-    expect(streamedJerseyOcr[5]).toMatchObject({ id: "action", status: "upcoming", kept: null });
+    expect(streamedJerseyOcr[4]).toMatchObject({ id: "action", status: "upcoming", kept: null });
 
     // A photo resolved by Jersey OCR before SigLIP Action has scored it stays at jersey_ocr depth,
     // and queued-but-not-yet-checked Jersey OCR does not echo Distinct survivors as kept.
@@ -559,7 +572,7 @@ describe("filter funnel", () => {
       jerseyOcrCompleted: 0,
       jerseyOcrResolved: 0,
     });
-    expect(ocrQueuedOnly[4]).toMatchObject({
+    expect(ocrQueuedOnly[5]).toMatchObject({
       id: "jersey_ocr",
       status: "current",
       done: 0,
@@ -567,7 +580,7 @@ describe("filter funnel", () => {
       kept: null,
       resolved: null,
     });
-    expect(ocrQueuedOnly[5]).toMatchObject({ id: "action", status: "upcoming", kept: null });
+    expect(ocrQueuedOnly[4]).toMatchObject({ id: "action", status: "upcoming", kept: null });
 
     const streamedAction = summarizeFunnel([], {
       ...createInitialProgress(100),
@@ -597,7 +610,7 @@ describe("filter funnel", () => {
       kept: 12,
       dropped: 6,
     });
-    expect(streamedAction[5]).toMatchObject({
+    expect(streamedAction[4]).toMatchObject({
       id: "action",
       status: "current",
       done: 6,
@@ -623,7 +636,7 @@ describe("filter funnel", () => {
     });
     expect(pausedWithStreamedAction[0]).toMatchObject({ id: "captured", status: "current" });
     expect(pausedWithStreamedAction[3]).toMatchObject({ id: "distinct", status: "current", done: 18, total: 20 });
-    expect(pausedWithStreamedAction[5]).toMatchObject({ id: "action", status: "current", done: 6, total: 12, kept: 6 });
+    expect(pausedWithStreamedAction[4]).toMatchObject({ id: "action", status: "current", done: 6, total: 12, kept: 6 });
 
     // Interrupted/errored/paused mid-scan before Pose finishes any photo must keep Captured current
     // and Pose upcoming even though layer2Total is precomputed at scan start.
@@ -707,8 +720,8 @@ describe("filter funnel", () => {
     expect(drainingQueues[1]).toMatchObject({ id: "pose", status: "current", done: 45, total: 60 });
     expect(drainingQueues[2]).toMatchObject({ id: "player_sharp", status: "current", done: 30, total: 40 });
     expect(drainingQueues[3]).toMatchObject({ id: "distinct", status: "current", done: 15, total: 25 });
-    expect(drainingQueues[4]).toMatchObject({ id: "jersey_ocr", status: "current", done: 8, total: 12 });
-    expect(drainingQueues[5]).toMatchObject({ id: "action", status: "current", done: 4, total: 12 });
+    expect(drainingQueues[5]).toMatchObject({ id: "jersey_ocr", status: "current", done: 8, total: 12 });
+    expect(drainingQueues[4]).toMatchObject({ id: "action", status: "current", done: 4, total: 12 });
   });
 
   it("places photos on the game timeline and refuses spans of several days", () => {

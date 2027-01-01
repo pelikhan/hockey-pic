@@ -10,6 +10,7 @@ import {
   type PlatformScope,
 } from "../src/lib/platformGate";
 import { PlatformGateModal } from "../src/components/PlatformGateModal";
+import { issueDiagnostics } from "../src/components/ReportIssue";
 import { PipelineHeader, type PipelineHeaderProps } from "../src/components/PipelineHeader";
 import { FunnelTelemetry, type FunnelTelemetryProps } from "../src/components/FunnelTelemetry";
 import { SaveStatus } from "../src/components/SaveStatus";
@@ -278,6 +279,7 @@ describe("Save and import actions", () => {
       expect(markup).toContain(`href="https://github.com/pelikhan/hockey-pic/commit/${sha}"`);
       expect(markup).toContain('title="View published commit 0123456 on GitHub"');
       expect(markup).toContain("<code>0123456</code>");
+      expect(issueDiagnostics({ report: null, phase: "idle" })).toContain(`Commit SHA: ${sha}`);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -327,6 +329,29 @@ describe("Save and import actions", () => {
 });
 
 describe("PlatformGateModal", () => {
+  it("reports GPU checks and failure categories without raw errors or adapter details", async () => {
+    const report = await runPlatformPreflight(chromeScope());
+    const diagnostics = issueDiagnostics({
+      report,
+      phase: "complete",
+      modelLoads: {
+        jersey_ocr: {
+          stage: "jersey_ocr", state: "failed", precision: "fp16",
+          attempt: 2, elapsedMs: 3120, filesStarted: 9, filesLoaded: 6,
+        },
+      },
+      modelFailures: {
+        jersey_ocr: "Failed to fetch huggingface.co/config.json?secret=private",
+        siglip: "WebGPU buffer allocation failed for /private/photo.jpg",
+      },
+    });
+    expect(diagnostics).toContain("Jersey OCR: Hugging Face download failed");
+    expect(diagnostics).toContain("Jersey OCR load: failed, fp16, attempt 2, 6/9 files, 3120 ms");
+    expect(diagnostics).toContain("Action: Memory allocation failed");
+    expect(diagnostics).toContain("shader-f16: true");
+    expect(diagnostics).not.toMatch(/private|metal-3|photo\.jpg|secret/);
+  });
+
   const render = (report: PlatformGateReport) =>
     renderToStaticMarkup(
       createElement(PlatformGateModal, { report, onRecheck: () => {} }),
@@ -345,6 +370,7 @@ describe("PlatformGateModal", () => {
     const html = render(await runPlatformPreflight(withNavigator({ gpu: undefined })));
     expect(html).toContain('aria-modal="true"');
     expect(html).toContain(">Failed<");
+    expect(html).toContain("Report an issue");
     expect(html).toContain(">Passed<");
     expect(html).not.toContain('aria-label="Close"');
   });
