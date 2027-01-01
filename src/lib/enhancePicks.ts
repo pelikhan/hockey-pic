@@ -1,4 +1,11 @@
-import type { EnhancementSource } from "../types";
+import type {
+  BoundingBoxNormalized,
+  EnhancementMetrics,
+  EnhancementPreviewOptions,
+  EnhancementSource,
+  Layer2PoseAnalysis,
+  WhiteBalanceGains,
+} from "../types";
 import { inspectPhotoContainer } from "./canonContainer";
 import { stripFinderPrefix, writeChunksToNewFile } from "./exporter";
 import {
@@ -8,14 +15,30 @@ import {
   percentileFromHistogram,
 } from "./imageMetrics";
 import { isSameFile } from "./photoAnalysis";
-import { computeSmartCrop, normalizedRectToPixelRect } from "./smartCrop";
+import { computeSmartCrop, normalizedRectToPixelRect, type PixelCropRect } from "./smartCrop";
 import { lumaAt } from "./teamJersey";
 
-export interface WhiteBalanceGains {
-  gr: number;
-  gg: number;
-  gb: number;
+export type { EnhancementMetrics, WhiteBalanceGains };
+
+export interface EnhancedPreviewResult {
+  bitmap: ImageBitmap;
+  width: number;
+  height: number;
+  metrics: EnhancementMetrics;
 }
+
+interface ToneCurve {
+  scale: Float32Array;
+  low: number;
+  median: number;
+  high: number;
+  black: number;
+  white: number;
+  gamma: number;
+  contrastStretched: boolean;
+}
+
+const DEFAULT_PREVIEW_MAX_DIM = 2048;
 
 /**
  * Measure rink white-balance gains from bright neutral pixels (ice/boards).
@@ -49,21 +72,7 @@ export function measureRinkWhiteBalance(data: Uint8ClampedArray): WhiteBalanceGa
   return { gr: gain(red), gg: gain(green), gb: gain(blue) };
 }
 
-/** Estimate white balance from rink neutrals, not the average jersey color. */
-export function rebalancePixels(
-  data: Uint8ClampedArray,
-  whiteBalance?: WhiteBalanceGains,
-): void {
-  const histogram = new Uint32Array(256);
-  const stride = 4 * Math.max(1, Math.floor(data.length / (4 * 200_000)));
-  let samples = 0;
-  for (let i = 0; i < data.length; i += stride) {
-    histogram[lumaAt(data, i)]++;
-    samples++;
-  }
-
-  const { gr, gg, gb } = whiteBalance ?? measureRinkWhiteBalance(data);
-
+function buildToneCurve(histogram: Uint32Array, samples: number): ToneCurve {
   // Bounded percentile stretch with a soft toe and shoulder: retain detail
   // beyond both percentiles and don't stretch noise in nearly flat frames.
   const low = percentileFromHistogram(histogram, samples, 0.01);
@@ -71,13 +80,15 @@ export function rebalancePixels(
   const high = percentileFromHistogram(histogram, samples, 0.995);
   const black = low - Math.min(12, low * 0.35);
   const white = high + Math.min(35, high * 0.3, (255 - high) * 0.5);
+  const contrastStretched = high - low >= 32;
   // Lift dark midtones without forcing naturally high-key ice to middle gray.
-  const gamma = median >= 105 ? 1
+  const rawGamma = median >= 105 ? 1
     : Math.max(0.85, Math.log(105 / 255) / Math.log(Math.max(1, median) / 255));
+  const gamma = contrastStretched ? rawGamma : 1;
   const scale = new Float32Array(256);
   scale[0] = 1;
   for (let y = 1; y < 256; y++) {
-    if (high - low < 32) {
+    if (!contrastStretched) {
       scale[y] = 1;
       continue;
     }
@@ -86,6 +97,86 @@ export function rebalancePixels(
       : black + (y - low) * (white - black) / (high - low);
     scale[y] = 255 * (target / 255) ** gamma / y;
   }
+  return { scale, low, median, high, black, white, gamma, contrastStretched };
+}
+
+export function shadowGuardEyeBox(pose: Layer2PoseAnalysis | null | undefined): BoundingBoxNormalized | null {
+  if (!pose?.eyesVisible || pose.fallbackReason ||
+      (pose.faceOrientation !== "frontal" && pose.faceOrientation !== "three_quarter")) return null;
+  return pose.eyeFocusBox;
+}
+
+interface EyeRegion extends PixelCropRect {
+  stride: number;
+}
+
+function eyeRegion(
+  box: BoundingBoxNormalized | null | undefined,
+  width: number,
+  height: number,
+  crop?: PixelCropRect | null,
+): EyeRegion | undefined {
+  if (!box) return;
+  const rect = normalizedRectToPixelRect(box, width, height);
+  if (rect.sw < 12 || rect.sh < 12) return;
+  if (crop && (rect.sx < crop.sx || rect.sy < crop.sy ||
+      rect.sx + rect.sw > crop.sx + crop.sw || rect.sy + rect.sh > crop.sy + crop.sh)) return;
+  return { ...rect, stride: width };
+}
+
+function eyeLight(data: Uint8ClampedArray, { sx, sy, sw, sh, stride }: EyeRegion) {
+  const histogram = new Uint32Array(256);
+  let sum = 0, count = 0;
+  // The pose box includes helmet padding. Meter the central eye band rather than the shell.
+  for (let y = Math.round(sh * 0.3); y < Math.round(sh * 0.7); y++) {
+    for (let x = Math.round(sw * 0.2); x < Math.round(sw * 0.8); x++) {
+      const luma = lumaAt(data, ((sy + y) * stride + sx + x) * 4);
+      histogram[luma]++;
+      sum += luma;
+      count++;
+    }
+  }
+  return { mean: sum / count, p90: percentileFromHistogram(histogram, count, 0.9) };
+}
+
+function smoothStep(value: number): number {
+  const t = Math.max(0, Math.min(1, value));
+  return t * t * (3 - 2 * t);
+}
+
+function guardEyeShadows(data: Uint8ClampedArray, region: EyeRegion, before: ReturnType<typeof eyeLight>) {
+  const after = eyeLight(data, region);
+  // Match the player exposure meter's 120 highlight threshold. Fade in over a five-level loss.
+  const gain = 0.25 * smoothStep((120 - Math.max(before.p90, after.p90)) / 40) *
+    smoothStep((before.mean - after.mean) / 5);
+  if (!gain) return;
+  const { sx, sy, sw, sh, stride } = region;
+  for (let y = 0; y < sh; y++) {
+    const dy = (2 * y + 1) / sh - 1;
+    for (let x = 0; x < sw; x++) {
+      const dx = (2 * x + 1) / sw - 1;
+      const radius = Math.sqrt(dx * dx + dy * dy);
+      if (radius >= 1) continue;
+      const i = ((sy + y) * stride + sx + x) * 4;
+      const luma = lumaAt(data, i);
+      const lift = gain * smoothStep((1 - radius) / 0.43) *
+        smoothStep(luma / 35) * smoothStep((155 - luma) / 65);
+      const factor = Math.min(1 + lift, 255 / Math.max(1, data[i], data[i + 1], data[i + 2]));
+      data[i] *= factor;
+      data[i + 1] *= factor;
+      data[i + 2] *= factor;
+    }
+  }
+}
+
+function applyRebalance(
+  data: Uint8ClampedArray,
+  whiteBalance: WhiteBalanceGains,
+  scale: Float32Array,
+  eyes?: EyeRegion,
+): void {
+  const before = eyes && eyeLight(data, eyes);
+  const { gr, gg, gb } = whiteBalance;
   for (let i = 0; i < data.length; i += 4) {
     const y = lumaAt(data, i);
     // Fade out color correction near clipped white, where no cast can be measured.
@@ -98,6 +189,129 @@ export function rebalancePixels(
     data[i] = r * factor;
     data[i + 1] = g * factor;
     data[i + 2] = b * factor;
+  }
+  if (eyes && before && before.p90 < 120) guardEyeShadows(data, eyes, before);
+}
+
+/** Estimate white balance from rink neutrals, not the average jersey color. */
+export function rebalancePixels(
+  data: Uint8ClampedArray,
+  whiteBalance?: WhiteBalanceGains,
+  eyes?: EyeRegion,
+): void {
+  const histogram = new Uint32Array(256);
+  const stride = 4 * Math.max(1, Math.floor(data.length / (4 * 200_000)));
+  let samples = 0;
+  for (let i = 0; i < data.length; i += stride) {
+    histogram[lumaAt(data, i)]++;
+    samples++;
+  }
+
+  const wb = whiteBalance ?? measureRinkWhiteBalance(data);
+  const curve = buildToneCurve(histogram, samples);
+  applyRebalance(data, wb, curve.scale, eyes);
+}
+
+/**
+ * Rebalance a full-frame RGBA buffer in place using the exact export enhancement
+ * math: rink white balance measured on the full frame, and the tone curve
+ * measured on `cropRect` when an active crop reduces the frame. Both paths
+ * meter the same eye region in oriented image coordinates.
+ */
+export function enhanceFramePixels(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  cropRect?: BoundingBoxNormalized | null,
+  eyeBox?: BoundingBoxNormalized | null,
+): EnhancementMetrics {
+  const whiteBalance = measureRinkWhiteBalance(data);
+  const histogram = new Uint32Array(256);
+  let samples = 0;
+
+  const cropPixels = cropRect ? normalizedRectToPixelRect(cropRect, width, height) : null;
+  if (cropPixels && (cropPixels.sw < width || cropPixels.sh < height)) {
+    const { sx, sy, sw, sh } = cropPixels;
+    const cropPixelCount = sw * sh;
+    const pixelStride = Math.max(1, Math.floor(cropPixelCount / 200_000));
+    for (let p = 0; p < cropPixelCount; p += pixelStride) {
+      const row = sy + Math.floor(p / sw);
+      const col = sx + (p % sw);
+      histogram[lumaAt(data, (row * width + col) * 4)]++;
+      samples++;
+    }
+  } else {
+    const stride = 4 * Math.max(1, Math.floor(data.length / (4 * 200_000)));
+    for (let i = 0; i < data.length; i += stride) {
+      histogram[lumaAt(data, i)]++;
+      samples++;
+    }
+  }
+
+  const curve = buildToneCurve(histogram, samples);
+  applyRebalance(data, whiteBalance, curve.scale, eyeRegion(eyeBox, width, height, cropPixels));
+  return {
+    whiteBalance,
+    low: curve.low,
+    median: curve.median,
+    high: curve.high,
+    black: curve.black,
+    white: curve.white,
+    gamma: curve.gamma,
+    contrastStretched: curve.contrastStretched,
+  };
+}
+
+export function formatWhiteBalanceSummary(wb: WhiteBalanceGains): string {
+  const pct = (gain: number) => Math.round((gain - 1) * 100);
+  const r = pct(wb.gr);
+  const g = pct(wb.gg);
+  const b = pct(wb.gb);
+  if (r === 0 && g === 0 && b === 0) return "Neutral";
+  const signed = (n: number) => (n > 0 ? `+${n}%` : `${n}%`);
+  return `R ${signed(r)} · G ${signed(g)} · B ${signed(b)}`;
+}
+
+async function decodeOrientedBitmap(blob: Blob): Promise<ImageBitmap> {
+  try {
+    return await createImageBitmap(blob, { imageOrientation: "from-image" });
+  } catch {
+    return createImageBitmap(blob);
+  }
+}
+
+/**
+ * Decode an oriented photo blob and apply the export enhancement pipeline into
+ * an `ImageBitmap` sized for fast, sharp display in the Loupe preview.
+ */
+export async function createEnhancedPreview(
+  blob: Blob,
+  options?: EnhancementPreviewOptions,
+): Promise<EnhancedPreviewResult> {
+  const bitmap = await decodeOrientedBitmap(blob);
+  try {
+    const maxDim = options?.maxDim ?? DEFAULT_PREVIEW_MAX_DIM;
+    const scale = Math.min(1, maxDim / Math.max(1, bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const { canvas, ctx } = createCanvasSurface(width, height);
+    try {
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      const frame = ctx.getImageData(0, 0, width, height);
+      const metrics = enhanceFramePixels(frame.data, width, height, options?.cropRect, options?.eyeBox);
+      ctx.putImageData(frame, 0, 0);
+      const outBitmap =
+        typeof OffscreenCanvas !== "undefined" &&
+        canvas instanceof OffscreenCanvas &&
+        typeof canvas.transferToImageBitmap === "function"
+          ? canvas.transferToImageBitmap()
+          : await createImageBitmap(canvas);
+      return { bitmap: outBitmap, width, height, metrics };
+    } finally {
+      canvas.width = 0;
+    }
+  } finally {
+    bitmap.close();
   }
 }
 
@@ -269,14 +483,18 @@ async function enhancedJpeg(
       : null;
 
     if (decision?.applied) {
-      const { sx, sy, sw, sh } = normalizedRectToPixelRect(
+      const crop = normalizedRectToPixelRect(
         decision.rect,
         canvas.width,
         canvas.height,
       );
+      const { sx, sy, sw, sh } = crop;
       if (sw < canvas.width || sh < canvas.height) {
         const cropped = ctx.getImageData(sx, sy, sw, sh);
-        rebalancePixels(cropped.data, whiteBalance);
+        const eyes = eyeRegion(source.eyeBox, canvas.width, canvas.height, crop);
+        rebalancePixels(cropped.data, whiteBalance, eyes && {
+          ...eyes, sx: eyes.sx - sx, sy: eyes.sy - sy, stride: sw,
+        });
         const target = createCanvasSurface(sw, sh);
         try {
           target.ctx.putImageData(cropped, 0, 0);
@@ -291,7 +509,7 @@ async function enhancedJpeg(
       }
     }
 
-    rebalancePixels(fullFrame.data, whiteBalance);
+    rebalancePixels(fullFrame.data, whiteBalance, eyeRegion(source.eyeBox, canvas.width, canvas.height));
     ctx.putImageData(fullFrame, 0, 0);
     return {
       blob: await encodeOrientedJpeg(canvas, canvas.width, canvas.height, 0.95),

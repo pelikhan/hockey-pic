@@ -5,6 +5,7 @@ import type {
   HockeyPoseArchetype,
   Keypoint2D,
   Layer2PoseAnalysis,
+  OffBalanceCue,
   PlayerFocusQuality,
   PoseArchetypeScores,
   PoseDetection,
@@ -2472,6 +2473,7 @@ export function evaluateHockeyPoseArchetypes(
   poseArchetype: HockeyPoseArchetype;
   poseScores: PoseArchetypeScores;
   poseAestheticScore: number;
+  offBalance?: OffBalanceCue;
 } {
   const safeW = imageWidth > 0 ? imageWidth : 1000;
   const safeH = imageHeight > 0 ? imageHeight : 1000;
@@ -2824,6 +2826,38 @@ export function evaluateHockeyPoseArchetypes(
     poseArchetype = "gliding_upright";
   }
 
+  // A deep skating lean alone is normal. Look for a glove catching the fall or
+  // arms flung apart with one skate high even before vertical support collapses.
+  let offBalance: OffBalanceCue | undefined;
+  if (
+    shoulderMid && hipMid && bothAnkles &&
+    Math.max(lShoulder.score, rShoulder.score) >= 0.5 &&
+    Math.max(lHip.score, rHip.score) >= 0.5 &&
+    Math.min(lAnkle.score, rAnkle.score) >= 0.4 &&
+    goalieSave < 55 && celebration < 60
+  ) {
+    const possibleContact = collision >= 45;
+    const bracing = [lWrist, rWrist].some(
+      (w) => ok(w, 0.5) && w.y >= Math.max(lAnkle.y, rAnkle.y) - torsoLen * 0.25,
+    );
+    const armsApart =
+      ok(lWrist, 0.5) && ok(rWrist, 0.5) &&
+      Math.abs(lWrist.x - rWrist.x) > 1.6 * torsoLen &&
+      Math.min(lWrist.y, rWrist.y) < shoulderMid.y;
+    if (poseScores.flying >= 65) {
+      offBalance = { kind: "airborne", score: poseScores.flying, possibleContact };
+    } else if (poseScores.falling >= 50) {
+      offBalance = { kind: "fall", score: poseScores.falling, possibleContact };
+    } else if (torsoAngleDeg >= 45 && bracing) {
+      offBalance = { kind: "bracing", score: roundScore(torsoAngleDeg), possibleContact };
+    } else if (
+      torsoAngleDeg >= 32 && armsApart &&
+      Math.abs(lAnkle.y - rAnkle.y) >= 0.8 * torsoLen
+    ) {
+      offBalance = { kind: "stumble", score: roundScore(30 + torsoAngleDeg), possibleContact };
+    }
+  }
+
   // Distinct hockey-photojournalism aesthetic tiers per pose archetype
   let aestheticRaw: number;
   switch (poseArchetype) {
@@ -2866,6 +2900,7 @@ export function evaluateHockeyPoseArchetypes(
   return {
     poseArchetype,
     poseScores,
+    ...(offBalance ? { offBalance } : {}),
     poseAestheticScore: roundScore(aestheticRaw, 0, 100),
   };
 }
@@ -3042,7 +3077,7 @@ export function evaluatePoseAndFraming(
     imageHeight,
   );
 
-  const { poseArchetype, poseScores, poseAestheticScore } =
+  const { poseArchetype, poseScores, poseAestheticScore, offBalance } =
     evaluateHockeyPoseArchetypes(
       primaryBox,
       normalizedKeypoints,
@@ -3215,6 +3250,7 @@ export function evaluatePoseAndFraming(
       jerseyColor,
       shootingReachScore: poseScores.shootingReach,
       goalieSaveScore: poseScores.goalieSave,
+      ...(offBalance ? { offBalance } : {}),
       facingDirX: computeFacingDirectionX(normalizedKeypoints, primaryBox, imgAspect),
       sharpnessPreview:
         sharpnessEval.playerSharpnessScore ?? sharpnessEval.subjectSharpnessScore ?? null,
@@ -3250,6 +3286,7 @@ export function evaluatePoseAndFraming(
         jerseyColor: secJersey,
         shootingReachScore: secArchetypes.poseScores.shootingReach,
         goalieSaveScore: secArchetypes.poseScores.goalieSave,
+        ...(secArchetypes.offBalance ? { offBalance: secArchetypes.offBalance } : {}),
         facingDirX: computeFacingDirectionX(kps, box, imgAspect),
       };
     }),

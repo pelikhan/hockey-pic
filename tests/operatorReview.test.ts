@@ -10,7 +10,7 @@ import {
   summarizeFunnel,
   type DroppableStepId,
 } from "../src/components/filterFunnel";
-import { LoupeModal } from "../src/components/LoupeModal";
+import { LoupeModal, computeEnhanceClipPercent } from "../src/components/LoupeModal";
 import {
   countByFilter,
   DEFAULT_GALLERY_VIEW,
@@ -92,7 +92,7 @@ describe("shareable gallery links", () => {
     expect(parseGalleryLink("#team=14UAA")).toEqual({
       team: "14UAA", filter: "selected", sort: "rank", game: null, photo: null,
     });
-    for (const filter of ["distinct", "pose", "player_sharp", "jersey"]) {
+    for (const filter of ["distinct", "pose", "player_sharp", "jersey", "off_balance"]) {
       expect(parseGalleryLink(`#team=14UAA&filter=${filter}`)?.filter).toBe(filter);
     }
     for (const hash of [
@@ -874,5 +874,58 @@ describe("preview pane main player ID assignment", () => {
     expect(html).toContain("#14 Claire Tremblay");
     expect(html).toContain("Main player · #99");
     expect(html).toContain('aria-label="Reset main player to automatic detection"');
+    expect(html).toMatch(/aria-keyshortcuts="E"[^>]*aria-pressed="true"[^>]*>.*Enhance preview/);
+    expect(html).toContain("Enhanced preview");
+    expect(html).toContain("Enhancement preview");
+    expect(html).toMatch(/<input type="checkbox" checked=""\/>Preview export enhancements/);
+    expect(html).toContain('aria-label="Before and after view"');
+    expect(html).toMatch(/aria-pressed="true">Split<\/button>/);
+  });
+
+  it("maps before/after split percentages accurately in unzoomed and Zoom-to-Eyes coordinates", () => {
+    const eyeBox = { x1: 0.2, y1: 0.2, x2: 0.3, y2: 0.3 }; // cx = 0.25
+
+    expect(
+      computeEnhanceClipPercent({
+        splitPercent: 35,
+        zoomed: false,
+        eyeBox,
+        natural: { width: 1500, height: 1000 },
+        stageSize: { width: 1000, height: 800 },
+      }),
+    ).toBe(35);
+
+    expect(
+      computeEnhanceClipPercent({
+        splitPercent: -10,
+        zoomed: false,
+        eyeBox: null,
+        natural: null,
+        stageSize: null,
+      }),
+    ).toBe(0);
+
+    // At 50% stage split while zoomed on eyes (cx = 0.25), the seam passes right through cx.
+    expect(
+      computeEnhanceClipPercent({
+        splitPercent: 50,
+        zoomed: true,
+        eyeBox,
+        natural: { width: 1500, height: 1000 },
+        stageSize: { width: 1000, height: 800 },
+      }),
+    ).toBeCloseTo(25, 5);
+
+    // Portrait photo (ratio 2/3) inside 1000x750 stage has canvasWidth = 500 (stageToCanvasWidth = 2).
+    // At 25% stage split with cx = 0.5 and EYE_ZOOM = 4: u = 0.5 + (-0.25 * 2) / 4 = 0.375 -> 37.5%.
+    expect(
+      computeEnhanceClipPercent({
+        splitPercent: 25,
+        zoomed: true,
+        eyeBox: { x1: 0.45, y1: 0.2, x2: 0.55, y2: 0.3 },
+        natural: { width: 1000, height: 1500 },
+        stageSize: { width: 1000, height: 750 },
+      }),
+    ).toBeCloseTo(37.5, 5);
   });
 });

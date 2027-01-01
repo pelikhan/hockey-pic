@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { droppedAt, funnelDepth } from "../src/components/filterFunnel";
-import { isRejected } from "../src/components/photoPresentation";
+import {
+  countByFilter, DEFAULT_GALLERY_VIEW, filterAndSortPhotos, isRejected,
+} from "../src/components/photoPresentation";
+import { generateXmpSidecar, selectPhotosForExportScope } from "../src/lib/exporter";
+import { selectGamePortfolio } from "../src/lib/portfolioRanker";
 import { assignBursts } from "../src/lib/sdScanner";
 import {
   computePreSemanticPriority,
@@ -10,7 +14,9 @@ import {
   selectRecoveryCandidates,
 } from "../src/pipeline/recoveryPlanner";
 import { ThumbnailObjectUrlCache } from "../src/pipeline/thumbnailCache";
-import type { FramingType, PhotoRecord, RosterCoverageSummary } from "../src/types";
+import {
+  DEFAULT_PORTFOLIO_CONFIG, type FramingType, type PhotoRecord, type RosterCoverageSummary,
+} from "../src/types";
 
 function makePhoto(
   id: string,
@@ -127,6 +133,64 @@ function makePhoto(
     selectionReason: "not_selected",
   };
 }
+
+describe("Off balance", () => {
+  function slip(id: string, injury = 5, foul = 5) {
+    const photo = makePhoto(id, { hasLayer3: true, jerseyNumber: "9" });
+    photo.layer2!.candidatePoses = [{
+      detectionIndex: 1, score: 0.85, box: { x1: 0.1, x2: 0.5, y1: 0.5, y2: 0.7 },
+      offBalance: { kind: "airborne", score: 85, possibleContact: false },
+    }];
+    photo.layer3!.siglipMoments = {
+      effortScore: 20, goalieSaveScore: 10, netActionScore: 5, reactionScore: 5,
+      offBalance: { lossOfControl: 81, injury, foul },
+    };
+    photo.finalScore = 95;
+    return photo;
+  }
+
+  it("requires both pose and scene evidence, even for favorites and later jersey reads", () => {
+    const controlled = slip("controlled");
+    controlled.layer3!.siglipMoments!.offBalance!.lossOfControl = 21;
+    const save = slip("save");
+    save.layer3!.actions = ["goalie_save"];
+    const contact = slip("contact");
+    contact.layer2!.candidatePoses![0].offBalance!.possibleContact = true;
+    const fallback = slip("fallback");
+    fallback.layer3!.siglipFallbackReason = "pixel estimate";
+    const rejected = slip("rejected");
+    rejected.operatorDecision = "reject";
+    const photos = [
+      slip("clean"), controlled, save, contact, fallback, rejected, makePhoto("ordinary"),
+      slip("injury", 78), slip("foul", 5, 75), slip("uncertain", 35),
+    ];
+    expect(countByFilter(photos).off_balance).toBe(1);
+    const view = { ...DEFAULT_GALLERY_VIEW, filter: "off_balance", query: "airborne" } as const;
+    expect(filterAndSortPhotos(photos, view).map((p) => p.id)).toEqual(["clean"]);
+    photos[0].operatorDecision = "pick";
+    photos[0].layer3!.caption = "A player is tripped from behind.";
+    expect(filterAndSortPhotos(photos, view)).toEqual([]);
+  });
+
+  it("withholds concerning or unassessed falls from roster picks and alternates without overriding a favorite", () => {
+    const unscored = slip("unscored");
+    unscored.layer3 = null;
+    const favorite = slip("favorite", 5, 85);
+    favorite.operatorDecision = "pick";
+    const ranked = selectGamePortfolio(
+      [slip("injury", 80), slip("foul", 5, 75), unscored],
+      [{ jerseyNumber: "9", playerName: "Sample", team: "Sno-King 14UAA" }],
+      DEFAULT_PORTFOLIO_CONFIG, "Sno-King 14UAA",
+    );
+    expect(ranked.selectedPhotos).toEqual([]);
+    expect(ranked.rosterCoverage[0].candidateCount).toBe(0);
+    expect(selectPhotosForExportScope(ranked.photos, "selected_plus_alternates")).toEqual([]);
+    expect(generateXmpSidecar(ranked.photos[0])).toContain('xmp:Rating="1"');
+    const manual = selectGamePortfolio([favorite, slip("clean")], [], DEFAULT_PORTFOLIO_CONFIG, "");
+    expect(manual.selectedPhotos.map((p) => p.id)).toEqual(["favorite", "clean"]);
+    expect(countByFilter(manual.photos).off_balance).toBe(1);
+  });
+});
 
 describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
   it("evicts oldest non-protected object URLs when capacity is exceeded", () => {
@@ -337,5 +401,20 @@ describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
     expect(ids).toContain("actionShooter");
     expect(ids).not.toContain("noKpCue");
     expect(ids).not.toContain("blurryShooter");
+
+    const fall = makePhoto("fall", { eyesVisible: false, faceEyeScore: 10 });
+    fall.layer2 = {
+      ...fall.layer2!, primaryKeypoints: genuineKeypoints, playerSharpnessScore: 70,
+      poseScores: { ...shooter.layer2!.poseScores!, shootingReach: 0, falling: 80 },
+      candidatePoses: [{
+        detectionIndex: 0, score: 0.92, box: fall.layer2!.primarySubjectBox!,
+        offBalance: { kind: "fall", score: 80, possibleContact: false },
+      }],
+    };
+    const reserved = selectPreSiglipCandidates([...pool, fall], 10);
+    expect(reserved).toHaveLength(10);
+    expect(reserved).toContain(fall);
+    fall.layer2.candidatePoses![0].offBalance!.possibleContact = true;
+    expect(selectPreSiglipCandidates([...pool, fall], 10)).not.toContain(fall);
   });
 });

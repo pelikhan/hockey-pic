@@ -3,6 +3,7 @@ import type {
   ComputeWorkerRequest,
   ComputeWorkerResponse,
   DiscoveredAsset,
+  EnhancementPreviewOptions,
   PhotoRecord,
   PlayerPoseCorpus,
   PortfolioConfig,
@@ -15,8 +16,11 @@ import type {
 } from "../types";
 import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
+import { shadowGuardEyeBox, type EnhancedPreviewResult } from "./enhancePicks";
 import { selectPhotosForExportScope } from "./exporter";
 import { buildSmartCropInput } from "./smartCrop";
+
+type PreviewParams = EnhancementPreviewOptions & { blob: Blob };
 
 interface ProgressCallbacks {
   onScanProgress?: (count: number) => void;
@@ -79,6 +83,14 @@ export class ComputeWorkerClient {
       resolve: (ranked: RankedGameOutput) => void;
       reject: (err: Error) => void;
     }>;
+  } | null = null;
+
+  // Latest-wins coalescing for interactive Loupe enhancement previews
+  private enhancePreviewInFlight = false;
+  private latestQueuedEnhancePreview: {
+    params: PreviewParams;
+    resolve: (result: EnhancedPreviewResult | null) => void;
+    reject: (err: Error) => void;
   } | null = null;
 
   constructor(
@@ -328,6 +340,68 @@ export class ComputeWorkerClient {
       });
   }
 
+  async enhancePreview(params: PreviewParams): Promise<EnhancedPreviewResult> {
+    const res = await this.send<
+      Extract<ComputeWorkerResponse, { type: "enhance_preview_result" }>
+    >((requestId) => ({
+      type: "enhance_preview",
+      requestId,
+      blob: params.blob,
+      cropRect: params.cropRect ?? null,
+      eyeBox: params.eyeBox,
+      ...(params.maxDim !== undefined ? { maxDim: params.maxDim } : {}),
+    }));
+    return {
+      bitmap: res.bitmap,
+      width: res.width,
+      height: res.height,
+      metrics: res.metrics,
+    };
+  }
+
+  /**
+   * Coalesced latest-wins enhancement preview for rapid Loupe navigation.
+   * Superseded queued requests resolve immediately with `null` so only the
+   * most recent photo/crop runs after the active worker job finishes.
+   */
+  enhancePreviewLatest(params: PreviewParams): Promise<EnhancedPreviewResult | null> {
+    if (this.disposed) {
+      return Promise.reject(new Error("ComputeWorkerClient has been terminated"));
+    }
+    if (!this.enhancePreviewInFlight) {
+      this.enhancePreviewInFlight = true;
+      return this.enhancePreview(params).finally(() => {
+        this.enhancePreviewInFlight = false;
+        this.flushLatestQueuedEnhancePreview();
+      });
+    }
+
+    return new Promise<EnhancedPreviewResult | null>((resolve, reject) => {
+      if (this.latestQueuedEnhancePreview) {
+        this.latestQueuedEnhancePreview.resolve(null);
+      }
+      this.latestQueuedEnhancePreview = { params, resolve, reject };
+    });
+  }
+
+  private flushLatestQueuedEnhancePreview(): void {
+    if (this.disposed || this.enhancePreviewInFlight || !this.latestQueuedEnhancePreview) {
+      return;
+    }
+    const next = this.latestQueuedEnhancePreview;
+    this.latestQueuedEnhancePreview = null;
+    this.enhancePreviewInFlight = true;
+    void this.enhancePreview(next.params)
+      .then(
+        (result) => next.resolve(result),
+        (err) => next.reject(err instanceof Error ? err : new Error(String(err))),
+      )
+      .finally(() => {
+        this.enhancePreviewInFlight = false;
+        this.flushLatestQueuedEnhancePreview();
+      });
+  }
+
   async enhancePicks({
     photos,
     assetMap,
@@ -376,6 +450,7 @@ export class ComputeWorkerClient {
               fileSize,
               lastModified,
               rank: photo.selectionRank ?? photo.globalRank,
+              eyeBox: shadowGuardEyeBox(photo.layer2),
               ...(crop ? { crop } : {}),
             },
           }));
@@ -451,6 +526,10 @@ export class ComputeWorkerClient {
       }
       this.latestQueuedRank = null;
     }
+    if (this.latestQueuedEnhancePreview) {
+      this.latestQueuedEnhancePreview.reject(err);
+      this.latestQueuedEnhancePreview = null;
+    }
     if (this.worker) {
       try {
         this.worker.terminate();
@@ -463,10 +542,22 @@ export class ComputeWorkerClient {
 }
 
 let sharedComputeWorkerClient: ComputeWorkerClient | null = null;
+let previewEnhancementWorkerClient: ComputeWorkerClient | null = null;
 
 export function getSharedComputeWorkerClient(): ComputeWorkerClient {
   if (!sharedComputeWorkerClient) {
     sharedComputeWorkerClient = new ComputeWorkerClient();
   }
   return sharedComputeWorkerClient;
+}
+
+/**
+ * Dedicated lazy compute worker for Loupe enhancement previews so scrubbing
+ * through photos never waits behind directory scans, ranking, or metadata saves.
+ */
+export function getPreviewEnhancementWorkerClient(): ComputeWorkerClient {
+  if (!previewEnhancementWorkerClient) {
+    previewEnhancementWorkerClient = new ComputeWorkerClient();
+  }
+  return previewEnhancementWorkerClient;
 }
