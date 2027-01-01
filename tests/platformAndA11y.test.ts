@@ -334,12 +334,19 @@ describe("PlatformGateModal", () => {
     const diagnostics = issueDiagnostics({
       report,
       phase: "complete",
+      modelLoads: {
+        jersey_ocr: {
+          stage: "jersey_ocr", state: "failed", precision: "fp16",
+          attempt: 2, elapsedMs: 3120, filesStarted: 9, filesLoaded: 6,
+        },
+      },
       modelFailures: {
         jersey_ocr: "Failed to fetch huggingface.co/config.json?secret=private",
         siglip: "WebGPU buffer allocation failed for /private/photo.jpg",
       },
     });
     expect(diagnostics).toContain("Jersey OCR: Hugging Face download failed");
+    expect(diagnostics).toContain("Jersey OCR load: failed, fp16, attempt 2, 6/9 files, 3120 ms");
     expect(diagnostics).toContain("Action: Memory allocation failed");
     expect(diagnostics).toContain("shader-f16: true");
     expect(diagnostics).not.toMatch(/private|metal-3|photo\.jpg|secret/);

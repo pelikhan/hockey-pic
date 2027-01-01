@@ -718,7 +718,6 @@ export async function runLayeredPipeline(
       if (!focusDone) return "layer2_player_sharp";
       return "grouping_bursts";
     };
-    const jerseyOcrAttemptedIds = new Set<string>();
     let jerseyOcrResolvedCount = workingPhotos.filter((photo) => photo.layer3?.vlmAnalyzed).length;
 
     let layer3SurvivorsCount = workingPhotos.filter(
@@ -958,6 +957,7 @@ export async function runLayeredPipeline(
           );
           throwIfAborted(activeSignal);
           ocrFailuresInARow = 0;
+          layer3 = { ...layer3, jerseyOcrChecked: true };
 
           if (ocrResult.resolved) {
             ocrResolved = true;
@@ -1648,11 +1648,7 @@ export async function runLayeredPipeline(
     });
 
     // -------------------------------------------------------------------------
-    // LAYER 3: Distinct -> Fast Jersey OCR (Florence-2) -> Action Scoring (SigLIP)
-    // -> VLM Fallback (Qwen3-VL)
-    // Fast Jersey OCR runs ahead of Action so player identities resolve early and
-    // provisional ranking already includes confirmed roster coverage before any
-    // expensive VLM fallback is needed.
+    // LAYER 3: Distinct -> Action (SigLIP) -> Jersey OCR (Florence-2) -> VLM (Qwen3-VL)
     // -------------------------------------------------------------------------
     const runModelPass = async (
       stageId: "action" | "jersey_ocr" | "jersey_finalists" | "jersey_recovery",
@@ -1699,6 +1695,7 @@ export async function runLayeredPipeline(
           {
             phase,
             layer3Completed: done,
+            verifyingJerseys: model === "vlm",
             layer3Total: total,
             layer3PlannedTotal: total,
             layer3Survivors: layer3SurvivorsCount,
@@ -1747,9 +1744,6 @@ export async function runLayeredPipeline(
             item.previewBlob = null;
             const hadActionScore = item.photo.layer3?.siglipActionScore != null;
             const hadVlmAnalyzed = Boolean(item.photo.layer3?.vlmAnalyzed);
-            if (model === "jersey_ocr") {
-              jerseyOcrAttemptedIds.add(item.photo.id);
-            }
             const attempted = await analyzeWithModel(item.photo, model, blob, ctx.signal);
             throwIfAborted(ctx.signal);
             if (!attempted) {
@@ -1800,31 +1794,7 @@ export async function runLayeredPipeline(
       return done;
     };
 
-    // Phase 5A: Fast Jersey OCR (Florence-2) — runs exclusively on WebGPU after
-    // Pose & Eyes and Distinct finish, ahead of Action scoring.
-    if (ocrEnabled && !ocrHasStopped()) {
-      const jerseyOcrChunks = groupDistinctOutputsForJerseyOcr(
-        workingPhotos,
-        pipelineConfig,
-        portfolioConfig,
-        JERSEY_CHUNK_SIZE,
-        reconciledSurvivorIds.size > 0
-          ? { priorityPhotoIds: reconciledSurvivorIds }
-          : undefined,
-      );
-      if (jerseyOcrChunks.length > 0) {
-        await runModelPass(
-          "jersey_ocr",
-          "jersey_ocr",
-          "layer3_jersey_ocr",
-          jerseyOcrChunks,
-          "Reading jersey numbers",
-        );
-      }
-      throwIfAborted(signal);
-    }
-
-    // Phase 5B: Action Scoring (SigLIP)
+    // Phase 5A: Action Scoring (SigLIP)
     const alreadyScoredNonPicks = workingPhotos.filter(
       (photo) =>
         photo.operatorDecision !== "reject" &&
@@ -1968,6 +1938,29 @@ export async function runLayeredPipeline(
       await coordinator.flushCheckpoints();
     }
 
+    // Phase 5B: Resolve jerseys after Action, before ranking for roster coverage.
+    if (ocrEnabled && !ocrHasStopped()) {
+      const jerseyOcrChunks = groupDistinctOutputsForJerseyOcr(
+        workingPhotos,
+        pipelineConfig,
+        portfolioConfig,
+        JERSEY_CHUNK_SIZE,
+        reconciledSurvivorIds.size > 0
+          ? { priorityPhotoIds: reconciledSurvivorIds }
+          : undefined,
+      );
+      if (jerseyOcrChunks.length > 0) {
+        await runModelPass(
+          "jersey_ocr",
+          "jersey_ocr",
+          "layer3_jersey_ocr",
+          jerseyOcrChunks,
+          "Reading jersey numbers",
+        );
+      }
+      throwIfAborted(signal);
+    }
+
     const provisional = await rankWorkingPhotos();
     throwIfAborted(signal);
     for (const [index, ranked] of provisional.photos.entries()) {
@@ -1999,8 +1992,7 @@ export async function runLayeredPipeline(
     };
     const needsCoverage = () => missingCoverage().length > 0;
     const limit = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
-    // Fast Jersey OCR already ran ahead of Action; run Qwen3-VL only on selected
-    // finalists that remain unresolved when roster coverage is still incomplete.
+    // Run Qwen3-VL only on unresolved finalists when coverage is incomplete.
     const ambiguousFinalistChunks = needsCoverage()
       ? groupActionOutputsForJersey(
           selected,

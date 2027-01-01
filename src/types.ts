@@ -897,6 +897,8 @@ export interface Layer3SemanticAnalysis {
   siglipPromptVersion?: number;
   /** Set when the SigLIP model could not run and the three scores are a pixel estimate. */
   siglipFallbackReason?: string | null;
+  /** Includes successful OCR checks that did not resolve a jersey number. */
+  jerseyOcrChecked?: boolean;
   vlmAnalyzed: boolean;
   detectedPlayers: DetectedJerseyPlayer[];
   /** Structured partial jersey-digit, nameplate, and captaincy observations for roster narrowing & exclusion. */
@@ -1203,6 +1205,8 @@ export interface PipelineProgress {
   jerseyOcrPlannedTotal?: number;
   /** Photos where Jersey OCR resolved a confirmed roster player number. */
   jerseyOcrResolved?: number;
+  /** Layer 3 counters now track jersey verification rather than Action, including during pause. */
+  verifyingJerseys?: boolean;
   layer3Completed: number;
   layer3Total: number;
   /** Expected Action finalist budget for full-run time forecasts while Distinct is open. */

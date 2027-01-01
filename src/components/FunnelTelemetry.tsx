@@ -105,9 +105,9 @@ function stepSeconds(step: FunnelStep, forecast: TimeForecast | null): number {
         : step.id === "player_sharp"
           ? left.playerSharp
           : step.id === "jersey_ocr"
-            ? left.jerseyOcr
+            ? Math.max(left.jerseyOcr, left.jersey)
             : step.id === "action"
-              ? Math.max(left.action, left.jersey)
+              ? left.action
               : 0;
   }
   const { previews, pose, playerSharp, jerseyOcr, action, jersey } = forecast.seconds;
@@ -118,9 +118,9 @@ function stepSeconds(step: FunnelStep, forecast: TimeForecast | null): number {
       : step.id === "player_sharp"
         ? playerSharp
         : step.id === "jersey_ocr"
-          ? jerseyOcr
+          ? jerseyOcr + jersey
           : step.id === "action"
-            ? action + jersey
+            ? action
             : 0;
 }
 

@@ -1055,10 +1055,10 @@ export interface GroupDistinctJerseyOcrOptions {
 }
 
 /**
- * Phase 4 (Distinct) -> Phase 5A (Jersey OCR / Florence-2) output grouper.
+ * Phase 5B (Jersey OCR / Florence-2) uses the Distinct candidates after Action.
  *
  * Selects sharp, posed, non-duplicate candidates that still need a jersey read and groups them
- * into small chunks (`JERSEY_CHUNK_SIZE`) so fast OCR runs ahead of Action scoring.
+ * into small chunks (`JERSEY_CHUNK_SIZE`) before provisional ranking.
  */
 export function groupDistinctOutputsForJerseyOcr(
   photos: readonly PhotoRecord[],
@@ -1128,7 +1128,7 @@ export function groupDistinctOutputsForJerseyOcr(
 }
 
 /**
- * Phase 5B (Action Scoring / Provisional Ranking) -> Phase 5C (Jersey Reading / VLM) output grouper.
+ * Phase 5B (Jersey OCR / Provisional Ranking) -> Phase 5C (Jersey Reading / VLM) output grouper.
  *
  * Selects finalists needing jersey reads and groups them into small chunks (`JERSEY_CHUNK_SIZE`)
  * so preview prefetch overlaps with VLM while allowing fast early exit once roster coverage is met.
