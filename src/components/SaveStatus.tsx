@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { Square, X } from "lucide-react";
+import { Square } from "lucide-react";
 import type { SaveProgress, SaveSummary } from "../types";
 import { formatClock, formatForecast } from "../lib/timeForecast";
 import { ActionButton } from "./ActionButton";
@@ -7,11 +7,7 @@ import { ActionButton } from "./ActionButton";
 export interface SaveStatusProps {
   /** Non-null while files are being written. */
   progress: SaveProgress | null;
-  summary: SaveSummary | null;
-  /** Why saving could not start. */
-  error: string | null;
   onStop: () => void;
-  onDismiss: () => void;
 }
 
 const MAX_LISTED_FILES = 5;
@@ -51,54 +47,33 @@ export function describeSave(summary: SaveSummary): { title: string; notes: stri
 }
 
 /** Shows saving in the page, so that the operator can keep choosing photos. */
-export function SaveStatus({ progress, summary, error, onStop, onDismiss }: SaveStatusProps) {
+export function SaveStatus({ progress, onStop }: SaveStatusProps) {
   const id = useId();
+  if (!progress) return null;
 
-  if (progress) {
-    const { completed, total, currentFile, estimate } = progress;
-    const percent = total > 0 ? Math.floor((completed / total) * 100) : 0;
-    return (
-      <section className="save-status" aria-label="Export Photos">
-        <p id={id} className="save-status__title num">
-          Exporting {completed.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
-          {completed < total && (
-            <span className="save-status__estimate hint">{describeEstimate(estimate)}</span>
-          )}
-        </p>
-        <div
-          className="bar bar--large"
-          role="progressbar"
-          aria-labelledby={id}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={percent}
-        >
-          <span style={{ inlineSize: `${percent}%` }} />
-        </div>
-        <p className="save-status__file hint mono">{currentFile}</p>
-        <ActionButton icon={<Square size={14} />} onClick={onStop}>
-          Stop
-        </ActionButton>
-      </section>
-    );
-  }
-
-  const report = error ? { title: error, notes: [] } : summary && describeSave(summary);
-  if (!report) return null;
-  const hasFailed = Boolean(error || summary?.failedFiles.length);
+  const { completed, total, currentFile, estimate } = progress;
+  const percent = total > 0 ? Math.floor((completed / total) * 100) : 0;
   return (
-    <section
-      className={`save-status ${hasFailed ? "save-status--fail" : "save-status--pass"}`}
-      aria-label="Export Photos"
-    >
-      <div className="save-status__report">
-        <p className="save-status__title">{report.title}</p>
-        {report.notes.map((note) => (
-          <p key={note}>{note}</p>
-        ))}
+    <section className="save-status" aria-label="Export Photos">
+      <p id={id} className="save-status__title num">
+        Exporting {completed.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
+        {completed < total && (
+          <span className="save-status__estimate hint">{describeEstimate(estimate)}</span>
+        )}
+      </p>
+      <div
+        className="bar bar--large"
+        role="progressbar"
+        aria-labelledby={id}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent}
+      >
+        <span style={{ inlineSize: `${percent}%` }} />
       </div>
-      <ActionButton icon={<X size={16} />} onClick={onDismiss}>
-        Close
+      <p className="save-status__file hint mono">{currentFile}</p>
+      <ActionButton icon={<Square size={14} />} onClick={onStop}>
+        Stop
       </ActionButton>
     </section>
   );
