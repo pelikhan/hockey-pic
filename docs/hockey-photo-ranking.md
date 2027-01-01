@@ -8,7 +8,9 @@ The most useful output is a photograph a person would keep, not a confident even
 
 This is a research assessment, not a measured improvement. It uses the pipeline source, research papers and indexed Hugging Face cards and file listings. The live Hub API was unreachable during the review. No candidate models were benchmarked on labeled game bursts. Sizes below are published file sizes, not memory or latency estimates. No game images need to leave the device.
 
-## 1. Where the current system can lose the picture
+The pose budget described below is historical. The pipeline now analyzes every readable, non-rejected photo before jersey OCR; the semantic candidate limits still apply.
+
+## 1. Where the assessed system could lose the picture
 
 | Decision | Current behavior | Why it matters |
 |---|---|---|

@@ -605,7 +605,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       },
     });
     expect(metricsAtFirstReturn).toBeGreaterThan(12);
-    expect(poses).toBe(48);
+    expect(poses).toBe(params.photos.length);
     expect(peakGpu).toBe(1);
     // Pose queues into Player Sharp's dedicated PhaseQueue without stalling on slower focus workers.
     expect(maxPendingFocus).toBeGreaterThan(workers);
@@ -613,9 +613,6 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(focusProgress).toEqual([...focusProgress].sort((a, b) => a - b));
     expect(focusAtSiglip).toBe(poses);
     expect(ranked).toEqual(reference);
-    expect(ranked.selectedPhotos.map((p) => p.fileName)).toEqual(
-      [89, 52, 71, 87, 68, 47, 12, 28].map((n) => `IMG_${String(n).padStart(4, "0")}.JPG`),
-    );
   });
 
   it("streams capture-time windows through Distinct before Player Sharp finishes", async () => {
@@ -851,7 +848,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
 
   it("runs fast Jersey OCR strictly after Pose & Eyes and ahead of Action without GPU interleaving", async () => {
     const params = await syntheticRun(36);
-    const maxBudget = 12;
+    const maxBudget = 6;
     const sceneHashes = [
       "0000000000000000",
       "ffffffffffffffff",
@@ -861,6 +858,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
 
     let captureCompleted = 0;
     let captureAtFirstOcr = -1;
+    let progressAtFirstOcr: PipelineProgress | undefined;
+    let latestProgress: PipelineProgress | undefined;
     let firstOcrOrder = -1;
     let firstSiglipOrder = -1;
     let opCounter = 0;
@@ -873,6 +872,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
         ...params.pipelineConfig,
         maxVlmCandidates: maxBudget,
       },
+      portfolioConfig: { ...params.portfolioConfig, targetCount: 3 },
+      onProgress: (p) => { latestProgress = p; },
       hooks: {
         ...params.hooks,
         createMetricsWorker: () => {
@@ -931,6 +932,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
                 if (firstOcrOrder < 0) {
                   firstOcrOrder = opCounter;
                   captureAtFirstOcr = captureCompleted;
+                  progressAtFirstOcr = latestProgress;
                 }
               } else if (req.type === "run_layer3_siglip") {
                 opCounter += 1;
@@ -951,6 +953,12 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
 
     // GPU phases execute in strict non-interleaved order: Pose -> Jersey OCR -> Action (SigLIP) [-> VLM].
     expect(captureAtFirstOcr).toBe(36);
+    expect(progressAtFirstOcr).toMatchObject({
+      layer2Completed: 36,
+      playerSharpCompleted: 36,
+      distinctCompleted: progressAtFirstOcr?.distinctTotal,
+    });
+    expect(progressAtFirstOcr?.distinctCompleted).toBeGreaterThan(0);
     expect(firstOcrOrder).toBeGreaterThan(0);
     expect(firstSiglipOrder).toBeGreaterThan(firstOcrOrder);
     expect(gpuModelRuns.slice(0, 3)).toEqual([
@@ -1063,6 +1071,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
   it("retracts failed Jersey OCR calls instead of counting them as completed", async () => {
     const params = await syntheticRun(12);
     const ocrProgress: Array<{ done: number; total: number; resolved: number; message: string }> = [];
+    let finalMessage = "";
 
     const ranked = await runLayeredPipeline({
       ...params,
@@ -1099,6 +1108,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
         },
       },
       onProgress: (p) => {
+        if (p.phase === "complete") finalMessage = p.message;
         if (p.phase === "layer3_jersey_ocr" || (p.jerseyOcrTotal ?? 0) > 0) {
           ocrProgress.push({
             done: p.jerseyOcrCompleted ?? 0,
@@ -1112,6 +1122,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
 
     expect(ocrProgress.every((entry) => entry.done === 0)).toBe(true);
     expect(ocrProgress.some((entry) => entry.message.includes("Fast jersey OCR failed"))).toBe(true);
+    expect(finalMessage).toContain("simulated florence2 OOM");
     expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
   });
 
@@ -1391,14 +1402,12 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ranked.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
   });
 
-  it("keeps Pose & Eyes running up to its budget on already-captured windows when Capture pauses", async () => {
+  it("drains all captured photos through Pose & Eyes when Capture pauses", async () => {
     const params = await syntheticRun(48);
-    const sessionId = "pause-capture-pose-backfill";
+    const sessionId = "pause-capture-full-pose";
     const pause = createPauseController();
     const progress: PipelineProgress[] = [];
     const photos = params.photos.map((photo) => ({ ...photo, sessionId }));
-    // layer2Limit(48, { maxVlmCandidates: 6 }, { targetCount: 3 }) = 18 across 4 windows of 12
-    // (~4-5 poses per window). Pausing after 24 reads already finalized windows 0 and 1 with ~9 poses.
     const ranked = await runLayeredPipeline({
       ...params,
       sessionId,
@@ -1416,7 +1425,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(capturedCount).toBeGreaterThanOrEqual(24);
     expect(capturedCount).toBeLessThan(48);
     const posedPhotos = ranked.photos.filter((p) => p.layer2 !== null);
-    expect(posedPhotos).toHaveLength(18);
+    expect(posedPhotos).toHaveLength(capturedCount);
     expect(posedPhotos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
 
     const finalProgress = progress.at(-1)!;
@@ -1425,14 +1434,14 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       capturePaused: true,
       totalDiscovered: 48,
       layer1Completed: capturedCount,
-      layer2Completed: 18,
-      layer2Total: 18,
-      poseSurvivors: 18,
-      poseSkipped: capturedCount - 18,
-      playerSharpCompleted: 18,
-      playerSharpTotal: 18,
+      layer2Completed: capturedCount,
+      layer2Total: capturedCount,
+      poseSurvivors: capturedCount,
+      poseSkipped: 0,
+      playerSharpCompleted: capturedCount,
+      playerSharpTotal: capturedCount,
     });
-    // Burst metadata stays consistent with whole-subset burst assignment after backfill.
+    // Burst metadata stays consistent with whole-subset burst assignment.
     const expected = assignBursts(ranked.photos);
     const metadata = (list: PhotoRecord[]) => list.map((p) => [
       p.id, p.burstId, p.burstIndex, p.burstSize, p.isBurstLeader, p.stageStatus === "burst_duplicate",

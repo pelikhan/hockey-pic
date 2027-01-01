@@ -325,7 +325,6 @@ type JerseyOcrModelSession =
   | {
       kind: "florence2";
       modelId: string;
-      device: RuntimeDevice;
       model: PreTrainedModel;
       processor: Processor;
       tokenizer: PreTrainedTokenizer;
@@ -333,7 +332,6 @@ type JerseyOcrModelSession =
   | {
       kind: "image_to_text";
       modelId: string;
-      device: RuntimeDevice;
       recognizer: ImageToTextPipeline;
     };
 
@@ -1398,90 +1396,39 @@ async function ensureSiglipSession(
 async function loadJerseyOcrSessionOnce(
   modelId: string,
   onProgress?: ModelProgressCallback,
-  allowCpuFallback = true,
 ): Promise<JerseyOcrModelSession> {
   const caps = await getCapabilities();
-  const progress_callback = createProgressBridge(modelId, onProgress);
+  if (!caps.webgpuAvailable) throw new Error("Jersey OCR requires WebGPU; CPU fallback is disabled.");
+
+  const gpuOptions = {
+    device: "webgpu",
+    progress_callback: createProgressBridge(modelId, onProgress),
+    session_options: { extra: { session: { disable_cpu_ep_fallback: "1" } } },
+  } as const;
 
   if (modelId.toLowerCase().includes("florence-2")) {
     const [processor, tokenizer] = await Promise.all([
-      AutoProcessor.from_pretrained(modelId, { progress_callback }),
-      AutoTokenizer.from_pretrained(modelId, { progress_callback }),
+      AutoProcessor.from_pretrained(modelId, { progress_callback: gpuOptions.progress_callback }),
+      AutoTokenizer.from_pretrained(modelId, { progress_callback: gpuOptions.progress_callback }),
     ]);
 
-    const florenceDtype = {
-      embed_tokens: caps.fp16Supported ? "fp16" : "fp32",
-      vision_encoder: caps.fp16Supported ? "fp16" : "fp32",
-      encoder_model: "q4",
-      decoder_model_merged: "q4",
-    } as const;
-
-    if (caps.webgpuAvailable) {
-      try {
-        const model = await Florence2ForConditionalGeneration.from_pretrained(modelId, {
-          device: "webgpu",
-          dtype: florenceDtype,
-          progress_callback,
-        });
-        return { kind: "florence2", modelId, device: "webgpu", model, processor, tokenizer };
-      } catch (err) {
-        if (!allowCpuFallback) throw err;
-        // Fall through to CPU/WASM
-      }
-    }
-
-    const cpuDevice = defaultCpuFallbackDevice();
     const model = await Florence2ForConditionalGeneration.from_pretrained(modelId, {
-      device: cpuDevice,
+      ...gpuOptions,
       dtype: {
-        embed_tokens: "fp16",
-        vision_encoder: "fp16",
+        embed_tokens: caps.fp16Supported ? "fp16" : "fp32",
+        vision_encoder: caps.fp16Supported ? "fp16" : "fp32",
         encoder_model: "q4",
         decoder_model_merged: "q4",
       },
-      progress_callback,
-    }).catch(() =>
-      Florence2ForConditionalGeneration.from_pretrained(modelId, {
-        device: cpuDevice,
-        dtype: {
-          embed_tokens: "fp32",
-          vision_encoder: "fp32",
-          encoder_model: "q4",
-          decoder_model_merged: "q4",
-        },
-        progress_callback,
-      }),
-    );
-    return { kind: "florence2", modelId, device: cpuDevice, model, processor, tokenizer };
+    });
+    return { kind: "florence2", modelId, model, processor, tokenizer };
   }
 
-  if (caps.webgpuAvailable) {
-    try {
-      const recognizer = await pipeline("image-to-text", modelId, {
-        device: "webgpu",
-        dtype: caps.fp16Supported ? "fp16" : "fp32",
-        progress_callback,
-      });
-      return { kind: "image_to_text", modelId, device: "webgpu", recognizer };
-    } catch (err) {
-      if (!allowCpuFallback) throw err;
-      // Fall through to CPU/WASM
-    }
-  }
-
-  const cpuDevice = defaultCpuFallbackDevice();
   const recognizer = await pipeline("image-to-text", modelId, {
-    device: cpuDevice,
-    dtype: "q8",
-    progress_callback,
-  }).catch(() =>
-    pipeline("image-to-text", modelId, {
-      device: cpuDevice,
-      dtype: "fp32",
-      progress_callback,
-    }),
-  );
-  return { kind: "image_to_text", modelId, device: cpuDevice, recognizer };
+    ...gpuOptions,
+    dtype: caps.fp16Supported ? "fp16" : "fp32",
+  });
+  return { kind: "image_to_text", modelId, recognizer };
 }
 
 async function ensureJerseyOcrSession(
@@ -1502,7 +1449,7 @@ async function ensureJerseyOcrSession(
 
   const canEvictOthers = hasOtherResidentSessions("jersey_ocr");
   try {
-    jerseyOcrSession = await loadJerseyOcrSessionOnce(modelId, onProgress, !canEvictOthers);
+    jerseyOcrSession = await loadJerseyOcrSessionOnce(modelId, onProgress);
     return jerseyOcrSession;
   } catch (err) {
     if (
@@ -1511,7 +1458,7 @@ async function ensureJerseyOcrSession(
     ) {
       await unloadOtherSessions("jersey_ocr");
       try {
-        jerseyOcrSession = await loadJerseyOcrSessionOnce(modelId, onProgress, true);
+        jerseyOcrSession = await loadJerseyOcrSessionOnce(modelId, onProgress);
         return jerseyOcrSession;
       } catch (retryErr) {
         const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
