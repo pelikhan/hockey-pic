@@ -1,4 +1,4 @@
-import type { PhotoRecord, PipelineConfig, PipelineProgress, SaveProgress } from "../types";
+import type { CompletionEstimate, PhotoRecord, PipelineConfig, PipelineProgress } from "../types";
 
 /** The parts of a run that take noticeable time, in order. */
 export type TimedStage = "previews" | "pose" | "playerSharp" | "action";
@@ -164,11 +164,11 @@ export class SpeedMeter {
   }
 }
 
-export function forecastSave(
-  { completed, total }: SaveProgress,
+export function forecastCompletion(
+  { completed, total }: { completed: number; total: number },
   photosPerSecond: number | undefined,
   now = Date.now(),
-): SaveProgress["estimate"] {
+): CompletionEstimate | undefined {
   if (!photosPerSecond || completed >= total) return undefined;
   const secondsLeft = Math.ceil((total - completed) / photosPerSecond);
   return { secondsLeft, finishAtMs: now + secondsLeft * 1000 };
@@ -187,4 +187,12 @@ export function formatForecast(seconds: number): string {
   if (minutes < 60) return `${minutes} min`;
   const rest = minutes % 60;
   return `${Math.floor(minutes / 60)} h${rest ? ` ${rest} min` : ""}`;
+}
+
+export function describeCompletionEstimate(estimate?: CompletionEstimate): string {
+  if (!estimate) return "Estimating finish time...";
+  const { secondsLeft, finishAtMs } = estimate;
+  const short = secondsLeft < 60;
+  const duration = short ? `${secondsLeft} sec` : formatForecast(secondsLeft);
+  return `About ${duration} left · Finish around ${formatClock(finishAtMs, short)}`;
 }

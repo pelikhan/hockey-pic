@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { scanDirectoryHandle } from "../lib/sdScanner";
 import { loadDirectoryHandle, saveDirectoryHandle } from "../lib/storage";
+import { forecastCompletion, SpeedMeter } from "../lib/timeForecast";
 import {
   importPhotos,
   openWorkspace,
@@ -13,6 +14,7 @@ import { importRow, WorkspaceLog, type LogStatus } from "../lib/workspaceLog";
 const HANDLE_KEY = "workspace_dir";
 const PICKER_OPTIONS = { id: "hockey-pic-workspace", mode: "readwrite" } as const;
 const EMPTY_LOG: LogStatus = { pending: 0, error: null, atRisk: false };
+const IMPORT_PROGRESS_INTERVAL_MS = 200;
 
 /** The open photo workspace, its annotation log and its photo import. */
 export function useWorkspace() {
@@ -99,12 +101,22 @@ export function useWorkspace() {
     setImportSummary(null);
     setImportProgress({ completed: 0, total: 0, currentFile: "" });
     try {
-      const assets = await scanDirectoryHandle(source, undefined, {
-        maxPhotos: Infinity, signal: controller.signal,
+      const { signal } = controller;
+      const assets = await scanDirectoryHandle(source, undefined, { signal }).catch((error: unknown) => {
+        if (!signal.aborted || error !== signal.reason) throw error;
+        return [];
       });
-      if (assets.length === 0) throw new Error(`Found no photos in "${source.name}".`);
+      if (assets.length === 0 && !signal.aborted) throw new Error(`Found no photos in "${source.name}".`);
+      const meter = new SpeedMeter();
+      let lastUpdate = -Infinity;
       const summary = await importPhotos({
-        workspace: target, source, assets, signal: controller.signal, onProgress: setImportProgress,
+        workspace: target, source, assets, signal,
+        onProgress: (next) => {
+          const now = performance.now();
+          if (next.completed > 1 && now - lastUpdate < IMPORT_PROGRESS_INTERVAL_MS) return;
+          lastUpdate = now;
+          setImportProgress({ ...next, estimate: forecastCompletion(next, meter.add(next.completed, now)) });
+        },
       });
       logRef.current?.append([importRow(summary.transaction, {
         source: summary.source, photos: summary.photos, files: summary.files, games: summary.games,

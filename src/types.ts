@@ -1322,12 +1322,17 @@ export interface SavedFile {
   captureTime?: CaptureTime;
 }
 
+export interface CompletionEstimate {
+  secondsLeft: number;
+  finishAtMs: number;
+}
+
 export interface SaveProgress {
   completed: number;
   total: number;
   currentFile?: string;
   enhancedFolder?: string;
-  estimate?: { secondsLeft: number; finishAtMs: number };
+  estimate?: CompletionEstimate;
 }
 
 export interface SaveSummary {

@@ -9,7 +9,7 @@ A photo workspace is one folder for imported photos, exported photos, and a reco
 3. Open **Games** in the workspace toolbar. Check the games to run, review and export, or choose **Only** for a single game. Set your team's jersey color per game or for all checked games. The workspace remembers both the selection and the colors, including for later imports into those games.
 4. Run, review and export as usual. Exports go to the `exports` folder.
 
-You can import again at any time. Photos that are already in the workspace are skipped, and later photos of a game join its folder. If two photos have the same name but different content, RinkRank keeps both.
+Once copying starts, the progress bar estimates the time remaining and the local finish time based on the current import speed. For a large card, choose **Stop** to finish the current photo and keep the copies so far. To continue, choose **Import Photos** again and select the same card or folder, even after reopening the workspace. RinkRank verifies and skips existing copies, restores missing copies, and adds later photos of a game to its folder. If two photos have the same name but different content, RinkRank keeps both.
 
 Import and export results pop up in the bottom corner. Choose **Close** to dismiss them.
 

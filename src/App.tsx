@@ -123,7 +123,7 @@ import {
 } from "./lib/storage";
 import {
   forecastRun,
-  forecastSave,
+  forecastCompletion,
   parseStageSpeeds,
   SpeedMeter,
   timedStageOf,
@@ -1581,7 +1581,7 @@ export function App() {
           const now = performance.now();
           if (now - lastUpdate < PROGRESS_INTERVAL_MS) return;
           lastUpdate = now;
-          setSaveProgress({ ...next, estimate: forecastSave(next, meter.add(next.completed, now)) });
+          setSaveProgress({ ...next, estimate: forecastCompletion(next, meter.add(next.completed, now)) });
         },
         assetMap: files,
         destination,
