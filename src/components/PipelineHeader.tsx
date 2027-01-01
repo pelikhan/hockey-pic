@@ -83,6 +83,8 @@ export interface PipelineHeaderProps {
   onSelectWorkspaceGames?: (included: ReadonlySet<string>) => void;
   onOpenWorkspace?: () => void;
   onImportPhotos?: () => void;
+  /** A run is in progress. Import Photos stops it instead of waiting for it. */
+  runInFlight?: boolean;
   onOpenLabelling?: () => void;
   onOpenDiagnostics: () => void;
   onOpenDoctor?: () => void;
@@ -124,7 +126,7 @@ function pipelineAvailability({ platformReport, phase, isSaving }: Pick<Pipeline
         : null;
   const saving = isSaving ? "Wait for saving to finish." : null;
   const busy = isActive ? "Cancel the current run first." : saving;
-  return { isActive, saving, busy, folderBlocked: fsBlocked ?? busy };
+  return { isActive, saving, busy, fsBlocked, folderBlocked: fsBlocked ?? busy };
 }
 
 function WorkspaceGames({ games, included, busy, onChange, onJersey, onBulkJersey }: {
@@ -248,7 +250,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
     ? summarizeGameJerseys(gameJerseys.map((game) => game.teamJersey))
     : null;
 
-  const { isActive, busy, folderBlocked } = pipelineAvailability(props);
+  const { isActive, busy, saving, fsBlocked, folderBlocked } = pipelineAvailability(props);
 
   const handleShortcut = useLatestCallback((event: globalThis.KeyboardEvent) => {
     if (isTextEntry(event.target)) return;
@@ -533,7 +535,8 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             icon={<FolderDown size={16} />}
             iconOnly
             aria-label="Import Photos"
-            disabledReason={folderBlocked ?? (props.workspaceName ? null : "Import Photos: open a workspace first.")}
+            disabledReason={(props.runInFlight ? fsBlocked ?? saving : folderBlocked) ??
+              (props.workspaceName ? null : "Import Photos: open a workspace first.")}
             onClick={props.onImportPhotos}
           />
         )}

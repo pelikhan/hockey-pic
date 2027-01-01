@@ -1845,6 +1845,7 @@ export function App() {
         )}
         onOpenWorkspace={() => void handleOpenWorkspace()}
         onImportPhotos={() => void handleImportPhotos()}
+        runInFlight={runInFlight}
         onOpenLabelling={() => {
           void handleOpenLabelling();
         }}
