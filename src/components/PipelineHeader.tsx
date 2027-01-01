@@ -8,6 +8,7 @@ import {
   Play,
   RotateCcw,
   Square,
+  Tag,
   Users,
 } from "lucide-react";
 import {
