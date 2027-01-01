@@ -28,6 +28,7 @@ import {
 } from "../src/lib/burstInferenceEval";
 import type { SiglipZeroShotScores } from "../src/lib/inferenceStack";
 import { evaluateOffBalance } from "../src/lib/offBalance";
+import { runBurstAwareActionPass } from "../src/pipeline/burstActionRunner";
 
 function makeSolidRgb(width: number, height: number, r: number, g: number, b: number): RgbImageBuffer {
   const data = new Uint8ClampedArray(width * height * 3);
@@ -708,5 +709,62 @@ describe("burstInferenceStrategy & evaluation invariants", () => {
     expect(md).toContain("## Quality-vs-Latency Pareto Frontier");
     expect(md).toContain("## Paired Game-Level 95% Confidence Intervals");
     expect(md).toContain("## Promotion Criteria Check");
+  });
+
+  it("runs mosaic-adaptive burst screening in runBurstAwareActionPass without copying global scores", async () => {
+    const { datasets } = buildSyntheticGames();
+    // 4-frame intact burst from game 1, with frame 2 marked as operator pick.
+    const burstPhotos = datasets[0]!.photos.slice(0, 4).map((p, idx) => ({
+      ...p,
+      burstId: "burst_test_1",
+      operatorDecision: idx === 2 ? ("pick" as const) : ("auto" as const),
+    }));
+    const results = new Map<string, { scores: SiglipZeroShotScores | null; burstScreened: boolean }>();
+    const requestedIds: string[] = [];
+    const controller = new AbortController();
+
+    const summary = await runBurstAwareActionPass({
+      photos: burstPhotos,
+      loadPreview: async () => new Blob(["fake-jpeg"], { type: "image/jpeg" }),
+      decodeRgb: async () => makeSolidRgb(64, 48, 120, 140, 160),
+      encodeJpeg: async () => new Blob(["fake-mosaic"], { type: "image/jpeg" }),
+      runSiglipBlob: async (requestPhotoId) => {
+        requestedIds.push(requestPhotoId);
+        return {
+          siglipActionScore: 76,
+          siglipPortraitScore: 42,
+          siglipFramingScore: 70,
+          siglipGameState: "active_play",
+          siglipGameStateConfidence: 0.85,
+          siglipInPlayScore: 84,
+          siglipModelId: "test-siglip",
+          siglipFallbackReason: null,
+        };
+      },
+      onPhotoResult: (photo, scores, burstScreened) => {
+        results.set(photo.id, { scores, burstScreened });
+      },
+      refinementBudgetFraction: 0.1,
+      signal: controller.signal,
+    });
+
+    expect(summary.processedCount).toBe(4);
+    expect(summary.mosaicExecutions).toBe(1);
+    // 10% budget of 4 = 1 top frame, plus operator pick protected (<= 2 individual calls, fewer than 4).
+    expect(summary.individualExecutions).toBeGreaterThanOrEqual(1);
+    expect(summary.individualExecutions).toBeLessThan(4);
+    expect(requestedIds[0]).toContain("burst_test_1");
+
+    // Operator pick was refined individually.
+    const pickResult = results.get(burstPhotos[2]!.id)!;
+    expect(pickResult.scores).not.toBeNull();
+    expect(pickResult.burstScreened).toBe(false);
+
+    // Unrefined frames never receive global mosaic scores directly.
+    const screenedOnly = [...results.values()].filter((r) => r.burstScreened);
+    expect(screenedOnly.length).toBeGreaterThan(0);
+    for (const r of screenedOnly) {
+      expect(r.scores).toBeNull();
+    }
   });
 });

@@ -63,16 +63,14 @@ import {
   computeFocusChunkSize,
   createPreviewPhaseQueue,
   extractDisplaySafeBlob,
-  FocusOutputChunker,
   groupActionOutputsForJersey,
-  groupDistinctOutputsForAction,
   groupDistinctOutputsForJerseyOcr,
+  groupPlayerSharpOutputsForAction,
   groupRecoveryOutputsForJersey,
   JERSEY_CHUNK_SIZE,
   partitionIntoChunks,
   PhaseCoordinator,
   PhaseCounter,
-  PhaseQueue,
   PoseOutputChunker,
   PreviewPipelineStore,
   resolveAssetBlob,
@@ -85,6 +83,7 @@ import {
   type PreviewPhaseStageSpec,
   type StageChunk,
 } from "./stageChunks";
+import { runBurstAwareActionPass } from "./burstActionRunner";
 import {
   InferenceWorkerClient,
   MetricsWorkerPool,
@@ -711,7 +710,6 @@ export async function runLayeredPipeline(
 
     let captureDone = pendingLayer1.length === 0;
     let poseDone = captureDone && captureChunker.expectedPoseTotal === 0;
-    let focusDone = poseDone && pendingCachedFocus.length === 0;
 
     const ocrModelId = pipelineConfig.jerseyOcrModelId?.trim() || "";
     const ocrEnabled = Boolean(ocrModelId) && roster.length > 0;
@@ -719,8 +717,7 @@ export async function runLayeredPipeline(
     const activeGraphPhase = (): PipelineProgress["phase"] => {
       if (!captureDone) return "scanning";
       if (!poseDone) return "layer2_pose";
-      if (!focusDone) return "layer2_player_sharp";
-      return "grouping_bursts";
+      return "layer2_player_sharp";
     };
     let jerseyOcrResolvedCount = workingPhotos.filter((photo) => photo.layer3?.vlmAnalyzed).length;
 
@@ -729,8 +726,7 @@ export async function runLayeredPipeline(
         hasPreview(photo) &&
         photo.layer2 !== null &&
         !isPhotoBlurry(photo, portfolioConfig.minSharpnessGate) &&
-        photo.stageStatus !== "burst_duplicate" &&
-        photo.layer3?.siglipActionScore != null,
+        (photo.layer3?.siglipActionScore != null || Boolean(photo.layer3?.burstActionScreened)),
     ).length;
 
     const emitPreDistinctProgress = (
@@ -1102,39 +1098,20 @@ export async function runLayeredPipeline(
       return true;
     };
 
-    // Separate dedicated per-phase queues decouple every stage's execution and completion:
-    // - Capture, Pose, Player Sharp, and Distinct each pull from their own `PhaseQueue` so
+    // Separate dedicated per-phase queues decouple Capture, Pose, and Player Sharp:
+    // - Capture, Pose, and Player Sharp each pull from their own `PhaseQueue` so
     //   completing (or pausing) Capture never stops or drops downstream work, while Pose & Eyes
-    //   gets exclusive WebGPU access without interference from Jersey OCR or Action models.
+    //   gets exclusive WebGPU access before Action (SigLIP-2 burst inference) starts.
     // - Preview-carrying queues (`poseQueue`, `playerSharpQueue`) keep only a tiny inline Blob
     //   window in RAM and evict excess inline references to `PreviewPipelineStore` (LRU + IDB),
     //   so upstream stages never block on slower downstream models even on 10,000+ photo cards.
-    // - Multi-producer queues (`distinctQueue`) track every upstream producer explicitly and
-    //   close only once ALL upstream producers have finished and every queued chunk is drained.
     const focusChunkSize = computeFocusChunkSize(metricsPool.size);
     const poseQueue = createPreviewPhaseQueue("pose");
     const playerSharpQueue = createPreviewPhaseQueue("player_sharp");
-    const distinctQueue = new PhaseQueue<PhotoRecord[]>({ name: "distinct" });
 
     const captureToPose = poseQueue.openProducer("capture");
-    const captureToDistinct = distinctQueue.openProducer("capture");
     const poseToFocus = playerSharpQueue.openProducer("pose");
-    const poseToDistinct = distinctQueue.openProducer("pose");
-    const focusToDistinct = distinctQueue.openProducer("player_sharp");
 
-    const focusChunker = new FocusOutputChunker(
-      workingPhotos,
-      pipelineConfig.burstGapMs,
-      pipelineConfig.burstHashSplitDistance,
-      {
-        mode: pipelineConfig.burstDetectionMode,
-        cadenceMultiplier: pipelineConfig.cadenceMultiplier,
-        minimumBurstGapMs: pipelineConfig.minimumBurstGapMs,
-        maximumBurstGapMs: pipelineConfig.maximumBurstGapMs,
-      },
-    );
-
-    const backfilledPoseIds = new Set<string>();
     const enqueueReadyCaptureWindows = (
       groupedWindows: readonly CaptureWindowGroupingResult[],
     ): void => {
@@ -1143,19 +1120,12 @@ export async function runLayeredPipeline(
         const reclaimed = grouped.reclaimedFromSkipped ?? 0;
         if (reclaimed > 0) {
           poseCounter.promoteGatedToQueued(reclaimed);
-          for (const item of grouped.selected) {
-            backfilledPoseIds.add(item.photo.id);
-          }
         }
         const freshSelected = grouped.selected.length - reclaimed;
         if (freshSelected > 0) {
           poseCounter.addQueued(freshSelected);
         }
         poseCounter.addGatedDropped(grouped.skipped.length);
-        // Unposed frames still participate in time/hash continuity and burst metadata.
-        if (grouped.skipped.length > 0) {
-          captureToDistinct.enqueue(grouped.skipped);
-        }
         if (grouped.selected.length > 0) {
           captureToPose.enqueue(grouped.selected);
         }
@@ -1257,14 +1227,12 @@ export async function runLayeredPipeline(
           // Cached photos may be interleaved with unread jobs, even in later windows.
           deferredIds = new Set(deferred.map((photo) => photo.id));
           workingPhotos = workingPhotos.filter((photo) => !deferredIds!.has(photo.id));
-          focusChunker.excludeDeferred(deferredIds);
           progress = { ...progress, capturePaused: true };
           params.onCapturePaused?.(workingPhotos.map((photo) => ({ ...photo })));
         }
         enqueueReadyCaptureWindows(
           captureChunker.finishCapture(syncOperatorEdits, deferredIds),
         );
-        captureToDistinct.close();
         captureToPose.close();
         captureDone = true;
         if (!resuming) {
@@ -1346,11 +1314,7 @@ export async function runLayeredPipeline(
           emitPreDistinctProgress("pose", ctx.speedMeter.add(poseCounter.completed), true);
           if (pauseController.isPaused()) await ctx.waitToDispatch();
 
-          if (!photo.layer2 || photo.layer2.playerSharpnessChecked) {
-            if (!backfilledPoseIds.has(photo.id)) {
-              poseToDistinct.enqueue([photo]);
-            }
-          } else {
+          if (photo.layer2 && !photo.layer2.playerSharpnessChecked) {
             const readyFocusChunk = poseChunker.add(
               { photo, previewBlob },
               playerSharpQueue.hasWaitingConsumer,
@@ -1378,7 +1342,6 @@ export async function runLayeredPipeline(
         if (trailing) {
           await ctx.emit([...trailing.items]);
         }
-        poseToDistinct.close();
         poseToFocus.close();
         throwIfAborted(ctx.signal);
         poseDone = true;
@@ -1394,7 +1357,6 @@ export async function runLayeredPipeline(
     const processFocusItems = async (
       items: readonly PhotoChunkItem[],
       activeSignal: AbortSignal,
-      emitFocusOut: (photos: PhotoRecord[]) => Promise<void>,
       speedMeter = coordinator.meterFor("player_sharp"),
     ) => {
       let itemFailure: { error: unknown } | undefined;
@@ -1423,25 +1385,16 @@ export async function runLayeredPipeline(
       if (itemFailure) throw itemFailure.error;
       throwIfAborted(activeSignal);
 
-      const toDistinct = items
-        .map((item) => item.photo)
-        .filter((photo) => !backfilledPoseIds.has(photo.id));
-      if (toDistinct.length > 0) {
-        await emitFocusOut(toDistinct);
-      }
       if (pauseController.isPaused()) await waitToDispatch(activeSignal);
       await coordinator.maybeFlushCheckpoints();
     };
 
-    const playerSharpStage: PhaseStageSpec<PhotoChunkItem, PhotoRecord> = {
+    const playerSharpStage: PhaseStageSpec<PhotoChunkItem, never> = {
       id: "player_sharp",
       source: playerSharpQueue,
-      output: focusToDistinct,
       lanes: 1,
       releaseChunk: (items) => previewStore.releaseChunkPreviews(items),
       onBeforeStart: async (ctx) => {
-        const checked = cachedPoses.filter((p) => p.layer2?.playerSharpnessChecked);
-        if (checked.length) await ctx.emit(checked);
         if (pendingCachedFocus.length > 0) {
           const cachedFocusChunks = partitionIntoChunks(pendingCachedFocus, focusChunkSize);
           for (const chunk of cachedFocusChunks) {
@@ -1449,102 +1402,27 @@ export async function runLayeredPipeline(
             await processFocusItems(
               chunk.items.map((photo) => ({ photo, previewBlob: null })),
               ctx.signal,
-              ctx.emit,
               ctx.speedMeter,
             );
           }
         }
       },
       processChunk: async (chunk, ctx) => {
-        await processFocusItems(chunk.items, ctx.signal, ctx.emit, ctx.speedMeter);
+        await processFocusItems(chunk.items, ctx.signal, ctx.speedMeter);
       },
       onAfterDrain: async (ctx) => {
-        focusToDistinct.close();
         throwIfAborted(ctx.signal);
-        focusDone = true;
         if (!resuming) {
           emitPreDistinctProgress("focus");
         }
       },
     };
 
-    const burstOperatorSignature = (p: PhotoRecord): string =>
-      JSON.stringify([
-        p.operatorDecision, p.starRating, p.manualJerseyNumber, p.manualPlayerName,
-        p.panoramicOverride?.status, p.scoreboardOverride,
-      ]);
     const burstPolicy = pipelineConfig.burstSelectionPolicy ?? "distinct-v1";
-    const preBurstOperatorSigs = new Map<string, string>();
-    const distinctGroups: PhotoRecord[][] = [];
     const countDistinct = (photo: PhotoRecord) => {
       if (!hasPreview(photo) || !photo.layer2 || photo.stageStatus === "rejected_blur") return;
       if (photo.stageStatus === "burst_duplicate") distinctDuplicates++;
       else distinctSurvivors++;
-    };
-
-    const processDistinctChunk = async (
-      photos: PhotoRecord[],
-      activeSignal: AbortSignal,
-    ) => {
-      await waitToDispatch(activeSignal);
-      syncOperatorEdits(photos);
-      for (const p of photos) preBurstOperatorSigs.set(p.id, burstOperatorSignature(p));
-      const grouped = await computeClient.assignBursts({
-        photos,
-        burstGapMs: pipelineConfig.burstGapMs,
-        burstHashSplitDistance: pipelineConfig.burstHashSplitDistance,
-        burstDetectionMode: pipelineConfig.burstDetectionMode,
-        cadenceMultiplier: pipelineConfig.cadenceMultiplier,
-        minimumBurstGapMs: pipelineConfig.minimumBurstGapMs,
-        maximumBurstGapMs: pipelineConfig.maximumBurstGapMs,
-        maxSurvivorsPerSubBurst: pipelineConfig.maxSurvivorsPerSubBurst,
-        burstSelectionPolicy: burstPolicy,
-        minSharpnessGate: portfolioConfig.minSharpnessGate,
-      });
-      throwIfAborted(activeSignal);
-      for (const result of grouped) {
-        if (result.burstIndex === 0) distinctGroups.push([]);
-        const photo = photoById.get(result.id)!;
-        photo.burstId = burstIdForIndex(distinctGroups.length - 1);
-        photo.burstIndex = result.burstIndex;
-        photo.burstSize = result.burstSize;
-        photo.isBurstLeader = result.isBurstLeader;
-        photo.stageStatus = result.stageStatus;
-        distinctGroups[distinctGroups.length - 1]!.push(photo);
-        coordinator.markDirty(photo);
-        queueLivePhoto(photo);
-        countDistinct(photo);
-      }
-      emitProgress({
-        distinctCompleted: getDistinctCompleted(),
-        distinctTotal: getDistinctTotal(),
-        distinctSurvivors,
-        distinctDuplicates,
-      });
-    };
-
-    // Stage 4: Distinct — drains its dedicated multi-producer `distinctQueue` on the CPU
-    // compute worker. Downstream GPU models wait for this entire graph and burst reconciliation.
-    const distinctStage: PhaseStageSpec<PhotoRecord, never> = {
-      id: "distinct",
-      source: distinctQueue,
-      lanes: 1,
-      processChunk: async (chunk, ctx) => {
-        for (const readyChunk of focusChunker.addChunks(chunk.items)) {
-          await processDistinctChunk(readyChunk.photos, ctx.signal);
-        }
-      },
-      onAfterDrain: async (ctx) => {
-        await ctx.waitToDispatch();
-        emitProgress({
-          phase: "grouping_bursts",
-          ...poseAndFocusCounts(),
-          message: "Choosing distinct photos from each burst...",
-        });
-        for (const readyChunk of focusChunker.flushChunks()) {
-          await processDistinctChunk(readyChunk.photos, ctx.signal);
-        }
-      },
     };
 
     const propagateIdentitiesForChunk = () => {
@@ -1581,11 +1459,10 @@ export async function runLayeredPipeline(
         captureStage,
         poseStage,
         playerSharpStage,
-        distinctStage,
       ],
       coordinator,
       {
-        channels: [poseQueue, playerSharpQueue, distinctQueue],
+        channels: [poseQueue, playerSharpQueue],
       },
     );
 
@@ -1593,73 +1470,42 @@ export async function runLayeredPipeline(
     await coordinator.flushCheckpoints();
     throwIfAborted(signal);
 
-    // Capture can discover EXIF after streaming windows were ordered.
+    // Reconstruct chronological bursts BEFORE Action so burst inference operates over
+    // intact bursts without dropping duplicates yet.
     syncOperatorEdits(workingPhotos);
-    const groups = groupBursts(workingPhotos, pipelineConfig.burstGapMs, pipelineConfig.burstHashSplitDistance, {
-      mode: pipelineConfig.burstDetectionMode,
-      cadenceMultiplier: pipelineConfig.cadenceMultiplier,
-      minimumBurstGapMs: pipelineConfig.minimumBurstGapMs,
-      maximumBurstGapMs: pipelineConfig.maximumBurstGapMs,
-    });
-    let position = 0;
-    distinctSurvivors = distinctDuplicates = 0;
-    const reconciledSurvivorIds = new Set<string>();
-    for (const [index, group] of groups.entries()) {
+    const preActionGroups = groupBursts(
+      workingPhotos,
+      pipelineConfig.burstGapMs,
+      pipelineConfig.burstHashSplitDistance,
+      {
+        mode: pipelineConfig.burstDetectionMode,
+        cadenceMultiplier: pipelineConfig.cadenceMultiplier,
+        minimumBurstGapMs: pipelineConfig.minimumBurstGapMs,
+        maximumBurstGapMs: pipelineConfig.maximumBurstGapMs,
+      },
+    );
+    let preActionPos = 0;
+    for (const [index, group] of preActionGroups.entries()) {
       const burstId = burstIdForIndex(index);
-      const changed = group.some((p, i) =>
-        backfilledPoseIds.has(p.id) ||
-        p.burstId !== group[0]!.burstId || p.burstIndex !== i || p.burstSize !== group.length ||
-        preBurstOperatorSigs.get(p.id) !== burstOperatorSignature(p),
-      );
-      if (changed) {
-        applyBurstSelectionToGroup(
-          group,
-          burstId,
-          pipelineConfig.maxSurvivorsPerSubBurst,
-          burstPolicy,
-          { minSharpnessGate: portfolioConfig.minSharpnessGate },
-        );
-      }
-      for (const photo of group) {
-        if (changed || photo.burstId !== burstId) coordinator.markDirty(photo);
-        if (
-          changed &&
-          photo.stageStatus !== "burst_duplicate" &&
-          photo.layer3?.siglipActionScore == null
-        ) {
-          reconciledSurvivorIds.add(photo.id);
-        }
+      for (let i = 0; i < group.length; i += 1) {
+        const photo = group[i]!;
         photo.burstId = burstId;
-        workingPhotos[position++] = photo;
-        countDistinct(photo);
+        photo.burstIndex = i;
+        photo.burstSize = group.length;
+        workingPhotos[preActionPos++] = photo;
       }
     }
-    const afterBursts = await rankWorkingPhotos();
-    throwIfAborted(signal);
-    for (let i = 0; i < afterBursts.photos.length; i += 1) {
-      workingPhotos[i] = afterBursts.photos[i];
-      photoById.set(afterBursts.photos[i].id, afterBursts.photos[i]);
-    }
+
     layer3SurvivorsCount = workingPhotos.filter(
       (photo) =>
         hasPreview(photo) &&
         photo.layer2 !== null &&
         !isPhotoBlurry(photo, portfolioConfig.minSharpnessGate) &&
-        photo.stageStatus !== "burst_duplicate" &&
-        photo.layer3?.siglipActionScore != null,
+        (photo.layer3?.siglipActionScore != null || Boolean(photo.layer3?.burstActionScreened)),
     ).length;
-    publishRankedSnapshot(afterBursts);
-    emitProgress({
-      distinctCompleted: getDistinctCompleted(),
-      distinctTotal: getDistinctCompleted(),
-      distinctSurvivors,
-      distinctDuplicates,
-      selectedCount: afterBursts.selectedPhotos.length,
-      message: `Found ${workingPhotos.filter((p) => p.isBurstLeader).length.toLocaleString()} bursts`,
-    });
 
     // -------------------------------------------------------------------------
-    // LAYER 3: Distinct -> Action (SigLIP) -> Jersey OCR (Florence-2) -> VLM (Qwen3-VL)
+    // LAYER 3: Action (SigLIP burst inference) -> Distinct -> Jersey OCR -> VLM
     // -------------------------------------------------------------------------
     const runModelPass = async (
       stageId: "action" | "jersey_ocr" | "jersey_finalists" | "jersey_recovery",
@@ -1681,9 +1527,9 @@ export async function runLayeredPipeline(
         withModelProblem(`${label}: ${completed.toLocaleString()} / ${total.toLocaleString()}`, model);
       const getLayer3Dropped = () => {
         if (model === "siglip") {
-          return Math.max(0, distinctSurvivors - Math.max(total, layer3SurvivorsCount));
+          return Math.max(0, focusCounter.kept - Math.max(total, layer3SurvivorsCount));
         }
-        return Math.max(0, distinctSurvivors - layer3SurvivorsCount);
+        return Math.max(0, focusCounter.kept - layer3SurvivorsCount);
       };
       const report = (speed?: number) => {
         if (phase === "layer3_jersey_ocr") {
@@ -1807,32 +1653,119 @@ export async function runLayeredPipeline(
       return done;
     };
 
-    // Phase 5A: Action Scoring (SigLIP)
+    // Phase 4: Action Scoring (SigLIP-2 burst inference) BEFORE Distinct
     const alreadyScoredNonPicks = workingPhotos.filter(
       (photo) =>
         photo.operatorDecision !== "reject" &&
         photo.operatorDecision !== "pick" &&
-        photo.layer3?.siglipActionScore != null,
+        (photo.layer3?.siglipActionScore != null || Boolean(photo.layer3?.burstActionScreened)),
     ).length;
-    const actionChunks = groupDistinctOutputsForAction(
+    const actionChunks = groupPlayerSharpOutputsForAction(
       workingPhotos,
       pipelineConfig,
       portfolioConfig,
       ACTION_CHUNK_SIZE,
-      alreadyScoredNonPicks > 0 || reconciledSurvivorIds.size > 0
-        ? { alreadyScoredNonPicks, priorityPhotoIds: reconciledSurvivorIds }
-        : undefined,
+      alreadyScoredNonPicks > 0 ? { alreadyScoredNonPicks } : undefined,
     );
-
-    await runModelPass(
-      "action",
-      "siglip",
-      "layer3_siglip",
-      actionChunks,
-      "Scoring action and portraits",
-      undefined,
-      layer3SurvivorsCount,
-    );
+    const actionCandidates = actionChunks.flatMap((chunk) => [...chunk.items]);
+    {
+      const actionMeter = coordinator.meterFor("action");
+      actionMeter.reset();
+      const actionOffset = layer3SurvivorsCount;
+      let actionTotal = actionOffset + actionCandidates.length;
+      let actionDone = actionOffset;
+      const reportAction = (speed?: number) => {
+        emitProgress(
+          {
+            phase: "layer3_siglip",
+            semanticPass: "action",
+            layer3Completed: actionDone,
+            verifyingJerseys: false,
+            layer3Total: actionTotal,
+            layer3PlannedTotal: actionTotal,
+            layer3Survivors: layer3SurvivorsCount,
+            layer3Dropped: Math.max(0, focusCounter.kept - Math.max(actionTotal, layer3SurvivorsCount)),
+            modelDownloadPercent: null,
+            activeModelLabel: null,
+            message: withModelProblem(
+              `Scoring action and portraits: ${actionDone.toLocaleString()} / ${actionTotal.toLocaleString()}`,
+              "siglip",
+            ),
+          },
+          speed,
+        );
+      };
+      reportAction();
+      if (actionCandidates.length > 0) {
+        await runBurstAwareActionPass({
+          photos: actionCandidates,
+          loadPreview: (photo) => previewStore.loadPreview(photo.id, photo.fileName),
+          runSiglipBlob: async (requestPhotoId, blob, activeSignal) => {
+            const scores = await inferenceClient.runLayer3Siglip(
+              requestPhotoId,
+              blob,
+              pipelineConfig.siglipModelId,
+              activeSignal,
+            );
+            throwIfAborted(activeSignal);
+            if (scores.siglipFallbackReason) {
+              noteModelProblem("siglip", scores.siglipFallbackReason);
+            }
+            return scores;
+          },
+          onInferenceError: (error) => {
+            noteModelProblem("siglip", error instanceof Error ? error.message : String(error));
+          },
+          onPhotoResult: async (photo, scores, burstScreened) => {
+            const hadAction =
+              photo.layer3?.siglipActionScore != null || Boolean(photo.layer3?.burstActionScreened);
+            let layer3 = photo.layer3 ?? emptyLayer3;
+            if (scores) {
+              layer3 = { ...layer3, ...scores, burstActionScreened: false };
+            } else if (burstScreened) {
+              layer3 = { ...layer3, burstActionScreened: true };
+            }
+            photo.layer3 = layer3;
+            if (photo.layer2?.groupInteraction) {
+              photo.layer2 = {
+                ...photo.layer2,
+                groupInteraction: fuseGroupSemanticsAndTeam(photo, {
+                  targetTeamName: pipelineConfig.targetTeamName,
+                  minSharpnessGate: portfolioConfig.minSharpnessGate,
+                }),
+              };
+            }
+            if (photo.layer2) {
+              photo.panoramicAction = evaluatePanoramicAction(photo);
+              photo.autoCrop = computePhotoAutoCrop(photo, enhanceCropMode, cropAggressiveness);
+            }
+            photo.stageStatus = "layer3_scored";
+            coordinator.markDirty(photo);
+            reportPhotoProcessed(photo);
+            actionDone += 1;
+            if (!hadAction) {
+              layer3SurvivorsCount += 1;
+            }
+            reportAction(actionMeter.add(actionDone));
+            if (actionDone % ACTION_CHUNK_SIZE === 0) {
+              await coordinator.flushCheckpoints();
+            }
+          },
+          signal,
+          waitIfPaused: async () => {
+            if (pauseController.isPaused()) {
+              await waitToDispatch(signal);
+              reportAction();
+            }
+          },
+        });
+        if (actionDone < actionTotal) {
+          actionTotal = actionDone;
+          reportAction();
+        }
+        await coordinator.flushCheckpoints();
+      }
+    }
     throwIfAborted(signal);
 
     // Selective bounded hi-res ROI verification (`specs/panoramic-action.md` §8):
@@ -1865,7 +1798,7 @@ export async function runLayeredPipeline(
           layer3Total: panoTotal,
           layer3PlannedTotal: panoTotal,
           layer3Survivors: layer3SurvivorsCount,
-          layer3Dropped: Math.max(0, distinctSurvivors - layer3SurvivorsCount),
+          layer3Dropped: Math.max(0, focusCounter.kept - layer3SurvivorsCount),
           modelDownloadPercent: null,
           activeModelLabel: null,
           message: `Verifying panoramic focus: ${panoVerified.toLocaleString()} / ${panoTotal.toLocaleString()}`,
@@ -1952,7 +1885,64 @@ export async function runLayeredPipeline(
       await coordinator.flushCheckpoints();
     }
 
-    // Phase 5B: Resolve jerseys after Action, before ranking for roster coverage.
+    // Phase 5: Distinct — chooses distinct photos from each burst AFTER Action scoring.
+    await waitToDispatch();
+    emitProgress({
+      phase: "grouping_bursts",
+      ...poseAndFocusCounts(),
+      message: "Choosing distinct photos from each burst...",
+    });
+    syncOperatorEdits(workingPhotos);
+    const groups = groupBursts(
+      workingPhotos,
+      pipelineConfig.burstGapMs,
+      pipelineConfig.burstHashSplitDistance,
+      {
+        mode: pipelineConfig.burstDetectionMode,
+        cadenceMultiplier: pipelineConfig.cadenceMultiplier,
+        minimumBurstGapMs: pipelineConfig.minimumBurstGapMs,
+        maximumBurstGapMs: pipelineConfig.maximumBurstGapMs,
+      },
+    );
+    let position = 0;
+    distinctSurvivors = distinctDuplicates = 0;
+    const reconciledSurvivorIds = new Set<string>();
+    for (const [index, group] of groups.entries()) {
+      const burstId = burstIdForIndex(index);
+      applyBurstSelectionToGroup(
+        group,
+        burstId,
+        pipelineConfig.maxSurvivorsPerSubBurst,
+        burstPolicy,
+        { minSharpnessGate: portfolioConfig.minSharpnessGate },
+      );
+      for (const photo of group) {
+        coordinator.markDirty(photo);
+        queueLivePhoto(photo);
+        photo.burstId = burstId;
+        workingPhotos[position++] = photo;
+        countDistinct(photo);
+      }
+    }
+    const afterBursts = await rankWorkingPhotos();
+    throwIfAborted(signal);
+    for (let i = 0; i < afterBursts.photos.length; i += 1) {
+      workingPhotos[i] = afterBursts.photos[i];
+      photoById.set(afterBursts.photos[i].id, afterBursts.photos[i]);
+    }
+    publishRankedSnapshot(afterBursts);
+    emitProgress({
+      phase: "grouping_bursts",
+      distinctCompleted: getDistinctCompleted(),
+      distinctTotal: getDistinctCompleted(),
+      distinctSurvivors,
+      distinctDuplicates,
+      selectedCount: afterBursts.selectedPhotos.length,
+      message: `Found ${workingPhotos.filter((p) => p.isBurstLeader).length.toLocaleString()} bursts`,
+    });
+    await coordinator.flushCheckpoints();
+
+    // Phase 5B: Resolve jerseys after Distinct, before ranking for roster coverage.
     if (ocrEnabled && !ocrHasStopped()) {
       const jerseyOcrChunks = groupDistinctOutputsForJerseyOcr(
         workingPhotos,

@@ -66,8 +66,8 @@ export function forecastRun({
     "scanning",
     "layer2_pose",
     "layer2_player_sharp",
-    "grouping_bursts",
     "layer3_siglip",
+    "grouping_bursts",
     "layer3_jersey_ocr",
     "layer3_vlm",
     "roster_recovery",
@@ -122,15 +122,15 @@ export function forecastRun({
       : !isBeforeRun && rawJerseyOcrTotal > 0
         ? rawJerseyOcrTotal
         : Math.min(finalists, Math.max(0, playerSharpTotal - read));
-  const actionDone = !isBeforeRun && at <= 4 ? Math.max(scored, p.layer3Completed) : scored;
+  const actionDone = !isBeforeRun && at <= 3 ? Math.max(scored, p.layer3Completed) : scored;
   const rawActionTotal = p.layer3PlannedTotal ?? p.layer3Total;
   const actionTotal =
-    at === 4 ? p.layer3Total : !isBeforeRun && rawActionTotal > 0 ? rawActionTotal : finalists;
+    at === 3 ? p.layer3Total : !isBeforeRun && rawActionTotal > 0 ? rawActionTotal : finalists;
   const work: Record<TimedStage, number> = {
     previews: left(0, photos.length, p.layer1Completed, measured),
     pose: left(1, poseTotal, p.layer2Completed, poseDone),
     playerSharp: left(2, playerSharpTotal, p.playerSharpCompleted, focusDone),
-    action: left(4, actionTotal, p.layer3Completed, actionDone),
+    action: left(3, actionTotal, p.layer3Completed, actionDone),
     jerseyOcr: ocrEnabled ? left(5, jerseyOcrTotal, rawJerseyOcrCompleted, jerseyOcrDone) : 0,
     // Recovery is conditional. Once verification starts, use only the active queue.
     jersey: at < 6 ? jerseyLimit : at <= 7 ? Math.max(0, p.layer3Total - p.layer3Completed) : 0,

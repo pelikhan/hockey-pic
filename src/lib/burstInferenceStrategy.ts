@@ -206,7 +206,7 @@ export function isWindowSafetyHazard(scores: SiglipZeroShotScores): boolean {
   return ob.injury >= OFF_BALANCE_MAX_INJURY || ob.foul > OFF_BALANCE_MAX_FOUL;
 }
 
-function computeWindowPeakMoment(scores: SiglipZeroShotScores): number {
+export function computeWindowPeakMoment(scores: SiglipZeroShotScores): number {
   const momentPeak = scores.siglipMoments
     ? computePeakMomentScore(scores.siglipMoments)
     : 0;

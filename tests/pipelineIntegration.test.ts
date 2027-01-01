@@ -618,10 +618,9 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(ranked).toEqual(reference);
   });
 
-  it("streams capture-time windows through Distinct before Player Sharp finishes", async () => {
+  it("streams Capture, Pose, and Player Sharp before Action and Distinct", async () => {
     const params = await syntheticRun(36);
     const computeClient = new ComputeWorkerClient();
-    const batches = vi.spyOn(computeClient, "assignBursts");
     const latePick = params.photos[34]!;
     latePick.operatorDecision = "pick";
 
@@ -696,10 +695,12 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(captureAtFirstFocus).toBeGreaterThanOrEqual(12);
     expect(captureAtFirstFocus).toBeLessThan(36);
 
-    expect(batches.mock.calls.map(([batch]) => batch.photos.length)).toEqual([15, 15, 6]);
-    expect(distinctProgress[0]!.playerSharpCompleted).toBeLessThan(focusCompleted);
-    expect(distinctProgress.map((p) => p.distinctCompleted)).toEqual([15, 30, 36]);
-    expect(distinctProgress.at(-1)).toMatchObject({ distinctSurvivors: 24, distinctDuplicates: 12 });
+    // Distinct now runs after Action so burst inference sees intact bursts.
+    expect(distinctProgress.at(-1)).toMatchObject({
+      distinctCompleted: 36,
+      distinctSurvivors: 24,
+      distinctDuplicates: 12,
+    });
     expect(focusCompleted).toBe(poseCompleted);
     expect(new Set(ranked.photos.map((p) => p.burstId)).size).toBe(12);
 
@@ -834,9 +835,9 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       },
     });
 
-    // Action scoring waits until Pose & Eyes and Distinct finish so GPU models never interleave.
+    // Action scoring waits until Pose & Eyes finishes and runs before Distinct so GPU models never interleave.
     expect(captureCompletedAtFirstSiglip).toBe(36);
-    expect(distinctCompletedAtFirstSiglip).toBe(36);
+    expect(distinctCompletedAtFirstSiglip).toBe(0);
     expect(gpuModelRuns.slice(0, 2)).toEqual(["run_layer2_pose", "run_layer3_siglip"]);
     expect(gpuModelRuns.filter((m) => m === "run_layer2_pose")).toHaveLength(1);
     expect(gpuModelRuns.filter((m) => m === "run_layer3_siglip")).toHaveLength(1);
@@ -1249,7 +1250,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       asset.relativePath = photo.relativePath;
     }
 
-    let distinctDuringCapture = 0;
+    let playerSharpDuringCapture = 0;
     const ranked = await runLayeredPipeline({
       ...params,
       hooks: {
@@ -1275,14 +1276,14 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       },
       onProgress: (p) => {
         if (p.phase === "scanning" && p.layer1Completed < 36) {
-          distinctDuringCapture = Math.max(distinctDuringCapture, p.distinctCompleted);
+          playerSharpDuringCapture = Math.max(playerSharpDuringCapture, p.playerSharpCompleted);
         }
       },
     });
 
-    // Capture aligned to chronological order so FocusOutputChunker streamed Distinct
+    // Capture aligned to chronological order so Pose & Player Sharp streamed
     // before Capture finished instead of stalling at cursor 0.
-    expect(distinctDuringCapture).toBeGreaterThan(0);
+    expect(playerSharpDuringCapture).toBeGreaterThan(0);
     expect(ranked.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
     expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
   });
@@ -1296,7 +1297,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     const result = await runLayeredPipeline({
       ...params,
       onProgress: (p) => {
-        if (p.distinctCompleted > 0 && p.playerSharpCompleted < p.playerSharpTotal) pinned = true;
+        if (p.playerSharpCompleted > 0 && p.playerSharpCompleted < p.playerSharpTotal) pinned = true;
       },
       getOperatorFields: (id) => id === params.photos[3]!.id && pinned
         ? { ...params.photos[3]!, operatorDecision: "pick" }
@@ -1513,7 +1514,9 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     });
     expect(result.photos.every((p) => p.layer2?.playerSharpnessChecked)).toBe(true);
     expect(result.photos.filter((p) => p.isBurstLeader).map((p) => p.id)).toEqual([first.id]);
-    expect(result.photos.filter((p) => p.layer3).map((p) => p.id)).toEqual([first.id]);
+    // Both sharp frames in the burst are evaluated by Action before Distinct deduplicates them;
+    // the blurry frame is rejected at Player Sharp and never reaches Action.
+    expect(result.photos.filter((p) => p.layer3).map((p) => p.id)).toEqual([first.id, second.id]);
     expect(result.photos.find((p) => p.id === second.id)?.stageStatus).toBe("burst_duplicate");
     expect(result.photos.find((p) => p.id === third.id)?.stageStatus).toBe("rejected_blur");
   });
@@ -2407,8 +2410,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       "scanning",
       "layer2_pose",
       "layer2_player_sharp",
-      "grouping_bursts",
       "layer3_siglip",
+      "grouping_bursts",
       "layer3_jersey_ocr",
     ]);
 

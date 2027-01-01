@@ -922,6 +922,8 @@ export interface Layer3SemanticAnalysis {
   siglipPromptVersion?: number;
   /** Set when the SigLIP model could not run and the three scores are a pixel estimate. */
   siglipFallbackReason?: string | null;
+  /** True when this frame was screened via a burst mosaic window without individual SigLIP refinement. */
+  burstActionScreened?: boolean;
   /** Includes successful OCR checks that did not resolve a jersey number. */
   jerseyOcrChecked?: boolean;
   vlmAnalyzed: boolean;
