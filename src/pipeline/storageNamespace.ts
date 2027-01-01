@@ -1,7 +1,7 @@
 /**
  * GitHub Pages deployments under `https://<owner>.github.io/<repo>/` share the
  * same browser origin (`https://<owner>.github.io`) across all repositories owned
- * by `<owner>`. Every IndexedDB database name and `localStorage` key must therefore
+ * by `<owner>`. Every IndexedDB database name must therefore
  * be prefixed with the repository slug to prevent cross-project collisions.
  */
 
@@ -66,12 +66,3 @@ export function buildRepoIndexedDbName(
 }
 
 export const MODEL_DB_NAME = buildRepoIndexedDbName("models-v1");
-
-export function buildRepoLocalStorageKey(
-  key: string,
-  loc?: LocationHint | null,
-): string {
-  const ns = resolveRepoStorageNamespace(loc);
-  const cleanKey = sanitizeSegment(key) || "state";
-  return `${ns}:ls:${cleanKey}`;
-}

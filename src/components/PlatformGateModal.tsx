@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { deleteDB } from "idb";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,9 +12,7 @@ import type {
   PlatformCheckStatus,
   PlatformGateReport,
 } from "../lib/platformGate";
-import { deleteLearningDatabase } from "../learning/library";
-import { deleteStudioDatabase } from "../lib/storage";
-import { MODEL_DB_NAME } from "../pipeline/storageNamespace";
+import { clearBrowserData } from "../lib/clearBrowserData";
 import { ActionButton } from "./ActionButton";
 import { CopyButton } from "./CopyButton";
 import { ModalDialog } from "./ModalDialog";
@@ -111,9 +108,7 @@ function ClearDatabasesButton({ busy }: { busy: boolean }) {
     setState("clearing");
     const blocked = () => setState("blocked");
     try {
-      await deleteStudioDatabase(blocked);
-      await deleteLearningDatabase(blocked);
-      await deleteDB(MODEL_DB_NAME, { blocked });
+      await clearBrowserData(blocked);
       window.location.reload();
     } catch (error) {
       console.error("[hockey-pic] Could not clear all databases.", error);

@@ -80,7 +80,7 @@ import {
   normalizedRectToPixelRect,
   resolveOrientedFullDimensions,
 } from "../lib/smartCrop";
-import { readScopedLocalStorage, writeScopedLocalStorage } from "../lib/storage";
+import { loadPreference, savePreference } from "../lib/storage";
 import {
   CROP_AGGRESSIVENESS_LABELS,
   CROP_AGGRESSIVENESS_LEVELS,
@@ -651,9 +651,14 @@ export function LoupeModal({
   const [alternative, setAlternative] = useState<{ queueId: string; photoId: string } | null>(null);
   const [checked, setChecked] = useState<string[]>([]);
   const [finished, setFinished] = useState(false);
-  const [autoAdvance, setAutoAdvance] = useState(
-    () => readScopedLocalStorage(ADVANCE_KEY) !== "off",
-  );
+  const [autoAdvance, setAutoAdvance] = useState(true);
+  useEffect(() => {
+    let active = true;
+    void loadPreference<boolean>(ADVANCE_KEY)
+      .then((saved) => { if (active && saved === false) setAutoAdvance(false); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
   const [playerDraftState, setPlayerDraftState] = useState<{ key: string; value: string } | null>(
     null,
   );
@@ -848,7 +853,7 @@ export function LoupeModal({
     setStatus(rating === 0 ? "Rating cleared" : `Rated ${rating} of 5`);
   };
   const toggleAdvance = () => {
-    writeScopedLocalStorage(ADVANCE_KEY, autoAdvance ? "off" : "on");
+    void savePreference(ADVANCE_KEY, !autoAdvance).catch(() => {});
     setAutoAdvance(!autoAdvance);
     setStatus(autoAdvance ? "Auto-advance off" : "Auto-advance on");
   };

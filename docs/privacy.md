@@ -14,7 +14,7 @@ Apple Silicon macOS is recommended for the best tested performance, but the brow
 
 ## Origin isolation
 
-GitHub Pages repositories share a browser origin at `https://<owner>.github.io/`. To prevent studio checkpoints from colliding across repositories, IndexedDB names and `localStorage` keys include the deployment namespace.
+GitHub Pages repositories share a browser origin at `https://<owner>.github.io/`. To prevent studio checkpoints from colliding across repositories, IndexedDB names include the deployment namespace. The studio keeps all of its data, including small preferences, in IndexedDB and does not use `localStorage`.
 
 For example, `pelikhan/hockey-pic` uses names such as:
 
@@ -39,7 +39,7 @@ Models are downloaded from public Hugging Face repositories on first use and cac
 
 ## Clearing browser data
 
-After synchronizing pending learning changes, open **System check** in the header and choose **Clear all databases**. Confirming removes this deployment's cached models, sessions, selections, previews, folder handles, settings, roster edits, and learning library.
+After synchronizing pending learning changes, open **System check** in the header and choose **Clear all databases**. Confirming deletes every IndexedDB database in this deployment's namespace: cached models, sessions, selections, player assignments, previews, folder handles, settings, preferences, roster edits, and the learning library. Close other studio tabs if asked; they release their databases automatically.
 
 This does not delete photos or folders on disk.
 
