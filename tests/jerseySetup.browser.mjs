@@ -6,7 +6,7 @@ import { preview } from "vite";
 
 test("Studio previews unprocessed photos and requires a jersey for each game in scope", async (t) => {
   const server = await preview({
-    build: { outDir: process.env.JERSEY_BASELINE_DIST ?? "dist" },
+    build: { outDir: process.env.GAME_COUNTS_BASELINE_DIST ?? process.env.JERSEY_BASELINE_DIST ?? "dist" },
     preview: { host: "127.0.0.1", port: 0 },
   });
   t.after(() => server.close());
@@ -31,7 +31,7 @@ test("Studio previews unprocessed photos and requires a jersey for each game in 
     canvas.width = 480;
     canvas.height = 320;
     const ctx = canvas.getContext("2d");
-    for (let index = 0; index < 12; index++) {
+    for (let index = 0; index < 14; index++) {
       ctx.fillStyle = "#ddebf5";
       ctx.fillRect(0, 0, 480, 320);
       ctx.strokeStyle = "#b94853";
@@ -77,7 +77,7 @@ test("Studio previews unprocessed photos and requires a jersey for each game in 
           if (event.data?.type === "scan_directory_result" && event.data.ok) {
             for (const asset of event.data.assets) {
               const index = Number(/^sample-(\d+)\.jpg$/.exec(asset.fileName)?.[1]) - 1;
-              const lastModified = Date.UTC(2026, 0, 1, index < 6 ? 10 : 12, index % 6);
+              const lastModified = Date.UTC(2026, 0, 1, index < 6 ? 10 : 12, index < 6 ? index : index - 6);
               const file = new File([asset.primaryFile], asset.fileName, { type: "image/jpeg", lastModified });
               Object.assign(asset, { lastModified, primaryFile: file, jpegFile: file });
             }
@@ -88,7 +88,16 @@ test("Studio previews unprocessed photos and requires a jersey for each game in 
     };
   });
   await page.getByRole("button", { name: /Open SD Card \/ Folder/ }).click();
-  await page.getByText(/Found 12 photos across 2 games/).waitFor();
+  await page.getByText(/Found 14 photos across 2 games/).waitFor();
+  const gamePicker = page.getByRole("combobox", { name: "Game", exact: true });
+  const gameCountScreenshots = process.env.GAME_COUNTS_SCREENSHOTS_DIR;
+  if (gameCountScreenshots && process.env.GAME_COUNTS_BASELINE_DIST) {
+    await gamePicker.selectOption({ index: 1 });
+    await page.getByRole("button", { name: "White", exact: true }).click();
+    await page.locator(".jersey-setup").waitFor({ state: "hidden" });
+    await page.screenshot({ path: join(gameCountScreenshots, "game-counts-before.png") });
+    return;
+  }
   const screenshots = process.env.JERSEY_SCREENSHOTS_DIR;
   if (screenshots && process.env.JERSEY_BASELINE_DIST) {
     await page.screenshot({ path: join(screenshots, "jersey-before.png") });
@@ -110,10 +119,10 @@ test("Studio previews unprocessed photos and requires a jersey for each game in 
   await assertPreviews(1, ["sample-1.jpg", "sample-3.jpg", "sample-4.jpg", "sample-6.jpg"]);
   assert.equal(await run.isDisabled(), true);
   await run.press("Enter");
-  await page.getByText(/Found 12 photos across 2 games/).waitFor();
+  await page.getByText(/Found 14 photos across 2 games/).waitFor();
   if (screenshots) await page.screenshot({ path: join(screenshots, "jersey-previews.png") });
   await setup.getByRole("button", { name: "White", exact: true }).click();
-  await assertPreviews(2, ["sample-7.jpg", "sample-9.jpg", "sample-10.jpg", "sample-12.jpg"]);
+  await assertPreviews(2, ["sample-8.jpg", "sample-10.jpg", "sample-12.jpg", "sample-14.jpg"]);
   assert.equal(await run.isDisabled(), true);
 
   await page.getByRole("button", { name: "Games: 2 of 2" }).click();
@@ -125,11 +134,15 @@ test("Studio previews unprocessed photos and requires a jersey for each game in 
       .find((element) => element.textContent?.startsWith("All Ranked"));
     return button?.querySelector(".segmented__count")?.textContent?.replace(/\D/g, "") === String(expected);
   }, count);
+  const assertCaptured = async (count) => {
+    const countText = await page.locator(".funnel__stage").first().locator(".funnel__count").innerText();
+    assert.equal(countText.split("\n")[0], String(count));
+  };
   await secondGame.uncheck();
   assert.equal(await run.isEnabled(), true);
-  assert.match(await page.getByRole("combobox", { name: "Game", exact: true }).locator("option").first().textContent(), /Selected games \(6 photos\)/);
+  assert.equal(await gamePicker.locator("option").first().textContent(), "Selected games (6 photos)");
   await waitForGalleryCount(6);
-  assert.match(await page.locator(".funnel__stage").first().locator(".funnel__count").innerText(), /^6\b/);
+  await assertCaptured(6);
   if (screenshots) await page.screenshot({ path: join(screenshots, "games-excluded.png") });
   await firstGame.uncheck();
   assert.equal(await run.isDisabled(), true);
@@ -137,18 +150,33 @@ test("Studio previews unprocessed photos and requires a jersey for each game in 
   assert.equal(await run.isEnabled(), true);
   await secondGame.check();
   assert.equal(await run.isDisabled(), true);
-  await waitForGalleryCount(12);
+  await waitForGalleryCount(14);
   await page.getByRole("button", { name: "Games: 2 of 2" }).click();
 
-  const gamePicker = page.getByRole("combobox", { name: "Game", exact: true });
+  assert.match(await gamePicker.locator("option").nth(1).textContent(), /^Game 1 · [^(]+ \(6 photos\)$/);
+  assert.match(await gamePicker.locator("option").nth(2).textContent(), /^Game 2 · [^(]+ \(8 photos\)$/);
   await gamePicker.selectOption({ index: 1 });
   await setup.waitFor({ state: "hidden" });
+  await assertCaptured(6);
+  await waitForGalleryCount(6);
+  if (gameCountScreenshots) await page.screenshot({ path: join(gameCountScreenshots, "game-counts-after.png") });
   assert.equal(await run.isEnabled(), true);
   await gamePicker.selectOption({ index: 0 });
+  await assertCaptured(14);
   assert.equal(await run.isDisabled(), true);
   await setup.getByRole("button", { name: "Color", exact: true }).click();
   await setup.waitFor({ state: "hidden" });
   assert.equal(await run.isEnabled(), true);
   await page.getByRole("button", { name: "Our jerseys: 1 white, 1 color", exact: true }).waitFor();
   if (screenshots) await page.screenshot({ path: join(screenshots, "jersey-selected.png") });
+  await gamePicker.selectOption({ index: 1 });
+  await assertCaptured(6);
+  await waitForGalleryCount(6);
+  await gamePicker.selectOption({ index: 2 });
+  await assertCaptured(8);
+  await waitForGalleryCount(8);
+  if (gameCountScreenshots) await page.screenshot({ path: join(gameCountScreenshots, "game-counts-next-game.png") });
+  await gamePicker.selectOption({ index: 0 });
+  await assertCaptured(14);
+  await waitForGalleryCount(14);
 });
