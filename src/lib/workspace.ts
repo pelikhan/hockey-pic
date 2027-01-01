@@ -328,14 +328,15 @@ async function copyPhotos({ workspace, source, assets, signal, onProgress }: Imp
   };
 
   const importAsset = async (asset: DiscoveredAsset, game: string): Promise<void> => {
-    const found = [{ name: asset.fileName, file: asset.primaryFile }];
+    const found = [{ name: asset.fileName, file: asset.primaryFile, handle: asset.primaryHandle }];
     if (asset.rawFileName && asset.rawFileName !== asset.fileName) {
-      found.push({ name: asset.rawFileName, file: asset.rawFile });
+      found.push({ name: asset.rawFileName, file: asset.rawFile, handle: asset.rawHandle });
     }
     const folders = asset.relativePath.split("/").slice(0, -1);
     const files: Array<{ name: string; file: File; blob: Blob; hash: string; original: string }> = [];
     let companion: ImportedFile | undefined;
-    for (const { name, file } of found) {
+    for (const { name, file: snapshot, handle } of found) {
+      const file = snapshot ?? await handle?.getFile();
       if (!file) throw new Error(`Cannot read "${name}".`);
       const original = [source.name, ...folders, name].join("/");
       const candidates = bySize.get(sizeKey(name, file.size)) ?? [];

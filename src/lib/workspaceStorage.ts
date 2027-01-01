@@ -1,4 +1,5 @@
 import type { DiscoveredAsset } from "../types";
+import { rawFileIdentity } from "./photoAnalysis";
 import type { PhotoWorkspace } from "./workspace";
 
 export const LOW_SPACE_BYTES = 10_000_000_000;
@@ -11,16 +12,17 @@ export function photoUsage(assets: Iterable<DiscoveredAsset>) {
   let incomplete = false;
   for (const asset of assets) {
     photos++;
-    if (!asset.primaryFile) incomplete = true;
+    if ((!asset.primaryFile && !asset.primaryHandle) || asset.primaryReadFailed) incomplete = true;
     else {
       files++;
-      bytes += asset.primaryFile.size;
+      bytes += asset.fileSize;
     }
     if (asset.rawFileName && asset.rawFileName !== asset.fileName) {
-      if (!asset.rawFile) incomplete = true;
+      const raw = rawFileIdentity(asset);
+      if (!raw) incomplete = true;
       else {
         files++;
-        bytes += asset.rawFile.size;
+        bytes += raw.fileSize;
       }
     }
   }

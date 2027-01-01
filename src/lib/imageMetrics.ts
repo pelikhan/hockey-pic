@@ -803,7 +803,11 @@ export async function drawOrientedImage(blob: Blob, orientation: number): Promis
 
 export async function orientEmbeddedJpeg(blob: Blob, orientation: number): Promise<Blob> {
   const { canvas } = await drawOrientedImage(blob, orientation);
-  return encodeSurfaceToJpeg(canvas, 0.98);
+  try {
+    return await encodeSurfaceToJpeg(canvas, 0.98);
+  } finally {
+    canvas.width = 0;
+  }
 }
 
 /**
@@ -832,6 +836,8 @@ export async function decodeAndMeasureBlob(
       : 1;
 
   let bitmap: ImageBitmap;
+  let analysisSurface: CanvasSurface | undefined;
+  let thumbSurface: CanvasSurface | undefined;
   try {
     bitmap = await createImageBitmap(
       previewBlob,
@@ -854,7 +860,7 @@ export async function decodeAndMeasureBlob(
     const analysisW = swapAxes ? drawH : drawW;
     const analysisH = swapAxes ? drawW : drawH;
 
-    const analysisSurface = createCanvasSurface(analysisW, analysisH);
+    analysisSurface = createCanvasSurface(analysisW, analysisH);
     applyExifOrientationTransform(
       analysisSurface.ctx,
       effectiveOrientation,
@@ -883,7 +889,7 @@ export async function decodeAndMeasureBlob(
     );
     const thumbW = Math.max(1, Math.round(analysisW * thumbScale));
     const thumbH = Math.max(1, Math.round(analysisH * thumbScale));
-    const thumbSurface = createCanvasSurface(thumbW, thumbH);
+    thumbSurface = createCanvasSurface(thumbW, thumbH);
     thumbSurface.ctx.drawImage(
       analysisSurface.canvas,
       0,
@@ -908,6 +914,8 @@ export async function decodeAndMeasureBlob(
     };
   } finally {
     bitmap.close();
+    if (analysisSurface) analysisSurface.canvas.width = 0;
+    if (thumbSurface) thumbSurface.canvas.width = 0;
   }
 }
 
@@ -928,6 +936,7 @@ export async function decodeBlobToRgba(
     outerOrientation >= 1 && outerOrientation <= 8 ? outerOrientation : 1;
 
   let bitmap: ImageBitmap;
+  let surface: CanvasSurface | undefined;
   try {
     bitmap = await createImageBitmap(
       imageBlob,
@@ -948,7 +957,7 @@ export async function decodeBlobToRgba(
     const swapAxes = effectiveOrientation >= 5 && effectiveOrientation <= 8;
     const width = swapAxes ? drawH : drawW;
     const height = swapAxes ? drawW : drawH;
-    const surface = createCanvasSurface(width, height);
+    surface = createCanvasSurface(width, height);
     applyExifOrientationTransform(surface.ctx, effectiveOrientation, drawW, drawH);
     surface.ctx.drawImage(bitmap, 0, 0, drawW, drawH);
     surface.ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -960,5 +969,6 @@ export async function decodeBlobToRgba(
     };
   } finally {
     bitmap.close();
+    if (surface) surface.canvas.width = 0;
   }
 }

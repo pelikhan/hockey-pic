@@ -1,4 +1,5 @@
 import { isRawFileName } from "../lib/rawFormats";
+import { isSameFile, rawFileIdentity } from "../lib/photoAnalysis";
 import { getSharedComputeWorkerClient } from "../lib/computeWorkerClient";
 import {
   loadAnalysisPreview,
@@ -215,12 +216,17 @@ export async function resolveAssetBlob(
   asset: DiscoveredAsset,
 ): Promise<Blob | null> {
   if (asset.jpegFile) return asset.jpegFile;
-  if (asset.jpegHandle) return asset.jpegHandle.getFile();
-  if (asset.primaryFile) return asset.primaryFile;
-  if (asset.primaryHandle) return asset.primaryHandle.getFile();
-  if (asset.rawFile) return asset.rawFile;
-  if (asset.rawHandle) return asset.rawHandle.getFile();
-  return null;
+  if (!asset.jpegHandle && asset.primaryFile) return asset.primaryFile;
+  const primary = asset.jpegHandle ?? asset.primaryHandle;
+  if (!primary && asset.rawFile) return asset.rawFile;
+  const handle = primary ?? asset.rawHandle;
+  if (!handle) return null;
+  const file = await handle.getFile();
+  const identity = primary ? (asset.primaryReadFailed ? undefined : asset) : rawFileIdentity(asset);
+  if (!identity || !isSameFile(identity, { fileSize: file.size, lastModified: file.lastModified })) {
+    throw new Error("Original missing or changed. Reopen the source folder.");
+  }
+  return file;
 }
 
 /**

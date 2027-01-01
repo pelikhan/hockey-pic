@@ -82,12 +82,12 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
     const asset = {
       id: photo.id, stemKey: photo.stemKey, fileName: jpeg.name, relativePath: jpeg.name,
       fileSize: jpeg.size, lastModified: jpeg.lastModified, primaryFile: jpeg,
-      rawFile: snapshot, rawFileName: snapshot.name,
+      rawFileSize: snapshot.size, rawLastModified: snapshot.lastModified, rawFileName: snapshot.name,
       rawHandle: { name: snapshot.name, getFile: async () => changed } as FileSystemFileHandle,
     };
     await expect(resolveLoupeFullResolution(photo, new Map([[photo.id, asset]])))
       .rejects.toThrow("Original missing or changed");
-    const { rawFile: _rawFile, ...withoutSnapshot } = asset;
+    const { rawFileSize: _rawFileSize, rawLastModified: _rawLastModified, ...withoutSnapshot } = asset;
     await expect(resolveLoupeFullResolution(photo, new Map([[photo.id, withoutSnapshot]])))
       .rejects.toThrow("RAW source metadata missing");
   });

@@ -227,6 +227,27 @@ describe("CaptureOutputChunker", () => {
     expect(flushed[1]!.expectedPoseTotal).toBe(12);
   });
 
+  it("bounds inline previews when the first Capture window stalls on a 15,000-photo card", () => {
+    const photos = Array.from({ length: 15_000 }, (_, index) => makePhoto(`p${index}`, {
+      layer1: null, stageStatus: "discovered",
+    }));
+    const chunker = new CaptureOutputChunker(photos, photos.length, CAPTURE_CHUNK_SIZE);
+    const metrics = makePhoto("sample").layer1;
+    const preview = new Blob(["preview"]);
+    const record = (index: number) => {
+      const photo = photos[index]!;
+      photo.layer1 = metrics;
+      photo.stageStatus = "layer1_passed";
+      return chunker.recordPhoto(Math.floor(index / CAPTURE_CHUNK_SIZE), photo, preview);
+    };
+    for (let index = 1; index < photos.length; index++) record(index);
+    const flushed = record(0);
+    expect(flushed.map(window => window.windowIndex)).toEqual(chunker.windows.map(window => window.windowIndex));
+    const selected = flushed.flatMap(window => window.selected);
+    expect(selected).toHaveLength(15_000);
+    expect(selected.filter(item => item.previewBlob !== null)).toHaveLength(2 * CAPTURE_CHUNK_SIZE);
+  });
+
   it("preserves operator picks, excludes pre-existing rejects from quotas, and rolls unused quota forward", () => {
     const photos = Array.from({ length: 8 }, (_, i) =>
       makePhoto(`p${i + 1}`, { layer1: null, stageStatus: "discovered" }),

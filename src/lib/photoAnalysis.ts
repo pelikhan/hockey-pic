@@ -138,6 +138,13 @@ export const isSameFile = (a: FileIdentity, b: FileIdentity): boolean =>
   a.fileSize === b.fileSize &&
   Math.abs(a.lastModified - b.lastModified) <= FILE_TIME_TOLERANCE_MS;
 
+export function rawFileIdentity(asset: DiscoveredAsset): FileIdentity | undefined {
+  const fileSize = asset.rawFileSize ?? asset.rawFile?.size;
+  const lastModified = asset.rawLastModified ?? asset.rawFile?.lastModified;
+  if (fileSize !== undefined && lastModified !== undefined) return { fileSize, lastModified };
+  if (asset.rawFileName === asset.fileName && !asset.primaryReadFailed) return asset;
+}
+
 export function savedFileFields(
   photo: PhotoRecord,
   file: Pick<SavedFile, "fileSize" | "lastModified" | "captureTime">,

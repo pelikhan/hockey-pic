@@ -145,10 +145,9 @@ test("Doctor reuses Studio's folder, explains blockers, and reports bursts", {
           if (event.data?.type === "scan_directory_result" && event.data.ok) {
             for (const asset of event.data.assets) {
               const index = Number(/^sample-(\d+)\.jpg$/.exec(asset.fileName)?.[1]) - 1;
-              if (!Number.isFinite(index) || !asset.primaryFile) continue;
+              if (!Number.isFinite(index)) continue;
               const lastModified = Date.UTC(2025, 0, 1) + (index < 3 ? 0 : 4000) + (index % 3) * 700;
-              const file = new File([asset.primaryFile], asset.fileName, { type: asset.primaryFile.type, lastModified });
-              Object.assign(asset, { lastModified, primaryFile: file, jpegFile: file });
+              asset.cameraLastModified = lastModified;
             }
           }
           handler?.(event);

@@ -17,6 +17,7 @@ import {
 } from "../src/lib/imageMetrics.ts";
 import { handleMetricsWorkerRequest } from "../src/workers/metricsWorker.ts";
 import { saveDirectoryHandle } from "../src/lib/storage";
+import { resolveAssetBlob } from "../src/pipeline/phasePipeline";
 import {
   discoverAssetsFromFiles,
   resolveLoupeFullResolution,
@@ -951,14 +952,15 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
     expect(discovered).toHaveLength(3);
     expect(progressCounts.length).toBeGreaterThan(0);
 
-    // Paired RAW + JPG in 101EOS7D: primary prefers fast JPG while preserving RAW handle/file
+    // Paired RAW + JPG in 101EOS7D: prefer the JPG and keep only handles and metadata.
     const paired = discovered.find((a) => a.stemKey === "dcim/101eos7d/0q2a0001")!;
     expect(paired).toBeDefined();
     expect(paired.fileName).toBe("0Q2A0001.JPG");
     expect(paired.rawFileName).toBe("0Q2A0001.CR3");
-    expect(paired.primaryFile?.name).toBe("0Q2A0001.JPG");
-    expect(paired.jpegFile?.name).toBe("0Q2A0001.JPG");
-    expect(paired.rawFile?.name).toBe("0Q2A0001.CR3");
+    expect(paired.primaryHandle?.name).toBe("0Q2A0001.JPG");
+    expect(paired.jpegHandle?.name).toBe("0Q2A0001.JPG");
+    expect(paired.rawHandle?.name).toBe("0Q2A0001.CR3");
+    expect(paired).toMatchObject({ rawFileSize: 28_000, rawLastModified: 5000 });
     expect(paired.fileSize).toBe(6_500);
 
     // Standalone RAW in 101EOS7D
@@ -973,6 +975,23 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
     expect(rollover).toBeDefined();
     expect(rollover.id).not.toBe(paired.id);
     expect(rollover.fileSize).toBe(6_700);
+  });
+
+  it("keeps only handles and metadata for a 15,000-photo folder and opens originals on demand", async () => {
+    const getFile = vi.fn(async () => new File(["test photo"], "original.JPG", { lastModified: 1000 }));
+    const files = Array.from({ length: 15_000 }, (_, index) => ({
+      kind: "file" as const,
+      name: `IMG_${index}.JPG`,
+      getFile,
+    } as unknown as FileSystemFileHandle));
+    const assets = await scanDirectoryHandle(mockDirHandle("Test card", files));
+    expect(assets).toHaveLength(15_000);
+    expect(assets.every(asset => asset.primaryHandle && !asset.primaryFile && !asset.jpegFile && !asset.rawFile)).toBe(true);
+    expect(getFile).toHaveBeenCalledTimes(15_000);
+    expect(await (await resolveAssetBlob(assets[0]!))?.text()).toBe("test photo");
+    expect(getFile).toHaveBeenCalledTimes(15_001);
+    getFile.mockResolvedValueOnce(new File(["changed"], "original.JPG", { lastModified: 1000 }));
+    await expect(resolveAssetBlob(assets[0]!)).rejects.toThrow("Original missing or changed");
   });
 
   it("only opens the first requested photo groups, in filename order with RAW pairs", async () => {
@@ -1013,6 +1032,8 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
     expect(assets).toHaveLength(1);
     expect(assets[0]!.fileName).toBe("IMG_0010.JPG");
     expect(assets[0]!.rawFileName).toBe("IMG_0010.CR3");
+    expect(assets[0]!.primaryFile?.name).toBe("IMG_0010.JPG");
+    expect(assets[0]!.rawFile?.name).toBe("IMG_0010.CR3");
   });
 
   it("uses the original JPEG for Loupe review without replacing the cached preview or thumbnail", async () => {
@@ -1434,6 +1455,7 @@ describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
 
   it("handles EXIF orientation 6 axis-swap and closes ImageBitmap in decodeAndMeasureBlob / metricsWorker", async () => {
     const closeSpy = vi.fn();
+    const canvases: Array<{ width: number }> = [];
     const sharp = createHockeyRgbaFrame({ width: 120, height: 80 });
 
     const origCreateImageBitmap = globalThis.createImageBitmap;
@@ -1445,6 +1467,7 @@ describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
       constructor(w: number, h: number) {
         this.width = w;
         this.height = h;
+        canvases.push(this);
       }
       getContext() {
         return {
@@ -1489,6 +1512,7 @@ describe("imageMetrics & metricsWorker — Layer 1 Vision Math", () => {
       expect(decoded.layer1.width).toBe(80);
       expect(decoded.layer1.height).toBe(120);
       expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(canvases.map(canvas => canvas.width)).toEqual([0, 0]);
 
       const workerRes = await handleMetricsWorkerRequest({
         type: "analyze_file",
