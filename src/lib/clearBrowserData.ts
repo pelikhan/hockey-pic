@@ -1,4 +1,5 @@
 import { deleteDB } from "idb";
+import { deleteBackgroundJobsDatabase } from "../background/jobStore";
 import { deleteLearningDatabase } from "../learning/library";
 import {
   MODEL_DB_NAME,
@@ -26,6 +27,7 @@ export function isOwnDatabase(name: string, loc?: LocationHint): boolean {
 export async function clearBrowserData(blocked: () => void): Promise<void> {
   await deleteStudioDatabase(blocked);
   await deleteLearningDatabase(blocked);
+  await deleteBackgroundJobsDatabase(blocked);
   await deleteDB(MODEL_DB_NAME, { blocked });
   const listed = (await indexedDB.databases?.().catch(() => [])) ?? [];
   for (const { name } of listed) {

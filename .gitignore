@@ -3,6 +3,8 @@ node_modules/
 dist/
 coverage/
 .vite/
+.cache/
+specs/tla/states/
 roster.csv
 data/
 HockeyPic-Library/

@@ -1,0 +1,1342 @@
+{
+  "generatedBy": "TLC",
+  "traces": [
+    {
+      "id": "media-eject-and-resume",
+      "description": "SD card ejected mid-flight -> cached non-media task completes while waiting -> SD card reinserted -> media tasks complete with zero retry burn",
+      "constants": {
+        "tasks": [
+          "t1",
+          "t2",
+          "t3"
+        ],
+        "mediaTasks": [
+          "t1",
+          "t2"
+        ],
+        "maxAttempts": 2
+      },
+      "initialState": {
+        "jobState": "QUEUED",
+        "taskState": {
+          "t1": "queued",
+          "t2": "queued",
+          "t3": "queued"
+        },
+        "attempts": {
+          "t1": 0,
+          "t2": 0,
+          "t3": 0
+        },
+        "mediaAvailable": true,
+        "swAlive": true
+      },
+      "steps": [
+        {
+          "step": 1,
+          "action": "StartJob",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "queued",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 2,
+          "action": "ClaimTask",
+          "taskId": "t1",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "processing",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 3,
+          "action": "CompleteTask",
+          "taskId": "t1",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 4,
+          "action": "ClaimTask",
+          "taskId": "t2",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "processing",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 5,
+          "action": "ClaimTask",
+          "taskId": "t3",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "processing",
+              "t3": "processing"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 6,
+          "action": "RemoveMedia",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "processing",
+              "t3": "processing"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": false,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 7,
+          "action": "DetectMediaLossDuringTask",
+          "taskId": "t2",
+          "expected": {
+            "jobState": "WAITING_FOR_MEDIA",
+            "taskState": {
+              "t1": "completed",
+              "t2": "queued",
+              "t3": "processing"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": false,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 8,
+          "action": "CompleteTask",
+          "taskId": "t3",
+          "expected": {
+            "jobState": "WAITING_FOR_MEDIA",
+            "taskState": {
+              "t1": "completed",
+              "t2": "queued",
+              "t3": "completed"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": false,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 9,
+          "action": "ReinsertMedia",
+          "expected": {
+            "jobState": "WAITING_FOR_MEDIA",
+            "taskState": {
+              "t1": "completed",
+              "t2": "queued",
+              "t3": "completed"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 10,
+          "action": "ReconnectMedia",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "queued",
+              "t3": "completed"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 11,
+          "action": "ClaimTask",
+          "taskId": "t2",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "processing",
+              "t3": "completed"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 12,
+          "action": "CompleteTask",
+          "taskId": "t2",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "completed"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 13,
+          "action": "FinalizeJob",
+          "expected": {
+            "jobState": "COMPLETED",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "completed"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "pause-survives-crash-and-resumes",
+      "description": "Job paused -> Service Worker crashes while paused -> SW recovers keeping job PAUSED -> user resumes -> job completes",
+      "constants": {
+        "tasks": [
+          "t1",
+          "t2",
+          "t3"
+        ],
+        "mediaTasks": [
+          "t1",
+          "t2"
+        ],
+        "maxAttempts": 2
+      },
+      "initialState": {
+        "jobState": "QUEUED",
+        "taskState": {
+          "t1": "queued",
+          "t2": "queued",
+          "t3": "queued"
+        },
+        "attempts": {
+          "t1": 0,
+          "t2": 0,
+          "t3": 0
+        },
+        "mediaAvailable": true,
+        "swAlive": true
+      },
+      "steps": [
+        {
+          "step": 1,
+          "action": "PauseJob",
+          "expected": {
+            "jobState": "PAUSED",
+            "taskState": {
+              "t1": "queued",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 2,
+          "action": "ServiceWorkerCrash",
+          "expected": {
+            "jobState": "PAUSED",
+            "taskState": {
+              "t1": "queued",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": false
+          }
+        },
+        {
+          "step": 3,
+          "action": "RecoverAfterRestart",
+          "expected": {
+            "jobState": "PAUSED",
+            "taskState": {
+              "t1": "queued",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 4,
+          "action": "ResumeJob",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "queued",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 5,
+          "action": "ClaimTask",
+          "taskId": "t1",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "processing",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 6,
+          "action": "CompleteTask",
+          "taskId": "t1",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 7,
+          "action": "ClaimTask",
+          "taskId": "t2",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "processing",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 8,
+          "action": "CompleteTask",
+          "taskId": "t2",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 9,
+          "action": "ClaimTask",
+          "taskId": "t3",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "processing"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 10,
+          "action": "CompleteTask",
+          "taskId": "t3",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "completed"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 11,
+          "action": "FinalizeJob",
+          "expected": {
+            "jobState": "COMPLETED",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "completed"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "crash-reclaims-lease-zero-burn",
+      "description": "Service Worker crashes mid-task -> restart reclaims processing lease without burning retry attempts -> job completes",
+      "constants": {
+        "tasks": [
+          "t1",
+          "t2",
+          "t3"
+        ],
+        "mediaTasks": [
+          "t1",
+          "t2"
+        ],
+        "maxAttempts": 2
+      },
+      "initialState": {
+        "jobState": "QUEUED",
+        "taskState": {
+          "t1": "queued",
+          "t2": "queued",
+          "t3": "queued"
+        },
+        "attempts": {
+          "t1": 0,
+          "t2": 0,
+          "t3": 0
+        },
+        "mediaAvailable": true,
+        "swAlive": true
+      },
+      "steps": [
+        {
+          "step": 1,
+          "action": "StartJob",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "queued",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 2,
+          "action": "ClaimTask",
+          "taskId": "t1",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "processing",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 3,
+          "action": "CompleteTask",
+          "taskId": "t1",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 4,
+          "action": "ClaimTask",
+          "taskId": "t2",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "processing",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 5,
+          "action": "CompleteTask",
+          "taskId": "t2",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 6,
+          "action": "ClaimTask",
+          "taskId": "t3",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "processing"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 7,
+          "action": "ServiceWorkerCrash",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "processing"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": false
+          }
+        },
+        {
+          "step": 8,
+          "action": "RecoverAfterRestart",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 9,
+          "action": "ClaimTask",
+          "taskId": "t3",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "processing"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 10,
+          "action": "CompleteTask",
+          "taskId": "t3",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "completed"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 11,
+          "action": "FinalizeJob",
+          "expected": {
+            "jobState": "COMPLETED",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "completed"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "transient-retry-succeeds",
+      "description": "Task fails transiently and retries with backoff -> succeeds on retry -> job completes with 0 failed tasks",
+      "constants": {
+        "tasks": [
+          "t1",
+          "t2",
+          "t3"
+        ],
+        "mediaTasks": [
+          "t1",
+          "t2"
+        ],
+        "maxAttempts": 2
+      },
+      "initialState": {
+        "jobState": "QUEUED",
+        "taskState": {
+          "t1": "queued",
+          "t2": "queued",
+          "t3": "queued"
+        },
+        "attempts": {
+          "t1": 0,
+          "t2": 0,
+          "t3": 0
+        },
+        "mediaAvailable": true,
+        "swAlive": true
+      },
+      "steps": [
+        {
+          "step": 1,
+          "action": "StartJob",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "queued",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 2,
+          "action": "ClaimTask",
+          "taskId": "t1",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "processing",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 3,
+          "action": "CompleteTask",
+          "taskId": "t1",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 4,
+          "action": "ClaimTask",
+          "taskId": "t2",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "processing",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 5,
+          "action": "CompleteTask",
+          "taskId": "t2",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 6,
+          "action": "ClaimTask",
+          "taskId": "t3",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "processing"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 7,
+          "action": "FailTaskTransient",
+          "taskId": "t3",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 1
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 8,
+          "action": "ClaimTask",
+          "taskId": "t3",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "processing"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 1
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 9,
+          "action": "CompleteTask",
+          "taskId": "t3",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "completed"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 1
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 10,
+          "action": "FinalizeJob",
+          "expected": {
+            "jobState": "COMPLETED",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "completed"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 1
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "fatal-dead-letter-isolates-sibling",
+      "description": "One photo fails fatally (corrupt file) and dead-letters immediately while sibling photos complete",
+      "constants": {
+        "tasks": [
+          "t1",
+          "t2",
+          "t3"
+        ],
+        "mediaTasks": [
+          "t1",
+          "t2"
+        ],
+        "maxAttempts": 2
+      },
+      "initialState": {
+        "jobState": "QUEUED",
+        "taskState": {
+          "t1": "queued",
+          "t2": "queued",
+          "t3": "queued"
+        },
+        "attempts": {
+          "t1": 0,
+          "t2": 0,
+          "t3": 0
+        },
+        "mediaAvailable": true,
+        "swAlive": true
+      },
+      "steps": [
+        {
+          "step": 1,
+          "action": "StartJob",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "queued",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 2,
+          "action": "ClaimTask",
+          "taskId": "t1",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "processing",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 3,
+          "action": "CompleteTask",
+          "taskId": "t1",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 4,
+          "action": "ClaimTask",
+          "taskId": "t2",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "processing",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 5,
+          "action": "CompleteTask",
+          "taskId": "t2",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 6,
+          "action": "ClaimTask",
+          "taskId": "t3",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "processing"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 7,
+          "action": "FailTaskFatal",
+          "taskId": "t3",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "failed"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 1
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 8,
+          "action": "FinalizeJob",
+          "expected": {
+            "jobState": "COMPLETED",
+            "taskState": {
+              "t1": "completed",
+              "t2": "completed",
+              "t3": "failed"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 1
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "cancel-from-waiting-for-media",
+      "description": "SD card ejected -> job enters WAITING_FOR_MEDIA -> user cancels -> remaining tasks cancelled cleanly",
+      "constants": {
+        "tasks": [
+          "t1",
+          "t2",
+          "t3"
+        ],
+        "mediaTasks": [
+          "t1",
+          "t2"
+        ],
+        "maxAttempts": 2
+      },
+      "initialState": {
+        "jobState": "QUEUED",
+        "taskState": {
+          "t1": "queued",
+          "t2": "queued",
+          "t3": "queued"
+        },
+        "attempts": {
+          "t1": 0,
+          "t2": 0,
+          "t3": 0
+        },
+        "mediaAvailable": true,
+        "swAlive": true
+      },
+      "steps": [
+        {
+          "step": 1,
+          "action": "StartJob",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "queued",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 2,
+          "action": "ClaimTask",
+          "taskId": "t1",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "processing",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": true,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 3,
+          "action": "RemoveMedia",
+          "expected": {
+            "jobState": "RUNNING",
+            "taskState": {
+              "t1": "processing",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": false,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 4,
+          "action": "DetectMediaLossDuringTask",
+          "taskId": "t1",
+          "expected": {
+            "jobState": "WAITING_FOR_MEDIA",
+            "taskState": {
+              "t1": "queued",
+              "t2": "queued",
+              "t3": "queued"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": false,
+            "swAlive": true
+          }
+        },
+        {
+          "step": 5,
+          "action": "CancelJob",
+          "expected": {
+            "jobState": "CANCELLED",
+            "taskState": {
+              "t1": "cancelled",
+              "t2": "cancelled",
+              "t3": "cancelled"
+            },
+            "attempts": {
+              "t1": 0,
+              "t2": 0,
+              "t3": 0
+            },
+            "mediaAvailable": false,
+            "swAlive": true
+          }
+        }
+      ]
+    }
+  ]
+}

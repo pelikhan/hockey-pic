@@ -4,6 +4,8 @@ import { scoreAndRankAllPhotos, scoreAndRankGames } from "../lib/portfolioRanker
 import { createEnhancedPreview, enhancePick } from "../lib/enhancePicks";
 import { isSameFile } from "../lib/photoAnalysis";
 import { photoIdentity } from "../learning/identity";
+import type { WorkerExecutionServiceHandlers } from "../grpc";
+import { tryHandleGrpcWorkerConnect } from "./grpcWorkerBridge";
 
 
 /**
@@ -160,6 +162,53 @@ export async function handleComputeWorkerRequest(
   }
 }
 
+export function createComputeGrpcHandlers(): WorkerExecutionServiceHandlers {
+  return {
+    assignBursts: (req) => ({
+      photos: assignBursts(
+        req.photos,
+        req.burstGapMs,
+        req.burstHashSplitDistance,
+        req.maxSurvivorsPerSubBurst,
+        req.burstSelectionPolicy,
+        req.minSharpnessGate !== undefined
+          ? { minSharpnessGate: req.minSharpnessGate }
+          : undefined,
+        {
+          mode: req.burstDetectionMode,
+          cadenceMultiplier: req.cadenceMultiplier,
+          minimumBurstGapMs: req.minimumBurstGapMs,
+          maximumBurstGapMs: req.maximumBurstGapMs,
+        },
+      ),
+    }),
+    scoreAndRank: (req) => ({
+      ranked:
+        req.gameGroups && req.gameGroups.length > 1
+          ? scoreAndRankGames(
+              req.photos,
+              req.gameGroups,
+              req.weights,
+              req.roster,
+              req.portfolioConfig,
+              req.targetTeamName,
+            )
+          : scoreAndRankAllPhotos(
+              req.photos,
+              req.weights,
+              req.roster,
+              req.portfolioConfig,
+              req.targetTeamName,
+            ),
+    }),
+    heartbeat: (req) => ({
+      sentAtMs: req.sentAtMs,
+      receivedAtMs: Date.now(),
+      kind: "WORKER_KIND_COMPUTE",
+    }),
+  };
+}
+
 const workerGlobal = globalThis as unknown as {
   postMessage?: (message: ComputeWorkerResponse, transfer?: Transferable[]) => void;
   addEventListener?: (
@@ -179,6 +228,9 @@ if (
   workerGlobal.addEventListener(
     "message",
     (event: MessageEvent<ComputeWorkerRequest>) => {
+      if (tryHandleGrpcWorkerConnect(event.data, createComputeGrpcHandlers())) {
+        return;
+      }
       const request = event.data;
       if (!request || typeof request !== "object" || !("type" in request)) {
         return;

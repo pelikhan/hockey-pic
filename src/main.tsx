@@ -1,11 +1,16 @@
 import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { initBackgroundServiceWorker } from "./background/backgroundClient";
 import { migrateLegacyLocalStorage } from "./lib/storage";
 
 const rootEl = document.getElementById("root");
 const doctor = new URLSearchParams(window.location.search).get("view") === "doctor";
 const DoctorPage = lazy(() => import("./components/DoctorPage"));
+
+if (!doctor) {
+  initBackgroundServiceWorker();
+}
 
 // Move old preferences first so the app reads them from IndexedDB, but never wait
 // indefinitely (an older tab can hold the database open during the upgrade).
