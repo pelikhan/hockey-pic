@@ -12,7 +12,6 @@ import {
   type PortfolioConfig,
   type RankedGameOutput,
   type RosterPlayer,
-  type SavedFile,
   type SaveProgress,
   type SaveSummary,
   type ScoringWeights,
@@ -22,20 +21,18 @@ import type { WorkerLike } from "../pipeline/workerClient";
 import { handleComputeWorkerRequest } from "../workers/computeWorker";
 import { resolveBlurSubject } from "./backgroundBlur";
 import { shadowGuardEyeBox, type EnhancedPreviewResult } from "./enhancePicks";
-import { selectPhotosForExportScope } from "./exporter";
 import { buildSmartCropInput } from "./smartCrop";
 
 type PreviewParams = EnhancementPreviewOptions & { blob: Blob };
 
 interface ProgressCallbacks {
   onScanProgress?: (count: number) => void;
-  onSaveProgress?: (progress: SaveProgress, savedFile: SavedFile | null) => void;
 }
 
 interface SaveOptions {
   photos: PhotoRecord[];
   signal: AbortSignal;
-  onProgress: (progress: SaveProgress, savedFile: SavedFile | null) => void;
+  onProgress: (progress: SaveProgress) => void;
 }
 
 function gameExportFolders(
@@ -142,10 +139,6 @@ export class ComputeWorkerClient {
         entry.onScanProgress?.(msg.count);
         return;
       }
-      if (msg.type === "save_progress") {
-        entry.onSaveProgress?.(msg.progress, msg.savedFile);
-        return;
-      }
 
       this.pending.delete(msg.requestId);
       if (msg.type === "compute_error") {
@@ -179,8 +172,6 @@ export class ComputeWorkerClient {
     await handleComputeWorkerRequest(request, (msg) => {
       if (msg.type === "scan_progress") {
         callbacks?.onScanProgress?.(msg.count);
-      } else if (msg.type === "save_progress") {
-        callbacks?.onSaveProgress?.(msg.progress, msg.savedFile);
       } else {
         responses.push(msg);
       }
@@ -276,6 +267,7 @@ export class ComputeWorkerClient {
     roster: RosterPlayer[];
     portfolioConfig: PortfolioConfig;
     targetTeamName: string;
+    gameGroups?: string[][];
   }): Promise<RankedGameOutput> {
     const res = await this.send<
       Extract<ComputeWorkerResponse, { type: "score_and_rank_result" }>
@@ -298,6 +290,7 @@ export class ComputeWorkerClient {
     roster: RosterPlayer[];
     portfolioConfig: PortfolioConfig;
     targetTeamName: string;
+    gameGroups?: string[][];
   }): Promise<RankedGameOutput> {
     if (!this.rankInFlight) {
       this.rankInFlight = true;
@@ -426,7 +419,7 @@ export class ComputeWorkerClient {
     organizePanoramicSubfolders?: boolean;
   }): Promise<SaveSummary> {
     signal.throwIfAborted();
-    const picks = selectPhotosForExportScope(photos, "selected_only");
+    const picks = photos;
     const folders = gameExportFolders(picks, games);
     const directories = new Map<string, Promise<FileSystemDirectoryHandle>>();
     const getGameDirectory = (name: string) => {
@@ -493,7 +486,7 @@ export class ComputeWorkerClient {
         onProgress({
           completed: summary.saved + summary.failedFiles.length,
           total: picks.length, currentFile: photo.fileName, enhancedFolder: destination.name,
-        }, null);
+        });
       }
     };
 
@@ -507,35 +500,6 @@ export class ComputeWorkerClient {
     } finally {
       for (const client of extra) client.terminate();
     }
-  }
-
-  /** Aborting the signal stops after the current file. The summary still arrives. */
-  async saveMetadata(params: SaveOptions & {
-    assets: DiscoveredAsset[];
-  }): Promise<SaveSummary> {
-    params.signal.throwIfAborted();
-    let cancel = () => {};
-    params.signal.addEventListener("abort", () => cancel(), { once: true });
-    const res = await this.send<
-      Extract<ComputeWorkerResponse, { type: "save_metadata_result" }>
-    >(
-      (requestId) => {
-        cancel = () => {
-          const request = { type: "cancel_save", requestId } as const;
-          this.worker?.postMessage(request);
-          // Covers a save that runs without a worker.
-          void handleComputeWorkerRequest(request, () => {});
-        };
-        return {
-          type: "save_metadata",
-          requestId,
-          photos: params.photos,
-          assets: params.assets,
-        };
-      },
-      { onSaveProgress: params.onProgress },
-    );
-    return res.summary;
   }
 
   terminate(): void {

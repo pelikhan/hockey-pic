@@ -152,17 +152,6 @@ export function withSavedFile(photo: PhotoRecord, file: SavedFile): PhotoRecord 
   return { ...photo, ...savedFileFields(photo, file) };
 }
 
-/** File snapshots taken before the save can no longer be read. The handles still work. */
-export function assetAfterSave(asset: DiscoveredAsset, file: SavedFile): DiscoveredAsset {
-  return {
-    ...asset,
-    jpegFile: undefined,
-    primaryFile: undefined,
-    fileSize: file.fileSize,
-    lastModified: file.lastModified,
-  };
-}
-
 /** Finds the original file of each photo. Another card can reuse the same file names. */
 export function matchPhotoFiles(
   photos: readonly PhotoRecord[],

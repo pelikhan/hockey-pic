@@ -25,7 +25,6 @@ import {
   type PipelineProgress,
   type PortfolioConfig,
   type RankedGameOutput,
-  type SavedFile,
   type SaveProgress,
   type SaveSummary,
   type ScoringWeights,
@@ -59,7 +58,6 @@ import { LearningSession } from "./learning/session";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
 import { computePhotoAutoCrop } from "./lib/smartCrop";
 import { evaluatePanoramicAction } from "./lib/panoramicDetection";
-import { photosToSave } from "./lib/metadataSave";
 import {
   applyEdits,
   EMPTY_OPERATOR_HISTORY,
@@ -73,7 +71,6 @@ import {
   type OperatorHistoryStep,
 } from "./lib/operatorEdits";
 import {
-  assetAfterSave,
   clearAnalysis,
   hasPreview,
   hasResettableData,
@@ -81,7 +78,6 @@ import {
   isProcessed,
   matchPhotoFiles,
   withLatestAnalysis,
-  withSavedFile,
 } from "./lib/photoAnalysis";
 import { syncMatchedPlayers, withTeamJersey } from "./lib/portfolioRanker";
 import { sharedTeamJersey } from "./lib/teamJersey";
@@ -94,7 +90,6 @@ import {
   loadUserSettings,
   loadPreference,
   saveDirectoryHandle,
-  saveFileIdentity,
   savePhotosBatch,
   saveSessionMeta,
   saveUserSettings,
@@ -303,13 +298,11 @@ export function App() {
   const [saveSummary, setSaveSummary] = useState<SaveSummary | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [enhancedFolder, setEnhancedFolder] = useState<FileSystemDirectoryHandle | null>(null);
-  const [enhanceAfterRun, setEnhanceAfterRun] = useState(false);
   const [enhanceCropMode, setEnhanceCropMode] = useState<EnhanceCropMode>("original");
   const [cropAggressiveness, setCropAggressiveness] = useState<CropAggressiveness>(
     DEFAULT_CROP_AGGRESSIVENESS,
   );
   const [backgroundBlur, setBackgroundBlur] = useState<BackgroundBlurMode>("off");
-  const [pendingEnhancement, setPendingEnhancement] = useState<FileSystemDirectoryHandle | null>(null);
   const saveAbortRef = useRef<AbortController | null>(null);
   const [politeAnnouncement, setPoliteAnnouncement] = useState("");
   const [assertiveAnnouncement, setAssertiveAnnouncement] = useState("");
@@ -495,6 +488,13 @@ export function App() {
     });
   }, [activeGamePhotos, learningSettings, progress.capturePaused, results]);
 
+  // "All games" ranks each game on its own, so the target applies per game.
+  const rankGameGroups = useMemo(() => {
+    if (missingGame || selectedGame || detectedGames.length < 2) return undefined;
+    return detectedGames.map((game) => [...game.photoIds]);
+  }, [detectedGames, missingGame, selectedGame]);
+  const rankedGameCount = rankGameGroups?.length ?? 1;
+
   const headerDetectedGames: DetectedGame[] = useMemo(() => {
     if (detectedGames.length <= 1) return [];
     return [
@@ -510,6 +510,17 @@ export function App() {
       })),
     ];
   }, [detectedGames, allPhotos.length]);
+
+  // Export Photos writes exactly the photos that the gallery shows.
+  const galleryPhotos = useMemo(
+    () => filterAndSortPhotos(rankedOutput.photos, galleryView),
+    [rankedOutput.photos, galleryView],
+  );
+  const exportGameCount = useMemo(() => {
+    if (detectedGames.length < 2) return 1;
+    const ids = new Set(galleryPhotos.map((photo) => photo.id));
+    return detectedGames.filter((game) => [...game.photoIds].some((id) => ids.has(id))).length;
+  }, [detectedGames, galleryPhotos]);
 
   const loupePhotos = useMemo(() => {
     if (!loupeState) return [];
@@ -536,7 +547,6 @@ export function App() {
         id: "hockey-pic-source",
         mode: "read",
       });
-      if (sourceDirHandle) setEnhanceAfterRun(false);
       await saveDirectoryHandle("source_dir", dirHandle).catch(() => {});
 
       const known = allPhotosRef.current;
@@ -618,7 +628,6 @@ export function App() {
     platformReport,
     progress.phase,
     sessionId,
-    sourceDirHandle,
   ]);
 
   /**
@@ -628,27 +637,20 @@ export function App() {
   const connectSource = useCallback(
     async (
       photos: PhotoRecord[],
-      mode: "read" | "readwrite" = "read",
       showScanProgress = true,
     ) => {
       const isConnected = photos.every((p) => assetMap.has(p.id));
-      if (isConnected && mode === "read") return { files: assetMap, dirHandle: sourceDirHandle };
-      const options = { id: "hockey-pic-source", mode };
+      if (isConnected) return { files: assetMap, dirHandle: sourceDirHandle };
+      const options = { id: "hockey-pic-source", mode: "read" } as const;
       let dirHandle =
         sourceDirHandle ?? (await loadDirectoryHandle("source_dir").catch(() => null));
       const permission = await dirHandle?.requestPermission?.(options);
-      if (mode === "readwrite" && permission && permission !== "granted") {
-        throw new Error(
-          "The browser needs your permission to change the photos. Press Update EXIF again, then allow the changes.",
-        );
-      }
       if (!dirHandle || permission === "denied") {
         if (!window.showDirectoryPicker) throw new Error("This browser cannot open folders.");
         dirHandle = await window.showDirectoryPicker(options);
       }
-      if (isConnected && dirHandle === sourceDirHandle) return { files: assetMap, dirHandle };
       const { name } = dirHandle;
-      if (mode === "read" && showScanProgress) {
+      if (showScanProgress) {
         setProgress((prev) => ({
           ...prev,
           phase: "scanning",
@@ -706,7 +708,7 @@ export function App() {
     };
 
     let files = assetMap;
-    if (gamePhotos.some((p) => (enhanceAfterRun || !p.layer1) && !files.has(p.id))) {
+    if (gamePhotos.some((p) => !p.layer1 && !files.has(p.id))) {
       try {
         files = (await connectSource(gamePhotos)).files;
       } catch (err) {
@@ -749,7 +751,6 @@ export function App() {
       lastPhase = phase;
       lastProgressUpdate = performance.now();
       setProgress(nextProgress);
-      if (phase === "complete" && enhanceAfterRun) setPendingEnhancement(enhancedFolder);
       if (phase !== "paused") setActivePhase(phase);
       if (pps !== undefined) setPhotosPerSecond(pps);
       else if (!isSamePhase) setPhotosPerSecond(undefined);
@@ -863,9 +864,7 @@ export function App() {
     captureLimitError,
     connectSource,
     cropAggressiveness,
-    enhanceAfterRun,
     enhanceCropMode,
-    enhancedFolder,
     getActiveGamePhotos,
     learning,
     learningSettings.collect,
@@ -1231,18 +1230,16 @@ export function App() {
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       setEnhancedFolder(null);
-      setEnhanceAfterRun(false);
       const message = err instanceof Error ? err.message : String(err);
       setSaveError(message);
       setAssertiveAnnouncement(message);
     }
   };
 
-  const handleSave = useLatestCallback(async (enhance?: {
-    photos: PhotoRecord[];
-    destination: FileSystemDirectoryHandle;
-  }) => {
-    const photos = enhance ? enhance.photos : photosToSave(rankedOutput.photos);
+  const handleExport = useLatestCallback(async (
+    photos: PhotoRecord[],
+    destination: FileSystemDirectoryHandle,
+  ) => {
     if (
       saveAbortRef.current ||
       progress.phase === "scanning" ||
@@ -1256,59 +1253,37 @@ export function App() {
     const total = photos.length;
     setSaveSummary(null);
     setSaveError(null);
-    setSaveProgress({ completed: 0, total, enhancedFolder: enhance?.destination.name });
-
-    const savedFiles = new Map<string, SavedFile>();
-    const keepSavedFile = (file: SavedFile) => {
-      savedFiles.set(file.photoId, file);
-      const photo = allPhotosRef.current.find((p) => p.id === file.photoId);
-      if (!photo) return;
-      const next = withSavedFile(photo, file);
-      // The page needs these values only after the save. Stored at once, so that
-      // closing the tab does not lose the link between a photo and its changed file.
-      allPhotosRef.current = allPhotosRef.current.map((p) => (p === photo ? next : p));
-      void saveFileIdentity(photo, file).catch(() => {
-        setSaveError("The photo was saved, but its file details could not be stored. Reopen the folder.");
-      });
-    };
+    setSaveProgress({ completed: 0, total, enhancedFolder: destination.name });
 
     // Its own worker, because ranking must not wait for the card.
     const client = new ComputeWorkerClient();
     try {
-      const { files, dirHandle } = await connectSource(photos, enhance ? "read" : "readwrite", false);
+      const { files, dirHandle } = await connectSource(photos, false);
       if (controller.signal.aborted) return;
-      if (enhance && (!dirHandle || (await dirHandle.resolve(enhance.destination)) !== null)) {
+      if (!dirHandle || (await dirHandle.resolve(destination)) !== null) {
         throw new Error("Choose an output folder outside the source folder.");
       }
-      setPoliteAnnouncement(`${enhance ? "Enhancing" : "Saving"} ${total.toLocaleString()} photos.`);
+      setPoliteAnnouncement(`Exporting ${total.toLocaleString()} photos.`);
       const meter = new SpeedMeter();
       meter.add(0, performance.now());
       let lastUpdate = -Infinity;
-      const options = {
+      const summary = await client.enhancePicks({
         photos,
         signal: controller.signal,
-        onProgress: (next: SaveProgress, savedFile: SavedFile | null) => {
-          if (savedFile) keepSavedFile(savedFile);
+        onProgress: (next: SaveProgress) => {
           const now = performance.now();
           if (now - lastUpdate < PROGRESS_INTERVAL_MS) return;
           lastUpdate = now;
           setSaveProgress({ ...next, estimate: forecastSave(next, meter.add(next.completed, now)) });
         },
-      };
-      const summary = enhance
-        ? await client.enhancePicks({
-            ...options,
-            assetMap: files,
-            destination: enhance.destination,
-            games: detectedGames,
-            sourceDirectory: dirHandle ?? undefined,
-            cropMode: enhanceCropMode,
-            cropAggressiveness,
-            backgroundBlur,
-          })
-        : await client.saveMetadata({
-            ...options, assets: photos.flatMap((p) => files.get(p.id) ?? []),
-          });
+        assetMap: files,
+        destination,
+        games: detectedGames,
+        sourceDirectory: dirHandle,
+        cropMode: enhanceCropMode,
+        cropAggressiveness,
+        backgroundBlur,
+      });
       setSaveSummary(summary);
       const { title, notes } = describeSave(summary);
       const announce = summary.failedFiles.length > 0
@@ -1324,27 +1299,15 @@ export function App() {
       client.terminate();
       saveAbortRef.current = null;
       setSaveProgress(null);
-      if (savedFiles.size > 0) {
-        updatePhotos(allPhotosRef.current);
-        setAssetMap((prev) => {
-          const next = new Map(prev);
-          for (const [id, file] of savedFiles) {
-            const asset = next.get(id);
-            if (asset) next.set(id, assetAfterSave(asset, file));
-          }
-          return next;
-        });
-      }
     }
   });
 
-  // Export the same final ranking shown in the gallery, including live edits and learning.
+  // Rank with the live edits and learning, so the gallery and the export agree.
   const rankRequestSeqRef = useRef(0);
   useEffect(() => {
     const seq = ++rankRequestSeqRef.current;
     if (rankInputs.length === 0) {
       setRankedOutput(EMPTY_RANKED_OUTPUT);
-      setPendingEnhancement(null);
       return;
     }
     let cancelled = false;
@@ -1355,45 +1318,29 @@ export function App() {
         roster: [],
         portfolioConfig,
         targetTeamName: pipelineConfig.targetTeamName,
+        gameGroups: rankGameGroups,
       })
       .then((result) => {
         if (!cancelled && seq === rankRequestSeqRef.current) {
           setRankedOutput(result);
-          if (pendingEnhancement) {
-            setPendingEnhancement(null);
-            if (result.selectedPhotos.length) {
-              void handleSave({ photos: result.selectedPhotos, destination: pendingEnhancement });
-            } else {
-              setSaveSummary(null);
-              setSaveError("No photos were selected for enhanced export.");
-            }
-          }
         }
       })
-      .catch((err) => {
-        if (!cancelled && pendingEnhancement) {
-          setPendingEnhancement(null);
-          setSaveError(`Could not rank picks for export: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      });
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [
     rankInputs,
+    rankGameGroups,
     gameStart,
     weights,
     portfolioConfig,
     pipelineConfig.targetTeamName,
-    pendingEnhancement,
-    handleSave,
   ]);
 
   const isSaving = saveProgress !== null;
   const pipelineStopped = ["idle", "complete", "error"].includes(progress.phase);
-  const saveReserved = pendingEnhancement !== null ||
-    (enhanceAfterRun && !pipelineStopped);
-  const isSaveBusy = isSaving || saveReserved;
+  const isSaveBusy = isSaving;
   const captureResumeBlocked =
     progress.phase === "scanning" ? "Wait for the current scan to finish." :
     pipelineStopped && isSaveBusy ? "Wait for saving to finish." :
@@ -1477,7 +1424,8 @@ export function App() {
         sourceName={sourceName}
         photoCount={activeGamePhotos.length}
         runBlocked={captureLimitError}
-        selectedCount={rankedOutput.selectedPhotos.length}
+        exportCount={galleryPhotos.length}
+        exportGameCount={exportGameCount}
         teams={SNOKING_TEAM_PRESETS}
         selectedTeamId={team.id}
         onSelectTeam={handleSelectTeam}
@@ -1504,21 +1452,16 @@ export function App() {
         onCancel={handleCancel}
         canReset={activeGamePhotos.some(hasResettableData)}
         onOpenReset={() => setResetModalOpen(true)}
-        onSave={() => {
-          void handleSave();
-        }}
         enhancedFolder={enhancedFolder?.name ?? null}
-        enhanceAfterRun={enhanceAfterRun}
         enhanceCropMode={enhanceCropMode}
         cropAggressiveness={cropAggressiveness}
         backgroundBlur={backgroundBlur}
         onBackgroundBlur={handleBackgroundBlurChange}
         onChooseEnhancedFolder={() => void chooseEnhancedFolder()}
-        onEnhanceAfterRun={setEnhanceAfterRun}
         onEnhanceCropMode={handleEnhanceCropModeChange}
         onCropAggressiveness={handleCropAggressivenessChange}
         onEnhanceNow={() => {
-          if (enhancedFolder) void handleSave({ photos: rankedOutput.selectedPhotos, destination: enhancedFolder });
+          if (enhancedFolder) void handleExport(galleryPhotos, enhancedFolder);
         }}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
         onOpenDoctor={() => setDoctorOpen(true)}
@@ -1586,7 +1529,8 @@ export function App() {
         captureLimitError={captureLimitError}
         captureLimitDisabled={!pipelineStopped || isSaveBusy || runInFlight}
         onCaptureLimitChange={setCaptureLimitInput}
-        targetCount={portfolioConfig.targetCount}
+        targetCount={portfolioConfig.targetCount * rankedGameCount}
+        gameCount={rankedGameCount}
         photosPerSecond={photosPerSecond}
         forecast={forecast}
         photos={rankedOutput.photos}
@@ -1627,7 +1571,8 @@ export function App() {
           photos={rankedOutput.photos}
           view={galleryView}
           onViewChange={setGalleryView}
-          targetCount={portfolioConfig.targetCount}
+          targetCount={portfolioConfig.targetCount * rankedGameCount}
+          gameCount={rankedGameCount}
           loadImage={handleLoadImage}
           onOpenPhoto={(photoId, orderedIds) => {
             setLinkedFingerprint(null);
@@ -1666,11 +1611,7 @@ export function App() {
             setLoupeState((prev) => (prev ? { ...prev, photoId: nextId } : null))
           }
           onReview={(orderedIds) => setLoupeState({ photoId: orderedIds[0]!, orderedIds })}
-          isSaving={isSaving || saveReserved}
-          onSave={() => {
-            setLoupeState(null);
-            void handleSave();
-          }}
+          isSaving={isSaving}
           onClose={() => {
             learning.beginReview();
             // Focus returns to the latest results when the photo was opened there.
@@ -1709,7 +1650,7 @@ export function App() {
           isChecking={isCheckingPlatform}
           onRecheck={recheck}
           diagnosticsOpen={diagnosticsOpen}
-          storageBusy={!settingsReady || busy || saveReserved || !!writing || !!learningProgress}
+          storageBusy={!settingsReady || busy || isSaving || !!writing || !!learningProgress}
           onCloseDiagnostics={() => setDiagnosticsOpen(false)}
         />
       ) : null}

@@ -149,7 +149,6 @@ export interface LoupeModalProps {
   /** Starts a new review queue at its first photo. */
   onReview: (photoIds: string[]) => void;
   isSaving: boolean;
-  onSave: () => void;
   onClose: () => void;
   /** All edits in one call are undone together. */
   onEdit: (label: string, edits: OperatorEdit[]) => void;
@@ -643,7 +642,6 @@ export function LoupeModal({
   onNavigate,
   onReview,
   isSaving,
-  onSave,
   onClose,
   onEdit,
   learningDetails,
@@ -1132,8 +1130,6 @@ export function LoupeModal({
             onReview={onReview}
             onReviewUndecided={() => go(photos.find((p) => p.operatorDecision === "auto"))}
             onBack={() => setFinished(false)}
-            isSaving={isSaving}
-            onSave={onSave}
           />
           <HistoryControls {...history} />
         </div>
@@ -2733,7 +2729,7 @@ export function LoupeModal({
           <h3 id={`${id}-l3`}>Layer 3: Action</h3>
           {balance && <p>Off balance · {balance}. Check the full frame before sharing.</p>}
           {photo.selectionReason === "excluded_review" && (
-            <p>Not auto-selected. Check the full frame for possible injury or unsafe contact.</p>
+            <p>Not automatically in Best. Check the full frame for possible injury or unsafe contact.</p>
           )}
           {layer3 ? (
             <>

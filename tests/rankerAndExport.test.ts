@@ -27,7 +27,6 @@ import {
   serializeRosterCsv,
   teamsFuzzyMatch,
 } from "../src/lib/roster";
-import { photosToSave, saveMetadataToOriginals } from "../src/lib/metadataSave";
 import { resolveBlurSubject } from "../src/lib/backgroundBlur";
 import {
   enhanceFramePixels,
@@ -39,9 +38,8 @@ import {
 } from "../src/lib/enhancePicks";
 import { normalizedRectToPixelRect } from "../src/lib/smartCrop";
 import { inspectPhotoContainer } from "../src/lib/canonContainer";
-import { reconstructBursts } from "../src/lib/burstReconstruction";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
-import { computePeakMomentScore, computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
+import { computePeakMomentScore, computePhotoScores, scoreAndRankAllPhotos, scoreAndRankGames } from "../src/lib/portfolioRanker";
 import { detectGameSessions } from "../src/pipeline/gameSessions";
 import { selectLayer3VlmCandidates } from "../src/pipeline/recoveryPlanner";
 import {
@@ -73,7 +71,6 @@ import {
   restoreScoringWeights,
   saveAnalysisPreview,
   saveDirectoryHandle,
-  saveFileIdentity,
   savePhotosBatch,
   savePhotoThumbnail,
   saveSessionMeta,
@@ -754,7 +751,7 @@ describe("Enhanced picks", () => {
     expect(enhanceFramePixels(scene(95, true), 160, 100, null, null, auto).backgroundBlurApplied).toBe(false);
   });
 
-  it("exports only picks in order, keeps existing files and stops between photos", async () => {
+  it("exports the given photos in order, keeps existing files and stops between photos", async () => {
     const destination = new MockDirectoryHandle("Prints");
     const photo = makePhotoRecord({ id: "first", selectedForGame: true, selectionRank: 1 });
     const name = "R0001_IMG_0001.jpg";
@@ -775,9 +772,8 @@ describe("Enhanced picks", () => {
     try {
       const result = await new ComputeWorkerClient().enhancePicks({
         photos: [
-          makePhotoRecord({ id: "unselected" }),
-          makePhotoRecord({ id: "second", selectedForGame: true, selectionRank: 2 }),
           photo,
+          makePhotoRecord({ id: "outside-best" }),
         ],
         assetMap: new Map([[photo.id, {
           id: photo.id, fileName: photo.fileName, stemKey: photo.stemKey, relativePath: photo.relativePath,
@@ -786,9 +782,8 @@ describe("Enhanced picks", () => {
         }]]),
         destination: destination.asHandle(),
         signal: controller.signal,
-        onProgress: (progress, savedFile) => {
+        onProgress: (progress) => {
           expect(progress).toMatchObject({ completed: 1, total: 2, currentFile: photo.fileName });
-          expect(savedFile).toBeNull();
           controller.abort();
         },
       });
@@ -842,7 +837,7 @@ describe("Enhanced picks", () => {
     const options = { games, assetMap, signal: new AbortController().signal, onProgress: vi.fn() };
     try {
       const destination = new MockDirectoryHandle("Prints");
-      const result = await client.enhancePicks({ ...options, photos, destination: destination.asHandle() });
+      const result = await client.enhancePicks({ ...options, photos: photos.slice(0, 2), destination: destination.asHandle() });
       expect(result).toMatchObject({ saved: 2, failedFiles: [] });
       expect(destination.files.size).toBe(0);
       expect([...destination.dirs.keys()].sort()).toEqual(["2026-01-17_08-30-00", "2026-01-17_18-30-00"]);
@@ -851,7 +846,7 @@ describe("Enhanced picks", () => {
 
       const single = new MockDirectoryHandle("Single");
       const singleResult = await client.enhancePicks({
-        ...options, photos: photos.slice(1), destination: single.asHandle(),
+        ...options, photos: photos.slice(1, 2), destination: single.asHandle(),
       });
       expect(singleResult).toMatchObject({ saved: 1, failedFiles: [] });
       expect(single.dirs.size).toBe(0);
@@ -1370,6 +1365,27 @@ describe("Layer 4 Portfolio Ranker (5,000-Photo Simulated Game)", () => {
     shadow.operatorDecision = "pick";
     expect(selectLayer3VlmCandidates(photos, 1)).toEqual([shadow]);
     expect(rank().selectedPhotos.map(p => p.id)).toEqual(["shadow"]);
+  });
+
+  it("selects the target from each game when ranking all games", () => {
+    const clear = makePhotoRecord({ id: "g1-clear" });
+    const obstructed = (id: string) => makePhotoRecord({
+      id,
+      layer1: { ...clear.layer1!, foregroundObstructionRatio: 0.33 },
+    });
+    const photos = [clear, obstructed("g1-blocked"), obstructed("g2-blocked"), makePhotoRecord({ id: "loose" })];
+    const out = scoreAndRankGames(
+      photos,
+      [["g1-clear", "g1-blocked"], ["g2-blocked"]],
+      DEFAULT_SCORING_WEIGHTS,
+      [],
+      { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
+      "",
+    );
+    expect(out.selectedPhotos.map((p) => [p.id, p.selectionRank])).toEqual([
+      ["g1-clear", 1], ["g2-blocked", 1], ["loose", 1],
+    ]);
+    expect(out.photos.find((p) => p.id === "g1-blocked")?.globalRank).toBe(2);
   });
 
   it("ranks clear frames ahead of obstructed ones without changing focus or overriding picks", () => {
@@ -3096,7 +3112,7 @@ describe("Lossless JPEG XMP Injection, CR3 Preview Extraction & Finder Naming", 
     expect(xmp1).toContain("<rdf:li>#14</rdf:li>");
     expect(xmp1).toContain("<rdf:li>Rank-0001</rdf:li>");
     expect(xmp1).toContain("<rdf:li>Score-96</rdf:li>");
-    expect(xmp1).toContain("<rdf:li>Selected-Top-200</rdf:li>");
+    expect(xmp1).not.toContain("Selected-Top-200");
     expect(xmp1).toContain("&lt;eyes &amp; focus&gt; &quot;sharp&quot;");
 
     const injected1 = injectXmpIntoJpeg(jpegBytes, xmp1);
@@ -3414,7 +3430,7 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
       topDir.files.get(expectedJpeg1)!.getRawBytes(),
     );
     expect(writtenJpegText).toContain("Claire Tremblay");
-    expect(writtenJpegText).toContain("Selected-Top-200");
+    expect(writtenJpegText).not.toContain("Selected-Top-200");
 
     // Verify 02_By-Player subfolders use score_first naming
     const byPlayerDir = outRoot.dirs.get("02_By-Player")!;
@@ -3992,265 +4008,3 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
   });
 });
 
-describe("Update EXIF", () => {
-  it("updates file details without replacing newer analysis with the gallery snapshot", async () => {
-    const snapshot = makePhotoRecord({ id: "mid-run", sessionId: "saving", layer3: null });
-    const checkpoint = makePhotoRecord({ id: snapshot.id, sessionId: snapshot.sessionId });
-    await savePhotosBatch([checkpoint]);
-    await saveFileIdentity(snapshot, {
-      photoId: snapshot.id,
-      fileSize: 5_000_000,
-      lastModified: snapshot.lastModified + 60_000,
-    });
-    const [saved] = await loadSessionPhotos(snapshot.sessionId);
-    expect(saved).toMatchObject({
-      layer3: checkpoint.layer3,
-      fileSize: 5_000_000,
-      cameraLastModified: snapshot.lastModified,
-      lastModified: snapshot.lastModified + 60_000,
-    });
-  });
-
-  const FILE_TIME = 1_735_600_000_000;
-  const CAMERA_XMP = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"><xmp:Rating>0</xmp:Rating></rdf:Description></rdf:RDF></x:xmpmeta>${" ".repeat(4096)}<?xpacket end="w"?>`;
-  const LIGHTROOM_XMP = CAMERA_XMP.replace(
-    "</xmp:Rating>",
-    '</xmp:Rating><crs:Exposure2012 xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/">+0.35</crs:Exposure2012>',
-  );
-
-  const makeFile = (id: string, existingXmpXml = CAMERA_XMP, exifTiff?: Uint8Array) => {
-    const jpeg = buildSyntheticCanonJpeg({ existingXmpXml, exifTiff });
-    const handle = new MockFileHandle(`${id}.JPG`, jpeg.jpegBytes);
-    const photo = makePhotoRecord({
-      id,
-      fileName: `${id}.JPG`,
-      fileSize: jpeg.jpegBytes.byteLength,
-      selectedForGame: true,
-      selectionRank: 1,
-      finalScore: 90,
-    });
-    const asset = {
-      id,
-      relativePath: `DCIM/${id}.JPG`,
-      fileSize: photo.fileSize,
-      lastModified: FILE_TIME,
-      jpegHandle: handle as unknown as FileSystemFileHandle,
-    } as DiscoveredAsset;
-    return { id, handle, photo, asset, scan: jpeg.scanAndEoiBytes, exifSegment: jpeg.exifSegment };
-  };
-  type TestFile = ReturnType<typeof makeFile>;
-  const save = (files: TestFile[], options: { signal?: AbortSignal; onFile?: (id: string) => void } = {}) =>
-    saveMetadataToOriginals({
-      photos: files.map((f) => f.photo),
-      assetMap: new Map(files.map((f) => [f.id, f.asset])),
-      signal: options.signal,
-      onProgress: (_progress, savedFile) => savedFile && options.onFile?.(savedFile.photoId),
-    });
-  const failToWrite = (file: TestFile) => {
-    file.handle.createWritable = async () => {
-      throw new Error("card is locked");
-    };
-    return file;
-  };
-
-  it("writes the rating into the original and keeps its name and image data", async () => {
-    const file = makeFile("a");
-    expect(await save([file])).toMatchObject({ saved: 1, failedFiles: [] });
-    expect(file.handle.name).toBe("a.JPG");
-    expect(file.handle.getText()).toContain('xmp:Rating="5"');
-    expect(file.handle.getRawBytes().slice(-file.scan.byteLength)).toEqual(file.scan);
-
-    expect(await save([file])).toMatchObject({ saved: 0, unchanged: 1 });
-  });
-
-  it("preserves a filesystem-only time on reimport and repeated saves", async () => {
-    const file = makeFile("filesystem");
-    file.handle.incrementMtimeOnWrite = true;
-    const before = await inspectPhotoContainer(await file.handle.getFile(), file.handle.name);
-    expect(before.exif.captureTimeMs).toBeNull();
-    let updatedFile: { fileSize: number; lastModified: number } | null = null;
-    expect(await saveMetadataToOriginals({
-      photos: [file.photo],
-      assetMap: new Map([[file.id, file.asset]]),
-      onProgress: (_, saved) => { if (saved) updatedFile = saved; },
-    })).toMatchObject({ saved: 1 });
-    expect(updatedFile).toMatchObject({ lastModified: FILE_TIME + 10_000 });
-    const reopened = await inspectPhotoContainer(await file.handle.getFile(), file.handle.name);
-    expect(reopened.exif.captureTime).toMatchObject({
-      timestampMs: FILE_TIME,
-      source: "preserved_original",
-      preservedSource: "filesystem",
-      originalFileModifiedTimeMs: FILE_TIME,
-      precisionMs: null,
-    });
-    expect(file.handle.getRawBytes().slice(-file.scan.byteLength)).toEqual(file.scan);
-    file.asset.fileSize = file.handle.getRawBytes().length;
-    file.asset.lastModified = FILE_TIME + 10_000;
-    file.photo.cameraLastModified = FILE_TIME;
-    expect(await save([file])).toMatchObject({ unchanged: 1 });
-    expect((await file.handle.getFile()).lastModified).toBe(FILE_TIME + 10_000);
-    expect(file.handle.getText().match(/hp:OriginalCaptureTimeMs=/g)).toHaveLength(1);
-  });
-
-  it("retains camera XMP dates in attribute and element form when resizing the packet", async () => {
-    const cameraXmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreateDate="2026-12-31T18:42:12.08+05:30"><xmp:MetadataDate>2027-01-01T10:00:00Z</xmp:MetadataDate></rdf:Description></rdf:RDF></x:xmpmeta>`;
-    const file = makeFile("dates", cameraXmp);
-    const before = await inspectPhotoContainer(await file.handle.getFile(), file.handle.name);
-    expect(before.exif.captureTime).toMatchObject({
-      timestampMs: Date.UTC(2026, 11, 31, 13, 12, 12, 80),
-      source: "xmp_original",
-      precisionMs: 10,
-    });
-    expect(await save([file])).toMatchObject({ saved: 1 });
-    expect(file.handle.getText()).toContain('xmp:CreateDate="2026-12-31T18:42:12.08+05:30"');
-    expect(file.handle.getText()).toContain('xmp:MetadataDate="2027-01-01T10:00:00Z"');
-    const after = await inspectPhotoContainer(await file.handle.getFile(), file.handle.name);
-    expect(after.exif.captureTime).toEqual(before.exif.captureTime);
-    expect(file.handle.getRawBytes().slice(-file.scan.byteLength)).toEqual(file.scan);
-    file.asset.fileSize = file.handle.getRawBytes().byteLength;
-    expect(await save([file])).toMatchObject({ unchanged: 1 });
-  });
-
-  it("preserves camera EXIF fractions, offsets and burst order after repeated writes and copying", async () => {
-      const cameraTiff = (fraction: string) => {
-        const entries: Array<[number, string]> = [
-          [0x9003, "2026:12:31 18:42:12"], [0x9291, fraction], [0x9011, "+05:30"],
-        ];
-        const encoded = entries.map(([, value]) => new TextEncoder().encode(`${value}\0`));
-        const dataStart = 8 + 2 + entries.length * 12 + 4;
-        const bytes = new Uint8Array(dataStart + encoded.reduce((sum, value) => sum + value.length, 0));
-        const view = new DataView(bytes.buffer);
-        bytes.set([0x49, 0x49]);
-        view.setUint16(2, 42, true);
-        view.setUint32(4, 8, true);
-        view.setUint16(8, entries.length, true);
-        let dataOffset = dataStart;
-        entries.forEach(([tag], index) => {
-          const pos = 10 + index * 12, value = encoded[index]!;
-          view.setUint16(pos, tag, true);
-          view.setUint16(pos + 2, 2, true);
-          view.setUint32(pos + 4, value.length, true);
-          if (value.length <= 4) bytes.set(value, pos + 8);
-          else {
-            view.setUint32(pos + 8, dataOffset, true);
-            bytes.set(value, dataOffset);
-            dataOffset += value.length;
-          }
-        });
-        return bytes;
-      };
-      const files = ["08", "18", "28"].map((fraction, index) =>
-        makeFile(`IMG_000${index + 1}`, CAMERA_XMP, cameraTiff(fraction)));
-      const initial = await Promise.all(files.map(async (file) => ({
-        ...file.photo,
-        exif: (await inspectPhotoContainer(await file.handle.getFile(), file.handle.name)).exif,
-      })));
-      const beforeGroups = reconstructBursts(initial).map((group) => group.map((photo) => photo.id));
-      for (const file of files) {
-        file.handle.incrementMtimeOnWrite = true;
-        expect(await save([file])).toMatchObject({ saved: 1 });
-        file.asset.fileSize = file.handle.getRawBytes().length;
-        file.asset.lastModified = FILE_TIME + 10_000;
-        file.photo.cameraLastModified = FILE_TIME;
-        file.photo.selectedForGame = false;
-        file.photo.operatorDecision = "reject";
-        expect(await save([file])).toMatchObject({ saved: 1 });
-        expect(file.handle.getRawBytes().subarray(2, 2 + file.exifSegment.length)).toEqual(file.exifSegment);
-        expect(file.handle.getRawBytes().slice(-file.scan.byteLength)).toEqual(file.scan);
-      }
-      const reimported = await Promise.all(files.map(async (file) => {
-        const copy = new File([new Uint8Array(file.handle.getRawBytes())], file.handle.name, { lastModified: FILE_TIME + 86_400_000 });
-        return { ...file.photo, lastModified: copy.lastModified, exif: (await inspectPhotoContainer(copy, copy.name)).exif };
-      }));
-      expect(reimported.map((photo) => photo.exif.captureTime))
-        .toEqual(initial.map((photo) => photo.exif.captureTime));
-      expect(reconstructBursts(reimported).map((group) => group.map((photo) => photo.id))).toEqual(beforeGroups);
-  });
-
-  it("does not overwrite third-party edits added to a Hockey Pic XMP packet", async () => {
-    const file = makeFile("thirdparty", CAMERA_XMP.replace(
-      "<x:xmpmeta ", '<x:xmpmeta x:xmptk="Hockey Pic Studio 2.0" ',
-    ).replace("</rdf:Description>", '<crs:Exposure2012>+0.35</crs:Exposure2012></rdf:Description>'));
-    const before = file.handle.getRawBytes();
-    expect(await save([file])).toMatchObject({ skippedOtherEdits: 1, saved: 0 });
-    expect(file.handle.getRawBytes()).toEqual(before);
-  });
-
-  it("does not replace XMP with a conflicting namespace or structured capture date", async () => {
-    const conflicting = makeFile("namespace", CAMERA_XMP.replace(
-      'xmlns:xmp="http://ns.adobe.com/xap/1.0/"', 'xmlns:xmp="https://example.com/other/"',
-    ));
-    const structured = makeFile("structured", CAMERA_XMP.replace(
-      "<xmp:Rating>0</xmp:Rating>",
-      '<xmp:CreateDate rdf:parseType="Resource"><rdf:value>2026-12-31</rdf:value></xmp:CreateDate>',
-    ));
-    const before = [conflicting, structured].map((file) => file.handle.getRawBytes());
-    await expect(inspectPhotoContainer(await structured.handle.getFile(), structured.handle.name)).resolves.toBeDefined();
-    const result = await save([conflicting, structured]);
-    expect(result).toMatchObject({ saved: 0, skippedOtherEdits: 1, failedFiles: ["structured.JPG"] });
-    expect([conflicting, structured].map((file) => file.handle.getRawBytes())).toEqual(before);
-  });
-
-  it("skips photos without a JPEG and photos edited in another app", async () => {
-    const raw = makeFile("raw");
-    raw.asset.jpegHandle = undefined;
-    const edited = makeFile("edited", LIGHTROOM_XMP);
-    const before = edited.handle.getRawBytes();
-    expect(await save([raw, edited])).toMatchObject({
-      saved: 0,
-      skippedNoJpeg: 1,
-      skippedOtherEdits: 1,
-      failedFiles: [],
-    });
-    expect(edited.handle.getRawBytes()).toEqual(before);
-  });
-
-  it("continues after one failure and gives up after three in a row", async () => {
-    const one = await save([failToWrite(makeFile("a")), makeFile("b")]);
-    expect(one).toMatchObject({ saved: 1, failedFiles: ["a.JPG"], error: null });
-
-    const last = makeFile("d");
-    const three = await save([...["a", "b", "c"].map((id) => failToWrite(makeFile(id))), last]);
-    expect(three.failedFiles).toHaveLength(3);
-    expect(three.error).toContain("card is locked");
-    expect(last.handle.createWritableOptionsLog).toHaveLength(0);
-  });
-
-  it("does not write to a different file with the same path", async () => {
-    const file = makeFile("a");
-    file.asset.fileSize += 1;
-    expect(await save([file])).toMatchObject({ saved: 0, failedFiles: ["a.JPG"] });
-    expect(file.handle.createWritableOptionsLog).toHaveLength(0);
-  });
-
-  it("stops between files and reports the finished ones", async () => {
-    const controller = new AbortController();
-    const saved: string[] = [];
-    const summary = await save([makeFile("a"), makeFile("b")], {
-      signal: controller.signal,
-      onFile: (id) => {
-        saved.push(id);
-        controller.abort();
-      },
-    });
-    expect(summary).toMatchObject({ saved: 1, stopped: true });
-    expect(saved).toEqual(["a"]);
-  });
-
-  it("updates a photo that was saved earlier and is no longer selected", async () => {
-    const file = makeFile("a");
-    await save([file]);
-    const flagged: PhotoRecord = {
-      ...file.photo,
-      cameraLastModified: FILE_TIME,
-      selectedForGame: false,
-      selectionRank: null,
-      operatorDecision: "reject",
-    };
-    const neverSaved = { ...flagged, id: "b", cameraLastModified: undefined };
-    expect(photosToSave([flagged, neverSaved])).toEqual([flagged]);
-    await save([{ ...file, photo: flagged }]);
-    expect(file.handle.getText()).toContain('xmp:Rating="1"');
-    expect(file.handle.getText()).not.toContain("Selected-Top-200");
-  });
-});
