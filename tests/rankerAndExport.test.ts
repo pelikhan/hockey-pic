@@ -1,8 +1,5 @@
 import { isOwnDatabase } from "../src/lib/clearBrowserData";
-import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -42,7 +39,6 @@ import {
 import { normalizedRectToPixelRect } from "../src/lib/smartCrop";
 import { inspectPhotoContainer } from "../src/lib/canonContainer";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
-import { buildPhotosImportScript } from "../src/lib/applePhotos";
 import { computePeakMomentScore, computePhotoScores, scoreAndRankAllPhotos } from "../src/lib/portfolioRanker";
 import { selectLayer3VlmCandidates } from "../src/pipeline/recoveryPlanner";
 import {
@@ -3818,54 +3814,6 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
   });
 });
 
-describe("Apple Photos import", () => {
-  it("encodes filenames as data and excludes player details and paired RAW files", () => {
-    const pick = makePhotoRecord({
-      id: "pick", relativePath: 'DCIM/ice "day"\n100%.JPG', rawFileName: "ice.CR3",
-      manualPlayerName: "Private Player",
-    });
-    const script = buildPhotosImportScript([pick]);
-    expect(script).toContain(`{"DCIM/ice%20%22day%22%0A100%25.JPG", ${pick.fileSize}, ${pick.lastModified}}`);
-    expect(script).not.toContain("Private Player");
-    expect(script).not.toContain("ice.CR3");
-  });
-
-  it.runIf(process.platform === "darwin")("resolves only matching originals before handing anything to Photos", () => {
-    const folder = mkdtempSync(resolve(tmpdir(), "hockey-pic-photos-"));
-    try {
-      mkdirSync(resolve(folder, "DCIM"));
-      const picks = ['DCIM/ice "1" 50%.JPG', "DCIM/ice 2.CR3"].map((relativePath) => {
-        const path = resolve(folder, relativePath);
-        writeFileSync(path, "original");
-        const { size, mtimeMs } = statSync(path);
-        return { relativePath, fileSize: size, lastModified: Math.floor(mtimeMs) };
-      });
-      const script = resolve(folder, "selection.scpt");
-      execFileSync("osacompile", ["-o", script, "-"], { input: buildPhotosImportScript(picks) });
-      // Load the script without running its UI or sending any Apple events to Photos.
-      const check = () => execFileSync("osascript", ["-", script, folder], {
-        encoding: "utf8", stdio: "pipe",
-        input: `on run argv
-          set scriptFile to (POSIX file (item 1 of argv)) as alias
-          set helper to load script scriptFile
-          set picks to helper's filesForFolder(item 2 of argv)
-          return {count of picks, name of (info for item 1 of picks), name of (info for item 2 of picks)}
-        end run`,
-      }).trim();
-      expect(check()).toBe('2, ice "1" 50%.JPG, ice 2.CR3');
-      const path = resolve(folder, picks[1].relativePath);
-      utimesSync(path, 100, 100);
-      expect(check).toThrow("File changed");
-      rmSync(path);
-      expect(check).toThrow("Cannot find the original");
-      symlinkSync(resolve(folder, picks[0].relativePath), path);
-      expect(check).toThrow("symbolic link");
-    } finally {
-      rmSync(folder, { recursive: true, force: true });
-    }
-  });
-});
-
 describe("Update EXIF", () => {
   it("updates file details without replacing newer analysis with the gallery snapshot", async () => {
     const snapshot = makePhotoRecord({ id: "mid-run", sessionId: "saving", layer3: null });
@@ -3936,99 +3884,6 @@ describe("Update EXIF", () => {
 
     expect(await save([file])).toMatchObject({ saved: 0, unchanged: 1 });
   });
-
-  it("writes ratings without creating a helper file when the Mac helper is absent", async () => {
-    const file = makeFile("no-helper");
-    const lookup = vi.fn(async () => { throw new DOMException("Not found", "NotFoundError"); });
-    const sourceDir = new MockDirectoryHandle("photos");
-    sourceDir.getFileHandle = lookup;
-    const summary = await saveMetadataToOriginals({
-      sourceDir: sourceDir as unknown as FileSystemDirectoryHandle,
-      photos: [file.photo],
-      assetMap: new Map([[file.id, file.asset]]),
-    });
-    expect(lookup).toHaveBeenCalledWith(".hockey-pic-finder.json");
-    expect(summary.saved).toBe(1);
-    expect(summary.finderTagged).toBeUndefined();
-    expect(file.handle.getText()).toContain('xmp:Rating="5"');
-  });
-
-  it.runIf(process.platform === "darwin")("preserves native tags across JPEG replacement and adds Red only to successful picks", async () => {
-    const folder = mkdtempSync(resolve(tmpdir(), "hockey-pic-tags-"));
-    mkdirSync(resolve(folder, "DCIM"));
-    const mailbox = resolve(folder, ".hockey-pic-finder.json");
-    const helper = spawn("swift", ["public/finder-tags.swift", folder]);
-    let log = "";
-    helper.stdout.setEncoding("utf8").on("data", (chunk) => { log += chunk; });
-    const exited = once(helper, "exit");
-    try {
-      await vi.waitFor(() => expect(JSON.parse(readFileSync(mailbox, "utf8")).state).toBe("idle"), { timeout: 10000 });
-      const pick = makeFile("pick");
-      const removed = makeFile("removed");
-      removed.photo.selectedForGame = false;
-      const files = [pick, removed, makeFile("edited", LIGHTROOM_XMP), failToWrite(makeFile("failed"))];
-      const path = (file: TestFile) => resolve(folder, file.asset.relativePath);
-      const replace = (file: TestFile) => {
-        writeFileSync(`${path(file)}.tmp`, file.handle.getRawBytes());
-        renameSync(`${path(file)}.tmp`, path(file));
-        utimesSync(path(file), FILE_TIME / 1000, FILE_TIME / 1000);
-      };
-      const attr = "com.apple.metadata:_kMDItemUserTags";
-      const tags = (file: TestFile) => {
-        const hex = execFileSync("xattr", ["-px", attr, path(file)], { encoding: "utf8" });
-        return JSON.parse(execFileSync("plutil", ["-convert", "json", "-o", "-", "-"], {
-          input: Buffer.from(hex.replace(/\s/g, ""), "hex"), encoding: "utf8",
-        }));
-      };
-      for (const file of files) {
-        replace(file);
-        execFileSync("xattr", ["-w", attr, "<plist><array><string>Custom\n4</string></array></plist>", path(file)]);
-      }
-      const sourceDir = {
-        async getFileHandle(name: string) {
-          expect(name).toBe(".hockey-pic-finder.json");
-          return {
-            getFile: async () => new File([readFileSync(mailbox)], name),
-            createWritable: async () => ({
-              write: async (data: string) => writeFileSync(`${mailbox}.tmp`, data),
-              close: async () => renameSync(`${mailbox}.tmp`, mailbox),
-            }),
-          };
-        },
-      } as FileSystemDirectoryHandle;
-      const run = (replaceOnSave: boolean, stop?: AbortController) => saveMetadataToOriginals({
-        sourceDir,
-        signal: stop?.signal,
-        photos: files.map((f) => f.photo),
-        assetMap: new Map(files.map((f) => [f.id, f.asset])),
-        onProgress: (_, saved) => {
-          if (saved && replaceOnSave) replace(files.find((f) => f.id === saved.photoId)!);
-          stop?.abort();
-        },
-      });
-      expect(await run(true)).toMatchObject({
-        saved: 2, skippedOtherEdits: 1, failedFiles: ["failed.JPG"], finderTagged: 1,
-      });
-      expect(readFileSync(path(pick), "utf8")).toContain('xmp:Rating="5"');
-      expect(tags(pick)).toEqual(["Custom\n4", "Red\n6"]);
-      const finderInfo = execFileSync("xattr", ["-px", "com.apple.FinderInfo", path(pick)], { encoding: "utf8" });
-      expect(Buffer.from(finderInfo.replace(/\s/g, ""), "hex")[9] & 0x0e).toBe(6 << 1);
-      expect(await run(false)).toMatchObject({ unchanged: 2, finderTagged: 1 });
-      removed.photo.selectedForGame = true;
-      expect(await run(false, new AbortController())).toMatchObject({ stopped: true, finderTagged: 1 });
-      await vi.waitFor(() => expect(log).toContain("browser confirmed 1 of 4 prepared JPEGs"));
-      expect(log).toContain('"DCIM/pick.JPG": added Red; restored 1 existing tag');
-      expect(log).toContain('"DCIM/pick.JPG": already Red');
-      expect(log).toContain('"DCIM/removed.JPG": not selected');
-      expect(log).not.toContain("Custom");
-      expect(tags(pick)).toEqual(["Custom\n4", "Red\n6"]);
-      for (const file of files.slice(1)) expect(tags(file)).toEqual(["Custom\n4"]);
-    } finally {
-      helper.kill("SIGTERM");
-      await exited;
-      rmSync(folder, { recursive: true });
-    }
-  }, 20000);
 
   it("skips photos without a JPEG and photos edited in another app", async () => {
     const raw = makeFile("raw");

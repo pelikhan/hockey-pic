@@ -153,7 +153,6 @@ export async function handleComputeWorkerRequest(
           const assetMap = new Map(request.assets.map((asset) => [asset.id, asset]));
           const summary = await saveMetadataToOriginals({
             photos: request.photos,
-            sourceDir: request.sourceDir,
             assetMap,
             signal: controller.signal,
             onProgress: (progress, savedFile) =>

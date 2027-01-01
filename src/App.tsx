@@ -61,7 +61,6 @@ import { computePhotoAutoCrop } from "./lib/smartCrop";
 import { evaluatePanoramicAction } from "./lib/panoramicDetection";
 import { propagateCrossFrameHockeyIdentities } from "./pipeline/identityPropagation";
 import { photosToSave } from "./lib/metadataSave";
-import { downloadPhotosImport } from "./lib/applePhotos";
 import {
   applyEdits,
   EMPTY_OPERATOR_HISTORY,
@@ -1538,11 +1537,11 @@ export function App() {
             backgroundBlur,
           })
         : await client.saveMetadata({
-            ...options, assets: photos.flatMap((p) => files.get(p.id) ?? []), sourceDir: dirHandle ?? undefined,
+            ...options, assets: photos.flatMap((p) => files.get(p.id) ?? []),
           });
       setSaveSummary(summary);
       const { title, notes } = describeSave(summary);
-      const announce = summary.failedFiles.length > 0 || summary.finderError
+      const announce = summary.failedFiles.length > 0
         ? setAssertiveAnnouncement : setPoliteAnnouncement;
       announce([title, ...notes].join(" "));
     } catch (err) {
@@ -1722,7 +1721,6 @@ export function App() {
         onEnhanceNow={() => {
           if (enhancedFolder) void handleSave({ photos: rankedOutput.selectedPhotos, destination: enhancedFolder });
         }}
-        onDownloadPhotosImport={() => downloadPhotosImport(rankedOutput.selectedPhotos)}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
       />
 
