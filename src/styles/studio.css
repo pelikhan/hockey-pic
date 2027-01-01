@@ -843,6 +843,11 @@ input[type="range"]::-webkit-slider-thumb {
   gap: 6px;
 }
 
+.app-header__actions .workspace-storage--low {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
 .app-header__picker,
 .app-header__organization {
   display: flex;

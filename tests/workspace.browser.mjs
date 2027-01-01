@@ -14,6 +14,7 @@ test("A workspace imports photos by game and records decisions and exports", asy
   const screenshots = process.env.WORKSPACE_SCREENSHOTS_DIR;
   const shoot = (name) => screenshots && page.screenshot({ path: join(screenshots, `${name}.png`) });
   page.on("pageerror", (error) => assert.fail(error));
+  await page.clock.install();
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "gpu", { configurable: true, value: {
       requestAdapter: async () => ({
@@ -63,6 +64,17 @@ test("A workspace imports photos by game and records decisions and exports", asy
     await page.evaluate((name) => { window.nextFolder = name; }, folder);
     await page.getByRole("button", { name: button }).click();
   };
+  const driveReading = (freeBytes) => page.evaluate(async (bytes) => {
+    const root = await navigator.storage.getDirectory();
+    const workspace = await root.getDirectoryHandle("Season");
+    const marker = await workspace.getFileHandle("rinkrank-workspace.json");
+    const { id } = JSON.parse(await (await marker.getFile()).text());
+    const data = await workspace.getDirectoryHandle("data");
+    const handle = await data.getFileHandle("drive-space.json", { create: true });
+    const stream = await handle.createWritable();
+    await stream.write(JSON.stringify({ workspaceId: id, freeBytes: bytes, checkedAt: Date.now() }));
+    await stream.close();
+  }, freeBytes);
   const readRows = (file) => page.evaluate(async (name) => {
     const root = await navigator.storage.getDirectory();
     const data = await (await root.getDirectoryHandle("Season")).getDirectoryHandle("data");
@@ -94,6 +106,20 @@ test("A workspace imports photos by game and records decisions and exports", asy
   await shoot("before-open");
   await choose("Season", "Open Workspace");
   await page.getByText(/has no photos yet/).first().waitFor();
+  const storage = page.getByRole("button", { name: /^Photos: / });
+  await page.getByRole("button", { name: /Photos: 0 B .*Free space unknown/ }).waitFor();
+  await storage.click();
+  const details = page.getByRole("region", { name: "Workspace storage" });
+  const monitor = details.getByRole("link", { name: "Download the local monitor" });
+  const download = page.waitForEvent("download");
+  await monitor.click();
+  assert.equal((await download).suggestedFilename(), "rinkrank-space.mjs");
+  await shoot("monitor");
+  await details.getByRole("button", { name: "Close" }).click();
+  await driveReading(10_000_000_000);
+  await page.clock.fastForward(15_000);
+  await page.getByRole("button", { name: /Photos: 0 B .*10 GB free/ }).waitFor();
+  assert.doesNotMatch(await storage.innerText(), /Low disk space/);
   await choose("Card", "Import Photos");
   await page.getByText('Imported 4 photos from "Card" into 2 game folders.').first().waitFor();
   await page.getByText(/Found 4 photos across 2 games/).first().waitFor();
@@ -104,6 +130,8 @@ test("A workspace imports photos by game and records decisions and exports", asy
     "2026-01-11_18-03-00/100CANON/sample-4.jpg",
   ]);
   assert.equal((await readRows("photos.jsonl")).length, 4);
+  await page.getByRole("button", { name: /^Photos: [\d.]+ KB .*10 GB free/ }).waitFor();
+  const originalUsage = await storage.innerText();
   await shoot("imported");
 
   const setup = page.getByRole("region", { name: /choose our jersey/i });
@@ -133,6 +161,22 @@ test("A workspace imports photos by game and records decisions and exports", asy
   assert.ok(files.length > 0);
   assert.ok(files.every((file) => /^2026-01-1[01]_18-0[13]-00\//.test(file)), files.join());
   assert.ok(files.includes(exported[0].details.file.replace(/^exports\//, "")));
+  await driveReading(9_999_999_999);
+  await page.clock.fastForward(15_000);
+  await page.getByRole("button", { name: /Low disk space: 9.99 GB free/ }).waitFor();
+  await storage.click();
+  await details.getByText(/Originals \(4\): .* in 4 files/).waitFor();
+  await details.getByText(/Exports: .* in 4 files/).waitFor();
+  assert.notEqual((await storage.innerText()).split("·")[0], originalUsage.split("·")[0]);
+  await shoot("storage");
+  await details.getByRole("button", { name: "Close" }).click();
+  await shoot("low-space");
+  await driveReading(15_000_000_000);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.getByRole("button", { name: /15 GB free/ }).waitFor();
+  assert.doesNotMatch(await storage.innerText(), /Low disk space/);
+  await page.clock.fastForward(45_000);
+  await page.getByRole("button", { name: /Free space unknown/ }).waitFor();
 
   // The saved folder opens again after a reload, with its decisions.
   await page.reload();
@@ -146,6 +190,7 @@ test("A workspace imports photos by game and records decisions and exports", asy
 
   await choose("Card", /Open SD Card/);
   await page.getByRole("button", { name: "Open Workspace" }).waitFor();
+  assert.equal(await storage.count(), 0);
   await page.getByRole("button", { name: /^Favorites\b.*\b0\b/ }).waitFor();
   assert.equal((await listFiles("games")).length, 4);
 

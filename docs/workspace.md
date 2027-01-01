@@ -21,6 +21,18 @@ The workspace can be on any drive that your computer can write to, including an 
 - **Disconnect**: eject the drive before you unplug it. If it disconnects while you work, new decisions wait in this browser. Connect the drive and choose **Reconnect** or **Retry**. If it disconnects during an import, import the same photos again to finish.
 - **Use another computer**: connect the drive and choose **Open Workspace**. Photos, decisions, ratings and exports are there. The analysis results are stored in the browser, so choose **Run** again to rank the photos on that computer.
 
+## Check drive space
+
+Choose **Photos** next to **Import Photos** to see how much space the originals in `games/` and copies in `exports/` use across all games. A JPEG and RAW pair counts as one photo but both files contribute to the total. Studio updates the totals when you open the workspace, import or export. Reopen the workspace after changing files outside Studio.
+
+Chrome and Edge cannot read the free space on a selected drive. The browser's own storage quota is not a measurement of that drive. To enable a warning when **less than 10 GB** (10,000,000,000 bytes) is available:
+
+1. Install [Node.js](https://nodejs.org/) 22 or newer. In **Photos**, choose **Download the local monitor**.
+2. In a terminal in your downloads folder, run `node rinkrank-space.mjs "/path/to/workspace"` with the path to the folder containing `rinkrank-workspace.json`.
+3. Leave the terminal open. Stop the monitor with Ctrl+C before ejecting the drive. Start it again when you reconnect.
+
+The monitor checks the workspace volume every 15 seconds and replaces `data/drive-space.json` with the workspace ID, available bytes and check time. It does not read photos or use the network. Studio shows **Free space unknown** if the monitor is absent or the reading is at least 45 seconds old. The warning does not block imports or exports.
+
 ## Folder layout
 
 ```text
@@ -37,13 +49,14 @@ My season/
     photos.jsonl
     annotations.jsonl
     results.jsonl
+    drive-space.json             optional, latest reading only
 ```
 
 Do not rename or move files in `games`, because the data files refer to them by path. Photos without a usable time go to `games/unsorted`.
 
 ## Data files
 
-Each line is one JSON object. RinkRank only adds lines. Times are in UTC.
+Each line in the three JSONL files is one JSON object. RinkRank only adds lines. Times are in UTC.
 
 `photo` joins the three files. It is the path below `games` without the file extension, so a RAW and JPEG pair has one value. `game` is the name of the game folder.
 

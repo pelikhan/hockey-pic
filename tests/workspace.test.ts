@@ -14,6 +14,7 @@ import {
   type PhotoWorkspace,
 } from "../src/lib/workspace";
 import { photoChangeRows, replayAnnotations, WorkspaceLog, type AnnotationRow } from "../src/lib/workspaceLog";
+import { formatSpace, photoUsage, readDriveSpace } from "../src/lib/workspaceStorage";
 import type { ExportEdits } from "../src/types";
 
 class MemoryFile {
@@ -205,6 +206,35 @@ describe("photo workspace", () => {
     card.add("IMG_0001.JPG", "one", GAME_1);
     expect(await importAll(workspace, card, AbortSignal.abort())).toMatchObject({ photos: 0, stopped: true });
     expect(await manifest(workspace)).toEqual([]);
+  });
+});
+
+describe("workspace storage", () => {
+  it("counts both files in a pair and only one copy of a RAW-only photo", async () => {
+    const folder = new MemoryDir("games");
+    folder.add("A/one.JPG", "one", GAME_1);
+    folder.add("A/one.CR3", "raw", GAME_1);
+    folder.add("B/two.CR2", "two", GAME_2);
+    expect(photoUsage(await scanDirectoryHandle(folder.handle))).toEqual({
+      photos: 2, files: 3, bytes: 27_000, incomplete: false,
+    });
+  });
+
+  it("does not show stale or invalid drive readings, or round low space up to 10 GB", async () => {
+    const { root, workspace } = await open();
+    expect(await readDriveSpace(workspace)).toBeNull();
+    const data = await root.getDirectoryHandle("data");
+    const file = await data.getFileHandle("drive-space.json", { create: true });
+    const sample = { workspaceId: workspace.id, freeBytes: 9_999_999_999, checkedAt: Date.now() };
+    file.data = new Blob([JSON.stringify(sample)]);
+    expect(await readDriveSpace(workspace)).toBe(sample.freeBytes);
+    expect(formatSpace(sample.freeBytes)).toBe("9.99 GB");
+    file.data = new Blob([JSON.stringify({ ...sample, checkedAt: Date.now() - 60_000 })]);
+    expect(await readDriveSpace(workspace)).toBeNull();
+    for (const change of [{ workspaceId: "another" }, { freeBytes: -1 }, { freeBytes: "0" }]) {
+      file.data = new Blob([JSON.stringify({ ...sample, ...change })]);
+      await expect(readDriveSpace(workspace)).rejects.toThrow("Invalid drive space reading");
+    }
   });
 });
 

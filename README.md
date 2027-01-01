@@ -12,7 +12,7 @@ The [social preview PNG](public/rinkrank-social.png) is sized for GitHub's repos
 4. Check the sample photos and choose **White** or **Color** for your team, then click **Run** beside the phase status. For **All games**, set a jersey for each game first.
 5. Review the gallery or Loupe, mark favorites and exclusions, and save metadata to the originals.
 
-To keep photos, exports and decisions together, choose **Open Workspace** and then **Import Photos** instead of step 3. See [Photo workspace](docs/workspace.md).
+To keep photos, exports and decisions together, choose **Open Workspace** and then **Import Photos** instead of step 3. The **Photos** button shows workspace storage usage. Enable the [local drive monitor](docs/workspace.md#check-drive-space) for a warning below 10 GB free.
 
 On a card with multiple games, use **Games** to uncheck games you want to ignore. Select them again to include them; the selection lasts while the card is open.
 

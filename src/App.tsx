@@ -57,6 +57,7 @@ import { linkedPhoto } from "./components/galleryLink";
 import { useGalleryLink } from "./components/useGalleryLink";
 import { useLatestCallback } from "./components/useLatestCallback";
 import { useWorkspace } from "./components/useWorkspace";
+import { WorkspaceStorage } from "./components/WorkspaceStorage";
 import { LearningWorkspace, LearningDetails } from "./components/LearningWorkspace";
 import { ModalDialog } from "./components/ModalDialog";
 import { JerseySetup } from "./components/JerseySetup";
@@ -1807,6 +1808,14 @@ export function App() {
           void handleOpenFolder();
         }}
         workspaceName={photoWorkspace.workspace?.name ?? null}
+        workspaceStorage={photoWorkspace.workspace && (
+          <WorkspaceStorage
+            key={photoWorkspace.workspace.id}
+            workspace={photoWorkspace.workspace}
+            assets={assetMap}
+            exporting={isSaving}
+          />
+        )}
         onOpenWorkspace={() => void handleOpenWorkspace()}
         onImportPhotos={() => void handleImportPhotos()}
         onOpenLabelling={() => {
