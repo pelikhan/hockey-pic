@@ -242,13 +242,13 @@ export function PipelineHeader(props: PipelineHeaderProps) {
       </div>
 
       <div className="app-header__organization">
-        <span>Organization</span>
+        <span className="sr-only">Organization</span>
         <a href={props.organization.url} target="_blank" rel="noreferrer">{props.organization.name}</a>
       </div>
 
       {detectedGames.length > 1 && (
         <div className="app-header__picker">
-          <label htmlFor={gameSelectId}>Game</label>
+          <label className="sr-only" htmlFor={gameSelectId}>Game</label>
           <select
             id={gameSelectId}
             value={props.selectedGameId ?? ""}
@@ -355,7 +355,7 @@ export function PipelineHeader(props: PipelineHeaderProps) {
 
       {photoCount > 0 && !showPerGameJerseys && (
         <div className="app-header__picker">
-          <label htmlFor={jerseySelectId}>Our jerseys</label>
+          <label className="sr-only" htmlFor={jerseySelectId}>Our jerseys</label>
           <select
             id={jerseySelectId}
             value={props.teamJersey ?? ""}

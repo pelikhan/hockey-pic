@@ -412,9 +412,9 @@ describe("Save and import actions", () => {
 
   it("shows one organization and keeps the jersey color selector without a roster action", async () => {
     const markup = studioHeader(await runPlatformPreflight(chromeScope()));
-    expect(markup).toContain(">Organization</span>");
+    expect(markup).toContain('<span class="sr-only">Organization</span>');
     expect(markup).toContain(">SnoKing Jr Thunderbirds</a>");
-    expect(markup).toContain(">Our jerseys</label>");
+    expect(markup).toMatch(/<label class="sr-only" for="[^"]+">Our jerseys<\/label>/);
     expect(markup).not.toMatch(/14UAA|18C Szabo|Roster|Meta\+R/);
   });
 
@@ -443,6 +443,7 @@ describe("Save and import actions", () => {
     const allGamesMarkup = renderToStaticMarkup(createElement(PipelineHeader, baseProps));
     expect(allGamesMarkup).toContain("Our jerseys: 1 white, 1 color");
     expect(allGamesMarkup).toContain('aria-label="Our jerseys by game"');
+    expect(allGamesMarkup).toMatch(/<label class="sr-only" for="[^"]+">Game<\/label>/);
     expect(allGamesMarkup).toContain("Game 1 · Jan 17, 6:30 PM (450 photos)</label>");
     expect(allGamesMarkup).toContain("Game 2 · Jan 18, 9:00 AM (520 photos)</label>");
     expect(allGamesMarkup).toContain("Set all games:");
@@ -453,7 +454,7 @@ describe("Save and import actions", () => {
       photoCount: 450,
       teamJersey: "white",
     }));
-    expect(singleGameMarkup).toContain(">Our jerseys</label>");
+    expect(singleGameMarkup).toMatch(/<label class="sr-only" for="[^"]+">Our jerseys<\/label>/);
     expect(singleGameMarkup).not.toContain('aria-label="Our jerseys by game"');
   });
 
