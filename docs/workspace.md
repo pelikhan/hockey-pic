@@ -34,7 +34,7 @@ Chrome and Edge cannot read the free space on a selected drive. The browser's ow
 2. In a terminal in your downloads folder, run `node rinkrank-space.mjs "/path/to/workspace"` with the path to the folder containing `rinkrank-workspace.json`.
 3. Leave the terminal open. Stop the monitor with Ctrl+C before ejecting the drive. Start it again when you reconnect.
 
-The monitor checks the workspace volume every 15 seconds and replaces `data/drive-space.json` with the workspace ID, available bytes and check time. It does not read photos or use the network. Studio shows **Free space unknown** if the monitor is absent or the reading is at least 45 seconds old. The warning does not block imports or exports.
+The monitor checks the workspace volume every 15 seconds and replaces `data/drive-space.json` with the workspace ID, available bytes and check time. It does not read photos or use the network. The **Photos** button shows only photo usage if the monitor is absent or the reading is at least 45 seconds old. The warning does not block imports or exports.
 
 ## Folder layout
 

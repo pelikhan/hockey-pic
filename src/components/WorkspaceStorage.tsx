@@ -77,8 +77,8 @@ export function WorkspaceStorage({ workspace, assets, exporting }: WorkspaceStor
         className={low ? "workspace-storage--low" : ""}
         title="Workspace storage and drive monitoring"
       >
-        Photos: {partial ? "at least " : ""}{total} · {low && "Low disk space: "}
-        {free === null ? "Free space unknown" : `${formatSpace(free)} free`}
+        Photos: {partial ? "at least " : ""}{total}
+        {free !== null && ` · ${low ? "Low disk space: " : ""}${formatSpace(free)} free`}
       </ActionButton>
       {low && <span role="alert" className="sr-only">Low disk space: less than 10 GB free on the workspace drive.</span>}
       <section id={id} popover="auto" className="finder-help" aria-label="Workspace storage">

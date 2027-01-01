@@ -125,7 +125,7 @@ test("A workspace imports photos by game and records decisions and exports", asy
   await choose("Season", "Open Workspace");
   await page.getByText(/has no photos yet/).first().waitFor();
   const storage = page.getByRole("button", { name: /^Photos: / });
-  await page.getByRole("button", { name: /Photos: 0 B .*Free space unknown/ }).waitFor();
+  await page.getByRole("button", { name: "Photos: 0 B", exact: true }).waitFor();
   await storage.click();
   const details = page.getByRole("region", { name: "Workspace storage" });
   const monitor = details.getByRole("link", { name: "Download the local monitor" });
@@ -258,7 +258,7 @@ test("A workspace imports photos by game and records decisions and exports", asy
   await page.getByRole("button", { name: /15 GB free/ }).waitFor();
   assert.doesNotMatch(await storage.innerText(), /Low disk space/);
   await page.clock.fastForward(45_000);
-  await page.getByRole("button", { name: /Free space unknown/ }).waitFor();
+  await page.getByRole("button", { name: /^Photos: [\d.]+ (?:B|KB|MB|GB|TB)$/ }).waitFor();
 
   // The saved folder opens again after a reload, with its decisions.
   await page.reload();
