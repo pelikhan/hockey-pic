@@ -133,6 +133,7 @@ async function resolveHandleFileSafe(
 
 async function finalizePairedEntries(
   pairMap: Map<string, PendingPairEntry>,
+  signal?: AbortSignal,
 ): Promise<DiscoveredAsset[]> {
   const entries = Array.from(pairMap.values());
   const assets: DiscoveredAsset[] = new Array(entries.length);
@@ -141,7 +142,7 @@ async function finalizePairedEntries(
   const workerCount = Math.min(STAT_CONCURRENCY, Math.max(1, entries.length));
 
   const runWorker = async (): Promise<void> => {
-    while (cursor < entries.length) {
+    while (cursor < entries.length && !signal?.aborted) {
       const idx = cursor++;
       const item = entries[idx]!;
 
@@ -190,6 +191,7 @@ async function finalizePairedEntries(
   };
 
   await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  signal?.throwIfAborted();
 
   assets.sort((a, b) => comparePhotoPaths(a.relativePath, b.relativePath));
 
@@ -257,7 +259,7 @@ function registerCandidateInPairMap(
 export async function scanDirectoryHandle(
   dirHandle: FileSystemDirectoryHandle,
   onProgress?: (count: number) => void,
-  sample?: { maxPhotos: number; signal: AbortSignal },
+  options?: { maxPhotos?: number; signal: AbortSignal },
 ): Promise<DiscoveredAsset[]> {
   const pairMap = new Map<string, PendingPairEntry>();
 
@@ -280,7 +282,7 @@ export async function scanDirectoryHandle(
     };
 
     for await (const [entryName, entryHandle] of iterateEntries()) {
-      sample?.signal.throwIfAborted();
+      options?.signal.throwIfAborted();
       if (shouldSkipEntryName(entryName)) {
         continue;
       }
@@ -302,16 +304,16 @@ export async function scanDirectoryHandle(
   };
 
   await walkDirectory(dirHandle, "");
-  if (sample) {
-    sample.signal.throwIfAborted();
+  options?.signal.throwIfAborted();
+  if (options?.maxPhotos !== undefined) {
     // Pair and order filenames before opening any files, so only the small sample is read.
     const path = (entry: PendingPairEntry) => (entry.raster ?? entry.raw)!.relativePath;
     const first = [...pairMap.values()]
       .sort((a, b) => comparePhotoPaths(path(a), path(b)))
-      .slice(0, sample.maxPhotos);
-    return finalizePairedEntries(new Map(first.map(entry => [entry.stemKey, entry])));
+      .slice(0, options.maxPhotos);
+    return finalizePairedEntries(new Map(first.map(entry => [entry.stemKey, entry])), options.signal);
   }
-  return finalizePairedEntries(pairMap);
+  return finalizePairedEntries(pairMap, options?.signal);
 }
 
 /**

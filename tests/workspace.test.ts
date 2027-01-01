@@ -11,6 +11,7 @@ import {
   openWorkspace,
   readJsonl,
   type ImportedFile,
+  type ImportProgress,
   type PhotoWorkspace,
 } from "../src/lib/workspace";
 import { photoChangeRows, replayAnnotations, WorkspaceLog, type AnnotationRow } from "../src/lib/workspaceLog";
@@ -93,8 +94,12 @@ const open = async () => {
   const root = new MemoryDir("Season");
   return { root, workspace: await openWorkspace(root.handle) };
 };
-const importAll = async (workspace: PhotoWorkspace, source: MemoryDir, signal = new AbortController().signal) =>
-  importPhotos({ workspace, source: source.handle, assets: await scanDirectoryHandle(source.handle), signal });
+const importAll = async (
+  workspace: PhotoWorkspace,
+  source: MemoryDir,
+  signal = new AbortController().signal,
+  onProgress?: (progress: ImportProgress) => void,
+) => importPhotos({ workspace, source: source.handle, assets: await scanDirectoryHandle(source.handle), signal, onProgress });
 const manifest = (workspace: PhotoWorkspace) => readJsonl<ImportedFile>(workspace.data, "photos.jsonl");
 
 const photoAt = (relativePath: string) =>
@@ -182,6 +187,90 @@ describe("photo workspace", () => {
     expect(await manifest(workspace)).toHaveLength(1);
     expect(await importAll(workspace, card)).toMatchObject({ files: 1, failedFiles: [] });
     expect(new Set((await manifest(workspace)).map((row) => row.photo)).size).toBe(1);
+  });
+
+  it("resumes a large card over several rounds, including across manifest batches and reopening", async () => {
+    const { root, workspace } = await open();
+    const card = new MemoryDir("EOS");
+    for (let index = 0; index < 70; index++) {
+      const stem = `100CANON/IMG_${String(index).padStart(4, "0")}`;
+      card.add(`${stem}.JPG`, `jpeg ${index}`, GAME_1 + index * 1000);
+      if (index % 5 === 0) card.add(`${stem}.CR3`, `raw ${index}`, GAME_1 + index * 1000);
+    }
+    const round = async (target: PhotoWorkspace, stopAt: number) => {
+      const controller = new AbortController();
+      return importAll(target, card, controller.signal, ({ completed }) => {
+        if (completed === stopAt) controller.abort();
+      });
+    };
+    expect(await round(workspace, 28)).toMatchObject({ stopped: true, photos: 29, files: 35 });
+    const first = await manifest(workspace);
+    expect(first).toHaveLength(35);
+    const reopened = await openWorkspace(root.handle);
+    expect(await round(reopened, 50)).toMatchObject({ stopped: true, photos: 22, alreadyImported: 29 });
+    expect(await importAll(reopened, card)).toMatchObject({ stopped: false, photos: 19, alreadyImported: 51 });
+    const rows = await manifest(reopened);
+    expect(rows.slice(0, first.length)).toEqual(first);
+    expect(rows).toHaveLength(84);
+    expect(new Set(rows.map((row) => row.photo)).size).toBe(70);
+    expect((root.children.get("games") as MemoryDir).paths()).toEqual(rows.map((row) => row.file).sort());
+    expect(await importAll(reopened, card)).toMatchObject({ files: 0, alreadyImported: 70 });
+    expect(await manifest(reopened)).toEqual(rows);
+  });
+
+  it("recreates a missing original without duplicating its manifest record", async () => {
+    const { root, workspace } = await open();
+    const card = new MemoryDir("EOS");
+    card.add("IMG_0001.JPG", "jpeg", GAME_1);
+    card.add("IMG_0001.CR3", "raw", GAME_1);
+    await importAll(workspace, card);
+    const rows = await manifest(workspace);
+    const game = await (await root.getDirectoryHandle("games")).getDirectoryHandle(rows[0].game);
+    await game.removeEntry("IMG_0001.JPG");
+
+    expect(await importAll(workspace, card)).toMatchObject({ photos: 1, files: 1, alreadyImported: 0 });
+    expect(game.paths()).toEqual(["IMG_0001.CR3", "IMG_0001.JPG"]);
+    expect(await manifest(workspace)).toEqual(rows);
+  });
+
+  it("reserves missing photo paths for the original contents", async () => {
+    const { root, workspace } = await open();
+    const first = new MemoryDir("First camera");
+    const second = new MemoryDir("Second camera");
+    first.add("IMG_0001.JPG", "first", GAME_1);
+    second.add("IMG_0001.JPG", "second", GAME_1);
+    await importAll(workspace, first);
+    const [original] = await manifest(workspace);
+    const game = await (await root.getDirectoryHandle("games")).getDirectoryHandle(original.game);
+    await game.removeEntry("IMG_0001.JPG");
+
+    await importAll(workspace, second);
+    expect(await importAll(workspace, first)).toMatchObject({ files: 1 });
+    expect(game.paths()).toEqual(["IMG_0001.JPG", "photos-2/IMG_0001.JPG"]);
+    expect(await (await (await game.getFileHandle("IMG_0001.JPG")).getFile()).text()).toMatch(/^first/);
+    expect((await manifest(workspace)).map((row) => row.file)).toEqual([
+      original.file, `${original.game}/photos-2/IMG_0001.JPG`,
+    ]);
+  });
+
+  it("stops reading metadata when a large import is canceled during scanning", async () => {
+    const controller = new AbortController();
+    const card = new MemoryDir("EOS");
+    const opened: string[] = [];
+    for (let index = 0; index < 40; index++) {
+      const name = `IMG_${index}.JPG`;
+      card.add(name, name, GAME_1);
+      const handle = await card.getFileHandle(name);
+      const getFile = handle.getFile.bind(handle);
+      handle.getFile = () => {
+        opened.push(name);
+        controller.abort();
+        return getFile();
+      };
+    }
+    await expect(scanDirectoryHandle(card.handle, undefined, { signal: controller.signal }))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(opened).toEqual(["IMG_0.JPG"]);
   });
 
   it("says to import again when copies cannot be recorded, and then records them", async () => {

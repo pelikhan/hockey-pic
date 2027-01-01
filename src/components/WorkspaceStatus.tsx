@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { FolderSync, RotateCcw, Square, X } from "lucide-react";
+import { describeCompletionEstimate } from "../lib/timeForecast";
 import type { ImportProgress, ImportSummary } from "../lib/workspace";
 import type { LogStatus } from "../lib/workspaceLog";
 import { ActionButton } from "./ActionButton";
@@ -34,6 +35,7 @@ export function describeImport(summary: ImportSummary): { title: string; notes: 
       alreadyImported > 0 && `${count(alreadyImported, "photo was", "photos were")} already in the workspace.`,
       failedFiles.length > 0 &&
         `Could not import ${failedFiles.slice(0, MAX_LISTED_FILES).join(", ")}${more > 0 ? ` and ${more.toLocaleString("en-US")} more` : ""}. ${summary.error ?? ""}`,
+      summary.stopped && "To continue, choose Import Photos again and select the same card or folder.",
     ].filter((note): note is string => Boolean(note)),
   };
 }
@@ -44,14 +46,17 @@ export function WorkspaceStatus(props: WorkspaceStatusProps) {
   const id = useId();
 
   if (importProgress) {
-    const { completed, total, currentFile } = importProgress;
-    const percent = total > 0 ? Math.floor((completed / total) * 100) : 0;
+    const { completed, total, currentFile, estimate } = importProgress;
+    const percent = total > 0 ? Math.floor((completed / total) * 100) : undefined;
     return (
       <section className="save-status" aria-label="Import Photos">
         <p id={id} className="save-status__title num">
           {total > 0
             ? `Importing ${completed.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`
             : "Looking for photos..."}
+          {completed < total && (
+            <span className="save-status__estimate hint">{describeCompletionEstimate(estimate)}</span>
+          )}
         </p>
         <div
           className="bar bar--large"
@@ -61,7 +66,7 @@ export function WorkspaceStatus(props: WorkspaceStatusProps) {
           aria-valuemax={100}
           aria-valuenow={percent}
         >
-          <span style={{ inlineSize: `${percent}%` }} />
+          <span style={{ inlineSize: `${percent ?? 0}%` }} />
         </div>
         <p className="save-status__file hint mono">{currentFile}</p>
         <ActionButton icon={<Square size={14} />} onClick={props.onStop}>Stop</ActionButton>

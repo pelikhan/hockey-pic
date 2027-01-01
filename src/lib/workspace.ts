@@ -1,5 +1,5 @@
 import { detectGameSessions } from "../pipeline/gameSessions";
-import type { DiscoveredAsset, PhotoRecord } from "../types";
+import type { CompletionEstimate, DiscoveredAsset, PhotoRecord } from "../types";
 import { gameFolderName } from "./computeWorkerClient";
 import { writeChunksToNewFile } from "./exporter";
 
@@ -48,6 +48,7 @@ export interface ImportProgress {
   completed: number;
   total: number;
   currentFile: string;
+  estimate?: CompletionEstimate;
 }
 
 export interface ImportSummary {
@@ -238,21 +239,26 @@ export function importPhotos(options: ImportOptions): Promise<ImportSummary> {
 }
 
 async function copyPhotos({ workspace, source, assets, signal, onProgress }: ImportOptions): Promise<ImportSummary> {
-  if ((await workspace.root.resolve(source)) !== null || (await source.resolve(workspace.root)) !== null) {
-    throw new Error("Choose a card or folder outside the workspace.");
-  }
   const transaction = crypto.randomUUID();
   const summary: ImportSummary = {
     transaction, source: source.name, photos: 0, files: 0, games: [], alreadyImported: 0,
-    failedFiles: [], stopped: false, error: null,
+    failedFiles: [], stopped: signal.aborted, error: null,
   };
+  if (summary.stopped) return summary;
+  if ((await workspace.root.resolve(source)) !== null || (await source.resolve(workspace.root)) !== null) {
+    throw new Error("Choose a card or folder outside the workspace.");
+  }
 
   const manifest = await readManifest(workspace);
+  const latestByFile = new Map<string, ImportedFile>();
   const bySize = new Map<string, ImportedFile[]>();
   const timesByPhoto = new Map<string, number>();
   const remember = (row: ImportedFile) => {
     const key = sizeKey(baseName(row.file), row.bytes);
-    bySize.set(key, [...(bySize.get(key) ?? []), row]);
+    const matches = bySize.get(key);
+    if (matches) matches.push(row);
+    else bySize.set(key, [row]);
+    latestByFile.set(row.file, row);
     timesByPhoto.set(row.photo.toUpperCase(), Date.parse(row.originalTime));
   };
   manifest.forEach(remember);
@@ -324,7 +330,8 @@ async function copyPhotos({ workspace, source, assets, signal, onProgress }: Imp
     const gameDir = await workspace.games.getDirectoryHandle(game, { create: true });
     for (let n = 1; ; n++) {
       const folder = n === 1 ? parent : `${parent || "photos"}-${n}`;
-      const photo = [game, folder, stem].filter(Boolean).join("/");
+      const pathPrefix = folder ? `${game}/${folder}` : game;
+      const photo = `${pathPrefix}/${stem}`;
       const claimed = timesByPhoto.get(photo.toUpperCase());
       if (claimed !== undefined && photo !== companion?.photo &&
           Math.abs(claimed - files[0].file.lastModified) > SAME_TIME_MS) continue;
@@ -333,6 +340,12 @@ async function copyPhotos({ workspace, source, assets, signal, onProgress }: Imp
       const present = new Set<string>();
       let isTaken = false;
       for (const { name, hash } of files) {
+        // Even a missing copy may have decisions tied to its recorded path.
+        const recorded = latestByFile.get(`${pathPrefix}/${name}`);
+        if (recorded && recorded.sha256 !== hash) {
+          isTaken = true;
+          break;
+        }
         const existing = await existingFile(dir, name);
         // An interrupted copy leaves an empty file.
         if (!existing || existing.size === 0) continue;
@@ -342,6 +355,7 @@ async function copyPhotos({ workspace, source, assets, signal, onProgress }: Imp
       if (isTaken) continue;
 
       for (const { name, file, data, hash } of files) {
+        const path = `${pathPrefix}/${name}`;
         if (!present.has(name)) {
           try {
             await writeChunksToNewFile(dir, name, [new Blob([data])]);
@@ -353,8 +367,11 @@ async function copyPhotos({ workspace, source, assets, signal, onProgress }: Imp
             throw error;
           }
         }
+        summary.files++;
+        // Restoring a missing copy does not need another manifest row.
+        if (latestByFile.get(path)?.sha256 === hash) continue;
         const row: ImportedFile = {
-          v: 1, photo, game, file: [game, folder, name].filter(Boolean).join("/"),
+          v: 1, photo, game, file: path,
           original: [source.name, ...folders, name].join("/"),
           bytes: file.size, sha256: hash,
           originalTime: new Date(file.lastModified).toISOString(),
@@ -376,20 +393,19 @@ async function copyPhotos({ workspace, source, assets, signal, onProgress }: Imp
     }
     onProgress?.({ completed: index, total: assets.length, currentFile: asset.fileName });
     const game = gameOf.get(`new:${index}`) ?? UNSORTED;
-    const before = rows.length;
+    const before = summary.files;
     try {
       await importAsset(asset, game);
-      if (rows.length === before) summary.alreadyImported++;
+      if (summary.files === before) summary.alreadyImported++;
       consecutiveFailures = 0;
     } catch (error) {
-      summary.failedFiles.push(rows.length > before && asset.rawFileName ? asset.rawFileName : asset.fileName);
+      summary.failedFiles.push(summary.files > before && asset.rawFileName ? asset.rawFileName : asset.fileName);
       summary.error = error instanceof Error ? error.message : String(error);
       summary.stopped = ++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES;
     }
     // A JPEG can succeed even when its RAW companion fails.
-    if (rows.length > before) {
+    if (summary.files > before) {
       summary.photos++;
-      summary.files += rows.length - before;
       games.add(game);
     }
     if (summary.stopped) break;

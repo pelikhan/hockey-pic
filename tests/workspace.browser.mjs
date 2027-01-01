@@ -36,6 +36,16 @@ test("A workspace imports photos by game and records decisions and exports", asy
       const lastModified = Date.UTC(2026, 0, index <= 2 ? 10 : 11, 18, index);
       return new File([file], file.name, { type: "image/jpeg", lastModified });
     };
+    const arrayBuffer = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = async function () {
+      const gate = window.copyGates?.get(this.name);
+      if (gate) {
+        window.copyGates.delete(this.name);
+        window.copying = this.name;
+        await gate;
+      }
+      return arrayBuffer.call(this);
+    };
   });
   await page.goto(server.resolvedUrls.local[0]);
   await page.evaluate(async () => {
@@ -131,8 +141,33 @@ test("A workspace imports photos by game and records decisions and exports", asy
   await importPhotos.hover();
   await page.getByRole("tooltip", { name: "Import Photos" }).waitFor();
   await shoot("import");
+  await page.evaluate(() => {
+    window.copyGates = new Map();
+    window.releaseCopy = new Map();
+    for (const name of ["sample-1.jpg", "sample-2.jpg"]) {
+      window.copyGates.set(name, new Promise((resolve) => window.releaseCopy.set(name, resolve)));
+    }
+  });
+  const importing = page.getByRole("region", { name: "Import Photos" });
   await choose("Card", "Import Photos");
-  await page.getByText('Imported 4 photos from "Card" into 2 game folders.').first().waitFor();
+  await page.waitForFunction(() => window.copying === "sample-1.jpg");
+  await page.clock.fastForward(2000);
+  await page.evaluate(() => window.releaseCopy.get("sample-1.jpg")());
+  await page.waitForFunction(() => window.copying === "sample-2.jpg");
+  await importing.getByText(/Importing 1 of 4/).waitFor();
+  await importing.getByText(/About \d+ sec left · Finish around/).waitFor();
+  if (screenshots) await importing.screenshot({ path: join(screenshots, "import-progress.png") });
+  await importing.getByRole("button", { name: "Stop" }).click();
+  await page.evaluate(() => window.releaseCopy.get("sample-2.jpg")());
+  await importing.getByText(/^Stopped\. Imported 2 photos/).waitFor();
+  await importing.getByText(/choose Import Photos again/).waitFor();
+  await page.getByText(/Found 2 photos/).first().waitFor();
+  assert.equal((await readRows("photos.jsonl")).length, 2);
+
+  await choose("Card", "Import Photos");
+  await importing.getByText('Imported 2 photos from "Card" into 1 game folder.').waitFor();
+  await importing.getByText("2 photos were already in the workspace.").waitFor();
+  if (screenshots) await importing.screenshot({ path: join(screenshots, "import-resumed.png") });
   await page.getByText(/Found 4 photos across 2 games/).first().waitFor();
   assert.deepEqual(await listFiles("games"), [
     "2026-01-10_18-01-00/100CANON/sample-1.jpg",
