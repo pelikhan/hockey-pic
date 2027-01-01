@@ -181,11 +181,12 @@ describe("Off balance", () => {
     rejected.operatorDecision = "reject";
     const photos = [
       slip("clean"), controlled, save, contact, fallback, rejected, makePhoto("ordinary"),
-      slip("injury", 78), slip("foul", 5, 75), slip("uncertain", 35),
+      slip("injury", 78), slip("foul", 5, 85), slip("uncertain", 35),
     ];
     expect(countByFilter(photos).off_balance).toBe(1);
     const view = { ...DEFAULT_GALLERY_VIEW, filter: "off_balance", query: "airborne" } as const;
     expect(filterAndSortPhotos(photos, view).map((p) => p.id)).toEqual(["clean"]);
+    expect(countByFilter([slip("foul-boundary-pass", 5, 80), slip("foul-boundary-block", 5, 81)]).off_balance).toBe(1);
     photos[0].operatorDecision = "pick";
     photos[0].layer3!.caption = "A player is tripped from behind.";
     expect(filterAndSortPhotos(photos, view)).toEqual([]);
@@ -197,7 +198,7 @@ describe("Off balance", () => {
     const favorite = slip("favorite", 5, 85);
     favorite.operatorDecision = "pick";
     const ranked = selectGamePortfolio(
-      [slip("injury", 80), slip("foul", 5, 75), unscored],
+      [slip("injury", 80), slip("foul", 5, 85), unscored],
       [{ jerseyNumber: "9", playerName: "Sample", team: "Sno-King 14UAA" }],
       DEFAULT_PORTFOLIO_CONFIG, "Sno-King 14UAA",
     );

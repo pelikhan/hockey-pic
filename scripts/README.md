@@ -70,10 +70,11 @@ Pass `--refine none` to compare Stage-1 pose alone, `--min-sharpness <n>` to swe
 
 ```sh
 node scripts/eval-off-balance.mjs --dir /path/to/photos --limit 120 --json /tmp/balance.json
+node scripts/eval-off-balance.mjs --dir /path/to/photos --refine none --limit 120
 node scripts/eval-off-balance.mjs --dir /path/to/photos --pose-only --rtmo-onnx /path/to/l.onnx
 ```
 
-The first command runs the studio's pose, refinement and SigLIP models on a stratified sample of JPEG, PNG or WebP photos. It reports pose cues before contact screening, frames withheld for review, and matches after scene and focus checks. It evaluates individual pictures, not burst selection or later jersey reads. Missing model evidence stops the run rather than counting pixel estimates as detections.
+The first command runs the studio's pose, refinement and SigLIP models on a stratified sample of JPEG, PNG or WebP photos. It reports pose cues before contact screening, frames withheld for review, per-gate rejection/withhold counts, SigLIP balance score distributions (`lossOfControl`, `injury`, `foul`), framing breakdowns, and matches after scene and focus checks. Pass `--pose-model <id>`, `--refine <id|none>`, or `--min-sharpness <n>` to compare models or gates. It evaluates individual pictures, not burst selection or later jersey reads. Missing model evidence stops the run rather than counting pixel estimates as detections.
 
 `--pose-only` measures candidates only, **not** injury/foul screening or gallery matches. `--rtmo-onnx` uses a local 640x640 OpenMMLab RTMO export with `dets` and `keypoints` outputs instead of downloading the pose models; this skips ViTPose refinement.
 
