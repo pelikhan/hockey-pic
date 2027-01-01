@@ -87,6 +87,10 @@ test("Studio previews unprocessed photos and requires a jersey for each game in 
       }
     };
   });
+  const gallery = page.getByRole("main", { name: "Photo gallery" });
+  const galleryPreviews = gallery.getByRole("list", { name: "Source photo previews" });
+  await gallery.getByText("No photos yet", { exact: true }).waitFor();
+  assert.equal(await galleryPreviews.count(), 0);
   const openFolder = page.getByRole("button", { name: "Open SD Card / Folder", exact: true });
   assert.equal(await openFolder.getByText("Open SD Card / Folder", { exact: true }).isVisible(), true);
   await openFolder.click();
@@ -103,23 +107,29 @@ test("Studio previews unprocessed photos and requires a jersey for each game in 
 
   const run = page.getByRole("button", { name: "Run", exact: true });
   const setup = page.getByRole("region", { name: /choose our jersey/i });
-  const assertPreviews = async (game, expectedFiles) => {
-    await setup.getByRole("heading", { name: `Game ${game}: choose our jersey` }).waitFor();
-    const previews = setup.locator("img");
-    await previews.last().waitFor();
-    assert.equal(await previews.count(), 4);
+  const assertPreviews = async (scope, expectedFiles) => {
+    await Promise.all(expectedFiles.map((file) =>
+      scope.getByRole("img", { name: `Sample photo: ${file}`, exact: true }).waitFor(),
+    ));
+    const previews = scope.locator("img");
+    assert.equal(await previews.count(), expectedFiles.length);
     assert.deepEqual(await previews.evaluateAll(async (images) => {
       await Promise.all(images.map((image) => image.decode()));
       return images.map((image) => image.alt.replace("Sample photo: ", ""));
     }), expectedFiles);
   };
-  await assertPreviews(1, ["sample-1.jpg", "sample-3.jpg", "sample-4.jpg", "sample-6.jpg"]);
+  const gameOneFiles = ["sample-1.jpg", "sample-3.jpg", "sample-4.jpg", "sample-6.jpg"];
+  const gameTwoFiles = ["sample-7.jpg", "sample-9.jpg", "sample-10.jpg", "sample-12.jpg"];
+  await setup.getByRole("heading", { name: "Game 1: choose our jersey" }).waitFor();
+  await assertPreviews(setup, gameOneFiles);
+  assert.equal(await galleryPreviews.count(), 0);
   assert.equal(await run.isDisabled(), true);
   await run.press("Enter");
   await page.getByText(/Found 12 photos across 2 games/).waitFor();
   if (screenshots) await page.screenshot({ path: join(screenshots, "jersey-previews.png") });
   await setup.getByRole("button", { name: "White", exact: true }).click();
-  await assertPreviews(2, ["sample-7.jpg", "sample-9.jpg", "sample-10.jpg", "sample-12.jpg"]);
+  await setup.getByRole("heading", { name: "Game 2: choose our jersey" }).waitFor();
+  await assertPreviews(setup, gameTwoFiles);
   assert.equal(await run.isDisabled(), true);
 
   await page.getByRole("button", { name: "Games: 2 of 2" }).click();
@@ -157,4 +167,12 @@ test("Studio previews unprocessed photos and requires a jersey for each game in 
   assert.equal(await run.isEnabled(), true);
   await page.getByRole("button", { name: "Our jerseys: 1 white, 1 color", exact: true }).waitFor();
   if (screenshots) await page.screenshot({ path: join(screenshots, "jersey-selected.png") });
+
+  await gamePicker.selectOption({ index: 2 });
+  await waitForGalleryCount(6);
+  await gallery.getByText("Ready to filter", { exact: true }).waitFor();
+  await assertPreviews(galleryPreviews, gameTwoFiles);
+  await gamePicker.selectOption({ index: 1 });
+  await waitForGalleryCount(6);
+  await assertPreviews(galleryPreviews, gameOneFiles);
 });

@@ -103,9 +103,10 @@ export interface PhotoGridProps {
   history: OperatorHistoryControls;
   /** Moves to a photo, for example after undo. Increase `count` for each request. */
   reveal?: { photoId: string; count: number } | null;
-  /** Shown when no photos are loaded. */
   /** False until the first photos are scored, when there is nothing to filter yet. */
   hasRanking: boolean;
+  /** Read-only samples shown in the empty gallery before capture. */
+  sourcePreviews?: ReactNode;
   needsJersey?: boolean;
   /** Current global auto-crop framing mode. */
   enhanceCropMode?: EnhanceCropMode;
@@ -290,6 +291,7 @@ export const PhotoGrid = memo(function PhotoGrid({
   history,
   reveal,
   hasRanking,
+  sourcePreviews,
   needsJersey,
   enhanceCropMode,
   onEnhanceCropMode,
@@ -304,6 +306,7 @@ export const PhotoGrid = memo(function PhotoGrid({
   const scrollRef = useRef<HTMLDivElement>(null);
   const deferredQuery = useDeferredValue(view.query);
   const { filter, sort, reverse = false, time, group = "all", review } = view;
+  const hasPhotos = photos.length > 0 || Boolean(sourcePreviews);
   const ascending = ["rank", "capture_time", "file_name"].includes(sort) !== reverse;
   const [list, setList] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -953,16 +956,16 @@ export const PhotoGrid = memo(function PhotoGrid({
         onKeyDown={handleKeyDown}
       >
         {visible.length === 0 ? (
-          <div className="empty">
+          <div className={sourcePreviews ? "empty empty--with-previews" : "empty"}>
             <p className="empty__title">
-              {photos.length === 0
+              {!hasPhotos
                 ? "No photos yet"
                 : hasRanking
                   ? "No photos match"
                   : "Ready to filter"}
             </p>
             <p className="muted">
-              {photos.length === 0
+              {!hasPhotos
                 ? "Insert your Canon card. It appears in Finder as EOS_DIGITAL. Then choose Open SD Card / Folder."
                 : !hasRanking
                   ? needsJersey
@@ -974,6 +977,7 @@ export const PhotoGrid = memo(function PhotoGrid({
                   ? "No clear slips or falls found. For older results, use Reset, then Run to check these photos."
                   : "Change the filter, time, or search."}
             </p>
+            {sourcePreviews}
           </div>
         ) : (
           <ul

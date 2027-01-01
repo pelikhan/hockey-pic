@@ -1,9 +1,8 @@
-import { useId, useMemo } from "react";
-import { orderCapturePhotos } from "../lib/captureTime";
+import { useId } from "react";
 import type { JerseyColor, PhotoRecord } from "../types";
 import { ActionButton } from "./ActionButton";
-import { PhotoImage } from "./PhotoImage";
 import type { LoadPhotoImage } from "./photoPresentation";
+import { SourcePhotoPreviews } from "./SourcePhotoPreviews";
 
 interface JerseySetupProps {
   photos: readonly PhotoRecord[];
@@ -16,12 +15,6 @@ interface JerseySetupProps {
 
 export function JerseySetup({ photos, gameLabel, loadImage, sourceConnected, isSaving, onSelect }: JerseySetupProps) {
   const headingId = useId();
-  const samples = useMemo(() => {
-    const ordered = orderCapturePhotos(photos);
-    if (ordered.length <= 4) return ordered;
-    // Space samples across the game rather than taking four frames from one burst.
-    return Array.from({ length: 4 }, (_, index) => ordered[Math.floor((index + 0.5) * ordered.length / 4)]);
-  }, [photos]);
   const disabledReason = isSaving ? "Wait for saving to finish." : null;
 
   return (
@@ -35,13 +28,7 @@ export function JerseySetup({ photos, gameLabel, loadImage, sourceConnected, isS
           <ActionButton disabledReason={disabledReason} onClick={() => onSelect("color")}>Color</ActionButton>
         </div>
       </div>
-      <ul className="jersey-setup__samples" aria-label="Source photo previews">
-        {samples.map((photo) => (
-          <li key={photo.id}>
-            <PhotoImage photo={photo} variant="thumbnail" loadImage={loadImage} alt={`Sample photo: ${photo.fileName}`} />
-          </li>
-        ))}
-      </ul>
+      <SourcePhotoPreviews photos={photos} loadImage={loadImage} />
     </section>
   );
 }

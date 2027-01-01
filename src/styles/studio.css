@@ -679,7 +679,7 @@ input[type="range"]::-webkit-slider-thumb {
   margin: 4px 0 8px;
 }
 
-.jersey-setup__samples {
+.source-previews {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 160px));
   gap: 8px;
@@ -690,7 +690,7 @@ input[type="range"]::-webkit-slider-thumb {
   list-style: none;
 }
 
-.jersey-setup__samples li {
+.source-previews li {
   aspect-ratio: 3 / 2;
   min-inline-size: 0;
   overflow: hidden;
@@ -2135,6 +2135,21 @@ details[open] > .controls__toggle svg {
 
 .empty p {
   max-inline-size: 46ch;
+}
+
+.empty--with-previews {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.empty--with-previews .source-previews {
+  inline-size: 100%;
+  margin-block-start: 8px;
+}
+
+@media (width < 520px) {
+  .empty--with-previews .source-previews {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .empty__title {
