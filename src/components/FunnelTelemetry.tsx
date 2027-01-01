@@ -157,10 +157,10 @@ export function FunnelTelemetry({
     </button>
   ) : canPauseCapture ? <PauseCaptureButton onPause={onPauseCapture} /> : null;
 
-  // Open during a run and closed after it, unless the operator chose otherwise.
+  // Keep the setup controls visible before photo details are available.
   const [choice, setChoice] = useState<boolean | null>(null);
   const hasDetails = recentPhotos.length > 0 || photos.some((photo) => photo.layer1);
-  const expanded = hasDetails && (choice ?? (isRunning || isPaused));
+  const expanded = choice ?? (!hasDetails || isRunning || isPaused);
 
   return (
     <section className="funnel" aria-labelledby="funnel-heading">
@@ -217,12 +217,12 @@ export function FunnelTelemetry({
             First estimate. It improves as each step runs. Model downloads are extra.
           </p>
         )}
-        {hasDetails && (
+        {(hasDetails || choice !== null) && (
           <ActionButton
             className="button--small"
             icon={expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
             aria-expanded={expanded}
-            aria-controls={`${id}-details`}
+            aria-controls={`${id}-stages ${id}-details`}
             onClick={() => setChoice(!expanded)}
           >
             {expanded ? "Hide details" : "Show details"}
@@ -230,7 +230,7 @@ export function FunnelTelemetry({
         )}
       </div>
 
-      <ol className="funnel__stages" role="list">
+      <ol id={`${id}-stages`} className="funnel__stages" role="list" hidden={!expanded}>
         {steps.map((step) => (
           <Step
             key={step.id}
@@ -288,7 +288,7 @@ export function FunnelTelemetry({
       )}
 
       <div id={`${id}-details`} className="funnel__details" hidden={!expanded}>
-        {expanded && (
+        {hasDetails && expanded && (
           <>
             {recentPhotos.length > 0 && (
               <RecentPhotos

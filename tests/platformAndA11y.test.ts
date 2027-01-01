@@ -197,16 +197,17 @@ describe("platform gate", () => {
 describe("Funnel telemetry", () => {
   const render = (
     progress: Partial<PipelineProgress>,
-    state: Partial<Pick<FunnelTelemetryProps, "captureResumeQueued" | "captureResumeBlocked">> = {},
+    state: Partial<Pick<FunnelTelemetryProps, "captureResumeQueued" | "captureResumeBlocked" | "photos">> = {},
   ) => renderToStaticMarkup(createElement(FunnelTelemetry, {
     progress: { ...createInitialProgress(48), layer1Completed: 12, ...progress },
     onPauseCapture: vi.fn(), onResumeCapture: vi.fn(),
-    captureResumeQueued: false, captureResumeBlocked: null, ...state,
+    captureResumeQueued: false, captureResumeBlocked: null,
     captureLimit: "48", captureLimitMin: 1, captureLimitMax: 48, captureLimitError: null,
     captureLimitDisabled: false, onCaptureLimitChange: vi.fn(),
     targetCount: 8, forecast: null, photos: [], recentPhotos: [],
     loadImage: vi.fn(), onOpenRecent: vi.fn(),
     filter: "all", onFilterChange: vi.fn(), timeRange: null, onTimeRangeChange: vi.fn(),
+    ...state,
   }));
 
   it("shows one visible model download percentage and exposes it on the progress bar", () => {
@@ -241,6 +242,22 @@ describe("Funnel telemetry", () => {
     expect(markup).toMatch(/<label for="[^"]+">Process up to<\/label>/);
     expect(markup).toMatch(/type="number" min="1" max="48" step="1"[^>]*value="48"/);
     expect(markup.indexOf("Process up to")).toBeGreaterThan(markup.indexOf("</button>"));
+    expect(markup).toContain('class="funnel__stages" role="list">');
+  });
+
+  it("collapses the pipeline cards and photo details together after a completed run", () => {
+    const photos = [{ layer1: { exposureScore: 80 }, exif: {} } as PhotoRecord];
+    const complete = render({ phase: "complete" }, { photos });
+    expect(complete).toMatch(/aria-expanded="false" aria-controls="(\S+)-stages \1-details"/);
+    expect(complete).toContain("Show details");
+    expect(complete).toContain('class="funnel__stages" role="list" hidden=""');
+    expect(complete).toContain('class="funnel__details" hidden=""');
+
+    const running = render({ phase: "layer2_pose" }, { photos });
+    expect(running).toContain('aria-expanded="true"');
+    expect(running).toContain("Hide details");
+    expect(running).toContain('class="funnel__stages" role="list">');
+    expect(running).toContain('class="funnel__details">');
   });
 });
 
