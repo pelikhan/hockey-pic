@@ -1,8 +1,40 @@
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+
+function devServiceWorkerPlugin(): Plugin {
+  return {
+    name: "hockeypic-dev-service-worker",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const pathname = (req.url ?? "").split("?")[0];
+        if (pathname !== "/sw.js" && !pathname.endsWith("/sw.js")) {
+          next();
+          return;
+        }
+        try {
+          const result = await server.transformRequest(
+            "/src/workers/backgroundServiceWorker.ts",
+          );
+          if (!result) {
+            next();
+            return;
+          }
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+          res.setHeader("Cache-Control", "no-store");
+          res.setHeader("Service-Worker-Allowed", "/");
+          res.end(result.code);
+        } catch (err) {
+          next(err);
+        }
+      });
+    },
+  };
+}
 
 function resolveBuildVersion(): string {
   if (process.env.VITE_BUILD_VERSION) {
@@ -36,7 +68,7 @@ const SW_BUILD_VERSION = resolveBuildVersion();
 
 export default defineConfig({
   base: "./",
-  plugins: [react()],
+  plugins: [react(), devServiceWorkerPlugin()],
   define: {
     __SW_BUILD_VERSION__: JSON.stringify(SW_BUILD_VERSION),
   },

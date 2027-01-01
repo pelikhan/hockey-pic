@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright-core";
-import { preview } from "vite";
+import { createServer, preview } from "vite";
 
 /**
  * Helper to invoke a unary gRPC RPC over the real Service Worker's MessageChannel
@@ -313,4 +313,45 @@ test("Emergency ?reset=1 wipes Service Worker, caches, and corrupted IndexedDB j
     {},
   );
   assert.equal(jobsAfterReset.jobs.length, 0);
+});
+
+test("Local Vite dev server serves /sw.js as ES module, activates SW, and renders app cleanly", {
+  timeout: 60_000,
+}, async (t) => {
+  const devServer = await createServer({
+    server: { host: "127.0.0.1", port: 0 },
+  });
+  await devServer.listen();
+  t.after(() => devServer.close());
+
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const page = await context.newPage();
+
+  const pageErrors = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  const devUrl = devServer.resolvedUrls.local[0];
+  await page.goto(devUrl);
+  await page.getByRole("heading", { name: "Hockey Pic Studio" }).waitFor();
+
+  // Verify the dev Service Worker registered and activated via Vite middleware
+  const swInfo = await page.evaluate(async () => {
+    const reg = await navigator.serviceWorker.ready;
+    return {
+      scriptURL: reg.active?.scriptURL ?? "",
+      state: reg.active?.state ?? "",
+    };
+  });
+  assert.equal(swInfo.state, "activated");
+  assert.match(swInfo.scriptURL, /sw\.js\?v=/);
+
+  const health = await callSwUnaryRpc(
+    page,
+    "/hockeypic.background.v1.BackgroundProcessorService/HealthCheck",
+    { clientId: "playwright-dev-test" },
+  );
+  assert.equal(health.status, "SERVING_STATUS_SERVING");
+  assert.equal(pageErrors.length, 0);
 });
