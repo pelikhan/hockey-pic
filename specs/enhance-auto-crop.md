@@ -1,6 +1,6 @@
 # Player-Aware Auto-Cropping for Ice Hockey (`enhancePicks`)
 
-Research & Algorithmic Design Specification for Hockey Pic Studio
+Research & Algorithmic Design Specification for RinkRank
 
 ## 1. Design Philosophy & Domain Principles
 

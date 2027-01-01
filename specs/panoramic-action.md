@@ -607,7 +607,7 @@ Instead, extend local burst survival cleanly in `assignBursts` (`src/lib/sdScann
 
 ## 11. Target-Team Relevance (Offensive & Defensive Narratives)
 
-Hockey Pic Studio supports **both** sides of a scoring play as first-class narratives:
+RinkRank supports **both** sides of a scoring play as first-class narratives:
 
 | Perspective | Anchor Roles | Ranking Emphasis | Target-Team Roster Check (Qwen3-VL) |
 |---|---|---|---|

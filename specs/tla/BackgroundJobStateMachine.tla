@@ -2,7 +2,7 @@
 EXTENDS Naturals, FiniteSets
 
 (*
- * Formal TLA+ specification of the Hockey Pic Studio background Service Worker
+ * Formal TLA+ specification of the RinkRank background Service Worker
  * job & task state machine (`src/background/jobStore.ts` + `processorEngine.ts`).
  *
  * Models:

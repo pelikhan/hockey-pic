@@ -249,7 +249,7 @@ function buildXmpWithCaptionLimit(
     .join("\n");
 
   const coreXml = [
-    `<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Hockey Pic Studio 2.0">`,
+    `<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="RinkRank 2.0">`,
     `  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">`,
     `    <rdf:Description rdf:about=""`,
     `      xmlns:xmp="http://ns.adobe.com/xap/1.0/"`,

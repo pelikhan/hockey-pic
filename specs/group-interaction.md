@@ -1,6 +1,6 @@
 # Multi-Player Interaction Detection, Group Celebrations & Shared Portraits
 
-Technical Specification for Hockey Pic Studio (`pelikhan/hockey-pic`) · Issue [#15](https://github.com/pelikhan/hockey-pic/issues/15)
+Technical Specification for RinkRank (`pelikhan/hockey-pic`) · Issue [#15](https://github.com/pelikhan/hockey-pic/issues/15)
 
 > **Status:** Specification only (no runtime changes in this PR). All numeric weights, thresholds, and scoring formulas introduced in this document are **experimental hypotheses** unless explicitly marked as **current repository behavior**. Calibration, ablation, and promotion must be performed locally on the photographer's laptop against real game photographs and retained albums.
 
