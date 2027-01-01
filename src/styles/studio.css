@@ -2125,6 +2125,51 @@ details[open] > .controls__toggle svg {
   transition: transform 220ms var(--ease);
 }
 
+/* Two names per direction, so the animation restarts on every step. */
+.loupe__canvas[data-nav="next-0"] {
+  animation: loupe-slide-next-a 240ms var(--ease);
+}
+
+.loupe__canvas[data-nav="next-1"] {
+  animation: loupe-slide-next-b 240ms var(--ease);
+}
+
+.loupe__canvas[data-nav="prev-0"] {
+  animation: loupe-slide-prev-a 240ms var(--ease);
+}
+
+.loupe__canvas[data-nav="prev-1"] {
+  animation: loupe-slide-prev-b 240ms var(--ease);
+}
+
+@keyframes loupe-slide-next-a {
+  from {
+    translate: 6% 0;
+    opacity: 0;
+  }
+}
+
+@keyframes loupe-slide-next-b {
+  from {
+    translate: 6% 0;
+    opacity: 0;
+  }
+}
+
+@keyframes loupe-slide-prev-a {
+  from {
+    translate: -6% 0;
+    opacity: 0;
+  }
+}
+
+@keyframes loupe-slide-prev-b {
+  from {
+    translate: -6% 0;
+    opacity: 0;
+  }
+}
+
 .loupe__canvas .photo-image--empty {
   background: transparent;
 }
