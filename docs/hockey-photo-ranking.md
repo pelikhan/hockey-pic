@@ -1,6 +1,6 @@
 # Choosing the decisive hockey photograph
 
-Research for Hockey Pic Studio | 31 December 2026 | Source revision `cab6b40` | [Evaluation and rollout plan](hockey-ranking-plan.md)
+Research for RinkRank | 31 December 2026 | Source revision `cab6b40` | [Evaluation and rollout plan](hockey-ranking-plan.md)
 
 **Recommendation:** Keep the current technical quality checks and roster optimizer. Give action frames a route into the shortlist, identify who is doing what, and compare adjacent frames of the same play. Start with the existing SigLIP 2 model and evaluate HockeyAI in parallel as a source of boxes. Spend original-resolution reads on likely puck locations, not on every photograph.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Offline Layer 2 pose model & ViTPose refinement benchmark for Hockey Pic Studio.
+ * Offline Layer 2 pose model & ViTPose refinement benchmark for RinkRank.
  *
  * Uses the live production decoders, pose kinematics, player sharpness, and
  * calibrated ViTPose top-down refinement from `src/lib/` against a stratified

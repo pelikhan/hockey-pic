@@ -35,7 +35,9 @@ export function hasOtherAppEdits(xmp: string): boolean {
     const declarations = [...xmp.matchAll(new RegExp(`\\bxmlns:${prefix}\\s*=\\s*(["'])(.*?)\\1`, "g"))];
     if (!declarations.length || declarations.some((match) => decodeXml(match[2]!) !== expected)) return true;
   }
-  const allowed = xmp.includes('x:xmptk="Hockey Pic Studio') ? HOCKEY_PIC_PROPERTIES : CAMERA_PROPERTIES;
+  // Keep recognizing metadata written by releases before the rename.
+  const allowed = /\bx:xmptk="(?:RinkRank|Hockey Pic Studio)(?= |")/.test(xmp)
+    ? HOCKEY_PIC_PROPERTIES : CAMERA_PROPERTIES;
   return Array.from(xmp.matchAll(/[<\s]([\w-]+):([\w-]+)/g)).some(
     ([, prefix, name]) =>
       !STRUCTURE_PREFIXES.has(prefix!) && !allowed.has(`${prefix}:${name}`),

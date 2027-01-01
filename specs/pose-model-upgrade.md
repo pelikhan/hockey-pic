@@ -1,6 +1,6 @@
 # Pose Detection Model Upgrade Specification
 
-Research & integration spec for Hockey Pic Studio | 31 December 2026 | Source revision `f29828a`
+Research & integration spec for RinkRank | 31 December 2026 | Source revision `f29828a`
 
 ## 1. Objective & Current Baseline
 

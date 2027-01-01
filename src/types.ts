@@ -1,5 +1,5 @@
 /**
- * Shared TypeScript contracts for Hockey Pic WebGPU Studio.
+ * Shared TypeScript contracts for RinkRank.
  * All pipeline layers, Web Workers, storage, ranker, and UI components conform to these types.
  */
 
