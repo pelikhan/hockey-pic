@@ -78,7 +78,7 @@ The first command runs the studio's pose, refinement and SigLIP models on a stra
 
 `--pose-only` measures candidates only, **not** injury/foul screening or gallery matches. `--rtmo-onnx` uses a local 640x640 OpenMMLab RTMO export with `dets` and `keypoints` outputs instead of downloading the pose models; this skips ViTPose refinement.
 
-For precision and recall on manually reviewed pictures, add `--labels /path/to/labels.json`. Map slash-separated paths relative to `--dir` to `off_balance` (clear, non-contact loss of control), `controlled`, or `unsafe` (possible injury or foul). Only labeled samples count toward these metrics. `unsafeMatches` counts unsafe examples detected at the evaluated stage. Without labels, counts describe the sample, not accuracy. Keep pictures and labels outside the repository; reports contain aggregates only.
+For precision and recall on manually reviewed pictures, add `--labels /path/to/labels.json` or `--exif-labels` (to read labels written directly into JPEG EXIF `UserComment` by Labelling Mode). Map slash-separated paths relative to `--dir` to `off_balance` (clear, non-contact loss of control), `controlled`, or `unsafe` (possible injury or foul). Only labeled samples count toward these metrics. `unsafeMatches` counts unsafe examples detected at the evaluated stage. Without labels, counts describe the sample, not accuracy. Keep pictures and labels outside the repository; reports contain aggregates only.
 
 Labeled reports also include precision, recall, and unsafe-match counts by detected framing and pose cue (`no_candidate` captures missed pose cues). Run calibration and held-out evaluation as separate invocations against separately selected game folders; the script does not infer game boundaries or burst membership from filenames.
 
@@ -109,5 +109,23 @@ node scripts/eval-partial-identity.mjs \
 ```
 
 Pass `--refine onnx-community/vitpose-plus-base-ONNX` to compare Stage-2 ViTPose ROI/keypoint quality against Stage-1 RTMO alone, or `--sampling stratified` to spread samples across all folders.
+
+### Reading EXIF eval labels created in Labelling Mode
+
+Human annotations created in the web app's **Labelling Mode** are written losslessly to each JPEG's standard EXIF `UserComment` tag (`0x9286`, `ASCII\0\0\0` + `hockey-pic-eval-label/v1` JSON) without modifying camera EXIF tags or image scan bytes.
+
+```sh
+# Privacy-safe aggregate summary (no filenames or private paths)
+node scripts/read-eval-labels.mjs --dir /path/to/eval-suite
+
+# Export structured JSON or JSONL outside the repository
+node scripts/read-eval-labels.mjs --dir /path/to/eval-suite --json --out /tmp/eval-labels.json
+node scripts/read-eval-labels.mjs --dir /path/to/eval-suite --jsonl --out /tmp/eval-labels.jsonl
+
+# Export off-balance eval label map directly
+node scripts/read-eval-labels.mjs --dir /path/to/eval-suite --format off-balance --out /tmp/off-balance-labels.json
+```
+
+Scripts can also import `readExifEvalLabel` and `loadEvalLabelsFromDir` from `scripts/eval-lib.mjs` directly.
 
 

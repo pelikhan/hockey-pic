@@ -32,6 +32,7 @@ import {
   DEFAULT_GALLERY_VIEW,
   filterAndSortPhotos,
   FunnelTelemetry,
+  LabellingWorkspace,
   LiveAnnouncer,
   LoupeModal,
   PhotoGrid,
@@ -297,6 +298,8 @@ export function App() {
   );
   const [rosterModalOpen, setRosterModalOpen] = useState(false);
   const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [labellingDirHandle, setLabellingDirHandle] =
+    useState<FileSystemDirectoryHandle | null>(null);
   const [saveProgress, setSaveProgress] = useState<SaveProgress | null>(null);
   const [saveSummary, setSaveSummary] = useState<SaveSummary | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -1668,6 +1671,37 @@ export function App() {
     [progress, activePhase, rankedOutput.photos, roster.length, pipelineConfig, portfolioConfig, stageSpeeds],
   );
 
+  const handleOpenLabelling = useCallback(async () => {
+    if (!platformReport?.canReadWriteFilesystem || !window.showDirectoryPicker) {
+      setDiagnosticsOpen(true);
+      return;
+    }
+    try {
+      const handle = await window.showDirectoryPicker({
+        id: "hockey-pic-eval-suite",
+        mode: "readwrite",
+      });
+      setLabellingDirHandle(handle);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      setAssertiveAnnouncement(
+        `Could not open eval folder: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }, [platformReport]);
+
+  if (labellingDirHandle) {
+    return (
+      <LabellingWorkspace
+        dirHandle={labellingDirHandle}
+        onChangeFolder={() => {
+          void handleOpenLabelling();
+        }}
+        onExit={() => setLabellingDirHandle(null)}
+      />
+    );
+  }
+
   return (
     <div className="studio">
       <PipelineHeader
@@ -1693,6 +1727,9 @@ export function App() {
         onSelectTeamJersey={handleSelectTeamJersey}
         onOpenFolder={() => {
           void handleOpenFolder();
+        }}
+        onOpenLabelling={() => {
+          void handleOpenLabelling();
         }}
         onRun={() => {
           void handleRunPipeline();
