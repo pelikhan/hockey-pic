@@ -499,7 +499,7 @@ function parseDetectedPlayers(
     if (explicitPartialRaw && parsePartialDigitPattern(explicitPartialRaw, occludedSide, digitCountHint).kind !== "none") {
       partialDigits = explicitPartialRaw.trim();
     } else if (finalJersey === null && typeof rawJersey === "string") {
-      // Preserve partial patterns like "1?", "8_", "_7", "14 or 19" or incomplete reads like "8" (numberComplete: false)
+      // Preserve partial patterns like "1?", "8_", "_7", "14 or 19", "1_ + _6" or incomplete reads like "8" (numberComplete: false)
       const trimmedRaw = rawJersey.trim();
       const parsedFallback = parsePartialDigitPattern(
         trimmedRaw,
@@ -510,9 +510,32 @@ function parseDetectedPlayers(
         parsedFallback.kind === "prefix" ||
         parsedFallback.kind === "suffix" ||
         parsedFallback.kind === "contains" ||
-        parsedFallback.kind === "alternatives"
+        parsedFallback.kind === "alternatives" ||
+        parsedFallback.kind === "combo"
       ) {
         partialDigits = trimmedRaw;
+      }
+    }
+
+    // If the VLM reported both a 1-digit jerseyNumber (e.g. "1") AND a partialDigits cue
+    // (e.g. "_6" or "1_ + _6") on the same player that is inconsistent with a standalone
+    // 1-digit jersey, demote jerseyNumber and combine both digits via partial deduction.
+    let demotedSingleDigit: string | null = null;
+    if (finalJersey !== null && finalJersey.length === 1 && partialDigits) {
+      const parsedPartial = parsePartialDigitPattern(partialDigits, occludedSide, digitCountHint);
+      const singleDigitMatchesPartial =
+        (parsedPartial.kind === "exact" && parsedPartial.number === finalJersey) ||
+        (parsedPartial.kind === "alternatives" && parsedPartial.numbers.includes(finalJersey)) ||
+        ((parsedPartial.kind === "prefix" ||
+          parsedPartial.kind === "suffix" ||
+          parsedPartial.kind === "contains") &&
+          !parsedPartial.requireTwoDigits &&
+          parsedPartial.digit === finalJersey);
+      if (!singleDigitMatchesPartial) {
+        demotedSingleDigit = finalJersey;
+        finalJersey = null;
+        confidence = 0;
+        entryUncertain = true;
       }
     }
 
@@ -543,6 +566,7 @@ function parseDetectedPlayers(
           : partialDigits || nameplateText
             ? 0.65
             : 0.6;
+      const effectiveDigitCountHint = demotedSingleDigit ? 2 : digitCountHint;
       partialObservations.push({
         playerIndex,
         isPrimary,
@@ -551,13 +575,25 @@ function parseDetectedPlayers(
         jerseyColor: parsedColor,
         ...(partialDigits ? { partialDigits } : {}),
         ...(occludedSide !== "unknown" ? { occludedSide } : {}),
-        ...(digitCountHint !== null ? { digitCountHint } : {}),
+        ...(effectiveDigitCountHint !== null ? { digitCountHint: effectiveDigitCountHint } : {}),
         ...(location !== "unknown" ? { location } : {}),
         ...(nameplateText ? { nameplateText } : {}),
         ...(nameplateEstimatedLength !== null ? { nameplateEstimatedLength } : {}),
         ...(captainLetter ? { captainLetter } : {}),
         confidence: obsConf,
       });
+      if (demotedSingleDigit && partialDigits && !partialDigits.includes(demotedSingleDigit)) {
+        partialObservations.push({
+          playerIndex,
+          isPrimary,
+          ...(entryGoalie ? { isGoalie: true } : {}),
+          team,
+          jerseyColor: parsedColor,
+          partialDigits: `_${demotedSingleDigit}_`,
+          digitCountHint: 2,
+          confidence: obsConf,
+        });
+      }
     }
   }
 
@@ -1174,7 +1210,7 @@ Required JSON schema:
       "jerseyColors": "actual observed jersey primary and stripe colors, e.g. 'navy and kelly green', 'white and red', 'black and orange'",
       "team": "target | opponent | null",
       "jerseyNumber": "exact 1-2 digit string ONLY if clearly readable on upper sleeves, front helmet decal, pant leg, or back, otherwise null",
-      "partialDigits": "if one digit of a 2-digit number is obscured, report visible digits with '_' for missing side (e.g. '8_', '_6'), otherwise null",
+      "partialDigits": "if digits of a 2-digit number are partially obscured, report visible digits with '_' for missing side (e.g. '8_', '_6', or '1_ + _6' when two partial digits of the same player are visible on sleeve and back), otherwise null",
       "occludedSide": "left | right | both | none",
       "nameplate": "visible uppercase letters on the upper back shoulder yoke nameplate (use '_' for hair/ponytail gaps, e.g. 'CA_HAN'), otherwise null",
       "captainLetter": "'C' or 'A' if clearly visible on front chest, otherwise null",
@@ -1196,7 +1232,7 @@ Rules:
 2. HOCKEY JERSEYS DO NOT HAVE FRONT CHEST NUMBERS — the front chest only displays the team logo/crest (and optional 'C'/'A' captainLetter). NEVER invent digits from a front jersey logo. For forward-facing skaters, check BOTH upper sleeves/shoulders, the front helmet forehead number decal, and hockey pant leg numbers (plus back numbers and upper-shoulder nameplate letters when turned sideways or away).
 3. If the primary skater faces forward with no visible sleeve/helmet/back number, still return their matched "team" (by jersey colors/crest), "jerseyNumber": null, "isPrimary": true, and "needsJerseyReview": true — do NOT penalize vlmCoolnessScore for a missing front number.
 4. GOALIES ARE ALMOST NEVER SEEN FROM THE BACK: detect goalies visually by thick leg pads, blocker, catching glove (trapper), wide goalie stick, goalie mask, or painted blue crease/net. Set "isGoalie": true, include "goalie_save" in actions when defending or saving in the crease, and read any visible sleeve/mask/cuff number (or set "jerseyNumber": null and describe pad/mask colors in caption if unreadable).
-5. Set numberComplete to true ONLY when clear fabric margin is visible on BOTH sides of the full number. NEVER guess partially obscured, folded, or cut-off digits — especially do NOT turn a partial digit, stick, or stripe into "1". When only part of a number or back nameplate is legible, keep jerseyNumber null and report partialDigits (e.g. "8_", "_7") and/or nameplate letters (e.g. "DES_INS") instead.
+5. Set numberComplete to true ONLY when clear fabric margin is visible on BOTH sides of the full number. NEVER guess partially obscured, folded, or cut-off digits — especially do NOT turn a partial digit, stick, or stripe into "1". When only part of a number or back nameplate is legible, keep jerseyNumber null and report partialDigits (e.g. "8_", "_7") and/or nameplate letters (e.g. "DES_INS") instead. If two different partial single digits are visible on different parts of the SAME player (e.g. "1" on a sleeve and "6" on the back), NEVER report just one digit as jerseyNumber — keep jerseyNumber null and report both in partialDigits (e.g. "1_ + _6").
 6. Ignore referees and linespeople in vertical black-and-white stripes, even if centered. Mark at most one skater or goalie with isPrimary: true (${hasJerseyCrop ? "the player featured in the crop" : "the main focal subject"}). Judge eye visibility for that player only. If only officials are visible, return an empty detectedPlayers list and vlmFaceEyesVisible: false.
 7. Youth players wear mandatory black wire helmet cages (or goalie mask cages): treat eyes/face visible through the wire cage bars as POSITIVE visible eyes (vlmFaceEyesVisible: true), while pure back-of-helmet / back-of-jersey shots facing away have vlmFaceEyesVisible: false and lower coolness.
 8. vlmCoolnessScore (0-100) is strictly a photographic quality and impact score (peak hockey intensity, skating drive, goalie saves, puck interaction, visible eyes through the helmet cage, and framing). Jersey number visibility is ONLY for roster coverage and must NEVER raise or lower vlmCoolnessScore — a sharp, exciting unnumbered front-facing shot deserves 85-100, while static back-of-jersey shots score lower even when the back number is large and legible.`;
