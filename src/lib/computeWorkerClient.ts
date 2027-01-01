@@ -8,6 +8,7 @@ import {
   type DiscoveredAsset,
   type EnhanceCropMode,
   type EnhancementPreviewOptions,
+  type ExportEdits,
   type FullResolutionImage,
   type PhotoRecord,
   type PortfolioConfig,
@@ -37,6 +38,10 @@ interface SaveOptions {
   onProgress: (progress: SaveProgress) => void;
 }
 
+/** Folder name for a game: its start time in UTC, so it is the same on every computer. */
+export const gameFolderName = (startTimeMs: number): string =>
+  new Date(startTimeMs).toISOString().slice(0, 19).replace("T", "_").replaceAll(":", "-");
+
 function gameExportFolders(
   picks: readonly PhotoRecord[],
   games: readonly DetectedGameSession[],
@@ -49,8 +54,7 @@ function gameExportFolders(
     const ids = [...game.photoIds].filter((id) => pickIds.has(id));
     if (ids.length === 0) continue;
     gameCount++;
-    const folder = new Date(game.startTimeMs).toISOString().slice(0, 19)
-      .replace("T", "_").replaceAll(":", "-");
+    const folder = gameFolderName(game.startTimeMs);
     for (const id of ids) folders.set(id, folder);
   }
   return gameCount > 1 ? folders : undefined;
@@ -432,6 +436,8 @@ export class ComputeWorkerClient {
     cropAggressiveness = DEFAULT_CROP_AGGRESSIVENESS,
     backgroundBlur = "off",
     organizePanoramicSubfolders,
+    gameFolderOf,
+    onSaved,
     signal,
     onProgress,
   }: SaveOptions & {
@@ -443,6 +449,10 @@ export class ComputeWorkerClient {
     cropAggressiveness?: CropAggressiveness;
     backgroundBlur?: BackgroundBlurMode;
     organizePanoramicSubfolders?: boolean;
+    /** Puts every photo in this folder, also when all photos are from one game. */
+    gameFolderOf?: (photo: PhotoRecord) => string;
+    /** `file` is the path below the destination folder. */
+    onSaved?: (photo: PhotoRecord, file: string, edits: ExportEdits) => void;
   }): Promise<SaveSummary> {
     signal.throwIfAborted();
     const picks = photos;
@@ -477,7 +487,8 @@ export class ComputeWorkerClient {
           const rawOriginal = asset?.rawHandle ?? asset?.rawFile;
           const original = rawOriginal ?? asset?.primaryHandle ?? asset?.primaryFile;
           if (!asset || !original) throw new Error("Original not found. Reopen the source folder.");
-          const target = folders ? await getGameDirectory(folders.get(photo.id) ?? "Unknown game") : destination;
+          const folder = gameFolderOf?.(photo) ?? (folders && (folders.get(photo.id) ?? "Unknown game"));
+          const target = folder ? await getGameDirectory(folder) : destination;
           if (rawOriginal && !asset.rawFile && !isRawFileName(asset.fileName)) {
             throw new Error("RAW source metadata missing. Reopen the source folder.");
           }
@@ -513,6 +524,7 @@ export class ComputeWorkerClient {
           if (res.cropped) summary.cropped = (summary.cropped ?? 0) + 1;
           if (res.panoramic) summary.panoramic = (summary.panoramic ?? 0) + 1;
           consecutiveFailures = 0;
+          onSaved?.(photo, folder ? `${folder}/${res.file}` : res.file, res.edits);
         } catch (error) {
           summary.failedFiles.push(photo.fileName);
           summary.error = error instanceof Error ? error.message : String(error);

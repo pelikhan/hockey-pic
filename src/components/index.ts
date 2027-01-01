@@ -15,5 +15,6 @@ export * from "./PlatformGateModal";
 export * from "./ResetModal";
 export * from "./ReviewSummary";
 export * from "./SaveStatus";
+export * from "./WorkspaceStatus";
 export * from "./usePlatformGate";
 export * from "./WeightControls";
