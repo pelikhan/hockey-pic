@@ -1112,8 +1112,8 @@ describe("sdScanner — Directory Traversal, RAW+JPG Pairing, Rollover & Burst S
     // Frame 5 is only 150ms after p4, BUT dHash flips 60 bits (> 14) -> must split into a new sub-burst!
     const p5 = makeRecord("IMG_0005", 10_450, 79, "0f0f0f0f0f0f0f0f", false);
 
-    // Input intentionally unsorted to verify chronological sort
-    const out = assignBursts([p4, p2, p5, p1, p3], 450, 14, 2);
+    // Input intentionally unsorted to verify chronological sort (control policy keeps top-2 sharpest)
+    const out = assignBursts([p4, p2, p5, p1, p3], 450, 14, 2, "control");
 
     expect(out.map((p) => p.id)).toEqual([
       "IMG_0001",

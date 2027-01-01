@@ -430,9 +430,9 @@ describe("burstSelection — worked fixture & hockey-aesthetic ranking", () => {
 
     const out = assignBursts([awkwardGlide0, awkwardGlide1, dramaticHit, cleanStride], 450, 28, 2);
     expect(out.find((p) => p.id === "HIT")?.isBurstLeader).toBe(true);
+    // HIT dominates the burst in quality; STR (no eyes, lower aesthetic quality) is collapsed rather than keeping a weaker 2nd frame.
     expect(out.filter((p) => p.stageStatus !== "burst_duplicate").map((p) => p.id)).toEqual([
       "HIT",
-      "STR",
     ]);
   });
 
@@ -478,10 +478,11 @@ describe("burstSelection — worked fixture & hockey-aesthetic ranking", () => {
       minSharpnessGate: 60,
     });
 
-    // SOFT fails sharpness gate for both leader promotion and runner-up
+    // SOFT fails sharpness gate for both leader promotion and runner-up;
+    // sharpAlt (eyes visible, sharp 90) wins leader and weaker no-eyes sharpLeader is collapsed.
     expect(decision.keptIndices).not.toContain(1);
-    expect(decision.keptIndices).toContain(0);
-    expect(decision.keptIndices).toContain(2);
+    expect(decision.leaderIndex).toBe(2);
+    expect(decision.keptIndices).toEqual([2]);
   });
 
   it("penalizes opponent-jersey frames relative to equally sharp home-team skaters", () => {
@@ -793,11 +794,11 @@ describe("burstSelection — review regression cases", () => {
     const eligible = getControlEligibleIndices(group);
     const decision = selectBurstSurvivors(group, eligible, 2, "distinct-v1");
 
-    expect(decision.keptIndices).toEqual([0, 1]);
+    expect(decision.keptIndices).toEqual([0]);
     expect(decision.keptIndices).not.toContain(2);
   });
 
-  it("reports runnerUpSwap as null and reason as hockey_aesthetic when control runner-up swaps into Slot 1 and control leader stays in Slot 2", () => {
+  it("reports runnerUpSwap as null and reason as hockey_aesthetic when control runner-up swaps into Slot 1 and collapses weak Slot 2", () => {
     const f0 = makeBurstFrame({
       id: "A",
       captureTimeMs: 120_000,
@@ -826,7 +827,7 @@ describe("burstSelection — review regression cases", () => {
 
     expect(decision.leaderSwap).toEqual({ outIndex: 0, inIndex: 1 });
     expect(decision.runnerUpSwap).toBeNull();
-    expect(decision.keptIndices).toEqual([1, 0]);
+    expect(decision.keptIndices).toEqual([1]);
     expect(decision.reason).toBe("hockey_aesthetic");
   });
 
@@ -911,7 +912,8 @@ describe("burstSelection — review regression cases", () => {
     const eligible = getControlEligibleIndices(group);
     const decision = selectBurstSurvivors(group, eligible, 2, "distinct-v1");
 
-    expect(decision.keptIndices).toEqual([0, 1]);
+    // Both f1 and f2 are identical repeats of f0; distinct-v1 collapses to 1 survivor.
+    expect(decision.keptIndices).toEqual([0]);
     expect(decision.runnerUpSwap).toBeNull();
     expect(decision.reason).toBe("no_safe_alternative");
     expect(decision.trace.candidates[0]?.isRepeat).toBe(true);
@@ -936,12 +938,12 @@ describe("burstSelection — review regression cases", () => {
       2,
       "distinct-v1",
     );
-    expect(marginalDecision.keptIndices).toEqual([0, 1]);
+    expect(marginalDecision.keptIndices).toEqual([0]);
     expect(marginalDecision.reason).toBe("no_safe_alternative");
     expect(marginalDecision.trace.candidates[0]?.isRepeat).toBe(true);
 
-    // Even when within non-repeat maxDrop and beating the +1.5 aesthetic margin,
-    // a repeat-to-repeat swap must report hockey_aesthetic rather than different_pose.
+    // Even when a repeat challenger beats the baseline aesthetically, distinct-v1 still collapses
+    // repeat-only bursts to 1 survivor and never reports different_pose.
     const f2SharpAesthetic = makeBurstFrame({
       id: "R2_SHARP",
       captureTimeMs: 150_200,
@@ -960,9 +962,47 @@ describe("burstSelection — review regression cases", () => {
       2,
       "distinct-v1",
     );
-    expect(aestheticDecision.keptIndices).toEqual([0, 2]);
-    expect(aestheticDecision.reason).toBe("hockey_aesthetic");
+    expect(aestheticDecision.keptIndices).toEqual([0]);
+    expect(aestheticDecision.reason).not.toBe("different_pose");
     expect(aestheticDecision.trace.candidates[0]?.isRepeat).toBe(true);
+  });
+
+  it("caps panoramic phase rescue at 2 non-pinned survivors by swapping instead of adding a 3rd frame", () => {
+    const frames = [0, 1, 2, 3].map((i) =>
+      makeBurstFrame({
+        id: `PANO_${i}`,
+        captureTimeMs: 170_000 + i * 100,
+        focus: 95 - i,
+        poseArchetype: i === 1 ? "shooting_reach" : "skating_stride",
+        poseAestheticScore: i === 1 ? 90 : 88,
+        eyesVisible: true,
+        faceOrientation: "frontal",
+        faceEyeScore: 84,
+        keypoints: makeKeypoints({
+          leftWrist: [-0.08 - i * 0.14, 0.02 - i * 0.08],
+          rightWrist: [0.08 + i * 0.14, 0.02 - i * 0.08],
+        }),
+      }),
+    );
+    frames[2]!.panoramicAction = {
+      isCandidate: true,
+      phase: "release",
+      perspective: "target_team",
+      geomScore: 0.86,
+      scoreBreakdown: { panoramicScore: 88 },
+    } as unknown as NonNullable<PhotoRecord["panoramicAction"]>;
+    frames[3]!.panoramicAction = {
+      isCandidate: true,
+      phase: "save",
+      perspective: "target_team",
+      geomScore: 0.85,
+      scoreBreakdown: { panoramicScore: 87 },
+    } as unknown as NonNullable<PhotoRecord["panoramicAction"]>;
+
+    const out = assignBursts(frames, 450, 28, 2, "distinct-v1");
+    const survivors = out.filter((p) => p.stageStatus !== "burst_duplicate");
+    expect(survivors.length).toBeLessThanOrEqual(2);
+    expect(survivors.some((p) => p.isBurstLeader)).toBe(true);
   });
 
   it("reconciles rejected_blur stageStatus when assignBursts runs with a changed minSharpnessGate", () => {

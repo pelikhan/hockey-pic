@@ -303,15 +303,16 @@ describe("ThumbnailObjectUrlCache & Funnel Recovery Planner", () => {
   });
 
   it("spaces burst survivors temporally in assignBursts, prioritizes player sharpness, and reserves 10% action-cue slots for SigLIP", () => {
-    // 1. Temporal burst spacing: frame 0 (92) and distant frame 5 (88, within 5 focus pts of frame 1's 91) survive over adjacent frame 1
+    // 1. Distinct burst selection: distant frame 5 (88, distinct portrait framing) survives as slot 2 over adjacent frame 1 (91)
     const focuses = [92, 91, 84, 83, 82, 88];
     const burst = focuses.map((focus, i) => ({
       ...makePhoto(`t${i}`, {
         captureTimeMs: 1_700_000_000_000 + i * 100,
         sharpness: focus,
+        framingType: i === 5 ? "portrait_closeup" : "whole_body",
       }),
       layer2: {
-        ...makePhoto(`t${i}`).layer2!,
+        ...makePhoto(`t${i}`, { framingType: i === 5 ? "portrait_closeup" : "whole_body" }).layer2!,
         playerSharpnessScore: focus,
       },
     }));

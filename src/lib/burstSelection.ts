@@ -23,6 +23,9 @@ const MAX_TORSO_SCALE_RATIO = 1.5;
 
 export const POSE_REPEAT_MAX_DISTANCE = 0.25;
 export const POSE_DISTINCT_MIN_DISTANCE = 0.35;
+export const SLOT2_DISTINCT_MIN_DISTANCE = 0.55;
+export const SLOT2_MAX_QUALITY_DROP = 6;
+export const SLOT2_MAX_FOCUS_DROP = 10;
 export const MAX_CLEAN_OBSTRUCTION_RATIO = 0.35;
 
 const EPS = 1e-12;
@@ -555,6 +558,9 @@ interface PairDistinctnessEval {
   bonus: number;
   isRepeat: boolean;
   comparison: PoseComparisonResult;
+  diffArch: boolean;
+  faceBreakthrough: boolean;
+  framingContrast: boolean;
 }
 
 function evaluatePairDistinctness(
@@ -642,7 +648,48 @@ function evaluatePairDistinctness(
     bonus += 0.5;
   }
 
-  return { bonus, isRepeat, comparison };
+  return {
+    bonus,
+    isRepeat,
+    comparison,
+    diffArch,
+    faceBreakthrough,
+    framingContrast,
+  };
+}
+
+function hasStrongDistinctnessEvidence(
+  group: readonly PhotoRecord[],
+  candidateIdx: number,
+  pair: PairDistinctnessEval,
+): boolean {
+  if (pair.isRepeat) return false;
+  if (
+    pair.comparison.sameSubject &&
+    pair.comparison.distance !== null &&
+    pair.comparison.distance >= SLOT2_DISTINCT_MIN_DISTANCE
+  ) {
+    return true;
+  }
+  if (pair.comparison.subjectShift) return true;
+  if (pair.faceBreakthrough || pair.framingContrast) return true;
+  const archCand = group[candidateIdx]!.layer2?.poseArchetype ?? "unknown";
+  if (
+    pair.diffArch &&
+    HIGH_DRAMA_ARCHETYPES.has(archCand) &&
+    (pair.comparison.distance === null || pair.comparison.distance >= POSE_REPEAT_MAX_DISTANCE)
+  ) {
+    return true;
+  }
+  if (
+    pair.diffArch &&
+    pair.comparison.sameSubject &&
+    pair.comparison.distance !== null &&
+    pair.comparison.distance >= POSE_DISTINCT_MIN_DISTANCE
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -831,12 +878,16 @@ export function selectBurstSurvivors(
     const evalCandidate = (candIdx: number) => {
       let minBonus = Infinity;
       let anyRepeat = false;
+      let strongDistinctFromAll = true;
       let comparisonToLeader: PoseComparisonResult | null = null;
       for (let s = 0; s < selected.length; s += 1) {
         const pair = evaluatePairDistinctness(group, selected[s]!, candIdx);
         if (s === 0) comparisonToLeader = pair.comparison;
         if (pair.bonus < minBonus) minBonus = pair.bonus;
         if (pair.isRepeat) anyRepeat = true;
+        if (!hasStrongDistinctnessEvidence(group, candIdx, pair)) {
+          strongDistinctFromAll = false;
+        }
       }
       const q = qualities.get(candIdx)!;
       const combinedScore = q.quality !== null ? q.quality + minBonus : null;
@@ -845,6 +896,7 @@ export function selectBurstSurvivors(
         q,
         bonus: minBonus,
         isRepeat: anyRepeat,
+        strongDistinctFromAll,
         combinedScore,
         comparisonToLeader,
       };
@@ -980,13 +1032,47 @@ export function selectBurstSurvivors(
       }
     }
 
+    // Under distinct-v1's default 1-or-2-at-most mode (k=2), prefer 1 survivor per burst
+    // and only admit a 2nd survivor when it is operator-pinned or shows concrete distinctness
+    // within leader sharpness and quality bounds.
+    const leaderQ = qualities.get(leaderIdx)!;
+    const isPinnedBest = hasOperatorPin(group[best.idx]!);
+    if (isSlot2 && kSurvivors === 2 && !isPinnedBest) {
+      const introducesLeaderDefect = best.q.defectReasons.some(
+        (defect) => !leaderQ.defectReasons.includes(defect),
+      );
+      const meetsLeaderFocus =
+        best.q.focus !== null &&
+        leaderQ.focus !== null &&
+        best.q.focus + EPS >= Math.max(minSharpnessGate, leaderQ.focus - SLOT2_MAX_FOCUS_DROP);
+      const meetsLeaderQuality =
+        best.q.quality !== null &&
+        leaderQ.quality !== null &&
+        best.q.quality + EPS >= leaderQ.quality - SLOT2_MAX_QUALITY_DROP;
+      const earnsSlot2 =
+        best.q.usable &&
+        !best.isRepeat &&
+        !introducesLeaderDefect &&
+        meetsLeaderFocus &&
+        meetsLeaderQuality &&
+        best.strongDistinctFromAll;
+
+      if (!earnsSlot2) {
+        if (runnerUpSwap && runnerUpSwap.inIndex === best.idx) {
+          runnerUpSwap = null;
+          slot2RepeatResolved = false;
+        }
+        break;
+      }
+    }
+
     selected.push(best.idx);
     const removePos = remaining.indexOf(best.idx);
     if (removePos >= 0) remaining.splice(removePos, 1);
   }
 
   const proposedOrdered = [...selected, ...remaining];
-  const proposedKeptIndices = proposedOrdered.slice(0, kSurvivors);
+  const proposedKeptIndices = selected.slice(0, kSurvivors);
 
   let reason: BurstDecisionReason;
   if (slot2RepeatResolved || additionalSlotRepeatSwapped) {
