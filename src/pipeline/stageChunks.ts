@@ -1045,8 +1045,90 @@ export function groupDistinctOutputsForAction(
   return partitionIntoChunks(selected, chunkSize);
 }
 
+export interface GroupDistinctJerseyOcrOptions {
+  /** Number of non-pick photos already attempted by streamed Jersey OCR. */
+  alreadyAttemptedNonPicks?: number;
+  /** Photo IDs already attempted by streamed Jersey OCR (including unresolved frames). */
+  alreadyAttemptedIds?: ReadonlySet<string>;
+  /** Reconciled burst survivor IDs that should be prioritized ahead of the general budget. */
+  priorityPhotoIds?: ReadonlySet<string>;
+}
+
 /**
- * Phase 5A (Action Scoring / Provisional Ranking) -> Phase 5B (Jersey Reading / VLM) output grouper.
+ * Phase 4 (Distinct) -> Phase 5A (Jersey OCR / Florence-2) output grouper.
+ *
+ * Selects sharp, posed, non-duplicate candidates that still need a jersey read and groups them
+ * into small chunks (`JERSEY_CHUNK_SIZE`) so fast OCR runs ahead of Action scoring.
+ */
+export function groupDistinctOutputsForJerseyOcr(
+  photos: readonly PhotoRecord[],
+  pipelineConfig: PipelineConfig,
+  portfolioConfig: PortfolioConfig,
+  chunkSize = JERSEY_CHUNK_SIZE,
+  options?: GroupDistinctJerseyOcrOptions,
+): StageChunk<PhotoRecord>[] {
+  const eligible = photos.filter(
+    (p) => p.operatorDecision === "pick" || (p.layer2 && p.stageStatus !== "burst_duplicate"),
+  );
+  const candidates = selectPreSiglipCandidates(
+    eligible,
+    pipelineConfig.maxVlmCandidates,
+    pipelineConfig.maxSurvivorsPerSubBurst,
+    { minSharpnessGate: portfolioConfig.minSharpnessGate },
+  );
+
+  const isPendingJerseyOcr = (photo: PhotoRecord) =>
+    !options?.alreadyAttemptedIds?.has(photo.id) &&
+    needsJerseyRead(photo, portfolioConfig.minSharpnessGate);
+
+  if (
+    !options ||
+    ((options.alreadyAttemptedNonPicks ?? 0) === 0 &&
+      !options.alreadyAttemptedIds?.size &&
+      !options.priorityPhotoIds?.size)
+  ) {
+    return partitionIntoChunks(candidates.filter(isPendingJerseyOcr), chunkSize);
+  }
+
+  const maxCandidates = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
+  const alreadyAttemptedNonPicks = Math.max(0, Math.floor(options.alreadyAttemptedNonPicks ?? 0));
+  let remainingNonPickBudget = Math.max(0, maxCandidates - alreadyAttemptedNonPicks);
+  const priorityIds = options.priorityPhotoIds;
+
+  const selected: PhotoRecord[] = [];
+  const selectedIds = new Set<string>();
+
+  for (const photo of candidates) {
+    if (!isPendingJerseyOcr(photo)) continue;
+    const isPriority =
+      photo.operatorDecision === "pick" || (priorityIds?.has(photo.id) ?? false);
+    if (isPriority) {
+      selected.push(photo);
+      selectedIds.add(photo.id);
+    } else if (remainingNonPickBudget > 0) {
+      selected.push(photo);
+      selectedIds.add(photo.id);
+      remainingNonPickBudget -= 1;
+    }
+  }
+
+  if (priorityIds && priorityIds.size > 0) {
+    for (const photo of eligible) {
+      if (selectedIds.has(photo.id) || !priorityIds.has(photo.id)) continue;
+      if (photo.operatorDecision === "reject" || !isPendingJerseyOcr(photo)) continue;
+      if (photo.layer2 != null && photo.layer2.playerCount === 0 && photo.operatorDecision !== "pick") {
+        continue;
+      }
+      selected.push(photo);
+      selectedIds.add(photo.id);
+    }
+  }
+
+  return partitionIntoChunks(selected, chunkSize);
+}
+
+/**
+ * Phase 5B (Action Scoring / Provisional Ranking) -> Phase 5C (Jersey Reading / VLM) output grouper.
  *
  * Selects finalists needing jersey reads and groups them into small chunks (`JERSEY_CHUNK_SIZE`)
  * so preview prefetch overlaps with VLM while allowing fast early exit once roster coverage is met.

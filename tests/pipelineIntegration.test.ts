@@ -745,6 +745,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       roster: coverageRoster,
       pipelineConfig: {
         ...params.pipelineConfig,
+        jerseyOcrModelId: "",
         maxVlmCandidates: maxActionBudget,
       },
       hooks: {
@@ -870,6 +871,123 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     ).toBe(true);
     const siglipPhaseStart = streamedLayer3Progress.find((e) => e.phase === "layer3_siglip");
     expect(siglipPhaseStart?.done).toBeGreaterThan(0);
+    expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
+  });
+
+  it("streams completed Distinct scene chunks to fast Jersey OCR ahead of Action when roster and OCR are configured", async () => {
+    const params = await syntheticRun(36);
+    const maxBudget = 12;
+    const sceneHashes = [
+      "0000000000000000",
+      "ffffffffffffffff",
+      "0000ffff0000ffff",
+    ];
+    const sceneSwatches = ["#102448", "#e8d2b4", "#1b5e20"];
+
+    let captureCompleted = 0;
+    let captureAtFirstOcr = -1;
+    let firstOcrOrder = -1;
+    let firstSiglipOrder = -1;
+    let opCounter = 0;
+    const streamedOcrProgress: Array<{ phase: string; done: number; total: number }> = [];
+
+    const ranked = await runLayeredPipeline({
+      ...params,
+      roster: coverageRoster,
+      pipelineConfig: {
+        ...params.pipelineConfig,
+        maxVlmCandidates: maxBudget,
+      },
+      hooks: {
+        ...params.hooks,
+        createMetricsWorker: () => {
+          const base = createFakeMetricsWorker();
+          const wrapped: WorkerLike = {
+            onmessage: null,
+            onerror: null,
+            terminate: () => base.terminate(),
+            postMessage(raw) {
+              const req = raw as MetricsWorkerRequest;
+              base.onmessage = (event) => {
+                const msg = (event as MessageEvent).data as Record<string, unknown>;
+                if (msg.type === "analyze_result" && req.type === "analyze_file") {
+                  const num = Number(req.fileName.slice(4, 8));
+                  const sceneIdx = Math.min(2, Math.floor((num - 1) / 12));
+                  const l1 = msg.layer1 as Record<string, unknown>;
+                  msg.layer1 = {
+                    ...l1,
+                    dHashHex: sceneHashes[sceneIdx],
+                    dominantSwatchHex: sceneSwatches[sceneIdx],
+                  };
+                }
+                wrapped.onmessage?.({ data: msg } as MessageEvent);
+              };
+              if (req.type === "analyze_file") {
+                const num = Number(req.fileName.slice(4, 8));
+                if (num > 24) {
+                  setTimeout(() => base.postMessage(raw), 15);
+                  return;
+                }
+              }
+              base.postMessage(raw);
+            },
+          };
+          return wrapped;
+        },
+        createInferenceWorker: () => {
+          const base = createFakeInferenceWorker(["14", "88"]);
+          const wrapped: WorkerLike = {
+            onmessage: null,
+            onerror: null,
+            terminate: () => base.terminate(),
+            postMessage(raw) {
+              const req = raw as InferenceWorkerRequest;
+              base.onmessage = (event) => wrapped.onmessage?.(event);
+              if (req.type === "run_layer3_jersey_ocr") {
+                opCounter += 1;
+                if (firstOcrOrder < 0) {
+                  firstOcrOrder = opCounter;
+                  captureAtFirstOcr = captureCompleted;
+                }
+              } else if (req.type === "run_layer3_siglip") {
+                opCounter += 1;
+                if (firstSiglipOrder < 0) firstSiglipOrder = opCounter;
+              }
+              base.postMessage(raw);
+            },
+          };
+          return wrapped;
+        },
+      },
+      onPhotoProcessed: (photo) => {
+        if (photo.stageStatus === "layer1_passed") {
+          captureCompleted += 1;
+        }
+      },
+      onProgress: (p) => {
+        if ((p.jerseyOcrTotal ?? 0) > 0) {
+          streamedOcrProgress.push({
+            phase: p.phase,
+            done: p.jerseyOcrCompleted ?? 0,
+            total: p.jerseyOcrTotal ?? 0,
+          });
+        }
+      },
+    });
+
+    // Jersey OCR started streaming before Capture finished all 36 photos, and ran ahead of SigLIP Action.
+    expect(captureAtFirstOcr).toBeGreaterThanOrEqual(12);
+    expect(captureAtFirstOcr).toBeLessThan(36);
+    expect(firstOcrOrder).toBeGreaterThan(0);
+    expect(firstSiglipOrder).toBeGreaterThan(firstOcrOrder);
+    expect(
+      streamedOcrProgress.some(
+        (entry) =>
+          entry.phase !== "layer3_jersey_ocr" &&
+          entry.phase !== "layer3_siglip" &&
+          entry.done > 0,
+      ),
+    ).toBe(true);
     expect(ranked.selectedPhotos.length).toBeGreaterThan(0);
   });
 
@@ -1480,11 +1598,12 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       },
     });
 
-    // Each model must see every photo in one pass: switching models reloads gigabytes.
+    // Each model must see every photo in one pass: fast Jersey OCR runs ahead of Action,
+    // and Qwen3-VL runs last only for unresolved finalists.
     expect(modelOrder).toEqual([
       "run_layer2_pose",
-      "run_layer3_siglip",
       "run_layer3_jersey_ocr",
+      "run_layer3_siglip",
       "run_layer3_vlm",
     ]);
 
@@ -2112,8 +2231,13 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     }
     const ranked = await run;
 
-    expect(phasesSeen.slice(0, 5)).toEqual([
-      "scanning", "layer2_pose", "layer2_player_sharp", "grouping_bursts", "layer3_siglip",
+    expect(phasesSeen.slice(0, 6)).toEqual([
+      "scanning",
+      "layer2_pose",
+      "layer2_player_sharp",
+      "grouping_bursts",
+      "layer3_jersey_ocr",
+      "layer3_siglip",
     ]);
 
     // Every posed photo was measured by the Player Sharp worker using pose keypoints

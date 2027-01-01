@@ -68,6 +68,7 @@ import {
   FocusOutputChunker,
   groupActionOutputsForJersey,
   groupDistinctOutputsForAction,
+  groupDistinctOutputsForJerseyOcr,
   groupRecoveryOutputsForJersey,
   JERSEY_CHUNK_SIZE,
   partitionIntoChunks,
@@ -710,6 +711,14 @@ export async function runLayeredPipeline(
       return "layer2_player_sharp";
     };
 
+    const ocrModelId = pipelineConfig.jerseyOcrModelId?.trim() || "";
+    const ocrEnabled = Boolean(ocrModelId) && roster.length > 0;
+    const jerseyOcrAttemptedIds = new Set<string>();
+    let jerseyOcrStreamQueued = 0;
+    let jerseyOcrStreamCompleted = 0;
+    let jerseyOcrStreamRetracted = 0;
+    let jerseyOcrResolvedCount = workingPhotos.filter((photo) => photo.layer3?.vlmAnalyzed).length;
+
     const initialScoredNonPicks = workingPhotos.filter(
       (photo) =>
         photo.operatorDecision !== "reject" &&
@@ -722,7 +731,7 @@ export async function runLayeredPipeline(
         photo.layer2 !== null &&
         !isPhotoBlurry(photo, portfolioConfig.minSharpnessGate) &&
         photo.stageStatus !== "burst_duplicate" &&
-        photo.layer3 !== null,
+        photo.layer3?.siglipActionScore != null,
     ).length;
     let actionStreamQueued = 0;
     let actionStreamCompleted = 0;
@@ -732,9 +741,30 @@ export async function runLayeredPipeline(
       totalPhotos: workingPhotos.length,
       pipelineConfig,
       portfolioConfig,
-      alreadyScoredNonPicks: initialScoredNonPicks,
-      chunkSize: ACTION_CHUNK_SIZE,
+      alreadyScoredNonPicks: ocrEnabled ? 0 : initialScoredNonPicks,
+      chunkSize: ocrEnabled ? JERSEY_CHUNK_SIZE : ACTION_CHUNK_SIZE,
     });
+
+    const jerseyOcrStreamCounts = () => {
+      if (!ocrEnabled || (jerseyOcrStreamQueued === 0 && jerseyOcrStreamCompleted === 0)) {
+        return {};
+      }
+      const liveTotal = Math.max(
+        jerseyOcrStreamCompleted,
+        jerseyOcrStreamQueued - jerseyOcrStreamRetracted,
+      );
+      const maxOcrBudget = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
+      const plannedTotal = Math.max(
+        liveTotal,
+        Math.min(getPlayerSharpPlannedTotal(), maxOcrBudget),
+      );
+      return {
+        jerseyOcrCompleted: jerseyOcrStreamCompleted,
+        jerseyOcrTotal: liveTotal,
+        jerseyOcrPlannedTotal: plannedTotal,
+        jerseyOcrResolved: jerseyOcrResolvedCount,
+      };
+    };
 
     const actionStreamCounts = () => {
       if (actionStreamQueued === 0 && actionStreamCompleted === 0) return {};
@@ -794,6 +824,7 @@ export async function runLayeredPipeline(
           phase,
           layer1Completed: layer1Done,
           ...poseAndFocusCounts(),
+          ...jerseyOcrStreamCounts(),
           ...actionStreamCounts(),
           ...(clearModelDownload ? { modelDownloadPercent: null, activeModelLabel: null } : {}),
           message,
@@ -1514,24 +1545,30 @@ export async function runLayeredPipeline(
         countDistinct(photo);
       }
       const newGroups = distinctGroups.slice(chunkStartGroupIndex);
-      const releasedActionChunks = distinctChunker.addBurstGroups(newGroups, sceneEnded);
-      for (const actionChunk of releasedActionChunks) {
-        actionStreamQueued += actionChunk.items.length;
+      const releasedDownstreamChunks = distinctChunker.addBurstGroups(newGroups, sceneEnded);
+      for (const downstreamChunk of releasedDownstreamChunks) {
+        if (ocrEnabled) {
+          jerseyOcrStreamQueued += downstreamChunk.items.length;
+        } else {
+          actionStreamQueued += downstreamChunk.items.length;
+        }
       }
       emitProgress({
         distinctCompleted: getDistinctCompleted(),
         distinctTotal: getDistinctTotal(),
         distinctSurvivors,
         distinctDuplicates,
+        ...jerseyOcrStreamCounts(),
         ...actionStreamCounts(),
       });
-      for (const actionChunk of releasedActionChunks) {
-        await emitActionOut([...actionChunk.items]);
+      for (const downstreamChunk of releasedDownstreamChunks) {
+        await emitActionOut([...downstreamChunk.items]);
       }
     };
 
     // Stage 4: Distinct — groups chronological bursts as Player Sharp finishes and
-    // streams completed scene finalist chunks immediately to Action.
+    // streams completed scene finalist chunks immediately to Jersey OCR (when enabled)
+    // or directly to Action (when no roster/OCR is configured).
     const distinctStage: PhaseStageSpec<PhotoRecord, PhotoRecord> = {
       id: "distinct",
       source: focusToDistinctChannel,
@@ -1552,6 +1589,7 @@ export async function runLayeredPipeline(
         emitProgress({
           phase: "grouping_bursts",
           ...poseAndFocusCounts(),
+          ...jerseyOcrStreamCounts(),
           ...actionStreamCounts(),
           message: "Choosing distinct photos from each burst...",
         });
@@ -1566,8 +1604,88 @@ export async function runLayeredPipeline(
       },
     };
 
-    // Stage 5A (streamed): Action Scoring (SigLIP) — consumes completed scene chunks
-    // released by Distinct with 1-chunk-ahead preview prefetching while upstream runs.
+    const propagateIdentitiesForChunk = () => {
+      syncOperatorEdits(workingPhotos);
+      const propagated = propagateCrossFrameHockeyIdentities(
+        workingPhotos,
+        pipelineConfig,
+        roster,
+      );
+      for (const propPhoto of propagated) {
+        if (propPhoto.layer2?.groupInteraction) {
+          propPhoto.layer2 = {
+            ...propPhoto.layer2,
+            groupInteraction: fuseGroupSemanticsAndTeam(propPhoto, {
+              targetTeamName: pipelineConfig.targetTeamName,
+              minSharpnessGate: portfolioConfig.minSharpnessGate,
+            }),
+          };
+        }
+        if (propPhoto.layer2) {
+          propPhoto.autoCrop = computePhotoAutoCrop(
+            propPhoto,
+            enhanceCropMode,
+            cropAggressiveness,
+          );
+        }
+        coordinator.markDirty(propPhoto);
+        reportPhotoProcessed(propPhoto);
+      }
+    };
+
+    // Stage 5A (streamed): Fast Jersey OCR (Florence-2) — consumes completed scene chunks
+    // released by Distinct ahead of Action so players are identified early.
+    const streamedJerseyOcrNode = createPreviewStageNode({
+      id: "jersey_ocr",
+      source: distinctToActionChannel,
+      previewStore,
+      prefetchBufferSize: 1,
+      lanes: 1,
+      processChunk: async (chunk, ctx) => {
+        let chunkAnalyzedCount = 0;
+        for (const item of chunk.items) {
+          await ctx.waitToDispatch();
+          const blob = item.previewBlob;
+          item.previewBlob = null;
+          if (
+            ocrHasStopped() ||
+            jerseyOcrAttemptedIds.has(item.photo.id) ||
+            !needsJerseyRead(item.photo, portfolioConfig.minSharpnessGate)
+          ) {
+            jerseyOcrStreamRetracted += 1;
+            emitProgress({ ...jerseyOcrStreamCounts() });
+            continue;
+          }
+          jerseyOcrAttemptedIds.add(item.photo.id);
+          const hadVlmAnalyzed = Boolean(item.photo.layer3?.vlmAnalyzed);
+          const attempted = await analyzeWithModel(item.photo, "jersey_ocr", blob, ctx.signal);
+          throwIfAborted(ctx.signal);
+          if (attempted) {
+            jerseyOcrStreamCompleted += 1;
+            chunkAnalyzedCount += 1;
+            if (!hadVlmAnalyzed && item.photo.layer3?.vlmAnalyzed) {
+              jerseyOcrResolvedCount += 1;
+            }
+            emitProgress({
+              ...jerseyOcrStreamCounts(),
+              modelDownloadPercent: null,
+              activeModelLabel: null,
+            });
+          } else {
+            jerseyOcrStreamRetracted += 1;
+            emitProgress({ ...jerseyOcrStreamCounts() });
+          }
+          if (pauseController.isPaused()) await ctx.waitToDispatch();
+          await coordinator.maybeFlushCheckpoints();
+        }
+        if (chunkAnalyzedCount > 0) {
+          propagateIdentitiesForChunk();
+        }
+      },
+    });
+
+    // Stage 5B (streamed when OCR is disabled): Action Scoring (SigLIP) — consumes completed
+    // scene chunks released by Distinct with 1-chunk-ahead preview prefetching.
     const streamedActionNode = createPreviewStageNode({
       id: "action",
       source: distinctToActionChannel,
@@ -1580,12 +1698,12 @@ export async function runLayeredPipeline(
           const blob = item.previewBlob;
           item.previewBlob = null;
           if (item.photo.layer3?.siglipActionScore != null) continue;
-          const hadLayer3 = item.photo.layer3 !== null;
+          const hadActionScore = item.photo.layer3?.siglipActionScore != null;
           const attempted = await analyzeWithModel(item.photo, "siglip", blob, ctx.signal);
           throwIfAborted(ctx.signal);
           if (attempted) {
             actionStreamCompleted += 1;
-            if (!hadLayer3 && item.photo.layer3 !== null) {
+            if (!hadActionScore && item.photo.layer3?.siglipActionScore != null) {
               layer3SurvivorsCount += 1;
             }
             emitProgress({
@@ -1609,7 +1727,7 @@ export async function runLayeredPipeline(
         poseStage,
         playerSharpStage,
         distinctStage,
-        streamedActionNode,
+        ocrEnabled ? streamedJerseyOcrNode : streamedActionNode,
       ],
       coordinator,
       {
@@ -1677,7 +1795,7 @@ export async function runLayeredPipeline(
         photo.layer2 !== null &&
         !isPhotoBlurry(photo, portfolioConfig.minSharpnessGate) &&
         photo.stageStatus !== "burst_duplicate" &&
-        photo.layer3 !== null,
+        photo.layer3?.siglipActionScore != null,
     ).length;
     publishRankedSnapshot(afterBursts);
     emitProgress({
@@ -1685,36 +1803,22 @@ export async function runLayeredPipeline(
       distinctTotal: getDistinctCompleted(),
       distinctSurvivors,
       distinctDuplicates,
+      ...jerseyOcrStreamCounts(),
       selectedCount: afterBursts.selectedPhotos.length,
       message: `Found ${workingPhotos.filter((p) => p.isBurstLeader).length.toLocaleString()} bursts`,
     });
 
     // -------------------------------------------------------------------------
-    // LAYER 3: Distinct -> Action Scoring (SigLIP) -> Jersey Reading (VLM)
-    // Pose & SigLIP can stay co-resident in WebGPU memory while Distinct streams
-    // scene chunks; after reconciliation, score the trailing scene / remaining
-    // budget before switching to the large Qwen3-VL jersey reader.
+    // LAYER 3: Distinct -> Fast Jersey OCR (Florence-2) -> Action Scoring (SigLIP)
+    // -> VLM Fallback (Qwen3-VL)
+    // Fast Jersey OCR runs ahead of Action so player identities resolve early and
+    // provisional ranking already includes confirmed roster coverage before any
+    // expensive VLM fallback is needed.
     // -------------------------------------------------------------------------
-    const alreadyScoredNonPicks = workingPhotos.filter(
-      (photo) =>
-        photo.operatorDecision !== "reject" &&
-        photo.operatorDecision !== "pick" &&
-        photo.layer3?.siglipActionScore != null,
-    ).length;
-    const actionChunks = groupDistinctOutputsForAction(
-      workingPhotos,
-      pipelineConfig,
-      portfolioConfig,
-      ACTION_CHUNK_SIZE,
-      actionStreamCompleted > 0 || reconciledSurvivorIds.size > 0
-        ? { alreadyScoredNonPicks, priorityPhotoIds: reconciledSurvivorIds }
-        : undefined,
-    );
-
     const runModelPass = async (
       stageId: "action" | "jersey_ocr" | "jersey_finalists" | "jersey_recovery",
       model: SemanticModel,
-      phase: "layer3_siglip" | "layer3_vlm" | "roster_recovery",
+      phase: "layer3_jersey_ocr" | "layer3_siglip" | "layer3_vlm" | "roster_recovery",
       chunks: readonly StageChunk<PhotoRecord>[],
       label: string,
       stillNeeded?: () => boolean,
@@ -1734,7 +1838,23 @@ export async function runLayeredPipeline(
         }
         return Math.max(0, distinctSurvivors - layer3SurvivorsCount);
       };
-      const report = (speed?: number) =>
+      const report = (speed?: number) => {
+        if (phase === "layer3_jersey_ocr") {
+          emitProgress(
+            {
+              phase,
+              jerseyOcrCompleted: done,
+              jerseyOcrTotal: total,
+              jerseyOcrPlannedTotal: total,
+              jerseyOcrResolved: jerseyOcrResolvedCount,
+              modelDownloadPercent: null,
+              activeModelLabel: null,
+              message: describe(done),
+            },
+            speed,
+          );
+          return;
+        }
         emitProgress(
           {
             phase,
@@ -1749,6 +1869,7 @@ export async function runLayeredPipeline(
           },
           speed,
         );
+      };
 
       const spec: PreviewPhaseStageSpec = {
         id: stageId,
@@ -1784,7 +1905,11 @@ export async function runLayeredPipeline(
             }
             const blob = item.previewBlob;
             item.previewBlob = null;
-            const hadLayer3 = item.photo.layer3 !== null;
+            const hadActionScore = item.photo.layer3?.siglipActionScore != null;
+            const hadVlmAnalyzed = Boolean(item.photo.layer3?.vlmAnalyzed);
+            if (model === "jersey_ocr") {
+              jerseyOcrAttemptedIds.add(item.photo.id);
+            }
             const attempted = await analyzeWithModel(item.photo, model, blob, ctx.signal);
             throwIfAborted(ctx.signal);
             if (!attempted) {
@@ -1794,8 +1919,11 @@ export async function runLayeredPipeline(
             }
             done += 1;
             chunkAnalyzedCount += 1;
-            if (!hadLayer3 && item.photo.layer3 !== null) {
+            if (model === "siglip" && !hadActionScore && item.photo.layer3?.siglipActionScore != null) {
               layer3SurvivorsCount += 1;
+            }
+            if (model === "jersey_ocr" && !hadVlmAnalyzed && item.photo.layer3?.vlmAnalyzed) {
+              jerseyOcrResolvedCount += 1;
             }
             report(ctx.speedMeter.add(done));
             if (pauseController.isPaused()) {
@@ -1807,32 +1935,7 @@ export async function runLayeredPipeline(
             }
           }
           if ((model === "vlm" || model === "jersey_ocr") && chunkAnalyzedCount > 0) {
-            syncOperatorEdits(workingPhotos);
-            const propagated = propagateCrossFrameHockeyIdentities(
-            workingPhotos,
-            pipelineConfig,
-            roster,
-            );
-            for (const propPhoto of propagated) {
-            if (propPhoto.layer2?.groupInteraction) {
-              propPhoto.layer2 = {
-                ...propPhoto.layer2,
-                groupInteraction: fuseGroupSemanticsAndTeam(propPhoto, {
-                  targetTeamName: pipelineConfig.targetTeamName,
-                  minSharpnessGate: portfolioConfig.minSharpnessGate,
-                }),
-              };
-            }
-            if (propPhoto.layer2) {
-              propPhoto.autoCrop = computePhotoAutoCrop(
-                propPhoto,
-                enhanceCropMode,
-                cropAggressiveness,
-              );
-            }
-            coordinator.markDirty(propPhoto);
-            reportPhotoProcessed(propPhoto);
-            }
+            propagateIdentitiesForChunk();
           }
           await coordinator.flushCheckpoints();
         },
@@ -1852,6 +1955,70 @@ export async function runLayeredPipeline(
       await runPreviewPhaseStage(spec, coordinator);
       return done;
     };
+
+    // Phase 5A: Trailing Fast Jersey OCR (Florence-2) — finishes any remaining
+    // distinct survivors before Action scoring begins.
+    if (ocrEnabled && !ocrHasStopped()) {
+      const alreadyAttemptedOcrNonPicks = workingPhotos.filter(
+        (photo) =>
+          photo.operatorDecision !== "reject" &&
+          photo.operatorDecision !== "pick" &&
+          jerseyOcrAttemptedIds.has(photo.id),
+      ).length;
+      const jerseyOcrChunks = groupDistinctOutputsForJerseyOcr(
+        workingPhotos,
+        pipelineConfig,
+        portfolioConfig,
+        JERSEY_CHUNK_SIZE,
+        jerseyOcrAttemptedIds.size > 0 || reconciledSurvivorIds.size > 0
+          ? {
+              alreadyAttemptedNonPicks: alreadyAttemptedOcrNonPicks,
+              alreadyAttemptedIds: jerseyOcrAttemptedIds,
+              priorityPhotoIds: reconciledSurvivorIds,
+            }
+          : undefined,
+      );
+      if (jerseyOcrChunks.length > 0) {
+        await runModelPass(
+          "jersey_ocr",
+          "jersey_ocr",
+          "layer3_jersey_ocr",
+          jerseyOcrChunks,
+          "Reading jersey numbers",
+          undefined,
+          jerseyOcrStreamCompleted,
+        );
+      } else if (jerseyOcrStreamCompleted > 0) {
+        emitProgress({
+          phase: "layer3_jersey_ocr",
+          jerseyOcrCompleted: jerseyOcrStreamCompleted,
+          jerseyOcrTotal: jerseyOcrStreamCompleted,
+          jerseyOcrPlannedTotal: jerseyOcrStreamCompleted,
+          jerseyOcrResolved: jerseyOcrResolvedCount,
+          modelDownloadPercent: null,
+          activeModelLabel: null,
+          message: `Reading jersey numbers: ${jerseyOcrStreamCompleted.toLocaleString()} / ${jerseyOcrStreamCompleted.toLocaleString()}`,
+        });
+      }
+      throwIfAborted(signal);
+    }
+
+    // Phase 5B: Action Scoring (SigLIP)
+    const alreadyScoredNonPicks = workingPhotos.filter(
+      (photo) =>
+        photo.operatorDecision !== "reject" &&
+        photo.operatorDecision !== "pick" &&
+        photo.layer3?.siglipActionScore != null,
+    ).length;
+    const actionChunks = groupDistinctOutputsForAction(
+      workingPhotos,
+      pipelineConfig,
+      portfolioConfig,
+      ACTION_CHUNK_SIZE,
+      actionStreamCompleted > 0 || reconciledSurvivorIds.size > 0
+        ? { alreadyScoredNonPicks, priorityPhotoIds: reconciledSurvivorIds }
+        : undefined,
+    );
 
     const actionDoneOffset = Math.max(actionStreamCompleted, layer3SurvivorsCount);
     await runModelPass(
@@ -2012,26 +2179,8 @@ export async function runLayeredPipeline(
     };
     const needsCoverage = () => missingCoverage().length > 0;
     const limit = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
-    const finalistChunks = needsCoverage()
-      ? groupActionOutputsForJersey(
-          selected,
-          pipelineConfig,
-          portfolioConfig,
-          JERSEY_CHUNK_SIZE,
-        )
-      : [];
-    const ocrModelId = pipelineConfig.jerseyOcrModelId?.trim() || "";
-    if (ocrModelId && finalistChunks.length > 0 && roster.length > 0) {
-      await runModelPass(
-        "jersey_ocr",
-        "jersey_ocr",
-        "layer3_vlm",
-        finalistChunks,
-        "Reading jersey numbers",
-        needsCoverage,
-      );
-      throwIfAborted(signal);
-    }
+    // Fast Jersey OCR already ran ahead of Action; run Qwen3-VL only on selected
+    // finalists that remain unresolved when roster coverage is still incomplete.
     const ambiguousFinalistChunks = needsCoverage()
       ? groupActionOutputsForJersey(
           selected,

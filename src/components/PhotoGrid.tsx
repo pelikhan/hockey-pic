@@ -124,11 +124,13 @@ const FUNNEL_FILTER_LABELS: Partial<Record<GalleryFilter, string>> = {
   distinct: FUNNEL_LABELS.distinct,
   pose: FUNNEL_LABELS.pose,
   player_sharp: FUNNEL_LABELS.player_sharp,
-  jersey: FUNNEL_LABELS.jersey,
+  jersey_ocr: FUNNEL_LABELS.jersey_ocr,
+  action: FUNNEL_LABELS.action,
   "dropped:distinct": "Dropped: burst repeats",
   "dropped:pose": "Dropped: unreadable or not analyzed for pose",
   "dropped:player_sharp": "Dropped: player blurry or back-focused",
-  "dropped:jersey": "Dropped: not finalists",
+  "dropped:jersey_ocr": "Dropped: not checked for jersey OCR",
+  "dropped:action": "Dropped: not finalists",
   "dropped:selected": "Dropped: finalists that were not chosen",
 };
 

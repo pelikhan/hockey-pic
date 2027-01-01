@@ -1154,6 +1154,7 @@ export interface PipelineProgress {
     | "layer2_pose"
     | "layer2_player_sharp"
     | "grouping_bursts"
+    | "layer3_jersey_ocr"
     | "layer3_siglip"
     | "layer3_vlm"
     | "roster_recovery"
@@ -1184,11 +1185,19 @@ export interface PipelineProgress {
   distinctTotal?: number;
   distinctSurvivors: number;
   distinctDuplicates: number;
+  /** Photos processed by the fast Jersey OCR stage (`layer3_jersey_ocr`). */
+  jerseyOcrCompleted?: number;
+  /** Active queue total for the fast Jersey OCR stage. */
+  jerseyOcrTotal?: number;
+  /** Expected Jersey OCR finalist budget for full-run time forecasts while Distinct is open. */
+  jerseyOcrPlannedTotal?: number;
+  /** Photos where Jersey OCR resolved a confirmed roster player number. */
+  jerseyOcrResolved?: number;
   layer3Completed: number;
   layer3Total: number;
   /** Expected Action finalist budget for full-run time forecasts while Distinct is open. */
   layer3PlannedTotal?: number;
-  /** Distinct survivors that have received Action / Jersey analysis (`layer3 !== null`). */
+  /** Distinct survivors that have received Action analysis (`siglipActionScore !== null`). */
   layer3Survivors?: number;
   /** Finalized Distinct survivors skipped by the Action finalist cap (`not finalists`). */
   layer3Dropped?: number;

@@ -1,7 +1,7 @@
 import type { PhotoRecord, PipelineConfig, PipelineProgress, PortfolioConfig, SaveProgress } from "../types";
 
 /** The parts of a run that take noticeable time, in order. */
-export type TimedStage = "previews" | "pose" | "playerSharp" | "action" | "jersey";
+export type TimedStage = "previews" | "pose" | "playerSharp" | "jerseyOcr" | "action" | "jersey";
 /** Measured photos per second. */
 export type StageSpeeds = Partial<Record<TimedStage, number>>;
 
@@ -12,6 +12,7 @@ const TYPICAL_SPEEDS: Record<TimedStage, number> = {
   previews: 8.5,
   pose: 14,
   playerSharp: 35,
+  jerseyOcr: 3.5,
   action: 4,
   jersey: 0.25,
 };
@@ -23,6 +24,7 @@ const STAGE_OF_PHASE: Partial<Record<PipelineProgress["phase"], TimedStage>> = {
   scanning: "previews",
   layer2_pose: "pose",
   layer2_player_sharp: "playerSharp",
+  layer3_jersey_ocr: "jerseyOcr",
   layer3_siglip: "action",
   layer3_vlm: "jersey",
   roster_recovery: "jersey",
@@ -68,6 +70,7 @@ export function forecastRun({
     "layer2_pose",
     "layer2_player_sharp",
     "grouping_bursts",
+    "layer3_jersey_ocr",
     "layer3_siglip",
     "layer3_vlm",
     "roster_recovery",
@@ -98,6 +101,7 @@ export function forecastRun({
   const playerSharpTotal =
     at > 2 || (!isBeforeRun && rawPlayerSharpTotal > 0) ? rawPlayerSharpTotal : poseTotal;
   const finalists = Math.min(playerSharpTotal, config.maxVlmCandidates);
+  const ocrEnabled = rosterSize > 0 && Boolean(config.jerseyOcrModelId?.trim());
   const jerseyLimit = rosterSize === 0 ? 0 : Math.min(
     config.maxVlmCandidates,
     Math.max(0, playerSharpTotal - read),
@@ -109,17 +113,28 @@ export function forecastRun({
   const poseDone = !isBeforeRun && at <= 1 ? Math.max(posed, p.layer2Completed) : posed;
   const focusDone =
     !isBeforeRun && at <= 2 ? Math.max(playerSharpChecked, p.playerSharpCompleted) : playerSharpChecked;
-  const actionDone = !isBeforeRun && at <= 4 ? Math.max(scored, p.layer3Completed) : scored;
+  const rawJerseyOcrCompleted = p.jerseyOcrCompleted ?? 0;
+  const rawJerseyOcrTotal = p.jerseyOcrPlannedTotal ?? p.jerseyOcrTotal ?? 0;
+  const jerseyOcrDone = !isBeforeRun && at <= 4 ? Math.max(read, rawJerseyOcrCompleted) : read;
+  const jerseyOcrTotal = !ocrEnabled
+    ? 0
+    : at === 4
+      ? (p.jerseyOcrTotal ?? 0)
+      : !isBeforeRun && rawJerseyOcrTotal > 0
+        ? rawJerseyOcrTotal
+        : Math.min(finalists, Math.max(0, playerSharpTotal - read));
+  const actionDone = !isBeforeRun && at <= 5 ? Math.max(scored, p.layer3Completed) : scored;
   const rawActionTotal = p.layer3PlannedTotal ?? p.layer3Total;
   const actionTotal =
-    at === 4 ? p.layer3Total : !isBeforeRun && rawActionTotal > 0 ? rawActionTotal : finalists;
+    at === 5 ? p.layer3Total : !isBeforeRun && rawActionTotal > 0 ? rawActionTotal : finalists;
   const work: Record<TimedStage, number> = {
     previews: left(0, photos.length, p.layer1Completed, measured),
     pose: left(1, poseTotal, p.layer2Completed, poseDone),
     playerSharp: left(2, playerSharpTotal, p.playerSharpCompleted, focusDone),
-    action: left(4, actionTotal, p.layer3Completed, actionDone),
+    jerseyOcr: ocrEnabled ? left(4, jerseyOcrTotal, rawJerseyOcrCompleted, jerseyOcrDone) : 0,
+    action: left(5, actionTotal, p.layer3Completed, actionDone),
     // Recovery is conditional. Once verification starts, use only the active queue.
-    jersey: at < 5 ? jerseyLimit : at <= 6 ? Math.max(0, p.layer3Total - p.layer3Completed) : 0,
+    jersey: at < 6 ? jerseyLimit : at <= 7 ? Math.max(0, p.layer3Total - p.layer3Completed) : 0,
   };
 
   const seconds = {} as Record<TimedStage, number>;
@@ -131,14 +146,16 @@ export function forecastRun({
   // Capture, Pose, and Player Sharp run concurrently via chunks before the Distinct barrier;
   // only the slowest pre-Distinct stage adds to the total before sequential Layer 3 passes.
   const preDistinctSeconds = Math.max(seconds.previews, seconds.pose, seconds.playerSharp);
+  const afterJerseyOcrSeconds = preDistinctSeconds + seconds.jerseyOcr;
   const stageLeftSeconds: Record<TimedStage, number> = {
     previews: seconds.previews,
     pose: Math.max(seconds.previews, seconds.pose),
     playerSharp: preDistinctSeconds,
-    action: seconds.action > 0 ? preDistinctSeconds + seconds.action : 0,
-    jersey: seconds.jersey > 0 ? preDistinctSeconds + seconds.action + seconds.jersey : 0,
+    jerseyOcr: seconds.jerseyOcr > 0 ? afterJerseyOcrSeconds : 0,
+    action: seconds.action > 0 ? afterJerseyOcrSeconds + seconds.action : 0,
+    jersey: seconds.jersey > 0 ? afterJerseyOcrSeconds + seconds.action + seconds.jersey : 0,
   };
-  const totalSeconds = preDistinctSeconds + seconds.action + seconds.jersey;
+  const totalSeconds = afterJerseyOcrSeconds + seconds.action + seconds.jersey;
   return { totalSeconds, seconds, stageLeftSeconds, isRough };
 }
 

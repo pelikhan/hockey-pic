@@ -802,7 +802,7 @@ button.platform-pill:hover {
 
 .funnel__stages {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 2px;
   overflow: hidden;
   border-radius: var(--radius-m);
