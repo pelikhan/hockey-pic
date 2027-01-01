@@ -437,9 +437,9 @@ describe("Save and import actions", () => {
     const report = await runPlatformPreflight(chromeScope());
     const noop = vi.fn();
     const detectedGames = [
-      { id: "__all_games__", label: "All games (970 photos)", photoCount: 970 },
-      { id: "game_1", label: "Game 1 · Jan 17, 6:30 PM (450 photos)", photoCount: 450 },
-      { id: "game_2", label: "Game 2 · Jan 18, 9:00 AM (520 photos)", photoCount: 520 },
+      { id: "__all_games__", label: "All games (970 photos)" },
+      { id: "game_1", label: "Game 1 · Jan 17, 6:30 PM (450 photos)" },
+      { id: "game_2", label: "Game 2 · Jan 18, 9:00 AM (520 photos)" },
     ];
     const gameJerseys = [
       { id: "game_1", label: "Game 1 · Jan 17, 6:30 PM (450 photos)", photoCount: 450, teamJersey: "white" as const },

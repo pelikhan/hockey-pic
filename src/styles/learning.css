@@ -8,7 +8,6 @@
 .text-button.learning-trigger {
   margin-inline-start: auto;
   font-size: 0.75rem;
-  cursor: pointer;
 }
 
 .learning-trigger:not(:hover) {
@@ -51,10 +50,6 @@ section.learning-card {
 
 .sheet--learning .learning-card[open] > summary {
   margin-block-end: 8px;
-}
-
-.sheet--learning summary {
-  cursor: pointer;
 }
 
 .learning-check {
@@ -114,7 +109,6 @@ section.learning-card {
   border: 1px solid var(--control-line);
   border-radius: var(--radius-s);
   background: var(--surface-1);
-  cursor: pointer;
 }
 
 .learning-grid .photo-image,

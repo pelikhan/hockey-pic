@@ -205,6 +205,25 @@ function progressFromResults(photos: readonly PhotoRecord[]): PipelineProgress {
   };
 }
 
+function photosInGameScope(
+  photos: PhotoRecord[],
+  games: readonly DetectedGameSession[],
+  start: number | null,
+  excludedGameIds: ReadonlySet<string>,
+): PhotoRecord[] {
+  if (start !== null) {
+    const game = games.find((candidate) => candidate.startTimeMs === start);
+    return game && !excludedGameIds.has(game.id)
+      ? photos.filter((photo) => game.photoIds.has(photo.id))
+      : [];
+  }
+  if (!excludedGameIds.size) return photos;
+  const excludedPhotoIds = new Set(games
+    .filter((game) => excludedGameIds.has(game.id))
+    .flatMap((game) => [...game.photoIds]));
+  return photos.filter((photo) => !excludedPhotoIds.has(photo.id));
+}
+
 function detectPhotoGames(photos: readonly PhotoRecord[]): DetectedGameSession[] {
   return detectGameSessions(
     photos.map((p) => ({
@@ -429,13 +448,22 @@ export function App() {
     loupeState.recent?.find((p) => p.id === loupeState.photoId) ?? photoByIdMap.get(loupeState.photoId)
   );
   const keepLinkedView = useRef(false);
-  const changeGame = (start: number | null) => {
-    if (progress.capturePaused && detectedGames.length > 1 && start !== gameStart) {
-      const game = detectedGames.find((g) => g.startTimeMs === start);
-      setCaptureResumeQueued(false);
-      setProgress(createInitialProgress(game?.photoCount ?? allPhotos.length));
-    }
+  const changeGameScope = (start: number | null, exclusions = excludedGameIds) => {
+    if (start === gameStart && exclusions === excludedGameIds) return;
+    if (exclusions !== excludedGameIds) setExcludedGameIds(exclusions);
+    // Toggling another game's inclusion doesn't change the current single-game view.
+    if (start === gameStart && selectedGame) return;
     setGameStart(start);
+    const scopedProgress = progressFromResults(photosInGameScope(allPhotosRef.current, detectedGames, start, exclusions));
+    setProgress((previous) => ({
+      ...scopedProgress,
+      modelFailures: previous.modelFailures,
+      modelLoads: previous.modelLoads,
+    }));
+    setCaptureResumeQueued(false);
+    setRankedOutput(EMPTY_RANKED_OUTPUT);
+    setRecentPhotos([]);
+    setLoupeState(null);
   };
   const busy =
     !["idle", "complete", "error"].includes(progress.phase) ||
@@ -457,8 +485,7 @@ export function App() {
       if (link.game && !detectedGames.length && allPhotos.length) {
         setDetectedGames(detectPhotoGames(allPhotos));
       }
-      if (link.game !== gameStart) setRankedOutput(EMPTY_RANKED_OUTPUT);
-      changeGame(link.game);
+      changeGameScope(link.game);
       setGalleryView({ ...DEFAULT_GALLERY_VIEW, filter: link.filter, sort: link.sort, reverse: link.reverse });
       setLoupeState(null);
       setLinkedFingerprint(link.photo);
@@ -479,17 +506,9 @@ export function App() {
   }, [galleryView, linkedFingerprint, missingGame, rankedOutput.photos]);
 
   // Never substitute the entire card for a linked game that is not present.
-  const getActiveGamePhotos = useCallback((current = allPhotosRef.current): PhotoRecord[] => {
-    if (missingGame) return [];
-    if (selectedGame) {
-      return excludedGameIds.has(selectedGame.id) ? [] : current.filter((p) => selectedGame.photoIds.has(p.id));
-    }
-    if (!excludedGameIds.size) return current;
-    const excludedPhotoIds = new Set(detectedGames
-      .filter((game) => excludedGameIds.has(game.id))
-      .flatMap((game) => [...game.photoIds]));
-    return current.filter((p) => !excludedPhotoIds.has(p.id));
-  }, [detectedGames, excludedGameIds, missingGame, selectedGame]);
+  const getActiveGamePhotos = useCallback((current = allPhotosRef.current) =>
+    photosInGameScope(current, detectedGames, gameStart, excludedGameIds),
+  [detectedGames, excludedGameIds, gameStart]);
 
   const activeGamePhotos = useMemo(
     () => getActiveGamePhotos(allPhotos),
@@ -532,18 +551,12 @@ export function App() {
 
   const headerDetectedGames: DetectedGame[] = useMemo(() => {
     if (detectedGames.length <= 1) return [];
+    const count = detectedGames.filter((game) => !excludedGameIds.has(game.id))
+      .reduce((total, game) => total + game.photoCount, 0);
+    const label = excludedGameIds.size ? "Selected games" : "All games";
     return [
-      {
-        id: ALL_GAMES_ID,
-        label: excludedGameIds.size ? "Selected games" : "All games",
-        photoCount: detectedGames.filter((game) => !excludedGameIds.has(game.id))
-          .reduce((count, game) => count + game.photoCount, 0),
-      },
-      ...detectedGames.map((g) => ({
-        id: g.id,
-        label: g.label,
-        photoCount: g.photoCount,
-      })),
+      { id: ALL_GAMES_ID, label: `${label} (${count.toLocaleString("en-US")} photos)` },
+      ...detectedGames,
     ];
   }, [detectedGames, excludedGameIds]);
 
@@ -733,20 +746,25 @@ export function App() {
     setAssetMap(discovered.assetMap);
     setDetectedGames(discovered.games);
     const gameIds = new Set(discovered.games.map((game) => game.id));
-    setExcludedGameIds((previous) => savedExclusions ??
-      (isNewSession ? new Set() : new Set([...previous].filter((id) => gameIds.has(id)))));
+    const exclusions = savedExclusions ??
+      new Set(isNewSession ? [] : [...excludedGameIds].filter((id) => gameIds.has(id)));
+    setExcludedGameIds(exclusions);
     setRankedOutput(EMPTY_RANKED_OUTPUT);
     if (!keepView) setLoupeState(null);
+    const nextGameStart = restoring
+      ? gameStart
+      : discovered.games.length === 1 ? discovered.games[0].startTimeMs : null;
     if (!restoring) {
-      setGameStart(discovered.games.length === 1 ? discovered.games[0].startTimeMs : null);
+      setGameStart(nextGameStart);
       setGalleryView(DEFAULT_GALLERY_VIEW);
     }
     keepLinkedView.current = false;
     loadPhotos(photos);
     const phase = isFinished ? "complete" : "idle";
+    const scopedPhotos = photosInGameScope(photos, discovered.games, nextGameStart, exclusions);
     setProgress({
-      ...progressFromResults(photos),
-      phase,
+      ...progressFromResults(scopedPhotos),
+      phase: scopedPhotos.length > 0 ? phase : "idle",
       message: workspace && photos.length === 0
         ? `The workspace "${sourceLabel}" has no photos yet. Press Import Photos to add some.`
         : (reused > 0 ? `Kept the results of ${reused.toLocaleString()} photos. ` : "") +
@@ -1760,15 +1778,13 @@ export function App() {
         selectedGameId={missingGame ? undefined : selectedGame?.id ?? ALL_GAMES_ID}
         onSelectGame={(id) => {
           setLinkedFingerprint(null);
+          let exclusions = excludedGameIds;
           if (excludedGameIds.has(id)) {
             logGameChoice(id, true);
-            setExcludedGameIds((previous) => {
-              const next = new Set(previous);
-              next.delete(id);
-              return next;
-            });
+            exclusions = new Set(excludedGameIds);
+            exclusions.delete(id);
           }
-          changeGame(detectedGames.find((game) => game.id === id)?.startTimeMs ?? null);
+          changeGameScope(detectedGames.find((game) => game.id === id)?.startTimeMs ?? null, exclusions);
           setGalleryView((prev) => ({ ...prev, time: null }));
         }}
         gamesForSelection={detectedGames}
@@ -1777,30 +1793,9 @@ export function App() {
           const next = new Set(excludedGameIds);
           if (included) next.delete(id);
           else next.add(id);
-          setExcludedGameIds(next);
           logGameChoice(id, included);
-          const scope = selectedGame && (included || selectedGame.id !== id) ? selectedGame : null;
-          const excludedPhotos = new Set(detectedGames.filter((game) => next.has(game.id))
-            .flatMap((game) => [...game.photoIds]));
-          const photos = allPhotosRef.current.filter((photo) =>
-            !excludedPhotos.has(photo.id) && (!scope || scope.photoIds.has(photo.id)),
-          );
-          if (!included && selectedGame?.id === id) changeGame(null);
-          setProgress((previous) => ({
-            ...previous,
-            ...progressFromResults(photos),
-            phase: previous.phase,
-            message: previous.message,
-            modelFailures: previous.modelFailures,
-            modelLoads: previous.modelLoads,
-          }));
-          if (progress.capturePaused) {
-            setCaptureResumeQueued(false);
-          }
-          setRankedOutput(EMPTY_RANKED_OUTPUT);
-          setLoupeState(null);
+          changeGameScope(!included && selectedGame?.id === id ? null : gameStart, next);
           setLinkedFingerprint(null);
-          setRecentPhotos([]);
           setGalleryView((prev) => ({ ...prev, time: null }));
         }}
         gameJerseys={gameJerseys}

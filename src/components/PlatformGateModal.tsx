@@ -3,8 +3,11 @@ import {
   AlertTriangle,
   CheckCircle2,
   DatabaseZap,
+  FolderOpen,
   LoaderCircle,
   RefreshCw,
+  ShieldCheck,
+  Sparkles,
   XCircle,
 } from "lucide-react";
 import type {
@@ -58,15 +61,31 @@ export function PlatformGateModal({
     failed === 0
       ? "All required checks passed."
       : `${failed} required ${failed === 1 ? "check" : "checks"} failed.`;
+  const passed = report.checks.filter((check) => check.status === "pass").length;
 
   return (
     <ModalDialog
       key={isBlocking ? "gate" : "diagnostics"}
       className={isBlocking ? "sheet--gate" : "sheet--diagnostics"}
-      title={isBlocking ? "This browser can’t run RinkRank" : "System check"}
+      title={
+        isBlocking ? (
+          <span className="gate__title">
+            <img
+              src={`${import.meta.env.BASE_URL}favicon.svg`}
+              width={38}
+              height={38}
+              alt=""
+            />
+            <span>
+              <span className="gate__eyebrow">RinkRank setup</span>
+              Let’s get your browser rink-ready
+            </span>
+          </span>
+        ) : "System check"
+      }
       description={
         isBlocking
-          ? "The studio reads your SD card and runs its models locally. That needs Google Chrome or Microsoft Edge with File System Access and WebGPU."
+          ? "One quick pre-check keeps your photos private and helps RinkRank run every tool safely."
           : summary
       }
       onClose={isBlocking ? undefined : onCloseDiagnostics}
@@ -91,7 +110,36 @@ export function PlatformGateModal({
         </>
       }
     >
-      {isBlocking && <p className="gate__summary">{summary}</p>}
+      {isBlocking && (
+        <div className="gate__intro">
+          <div className="gate__intro-copy">
+            <p className="gate__summary">
+              {failed === 0 ? "Your browser is ready." : summary}
+            </p>
+            <p>
+              RinkRank opens your SD card or folder, ranks the photos, and runs its AI
+              models entirely on this device. No photo uploads. No account. No cloud bill.
+            </p>
+          </div>
+          <div className="gate__privacy">
+            <div>
+              <FolderOpen size={18} aria-hidden="true" />
+              <span><strong>Local files</strong><small>Only you choose the folder</small></span>
+            </div>
+            <div>
+              <Sparkles size={18} aria-hidden="true" />
+              <span><strong>On-device AI</strong><small>Models run in your browser</small></span>
+            </div>
+            <div>
+              <ShieldCheck size={18} aria-hidden="true" />
+              <span><strong>Private by design</strong><small>Photos never leave the device</small></span>
+            </div>
+          </div>
+          <div className="gate__progress" aria-label={`${passed} of ${report.checks.length} checks passed`}>
+            <span style={{ inlineSize: `${(passed / report.checks.length) * 100}%` }} />
+          </div>
+        </div>
+      )}
       <PlatformChecklist checks={report.checks} />
     </ModalDialog>
   );
@@ -157,6 +205,19 @@ export function PlatformChecklist({ checks }: { checks: readonly PlatformCheckIt
 }
 
 function CheckRow({ check }: { check: PlatformCheckItem }) {
+  const why =
+    check.id === "chrome"
+      ? "Chrome and Edge provide the local APIs RinkRank needs."
+      : check.id === "secure-context"
+        ? "A secure connection protects the page and enables modern browser features."
+        : check.id === "filesystem"
+          ? "This lets you open an SD card or folder and save results beside the originals."
+          : check.id === "webgpu"
+            ? "Your graphics processor accelerates the on-device AI without sending photos to a server."
+            : check.id === "webgpu-fp16"
+              ? "16-bit support makes the jersey-number model faster and more memory-efficient."
+              : "Background workers keep analysis moving while you keep browsing.";
+
   return (
     <li className="checklist__item">
       <StatusIcon status={check.status} />
@@ -165,6 +226,7 @@ function CheckRow({ check }: { check: PlatformCheckItem }) {
           {check.label}
           {!check.required && <span className="muted"> (optional)</span>}
         </p>
+        <p className="checklist__why">{why}</p>
         <p className="muted">{check.detail}</p>
         {check.remediation && (
           <p className="checklist__fix">
