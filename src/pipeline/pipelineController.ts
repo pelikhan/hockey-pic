@@ -62,8 +62,6 @@ import {
   CaptureOutputChunker,
   computeFocusChunkSize,
   createPreviewPhaseQueue,
-  createPreviewStageNode,
-  DistinctOutputChunker,
   extractDisplaySafeBlob,
   FocusOutputChunker,
   groupActionOutputsForJersey,
@@ -706,7 +704,6 @@ export async function runLayeredPipeline(
     let captureDone = pendingLayer1.length === 0;
     let poseDone = captureDone && captureChunker.expectedPoseTotal === 0;
     let focusDone = poseDone && pendingCachedFocus.length === 0;
-    let distinctDone = false;
 
     const ocrModelId = pipelineConfig.jerseyOcrModelId?.trim() || "";
     const ocrEnabled = Boolean(ocrModelId) && roster.length > 0;
@@ -715,21 +712,11 @@ export async function runLayeredPipeline(
       if (!captureDone) return "scanning";
       if (!poseDone) return "layer2_pose";
       if (!focusDone) return "layer2_player_sharp";
-      if (!distinctDone) return "grouping_bursts";
-      return ocrEnabled ? "layer3_jersey_ocr" : "layer3_siglip";
+      return "grouping_bursts";
     };
     const jerseyOcrAttemptedIds = new Set<string>();
-    let jerseyOcrStreamQueued = 0;
-    let jerseyOcrStreamCompleted = 0;
-    let jerseyOcrStreamRetracted = 0;
     let jerseyOcrResolvedCount = workingPhotos.filter((photo) => photo.layer3?.vlmAnalyzed).length;
 
-    const initialScoredNonPicks = workingPhotos.filter(
-      (photo) =>
-        photo.operatorDecision !== "reject" &&
-        photo.operatorDecision !== "pick" &&
-        photo.layer3?.siglipActionScore != null,
-    ).length;
     let layer3SurvivorsCount = workingPhotos.filter(
       (photo) =>
         hasPreview(photo) &&
@@ -738,58 +725,6 @@ export async function runLayeredPipeline(
         photo.stageStatus !== "burst_duplicate" &&
         photo.layer3?.siglipActionScore != null,
     ).length;
-    let actionStreamQueued = 0;
-    let actionStreamCompleted = 0;
-    let actionStreamRetracted = 0;
-
-    const distinctChunker = new DistinctOutputChunker({
-      totalPhotos: workingPhotos.length,
-      pipelineConfig,
-      portfolioConfig,
-      alreadyScoredNonPicks: ocrEnabled ? 0 : initialScoredNonPicks,
-      chunkSize: ocrEnabled ? JERSEY_CHUNK_SIZE : ACTION_CHUNK_SIZE,
-    });
-
-    const jerseyOcrStreamCounts = () => {
-      if (!ocrEnabled || (jerseyOcrStreamQueued === 0 && jerseyOcrStreamCompleted === 0)) {
-        return {};
-      }
-      const liveTotal = Math.max(
-        jerseyOcrStreamCompleted,
-        jerseyOcrStreamQueued - jerseyOcrStreamRetracted,
-      );
-      const maxOcrBudget = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
-      const plannedTotal = Math.max(
-        liveTotal,
-        Math.min(getPlayerSharpPlannedTotal(), maxOcrBudget),
-      );
-      return {
-        jerseyOcrCompleted: jerseyOcrStreamCompleted,
-        jerseyOcrTotal: liveTotal,
-        jerseyOcrPlannedTotal: plannedTotal,
-        jerseyOcrResolved: jerseyOcrResolvedCount,
-      };
-    };
-
-    const actionStreamCounts = () => {
-      if (actionStreamQueued === 0 && actionStreamCompleted === 0) return {};
-      const liveTotal = Math.max(
-        actionStreamCompleted,
-        actionStreamQueued - actionStreamRetracted,
-      );
-      const maxActionBudget = Math.max(0, Math.floor(pipelineConfig.maxVlmCandidates));
-      const plannedTotal = Math.max(
-        liveTotal,
-        Math.min(getPlayerSharpPlannedTotal(), maxActionBudget),
-      );
-      return {
-        layer3Completed: actionStreamCompleted,
-        layer3Total: liveTotal,
-        layer3PlannedTotal: plannedTotal,
-        layer3Survivors: layer3SurvivorsCount,
-        layer3Dropped: distinctChunker.skippedSurvivorCount + actionStreamRetracted,
-      };
-    };
 
     const emitPreDistinctProgress = (
       stage: "capture" | "pose" | "focus",
@@ -823,23 +758,14 @@ export async function runLayeredPipeline(
         );
       } else if (phase === "layer2_player_sharp") {
         message = `Player sharp: ${psCompleted.toLocaleString()} / ${psTotal.toLocaleString()} (${focusCounter.kept.toLocaleString()} kept)`;
-      } else if (phase === "grouping_bursts") {
-        message = "Choosing distinct photos from each burst...";
-      } else if (phase === "layer3_jersey_ocr") {
-        message = `Fast jersey OCR: ${jerseyOcrStreamCompleted.toLocaleString()} / ${Math.max(jerseyOcrStreamCompleted, jerseyOcrStreamQueued - jerseyOcrStreamRetracted).toLocaleString()}`;
       } else {
-        message = withModelProblem(
-          `Scoring action and portraits: ${actionStreamCompleted.toLocaleString()} / ${Math.max(actionStreamCompleted, actionStreamQueued - actionStreamRetracted).toLocaleString()}`,
-          "siglip",
-        );
+        message = "Choosing distinct photos from each burst...";
       }
       emitProgress(
         {
           phase,
           layer1Completed: layer1Done,
           ...poseAndFocusCounts(),
-          ...jerseyOcrStreamCounts(),
-          ...actionStreamCounts(),
           ...(clearModelDownload ? { modelDownloadPercent: null, activeModelLabel: null } : {}),
           message,
         },
@@ -1162,8 +1088,9 @@ export async function runLayeredPipeline(
     };
 
     // Separate dedicated per-phase queues decouple every stage's execution and completion:
-    // - Capture, Pose, Player Sharp, Distinct, and Jersey OCR / Action each pull from their
-    //   own `PhaseQueue` so completing (or pausing) Capture never stops or drops downstream work.
+    // - Capture, Pose, Player Sharp, and Distinct each pull from their own `PhaseQueue` so
+    //   completing (or pausing) Capture never stops or drops downstream work, while Pose & Eyes
+    //   gets exclusive WebGPU access without interference from Jersey OCR or Action models.
     // - Preview-carrying queues (`poseQueue`, `playerSharpQueue`) keep only a tiny inline Blob
     //   window in RAM and evict excess inline references to `PreviewPipelineStore` (LRU + IDB),
     //   so upstream stages never block on slower downstream models even on 10,000+ photo cards.
@@ -1173,16 +1100,12 @@ export async function runLayeredPipeline(
     const poseQueue = createPreviewPhaseQueue("pose");
     const playerSharpQueue = createPreviewPhaseQueue("player_sharp");
     const distinctQueue = new PhaseQueue<PhotoRecord[]>({ name: "distinct" });
-    const downstreamQueue = new PhaseQueue<PhotoRecord[]>({
-      name: ocrEnabled ? "jersey_ocr" : "action",
-    });
 
     const captureToPose = poseQueue.openProducer("capture");
     const captureToDistinct = distinctQueue.openProducer("capture");
     const poseToFocus = playerSharpQueue.openProducer("pose");
     const poseToDistinct = distinctQueue.openProducer("pose");
     const focusToDistinct = distinctQueue.openProducer("player_sharp");
-    const distinctToDownstream = downstreamQueue.openProducer("distinct");
 
     const focusChunker = new FocusOutputChunker(
       workingPhotos,
@@ -1313,7 +1236,6 @@ export async function runLayeredPipeline(
           deferredIds = new Set(deferred.map((photo) => photo.id));
           workingPhotos = workingPhotos.filter((photo) => !deferredIds!.has(photo.id));
           focusChunker.excludeDeferred(deferredIds);
-          distinctChunker.setTotalPhotos(workingPhotos.length);
           progress = { ...progress, capturePaused: true };
           params.onCapturePaused?.(workingPhotos.map((photo) => ({ ...photo })));
         }
@@ -1343,11 +1265,23 @@ export async function runLayeredPipeline(
       lanes: 1,
       releaseChunk: (items) => previewStore.releaseChunkPreviews(items),
       processChunk: async (chunk, ctx) => {
-        for (const item of chunk.items) {
+        // Overlap IndexedDB preview loads with WebGPU inference by prefetching the next
+        // item in the chunk while the current item executes on the GPU worker.
+        let prefetchedPreview: Promise<Blob | null> | null = null;
+        for (let idx = 0; idx < chunk.items.length; idx += 1) {
+          const item = chunk.items[idx]!;
           await ctx.waitToDispatch();
           const { photo } = item;
-          const previewBlob = await previewStore.acquireItemPreview(item);
+          const previewBlob = prefetchedPreview
+            ? await prefetchedPreview
+            : await previewStore.acquireItemPreview(item);
+          prefetchedPreview = null;
           throwIfAborted(ctx.signal);
+
+          const nextItem = chunk.items[idx + 1];
+          if (nextItem) {
+            prefetchedPreview = previewStore.acquireItemPreview(nextItem).catch(() => null);
+          }
 
           if (previewBlob) {
             try {
@@ -1530,9 +1464,7 @@ export async function runLayeredPipeline(
 
     const processDistinctChunk = async (
       photos: PhotoRecord[],
-      sceneEnded: boolean,
       activeSignal: AbortSignal,
-      emitActionOut: (actionPhotos: PhotoRecord[]) => Promise<void>,
     ) => {
       await waitToDispatch(activeSignal);
       syncOperatorEdits(photos);
@@ -1550,7 +1482,6 @@ export async function runLayeredPipeline(
         overlappingWindows = true;
       }
       previousEnd = getEffectiveTimestampMs(grouped[grouped.length - 1]!);
-      const chunkStartGroupIndex = distinctGroups.length;
       for (const result of grouped) {
         if (result.burstIndex === 0) distinctGroups.push([]);
         const photo = photoById.get(result.id)!;
@@ -1564,43 +1495,23 @@ export async function runLayeredPipeline(
         queueLivePhoto(photo);
         countDistinct(photo);
       }
-      const newGroups = distinctGroups.slice(chunkStartGroupIndex);
-      const releasedDownstreamChunks = distinctChunker.addBurstGroups(newGroups, sceneEnded);
-      for (const downstreamChunk of releasedDownstreamChunks) {
-        if (ocrEnabled) {
-          jerseyOcrStreamQueued += downstreamChunk.items.length;
-        } else {
-          actionStreamQueued += downstreamChunk.items.length;
-        }
-      }
       emitProgress({
         distinctCompleted: getDistinctCompleted(),
         distinctTotal: getDistinctTotal(),
         distinctSurvivors,
         distinctDuplicates,
-        ...jerseyOcrStreamCounts(),
-        ...actionStreamCounts(),
       });
-      for (const downstreamChunk of releasedDownstreamChunks) {
-        await emitActionOut([...downstreamChunk.items]);
-      }
     };
 
-    // Stage 4: Distinct — drains its dedicated multi-producer `distinctQueue` and
-    // streams completed scene finalist chunks into the downstream phase's queue.
-    const distinctStage: PhaseStageSpec<PhotoRecord, PhotoRecord> = {
+    // Stage 4: Distinct — drains its dedicated multi-producer `distinctQueue` on the CPU
+    // compute worker without starting downstream GPU models until Pose & Eyes completes.
+    const distinctStage: PhaseStageSpec<PhotoRecord, never> = {
       id: "distinct",
       source: distinctQueue,
-      output: distinctToDownstream,
       lanes: 1,
       processChunk: async (chunk, ctx) => {
         for (const readyChunk of focusChunker.addChunks(chunk.items)) {
-          await processDistinctChunk(
-            readyChunk.photos,
-            readyChunk.sceneEnded,
-            ctx.signal,
-            ctx.emit,
-          );
+          await processDistinctChunk(readyChunk.photos, ctx.signal);
         }
       },
       onAfterDrain: async (ctx) => {
@@ -1608,40 +1519,10 @@ export async function runLayeredPipeline(
         emitProgress({
           phase: "grouping_bursts",
           ...poseAndFocusCounts(),
-          ...jerseyOcrStreamCounts(),
-          ...actionStreamCounts(),
           message: "Choosing distinct photos from each burst...",
         });
         for (const readyChunk of focusChunker.flushChunks()) {
-          await processDistinctChunk(
-            readyChunk.photos,
-            readyChunk.sceneEnded,
-            ctx.signal,
-            ctx.emit,
-          );
-        }
-        distinctToDownstream.close();
-        distinctDone = true;
-        const hasPendingDownstream = ocrEnabled
-          ? jerseyOcrStreamQueued > jerseyOcrStreamCompleted + jerseyOcrStreamRetracted
-          : actionStreamQueued > actionStreamCompleted + actionStreamRetracted;
-        if (!resuming && hasPendingDownstream) {
-          emitProgress({
-            phase: activeGraphPhase(),
-            ...poseAndFocusCounts(),
-            distinctCompleted: getDistinctCompleted(),
-            distinctTotal: getDistinctTotal(),
-            distinctSurvivors,
-            distinctDuplicates,
-            ...jerseyOcrStreamCounts(),
-            ...actionStreamCounts(),
-            message: ocrEnabled
-              ? `Fast jersey OCR: ${jerseyOcrStreamCompleted.toLocaleString()} / ${Math.max(jerseyOcrStreamCompleted, jerseyOcrStreamQueued - jerseyOcrStreamRetracted).toLocaleString()}`
-              : withModelProblem(
-                  `Scoring action and portraits: ${actionStreamCompleted.toLocaleString()} / ${Math.max(actionStreamCompleted, actionStreamQueued - actionStreamRetracted).toLocaleString()}`,
-                  "siglip",
-                ),
-          });
+          await processDistinctChunk(readyChunk.photos, ctx.signal);
         }
       },
     };
@@ -1675,143 +1556,16 @@ export async function runLayeredPipeline(
       }
     };
 
-    // Stage 5A (streamed): Fast Jersey OCR (Florence-2) — drains its dedicated queue
-    // ahead of Action so players are identified early.
-    const streamedJerseyOcrNode = createPreviewStageNode({
-      id: "jersey_ocr",
-      source: downstreamQueue,
-      previewStore,
-      prefetchBufferSize: 1,
-      lanes: 1,
-      processChunk: async (chunk, ctx) => {
-        let chunkAnalyzedCount = 0;
-        for (const item of chunk.items) {
-          await ctx.waitToDispatch();
-          const blob = item.previewBlob;
-          item.previewBlob = null;
-          if (
-            ocrHasStopped() ||
-            jerseyOcrAttemptedIds.has(item.photo.id) ||
-            !needsJerseyRead(item.photo, portfolioConfig.minSharpnessGate)
-          ) {
-            jerseyOcrStreamRetracted += 1;
-            emitProgress({
-              ...(distinctDone ? { phase: "layer3_jersey_ocr" as const } : {}),
-              ...jerseyOcrStreamCounts(),
-            });
-            continue;
-          }
-          jerseyOcrAttemptedIds.add(item.photo.id);
-          const hadVlmAnalyzed = Boolean(item.photo.layer3?.vlmAnalyzed);
-          const attempted = await analyzeWithModel(item.photo, "jersey_ocr", blob, ctx.signal);
-          throwIfAborted(ctx.signal);
-          if (attempted) {
-            jerseyOcrStreamCompleted += 1;
-            chunkAnalyzedCount += 1;
-            if (!hadVlmAnalyzed && item.photo.layer3?.vlmAnalyzed) {
-              jerseyOcrResolvedCount += 1;
-            }
-            const liveOcrTotal = Math.max(
-              jerseyOcrStreamCompleted,
-              jerseyOcrStreamQueued - jerseyOcrStreamRetracted,
-            );
-            emitProgress(
-              {
-                ...(distinctDone
-                  ? {
-                      phase: "layer3_jersey_ocr" as const,
-                      message: `Fast jersey OCR: ${jerseyOcrStreamCompleted.toLocaleString()} / ${liveOcrTotal.toLocaleString()}`,
-                    }
-                  : {}),
-                ...jerseyOcrStreamCounts(),
-                modelDownloadPercent: null,
-                activeModelLabel: null,
-              },
-              distinctDone ? ctx.speedMeter.add(jerseyOcrStreamCompleted) : undefined,
-            );
-          } else {
-            jerseyOcrStreamRetracted += 1;
-            emitProgress({
-              ...(distinctDone ? { phase: "layer3_jersey_ocr" as const } : {}),
-              ...jerseyOcrStreamCounts(),
-            });
-          }
-          if (pauseController.isPaused()) await ctx.waitToDispatch();
-          await coordinator.maybeFlushCheckpoints();
-        }
-        if (chunkAnalyzedCount > 0) {
-          propagateIdentitiesForChunk();
-        }
-      },
-    });
-
-    // Stage 5B (streamed when OCR is disabled): Action Scoring (SigLIP) — drains its
-    // dedicated queue with 1-chunk-ahead preview prefetching.
-    const streamedActionNode = createPreviewStageNode({
-      id: "action",
-      source: downstreamQueue,
-      previewStore,
-      prefetchBufferSize: 1,
-      lanes: 1,
-      processChunk: async (chunk, ctx) => {
-        for (const item of chunk.items) {
-          await ctx.waitToDispatch();
-          const blob = item.previewBlob;
-          item.previewBlob = null;
-          if (item.photo.layer3?.siglipActionScore != null) continue;
-          const hadActionScore = item.photo.layer3?.siglipActionScore != null;
-          const attempted = await analyzeWithModel(item.photo, "siglip", blob, ctx.signal);
-          throwIfAborted(ctx.signal);
-          if (attempted) {
-            actionStreamCompleted += 1;
-            if (!hadActionScore && item.photo.layer3?.siglipActionScore != null) {
-              layer3SurvivorsCount += 1;
-            }
-            const liveActionTotal = Math.max(
-              actionStreamCompleted,
-              actionStreamQueued - actionStreamRetracted,
-            );
-            emitProgress(
-              {
-                ...(distinctDone
-                  ? {
-                      phase: "layer3_siglip" as const,
-                      message: withModelProblem(
-                        `Scoring action and portraits: ${actionStreamCompleted.toLocaleString()} / ${liveActionTotal.toLocaleString()}`,
-                        "siglip",
-                      ),
-                    }
-                  : {}),
-                ...actionStreamCounts(),
-                modelDownloadPercent: null,
-                activeModelLabel: null,
-              },
-              distinctDone ? ctx.speedMeter.add(actionStreamCompleted) : undefined,
-            );
-          } else {
-            actionStreamRetracted += 1;
-            emitProgress({
-              ...(distinctDone ? { phase: "layer3_siglip" as const } : {}),
-              ...actionStreamCounts(),
-            });
-          }
-          if (pauseController.isPaused()) await ctx.waitToDispatch();
-          await coordinator.maybeFlushCheckpoints();
-        }
-      },
-    });
-
     await runPhaseGraph(
       [
         captureStage,
         poseStage,
         playerSharpStage,
         distinctStage,
-        ocrEnabled ? streamedJerseyOcrNode : streamedActionNode,
       ],
       coordinator,
       {
-        channels: [poseQueue, playerSharpQueue, distinctQueue, downstreamQueue],
+        channels: [poseQueue, playerSharpQueue, distinctQueue],
       },
     );
 
@@ -1878,7 +1632,6 @@ export async function runLayeredPipeline(
       distinctTotal: getDistinctCompleted(),
       distinctSurvivors,
       distinctDuplicates,
-      ...jerseyOcrStreamCounts(),
       selectedCount: afterBursts.selectedPhotos.length,
       message: `Found ${workingPhotos.filter((p) => p.isBurstLeader).length.toLocaleString()} bursts`,
     });
@@ -1902,6 +1655,7 @@ export async function runLayeredPipeline(
       const offset = Math.max(0, Math.floor(doneOffset));
       let total = offset + chunks.reduce((sum, chunk) => sum + chunk.items.length, 0);
       let done = offset;
+      let passAnalyzedCount = 0;
       let stoppedEarly = false;
       const modelStopped = () =>
         (model === "vlm" && vlmHasStopped()) || (model === "jersey_ocr" && ocrHasStopped());
@@ -1994,6 +1748,7 @@ export async function runLayeredPipeline(
             }
             done += 1;
             chunkAnalyzedCount += 1;
+            passAnalyzedCount += 1;
             if (model === "siglip" && !hadActionScore && item.photo.layer3?.siglipActionScore != null) {
               layer3SurvivorsCount += 1;
             }
@@ -2009,12 +1764,15 @@ export async function runLayeredPipeline(
               }
             }
           }
-          if ((model === "vlm" || model === "jersey_ocr") && chunkAnalyzedCount > 0) {
+          if (model === "vlm" && chunkAnalyzedCount > 0) {
             propagateIdentitiesForChunk();
           }
           await coordinator.flushCheckpoints();
         },
         onAfterDrain: async () => {
+          if (model === "jersey_ocr" && passAnalyzedCount > 0) {
+            propagateIdentitiesForChunk();
+          }
           if (!stoppedEarly && modelStopped() && done < total) {
             if (model === "vlm") unread += total - done;
             stoppedEarly = true;
@@ -2031,26 +1789,16 @@ export async function runLayeredPipeline(
       return done;
     };
 
-    // Phase 5A: Trailing Fast Jersey OCR (Florence-2) — finishes any remaining
-    // distinct survivors before Action scoring begins.
+    // Phase 5A: Fast Jersey OCR (Florence-2) — runs exclusively on WebGPU after
+    // Pose & Eyes and Distinct finish, ahead of Action scoring.
     if (ocrEnabled && !ocrHasStopped()) {
-      const alreadyAttemptedOcrNonPicks = workingPhotos.filter(
-        (photo) =>
-          photo.operatorDecision !== "reject" &&
-          photo.operatorDecision !== "pick" &&
-          jerseyOcrAttemptedIds.has(photo.id),
-      ).length;
       const jerseyOcrChunks = groupDistinctOutputsForJerseyOcr(
         workingPhotos,
         pipelineConfig,
         portfolioConfig,
         JERSEY_CHUNK_SIZE,
-        jerseyOcrAttemptedIds.size > 0 || reconciledSurvivorIds.size > 0
-          ? {
-              alreadyAttemptedNonPicks: alreadyAttemptedOcrNonPicks,
-              alreadyAttemptedIds: jerseyOcrAttemptedIds,
-              priorityPhotoIds: reconciledSurvivorIds,
-            }
+        reconciledSurvivorIds.size > 0
+          ? { priorityPhotoIds: reconciledSurvivorIds }
           : undefined,
       );
       if (jerseyOcrChunks.length > 0) {
@@ -2060,20 +1808,7 @@ export async function runLayeredPipeline(
           "layer3_jersey_ocr",
           jerseyOcrChunks,
           "Reading jersey numbers",
-          undefined,
-          jerseyOcrStreamCompleted,
         );
-      } else if (jerseyOcrStreamCompleted > 0) {
-        emitProgress({
-          phase: "layer3_jersey_ocr",
-          jerseyOcrCompleted: jerseyOcrStreamCompleted,
-          jerseyOcrTotal: jerseyOcrStreamCompleted,
-          jerseyOcrPlannedTotal: jerseyOcrStreamCompleted,
-          jerseyOcrResolved: jerseyOcrResolvedCount,
-          modelDownloadPercent: null,
-          activeModelLabel: null,
-          message: `Reading jersey numbers: ${jerseyOcrStreamCompleted.toLocaleString()} / ${jerseyOcrStreamCompleted.toLocaleString()}`,
-        });
       }
       throwIfAborted(signal);
     }
@@ -2090,12 +1825,11 @@ export async function runLayeredPipeline(
       pipelineConfig,
       portfolioConfig,
       ACTION_CHUNK_SIZE,
-      actionStreamCompleted > 0 || reconciledSurvivorIds.size > 0
+      alreadyScoredNonPicks > 0 || reconciledSurvivorIds.size > 0
         ? { alreadyScoredNonPicks, priorityPhotoIds: reconciledSurvivorIds }
         : undefined,
     );
 
-    const actionDoneOffset = Math.max(actionStreamCompleted, layer3SurvivorsCount);
     await runModelPass(
       "action",
       "siglip",
@@ -2103,7 +1837,7 @@ export async function runLayeredPipeline(
       actionChunks,
       "Scoring action and portraits",
       undefined,
-      actionDoneOffset,
+      layer3SurvivorsCount,
     );
     throwIfAborted(signal);
 

@@ -370,6 +370,18 @@ describe("ViTPose Stage-2 session lifecycle and refinement runner", () => {
     // 1 failed batch-2 attempt + 2 sequential batch-1 calls = 3 invocations
     expect(modelSpy).toHaveBeenCalledTimes(3);
 
+    // 3. Subsequent photos reuse the memoized static-batch-1 flag and skip the wasted batch-2 call
+    modelSpy.mockClear();
+    procSpy.mockClear();
+    const sequentialCached = await refineDetectionsWithVitPose(img, twoPlayers, {
+      modelId: DEFAULT_VITPOSE_REFINEMENT_MODEL_ID,
+      maxDetections: 2,
+    });
+    expect(sequentialCached.error).toBeNull();
+    expect(sequentialCached.refinedCount).toBe(2);
+    expect(modelSpy).toHaveBeenCalledTimes(2);
+    expect(procSpy.mock.calls.every(([arg]) => !Array.isArray(arg))).toBe(true);
+
     await unloadVitPoseRefinementSession();
     vi.unstubAllGlobals();
   });

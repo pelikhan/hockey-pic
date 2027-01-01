@@ -3,6 +3,8 @@ import {
   AutoModel,
   AutoModelForImageTextToText,
   AutoProcessor,
+  AutoTokenizer,
+  Florence2ForConditionalGeneration,
   RawImage,
   env,
 } from "@huggingface/transformers";
@@ -34,6 +36,7 @@ import {
   configureTransformersEnv,
   decodePoseModelOutputs,
   probeWebGpuCapabilities,
+  runJerseyOcrInference,
   runPoseInference,
   runSiglipZeroShot,
   runVlmInference,
@@ -2107,6 +2110,108 @@ describe("Inference stack environment & worker protocol", () => {
       expect(res.vlmAnalyzed).toBe(true);
       expect(poseDispose).toHaveBeenCalledTimes(1);
       expect(vlmModelSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      await probeWebGpuCapabilities();
+      await unloadAllModels();
+    }
+  });
+
+  it("evicts resident Pose and retries WebGPU instead of silently falling back to CPU/WASM when loading Florence-2 Jersey OCR", async () => {
+    await unloadAllModels();
+    vi.stubGlobal("navigator", {
+      gpu: {
+        requestAdapter: vi.fn().mockResolvedValue({
+          features: new Set(["shader-f16"]),
+          limits: { maxBufferSize: 4 * 1024 ** 3 },
+        }),
+      },
+    });
+    await probeWebGpuCapabilities();
+
+    const fakeImg = new RawImage(
+      new Uint8ClampedArray(64 * 64 * 3).fill(120),
+      64,
+      64,
+      3,
+    );
+    vi.spyOn(RawImage, "fromBlob").mockResolvedValue(fakeImg);
+
+    const poseDispose = vi.fn().mockResolvedValue(undefined);
+    const florenceDispose = vi.fn().mockResolvedValue(undefined);
+    const fakePoseProcessor = vi.fn().mockResolvedValue({
+      pixel_values: { dims: [1, 3, 640, 640] },
+      reshaped_input_sizes: [[640, 640]],
+      original_sizes: [[64, 64]],
+    });
+    const fakeFlorenceProcessor = Object.assign(
+      vi.fn().mockResolvedValue({ pixel_values: { dims: [1, 3, 768, 768] } }),
+      {
+        construct_prompts: vi.fn().mockReturnValue(["<OCR_WITH_REGION>"]),
+        post_process_generation: vi.fn().mockReturnValue({
+          "<OCR_WITH_REGION>": {
+            labels: ["</s>14"],
+            quad_boxes: [[10, 10, 30, 10, 30, 30, 10, 30]],
+          },
+        }),
+      },
+    );
+    const fakeFlorenceTokenizer = Object.assign(
+      vi.fn().mockReturnValue({ input_ids: { dims: [1, 4] } }),
+      {
+        batch_decode: vi.fn().mockReturnValue(["14"]),
+      },
+    );
+
+    vi.spyOn(AutoProcessor, "from_pretrained").mockImplementation(async (id) =>
+      String(id).includes("yolo")
+        ? (fakePoseProcessor as never)
+        : (fakeFlorenceProcessor as never),
+    );
+    vi.spyOn(AutoTokenizer, "from_pretrained").mockResolvedValue(
+      fakeFlorenceTokenizer as never,
+    );
+    vi.spyOn(AutoModel, "from_pretrained").mockResolvedValue(
+      Object.assign(
+        vi.fn().mockResolvedValue({
+          output0: { dims: [1, 56, 1], data: new Float32Array(56) },
+        }),
+        { dispose: poseDispose, sessions: { model: { inputNames: ["images"] } } },
+      ) as never,
+    );
+
+    const requestedDevices: string[] = [];
+    let florenceAttempt = 0;
+    const florenceSpy = vi
+      .spyOn(Florence2ForConditionalGeneration, "from_pretrained")
+      .mockImplementation(async (_id, opts) => {
+        florenceAttempt += 1;
+        requestedDevices.push(String(opts?.device ?? "unknown"));
+        if (florenceAttempt === 1) {
+          throw new Error("WebGPU buffer allocation failed");
+        }
+        return {
+          generate: vi.fn().mockResolvedValue({ dims: [1, 4] }),
+          dispose: florenceDispose,
+        } as never;
+      });
+
+    const blob = new Blob([new Uint8Array([1, 2, 3])]);
+    try {
+      await runPoseInference(blob, "Xenova/yolov8n-pose");
+      const ocr = await runJerseyOcrInference(
+        blob,
+        { x1: 0.25, y1: 0.3, x2: 0.55, y2: 0.6 },
+        null,
+        { ...DEFAULT_PIPELINE_CONFIG, targetTeamName: "Northstars" },
+        [{ jerseyNumber: "14", playerName: "Skater 14", team: "Northstars" }],
+      );
+      expect(poseDispose).toHaveBeenCalledTimes(1);
+      expect(florenceSpy).toHaveBeenCalledTimes(2);
+      // Both attempts must target WebGPU — never silently falling back to CPU/WASM while Pose occupied VRAM.
+      expect(requestedDevices).toEqual(["webgpu", "webgpu"]);
+      expect(ocr.semantic.detectedPlayers.some((p) => p.jerseyNumber === "14")).toBe(true);
     } finally {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();

@@ -1027,6 +1027,7 @@ async function loadVisionSessionOnce(
   stage: VisionStage,
   modelId: string,
   onProgress?: ModelProgressCallback,
+  allowCpuFallback = true,
 ): Promise<VisionModelSession> {
   const caps = await getCapabilities();
   const progress_callback = createProgressBridge(modelId, onProgress);
@@ -1038,6 +1039,7 @@ async function loadVisionSessionOnce(
 
   if (caps.webgpuAvailable) {
     const preferredDtype = stage === "pose" && caps.fp16Supported ? "fp16" : "fp32";
+    let webgpuErr: unknown;
     try {
       const model = await Model.from_pretrained(modelId, {
         device: "webgpu",
@@ -1045,7 +1047,8 @@ async function loadVisionSessionOnce(
         progress_callback,
       });
       return { modelId, device: "webgpu", model, processor };
-    } catch {
+    } catch (err) {
+      webgpuErr = err;
       if (preferredDtype === "fp16") {
         try {
           const model = await Model.from_pretrained(modelId, {
@@ -1054,11 +1057,13 @@ async function loadVisionSessionOnce(
             progress_callback,
           });
           return { modelId, device: "webgpu", model, processor };
-        } catch {
-          // Fall through to WASM
+        } catch (fp32Err) {
+          webgpuErr = fp32Err;
         }
       }
-      // Fall through to WASM
+      // If another GPU model is still resident, let the caller evict it and retry WebGPU
+      // before silently degrading to CPU/WASM.
+      if (!allowCpuFallback) throw webgpuErr;
     }
   }
 
@@ -1094,14 +1099,14 @@ async function ensureVisionSession(
   await unloadVisionSession(stage);
 
   try {
-    const load = () => loadVisionSessionOnce(stage, modelId, onProgress);
+    const canEvictOthers = hasOtherResidentSessions(stage);
     let session: VisionModelSession;
     try {
-      session = await load();
+      session = await loadVisionSessionOnce(stage, modelId, onProgress, !canEvictOthers);
     } catch (err) {
-      if (!hasOtherResidentSessions(stage) || isLikelyNetworkOrNotFoundError(err)) throw err;
+      if (!canEvictOthers || isLikelyNetworkOrNotFoundError(err)) throw err;
       await unloadOtherSessions(stage);
-      session = await load();
+      session = await loadVisionSessionOnce(stage, modelId, onProgress, true);
     }
     visionSessions[stage] = session;
     return session;
@@ -1300,6 +1305,7 @@ export async function buildCachedSiglipTextBank(
 async function loadSiglipSessionOnce(
   modelId: string,
   onProgress?: ModelProgressCallback,
+  allowCpuFallback = true,
 ): Promise<SiglipModelSession> {
   const caps = await getCapabilities();
   const progress_callback = createProgressBridge(modelId, onProgress);
@@ -1318,7 +1324,8 @@ async function loadSiglipSessionOnce(
       capSiglipTokenizerLength(classifier);
       const fastTextBank = await buildCachedSiglipTextBank(classifier);
       return { modelId, device: "webgpu", classifier, fastTextBank };
-    } catch {
+    } catch (err) {
+      if (!allowCpuFallback) throw err;
       // Fall through to CPU/WASM
     }
   }
@@ -1361,17 +1368,18 @@ async function ensureSiglipSession(
 
   await unloadSiglipSession();
 
+  const canEvictOthers = hasOtherResidentSessions("siglip");
   try {
-    siglipSession = await loadSiglipSessionOnce(modelId, onProgress);
+    siglipSession = await loadSiglipSessionOnce(modelId, onProgress, !canEvictOthers);
     return siglipSession;
   } catch (err) {
     if (
-      hasOtherResidentSessions("siglip") &&
+      canEvictOthers &&
       !isLikelyNetworkOrNotFoundError(err)
     ) {
       await unloadOtherSessions("siglip");
       try {
-        siglipSession = await loadSiglipSessionOnce(modelId, onProgress);
+        siglipSession = await loadSiglipSessionOnce(modelId, onProgress, true);
         return siglipSession;
       } catch (retryErr) {
         const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
@@ -1390,6 +1398,7 @@ async function ensureSiglipSession(
 async function loadJerseyOcrSessionOnce(
   modelId: string,
   onProgress?: ModelProgressCallback,
+  allowCpuFallback = true,
 ): Promise<JerseyOcrModelSession> {
   const caps = await getCapabilities();
   const progress_callback = createProgressBridge(modelId, onProgress);
@@ -1415,7 +1424,8 @@ async function loadJerseyOcrSessionOnce(
           progress_callback,
         });
         return { kind: "florence2", modelId, device: "webgpu", model, processor, tokenizer };
-      } catch {
+      } catch (err) {
+        if (!allowCpuFallback) throw err;
         // Fall through to CPU/WASM
       }
     }
@@ -1453,7 +1463,8 @@ async function loadJerseyOcrSessionOnce(
         progress_callback,
       });
       return { kind: "image_to_text", modelId, device: "webgpu", recognizer };
-    } catch {
+    } catch (err) {
+      if (!allowCpuFallback) throw err;
       // Fall through to CPU/WASM
     }
   }
@@ -1489,17 +1500,18 @@ async function ensureJerseyOcrSession(
 
   await unloadJerseyOcrSession();
 
+  const canEvictOthers = hasOtherResidentSessions("jersey_ocr");
   try {
-    jerseyOcrSession = await loadJerseyOcrSessionOnce(modelId, onProgress);
+    jerseyOcrSession = await loadJerseyOcrSessionOnce(modelId, onProgress, !canEvictOthers);
     return jerseyOcrSession;
   } catch (err) {
     if (
-      hasOtherResidentSessions("jersey_ocr") &&
+      canEvictOthers &&
       !isLikelyNetworkOrNotFoundError(err)
     ) {
       await unloadOtherSessions("jersey_ocr");
       try {
-        jerseyOcrSession = await loadJerseyOcrSessionOnce(modelId, onProgress);
+        jerseyOcrSession = await loadJerseyOcrSessionOnce(modelId, onProgress, true);
         return jerseyOcrSession;
       } catch (retryErr) {
         const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);

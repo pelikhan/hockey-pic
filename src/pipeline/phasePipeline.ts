@@ -4,6 +4,7 @@ import {
   loadAnalysisPreview,
   loadPhotoThumbnail,
   saveAnalysisPreview,
+  savePhotoPreviews,
   savePhotoThumbnail,
 } from "../lib/storage";
 import { SpeedMeter } from "../lib/timeForecast";
@@ -326,10 +327,21 @@ export class PreviewPipelineStore {
     thumbnailBlob: Blob,
     previewBlob: Blob,
   ): Promise<void> {
-    await Promise.all([
-      this.saveThumbnail(photoId, thumbnailBlob),
-      this.savePreview(photoId, previewBlob),
-    ]);
+    writeLruBlob(
+      this.memoryBlobs?.thumbnails,
+      photoId,
+      thumbnailBlob,
+      MAX_MEMORY_THUMBNAILS,
+    );
+    writeLruBlob(
+      this.memoryBlobs?.previews,
+      photoId,
+      previewBlob,
+      MAX_MEMORY_PREVIEWS,
+    );
+    if (this.persistToIdb) {
+      await savePhotoPreviews(photoId, thumbnailBlob, previewBlob).catch(() => {});
+    }
   }
 
   async loadThumbnail(photoId: string, fileNameHint?: string): Promise<Blob | null> {
