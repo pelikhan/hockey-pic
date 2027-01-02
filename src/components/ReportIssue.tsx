@@ -5,9 +5,21 @@ import { ModalDialog } from "./ModalDialog";
 
 export const GITHUB_REPO_URL = "https://github.com/pelikhan/hockey-pic";
 
-type ReportContext = Pick<PipelineProgress, "phase" | "modelFailures" | "modelLoads"> & {
+type ReportContext = Pick<PipelineProgress, "phase" | "modelFailures" | "modelLoads" | "jerseyReader" | "burstIdentity"> & {
   report: PlatformGateReport | null;
 };
+
+function jerseyFailureReason(reason: string | undefined): string {
+  switch (reason) {
+    case "The WebGPU jersey model could not load.":
+    case "The jersey reader timed out.":
+    case "The jersey reader became unavailable.":
+    case "Several photos could not be read.":
+      return reason;
+    default:
+      return "Jersey reading could not finish.";
+  }
+}
 
 // Never put arbitrary exception text, paths or URLs in a public issue.
 function failureCategory(reason: string): string {
@@ -26,7 +38,7 @@ function failureCategory(reason: string): string {
   return "Inference failed";
 }
 
-export function issueDiagnostics({ report, phase, modelFailures, modelLoads }: ReportContext) {
+export function issueDiagnostics({ report, phase, modelFailures, modelLoads, jerseyReader, burstIdentity }: ReportContext) {
   const gpu = report?.webgpu;
   const browserVersion = /(?:Chrome|Edg)\/(\d+)/.exec(globalThis.navigator?.userAgent ?? "")?.[1];
   return [
@@ -38,10 +50,14 @@ export function issueDiagnostics({ report, phase, modelFailures, modelLoads }: R
     ...Object.values(modelLoads ?? {}).map(load =>
       `${load.stage === "jersey_reader" ? "Jersey reader" : "Action"} load: ${load.state}, ${load.precision}, attempt ${load.attempt}, ${load.filesLoaded}/${load.filesStarted} files, ${load.elapsedMs} ms`),
     modelFailures?.siglip && `Action: ${failureCategory(modelFailures.siglip)}`,
+    jerseyReader?.status === "failed" && `Jersey reader: ${jerseyFailureReason(burstIdentity?.stoppedReason)} Checked ${jerseyReader.done}/${jerseyReader.total ?? "unknown"} photos.`,
   ].filter(Boolean).join("\n");
 }
 
-export function ReportIssue(context: ReportContext) {
+export function ReportIssue({ label = "Report an issue", className, ...context }: ReportContext & {
+  label?: string;
+  className?: string;
+}) {
   const [diagnostics, setDiagnostics] = useState("");
   const query = new URLSearchParams({
     title: "RinkRank: ",
@@ -51,11 +67,11 @@ export function ReportIssue(context: ReportContext) {
     <>
       <button
         type="button"
-        className={context.report?.allRequiredPassed === false ? "button button--default" : undefined}
+        className={className ?? (context.report?.allRequiredPassed === false ? "button button--default" : undefined)}
         aria-haspopup="dialog"
         onClick={() => setDiagnostics(issueDiagnostics(context))}
       >
-        Report an issue
+        {label}
       </button>
       {diagnostics && (
         <ModalDialog title="Report an issue" onClose={() => setDiagnostics("")}>

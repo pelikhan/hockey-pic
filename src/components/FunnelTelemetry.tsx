@@ -9,6 +9,7 @@ import {
   PauseCircle,
 } from "lucide-react";
 import type { BurstIdentitySummary, PhotoRecord, PipelineProgress } from "../types";
+import type { PlatformGateReport } from "../lib/platformGate";
 import {
   bucketByCaptureTime,
   DROPPED_EXPLANATIONS,
@@ -21,6 +22,7 @@ import {
 } from "./filterFunnel";
 import { PhotoImage } from "./PhotoImage";
 import { Tooltip } from "./Tooltip";
+import { ReportIssue } from "./ReportIssue";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
 import { formatClock, formatForecast, type TimeForecast } from "../lib/timeForecast";
 import {
@@ -35,6 +37,7 @@ import {
 
 export interface FunnelTelemetryProps {
   progress: PipelineProgress;
+  platformReport: PlatformGateReport | null;
   actions?: ReactNode;
   onPauseCapture: () => void;
   onResumeCapture: () => void;
@@ -133,6 +136,7 @@ function stepSeconds(step: FunnelStep, forecast: TimeForecast | null): number {
 
 export function FunnelTelemetry({
   progress: p,
+  platformReport,
   actions,
   onPauseCapture,
   onResumeCapture,
@@ -243,10 +247,15 @@ export function FunnelTelemetry({
             ) : null}
           </dl>
         )}
-        {(p.burstIdentityError || p.burstIdentity) && (
-          <p className="muted funnel__hint" data-testid="burst-identity-summary">
-            {p.burstIdentityError ?? (p.burstIdentity && formatBurstIdentity(p.burstIdentity))}
-          </p>
+        {(p.burstIdentityError || p.burstIdentity || p.jerseyReader?.status === "failed") && (
+          <div className="muted funnel__hint" data-testid="burst-identity-summary">
+            {p.burstIdentityError ?? (p.burstIdentity ? formatBurstIdentity(p.burstIdentity) : "Jersey reading could not finish. Ranking is unaffected.")}
+            {p.jerseyReader?.status === "failed" && (
+              <>{" "}<ReportIssue report={platformReport} phase={p.phase} modelFailures={p.modelFailures}
+                modelLoads={p.modelLoads} jerseyReader={p.jerseyReader} burstIdentity={p.burstIdentity}
+                label="View error details" className="text-button" /></>
+            )}
+          </div>
         )}
         {forecast?.isRough && (
           <p className="muted funnel__hint">

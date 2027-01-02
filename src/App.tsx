@@ -1829,6 +1829,8 @@ export function App() {
         phase={progress.phase}
         modelFailures={progress.modelFailures}
         modelLoads={progress.modelLoads}
+        jerseyReader={progress.jerseyReader}
+        burstIdentity={progress.burstIdentity}
         isSaving={isSaveBusy}
         photoCount={activeGamePhotos.length}
         hasSelectedFolder={sourceName !== null}
@@ -1937,6 +1939,7 @@ export function App() {
 
       <FunnelTelemetry
         progress={progress}
+        platformReport={platformReport}
         actions={
           <PipelineActions
             platformReport={platformReport}

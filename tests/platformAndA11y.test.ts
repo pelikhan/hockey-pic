@@ -209,6 +209,7 @@ describe("Funnel telemetry", () => {
     state: Partial<Pick<FunnelTelemetryProps, "actions" | "captureResumeQueued" | "captureResumeBlocked" | "forecast" | "gameCount" | "photos">> = {},
   ) => renderToStaticMarkup(createElement(FunnelTelemetry, {
     progress: { ...createInitialProgress(48), layer1Completed: 12, ...progress },
+    platformReport: null,
     onPauseCapture: vi.fn(), onResumeCapture: vi.fn(),
     captureResumeQueued: false, captureResumeBlocked: null,
     targetCount: 8, forecast: null, photos: [], recentPhotos: [],
@@ -272,6 +273,9 @@ describe("Funnel telemetry", () => {
     expect(skipped).toContain(">Skipped</span>");
     const failed = render({ phase: "layer3_siglip", jerseyReader: { status: "failed", done: 2, total: 5 } });
     expect(failed).toContain("2 of 5 photos checked · Stopped early");
+    expect(failed).toContain('aria-haspopup="dialog">View error details</button>');
+    expect(skipped).not.toContain("View error details");
+    expect(markup).not.toContain("View error details");
   });
 
   it("offers a separate Resume capture button only when capture was paused with unread photos", () => {
@@ -594,6 +598,24 @@ describe("PlatformGateModal", () => {
     expect(diagnostics).toContain("Action: Memory allocation failed");
     expect(diagnostics).toContain("shader-f16: true");
     expect(diagnostics).not.toMatch(/private|metal-3|photo\.jpg|secret/);
+  });
+
+  it("reports safe jersey failure details without exposing arbitrary error text", () => {
+    const context = {
+      report: null,
+      phase: "complete" as const,
+      jerseyReader: { status: "failed" as const, done: 2, total: 5 },
+      burstIdentity: { stoppedReason: "The jersey reader timed out." } as NonNullable<PipelineProgress["burstIdentity"]>,
+    };
+    expect(issueDiagnostics(context)).toContain("Jersey reader: The jersey reader timed out. Checked 2/5 photos.");
+    expect(issueDiagnostics({
+      ...context,
+      burstIdentity: { ...context.burstIdentity, stoppedReason: "/private/photo.jpg" },
+    })).toContain("Jersey reader: Jersey reading could not finish. Checked 2/5 photos.");
+    expect(issueDiagnostics({
+      ...context,
+      burstIdentity: { ...context.burstIdentity, stoppedReason: "/private/photo.jpg" },
+    })).not.toContain("/private/photo.jpg");
   });
 
   const render = (report: PlatformGateReport) =>
