@@ -4,6 +4,8 @@ import type {
   GroupSubjectSharpnessInput,
   InferenceWorkerRequest,
   InferenceWorkerResponse,
+  HockeyDetection,
+  HockeyDetectorModel,
   JerseyReadTarget,
   JerseyReadTargetResult,
   JerseyReaderFailure,
@@ -667,6 +669,21 @@ export class InferenceWorkerClient {
       signal,
     );
     return res.reads;
+  }
+
+  async runHockeyDetect(
+    photoId: string,
+    imageBlob: Blob,
+    model: HockeyDetectorModel,
+    signal?: AbortSignal,
+  ): Promise<HockeyDetection[]> {
+    const res = await this.send<
+      Extract<InferenceWorkerResponse, { type: "hockey_detect_result" }>
+    >(
+      (requestId) => ({ type: "run_hockey_detect", requestId, photoId, imageBlob, model }),
+      signal,
+    );
+    return res.detections;
   }
 
   async unloadModels(signal?: AbortSignal): Promise<void> {

@@ -5,6 +5,7 @@ import type {
 import {
   probeWebGpuCapabilities,
   type ModelProgressCallback,
+  runHockeyDetection,
   runJerseyReads,
   runPoseInference,
   runSiglipEmbeddings,
@@ -114,6 +115,18 @@ export async function handleInferenceWorkerRequest(
           photoId: request.photoId,
           ok: true,
           reads,
+        });
+        return;
+      }
+
+      case "run_hockey_detect": {
+        const detections = await runHockeyDetection(request.imageBlob, request.model, onProgress);
+        emit({
+          type: "hockey_detect_result",
+          requestId: request.requestId,
+          photoId: request.photoId,
+          ok: true,
+          detections,
         });
         return;
       }

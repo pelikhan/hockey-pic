@@ -1037,6 +1037,8 @@ export interface PhotoRecord {
    * Never feeds `matchedPlayers`, ranking, quotas or export metadata.
    */
   burstIdentity?: BurstIdentityShadow;
+  /** Experimental hockey detector boxes. Never feeds ranking, quotas or export metadata. */
+  hockeyDetections?: HockeyDetectionShadow;
   /** Non-face pose-based player estimate when jersey number is unreadable (null = evaluated/abstained, undefined = not yet evaluated). */
   poseInference?: PosePlayerInference | null;
   manualJerseyNumber: string | null;
@@ -1215,6 +1217,36 @@ export interface PipelineConfig {
   burstIdentityEnabled?: boolean;
   /** Local image-to-text model used by Burst Player Identification. */
   burstIdentityModelId?: string;
+  /**
+   * Optional Hockey-Vision ONNX detectors, none by default. Each runs alone on the shared
+   * inference worker after Player Sharp and before jersey reads, then is unloaded. Results
+   * are shadow evidence only; they never change ranking or export.
+   */
+  hockeyDetectors?: HockeyDetectorModel[];
+}
+
+export type HockeyDetectorId =
+  | "hockey-vision-puck"
+  | "hockey-vision-player"
+  | "hockey-vision-jersey-digits"
+  | "hockey-vision-rink"
+  | "hockey-vision-faceoff-dots";
+
+export interface HockeyDetectorModel {
+  id: HockeyDetectorId;
+  /** URL of the FP32 ONNX graph exported before TopK (see `scripts/export-hockey-onnx.py`). */
+  url: string;
+}
+
+export interface HockeyDetection {
+  label: string;
+  score: number;
+  box: BoundingBoxNormalized;
+}
+
+export interface HockeyDetectionShadow {
+  version: number;
+  models: Array<{ detectorId: HockeyDetectorId; url: string; detections: HockeyDetection[] }>;
 }
 
 export const SNOKING_ORGANIZATION = {
@@ -1291,6 +1323,7 @@ export interface PipelineProgress {
     | "scanning"
     | "layer2_pose"
     | "layer2_player_sharp"
+    | "hockey_detect"
     | "burst_identity"
     | "grouping_bursts"
     | "layer3_siglip"
@@ -1340,6 +1373,8 @@ export interface PipelineProgress {
   burstIdentity?: BurstIdentitySummary;
   /** User-facing reason when jersey reading could not produce a result. */
   burstIdentityError?: string;
+  /** Set when an optional hockey detector could not finish. Ranking is unaffected. */
+  hockeyDetectError?: string;
   startedAtMs: number | null;
   elapsedMs: number;
   errorDetail?: string;
@@ -1641,6 +1676,13 @@ export type InferenceWorkerRequest =
       targets: JerseyReadTarget[];
     }
   | {
+      type: "run_hockey_detect";
+      requestId: string;
+      photoId: string;
+      imageBlob: Blob;
+      model: HockeyDetectorModel;
+    }
+  | {
       type: "unload_models";
       requestId: string;
     };
@@ -1694,6 +1736,13 @@ export type InferenceWorkerResponse =
       photoId: string;
       ok: true;
       reads: JerseyReadTargetResult[];
+    }
+  | {
+      type: "hockey_detect_result";
+      requestId: string;
+      photoId: string;
+      ok: true;
+      detections: HockeyDetection[];
     }
   | {
       type: "unload_result";

@@ -63,7 +63,7 @@ export function forecastRun({
   const at = isBeforeRun ? 0
     : activePhase === "layer3_siglip" && p.semanticPass === "panoramic_verify"
       ? order.indexOf("grouping_bursts")
-      : activePhase === "burst_identity"
+      : activePhase === "burst_identity" || activePhase === "hockey_detect"
         ? order.indexOf("layer2_player_sharp")
         : order.indexOf(activePhase);
   if (at < 0 || photos.length === 0) return null;

@@ -4,6 +4,7 @@ import {
   DEFAULT_PIPELINE_CONFIG,
   DEFAULT_PORTFOLIO_CONFIG,
   DEFAULT_SCORING_WEIGHTS,
+  type HockeyDetectorModel,
   type InferenceWorkerRequest,
   type InferenceWorkerResponse,
   type Keypoint2D,
@@ -510,6 +511,82 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(summary(missing.ranked)).toEqual(summary(off.ranked));
   });
 
+  it("runs optional hockey detectors alone between Pose and jersey reads without changing ranking", async () => {
+    const puck: HockeyDetectorModel = { id: "hockey-vision-puck", url: "/models/puck.onnx" };
+    const player: HockeyDetectorModel = { id: "hockey-vision-player", url: "/models/player.onnx" };
+    const runWith = async (hockeyDetectors: HockeyDetectorModel[]) => {
+      const params = await syntheticRun(6);
+      const gpuOrder: string[] = [];
+      const phases: PipelineProgress["phase"][] = [];
+      let playerRequests = 0;
+      let lastProgress: PipelineProgress | null = null;
+      const ranked = await runLayeredPipeline({
+        ...params,
+        pipelineConfig: { ...params.pipelineConfig, hockeyDetectors },
+        onProgress: (progress) => {
+          lastProgress = progress;
+          if (phases.at(-1) !== progress.phase) phases.push(progress.phase);
+        },
+        hooks: {
+          ...params.hooks,
+          createInferenceWorker: () => {
+            const worker = createFakeInferenceWorker([{ x: 0.4, y: 0.2, score: 0.9 }]);
+            return intercept(worker, (req, send) => {
+              const label = req.type === "run_hockey_detect" ? `${req.type}:${req.model.id}` : req.type;
+              if (gpuOrder.at(-1) !== label) gpuOrder.push(label);
+              if (req.type !== "run_hockey_detect") return send();
+              if (req.model.id === player.id) playerRequests += 1;
+              queueMicrotask(() => worker.onmessage?.({
+                data: req.model.id === player.id
+                  ? { type: "worker_error", requestId: req.requestId, photoId: req.photoId, ok: false,
+                      error: "Graph needs CPU placement" }
+                  : { type: "hockey_detect_result", requestId: req.requestId, photoId: req.photoId, ok: true,
+                      detections: [{ label: "puck", score: 0.8, box: { x1: 0.4, y1: 0.4, x2: 0.42, y2: 0.42 } }] },
+              }));
+            });
+          },
+        },
+      });
+      return { ranked, gpuOrder, phases, playerRequests, lastProgress: lastProgress as PipelineProgress | null };
+    };
+
+    const off = await runWith([]);
+    const on = await runWith([puck, player]);
+
+    expect(off.gpuOrder.some((type) => type.startsWith("run_hockey_detect"))).toBe(false);
+    expect(off.ranked.photos.every((photo) => photo.hockeyDetections === undefined)).toBe(true);
+
+    // Pose drains and is released, each detector runs alone and is released, then the jersey reader and SigLIP.
+    const puckAt = on.gpuOrder.indexOf(`run_hockey_detect:${puck.id}`);
+    const playerAt = on.gpuOrder.indexOf(`run_hockey_detect:${player.id}`);
+    expect(puckAt).toBeGreaterThan(on.gpuOrder.lastIndexOf("run_layer2_pose"));
+    expect(on.gpuOrder.slice(puckAt - 1, playerAt + 1)).toEqual([
+      "unload_models", `run_hockey_detect:${puck.id}`, "unload_models", `run_hockey_detect:${player.id}`,
+    ]);
+    const later = on.gpuOrder.slice(playerAt + 1);
+    expect(later).toContain("run_layer3_siglip");
+    expect(later.some((type) => type.startsWith("run_hockey_detect") || type === "run_layer2_pose")).toBe(false);
+    expect(on.phases.indexOf("hockey_detect")).toBeGreaterThan(on.phases.indexOf("layer2_player_sharp"));
+    expect(on.phases.indexOf("hockey_detect")).toBeLessThan(on.phases.indexOf("layer3_siglip"));
+
+    // A failing detector stops after one photo, reports the failure and never blocks the run.
+    expect(on.playerRequests).toBe(1);
+    expect(on.lastProgress).toMatchObject({
+      phase: "complete",
+      hockeyDetectError: `The ${player.id} detector could not finish. Ranking is unaffected.`,
+    });
+    const detected = on.ranked.photos.filter((photo) => photo.hockeyDetections);
+    expect(detected.length).toBeGreaterThan(0);
+    for (const photo of detected) {
+      expect(photo.hockeyDetections!.models.map((entry) => entry.detectorId)).toEqual([puck.id]);
+    }
+
+    const summary = (ranked: typeof on.ranked) => ranked.photos
+      .map((p) => [p.id, p.finalScore, p.globalRank, p.selectedForGame, p.stageStatus, p.matchedPlayers.length])
+      .sort();
+    expect(summary(on.ranked)).toEqual(summary(off.ranked));
+  });
+
   it.runIf(process.env.HOCKEY_PIC_BENCH)("benchmarks synthetic worker scheduling", async () => {
     const delayed = (worker: WorkerLike) => intercept(worker, (req, send) => {
       const ms = req.type === "analyze_file"
@@ -521,6 +598,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
             run_layer3_siglip: 3,
             run_siglip_embeddings: 3,
             run_jersey_reads: 3,
+            run_hockey_detect: 3,
             check_capabilities: 0,
             unload_models: 0,
           }[req.type];

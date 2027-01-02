@@ -38,6 +38,8 @@ See [`specs/pipeline-and-eval.md`](../specs/pipeline-and-eval.md) for the full 4
 
 [`evaluation/hockey-models.json`](../evaluation/hockey-models.json) pins verified checkpoints and records tensor contracts and hardware measurements. Null metrics mean **not measured**, not zero.
 
+`src/lib/hockeyDetector.ts` letterboxes previews like Ultralytics and decodes Hockey-Vision's YOLO26 one-to-one outputs with the same TopK selection order. It does not apply NMS; the one-to-one head is NMS-free. Studio runs these graphs in the optional `hockey_detect` phase when `pipelineConfig.hockeyDetectors` lists `{ id, url }` entries for exported graphs (see [architecture](../docs/architecture.md)). The unit tests in `tests/hockeyDetector.test.ts` do not replace native candidate parity or labeled-photo accuracy evaluation.
+
 Generate the comparison, or benchmark local ONNX graphs in installed Chrome:
 
 ```sh

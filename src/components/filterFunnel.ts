@@ -100,6 +100,7 @@ export function currentStepIndex(p: PipelineProgress): number {
       return 1;
     case "layer2_player_sharp":
       return 2;
+    case "hockey_detect":
     case "burst_identity":
       return 3;
     case "layer3_siglip":

@@ -66,6 +66,7 @@ const PHASE_LABELS: Record<PipelineProgress["phase"], string> = {
   scanning: "Reading the card",
   layer2_pose: "Finding poses and eyes",
   layer2_player_sharp: "Checking player sharpness",
+  hockey_detect: "Running hockey detectors",
   burst_identity: "Reading jerseys in bursts",
   grouping_bursts: "Grouping bursts",
   layer3_siglip: "Scoring action",
@@ -242,6 +243,9 @@ export function FunnelTelemetry({
               </div>
             ) : null}
           </dl>
+        )}
+        {p.hockeyDetectError && (
+          <p className="muted funnel__hint" data-testid="hockey-detect-error">{p.hockeyDetectError}</p>
         )}
         {(p.burstIdentityError || p.burstIdentity) && (
           <p className="muted funnel__hint" data-testid="burst-identity-summary">

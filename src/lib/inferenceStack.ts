@@ -15,8 +15,11 @@ import {
   type ZeroShotImageClassificationPipeline,
 } from "@huggingface/transformers";
 
+import type { InferenceSession as OrtSession } from "onnxruntime-web";
 import type {
   BoundingBoxNormalized,
+  HockeyDetection,
+  HockeyDetectorModel,
   JerseyReadTarget,
   JerseyReadTargetResult,
   Layer2PoseAnalysis,
@@ -48,6 +51,11 @@ import { computeLayer1MetricsFromRgba, decodeBlobToRgba } from "./imageMetrics";
 import { createModelCache } from "./modelCache";
 import { MODEL_DB_NAME } from "../pipeline/storageNamespace";
 import { createCropDecoder, readJerseyTargets } from "./jerseyReader";
+import {
+  decodeHockeyDetections,
+  HOCKEY_DETECTOR_INPUT_SIZE,
+  letterboxRgba,
+} from "./hockeyDetector";
 
 /**
  * Configure ONNX Runtime / Transformers.js for static hosting (e.g. GitHub Pages)
@@ -315,12 +323,19 @@ interface JerseyReaderSession {
 }
 
 type VisionStage = "pose" | "encoder";
-type ModelStage = VisionStage | "siglip" | "jersey_reader";
+type ModelStage = VisionStage | "siglip" | "jersey_reader" | "hockey_detector";
+
+interface HockeyDetectorSession {
+  url: string;
+  ort: typeof import("onnxruntime-web/webgpu");
+  session: OrtSession;
+}
 
 let cachedCapabilities: WebGpuCapabilityReport | null = null;
 const visionSessions: Partial<Record<VisionStage, VisionModelSession>> = {};
 let siglipSession: SiglipModelSession | null = null;
 let jerseyReaderSession: JerseyReaderSession | null = null;
+let hockeyDetectorSession: HockeyDetectorSession | null = null;
 const failedModelLoads = new Map<string, string>();
 
 function modelFailureKey(stage: ModelStage, modelId: string): string {
@@ -332,7 +347,8 @@ function hasOtherResidentSessions(stage: ModelStage): boolean {
     (stage !== "encoder" && visionSessions.encoder) ||
     (stage !== "pose" && (visionSessions.pose || hasActiveVitPoseRefinementSession())) ||
     (stage !== "siglip" && siglipSession) ||
-    (stage !== "jersey_reader" && jerseyReaderSession),
+    (stage !== "jersey_reader" && jerseyReaderSession) ||
+    (stage !== "hockey_detector" && hockeyDetectorSession),
   );
 }
 
@@ -351,6 +367,7 @@ async function unloadOtherSessions(stage: ModelStage): Promise<void> {
   }
   if (stage !== "siglip") await unloadSiglipSession();
   if (stage !== "jersey_reader") await unloadJerseyReaderSession();
+  if (stage !== "hockey_detector") await unloadHockeyDetectorSession();
 }
 
 // Serializes model residency transitions and GPU session execution
@@ -487,6 +504,17 @@ async function unloadJerseyReaderSession(): Promise<void> {
   await current.recognizer.dispose();
 }
 
+async function unloadHockeyDetectorSession(): Promise<void> {
+  if (!hockeyDetectorSession) return;
+  const current = hockeyDetectorSession;
+  hockeyDetectorSession = null;
+  try {
+    await current.session.release();
+  } catch {
+    // Ignore session disposal errors
+  }
+}
+
 /**
  * Releases all resident WebGPU / WASM ONNX inference sessions to free unified memory.
  */
@@ -499,6 +527,7 @@ export async function unloadAllModels(): Promise<void> {
       unloadVisionSession("encoder"),
       unloadSiglipSession(),
       unloadJerseyReaderSession(),
+      unloadHockeyDetectorSession(),
     ]);
   });
 }
@@ -1304,6 +1333,91 @@ export async function runJerseyReads(
       throw new JerseyReaderUnavailableError("model_load_failed", err);
     });
     return readJerseyTargets(rgbaPixels(image), image.width, image.height, targets, createCropDecoder(session.recognizer));
+  });
+}
+
+async function fetchHockeyDetectorGraph(url: string): Promise<Uint8Array> {
+  const cache = env.useCustomCache ? env.customCache : null;
+  const cached = await cache?.match(url);
+  if (cached instanceof Response && cached.ok) return new Uint8Array(await cached.arrayBuffer());
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Hockey detector download failed (HTTP ${response.status}).`);
+  const bytes = await response.arrayBuffer();
+  await cache?.put(url, new Response(bytes.slice(0), { status: 200 }));
+  return new Uint8Array(bytes);
+}
+
+/**
+ * Loads a raw Hockey-Vision ONNX graph on the ORT instance Transformers.js already uses,
+ * so it shares the worker's WebGPU device. Other models are released first, and CPU
+ * fallback is disabled so a graph that needs CPU placement fails instead of running slowly.
+ */
+async function ensureHockeyDetectorSession(
+  model: HockeyDetectorModel,
+  onProgress?: ModelProgressCallback,
+): Promise<HockeyDetectorSession> {
+  if (hockeyDetectorSession?.url === model.url) return hockeyDetectorSession;
+  await unloadOtherSessions("hockey_detector");
+  await unloadHockeyDetectorSession();
+  const key = modelFailureKey("hockey_detector", model.url);
+  const priorError = failedModelLoads.get(key);
+  if (priorError !== undefined) throw new Error(priorError);
+  try {
+    const caps = await getCapabilities();
+    if (!caps.webgpuAvailable) throw new Error("Hockey detectors require WebGPU.");
+    onProgress?.(model.id, 0, `Loading ${model.id}...`);
+    const [ort, graph] = await Promise.all([
+      import("onnxruntime-web/webgpu"),
+      fetchHockeyDetectorGraph(model.url),
+    ]);
+    const session = await ort.InferenceSession.create(graph, {
+      executionProviders: ["webgpu"],
+      extra: { session: { disable_cpu_ep_fallback: "1" } },
+    });
+    if (session.inputNames.length !== 1 || session.outputNames.length !== 1) {
+      await session.release().catch(() => {});
+      throw new Error("Expected one image input and one detection output.");
+    }
+    hockeyDetectorSession = { url: model.url, ort, session };
+    onProgress?.(model.id, 100, `${model.id} ready`);
+    return hockeyDetectorSession;
+  } catch (err) {
+    const message = `Hockey detector ${model.id}: ${err instanceof Error ? err.message : String(err)}`;
+    failedModelLoads.set(key, message);
+    throw new Error(message, { cause: err });
+  }
+}
+
+/** Runs one Hockey-Vision detector on a preview and returns normalized boxes. */
+export async function runHockeyDetection(
+  imageBlob: Blob,
+  model: HockeyDetectorModel,
+  onProgress?: ModelProgressCallback,
+): Promise<HockeyDetection[]> {
+  configureTransformersEnv();
+  return serializeInference(async () => {
+    const image = await decodeImageSafely(imageBlob);
+    if (!image) throw new Error("Could not decode the photo for hockey detection.");
+    const { ort, session } = await ensureHockeyDetectorSession(model, onProgress);
+    const size = HOCKEY_DETECTOR_INPUT_SIZE;
+    const input = letterboxRgba(rgbaPixels(image), image.width, image.height, size);
+    const tensor = new ort.Tensor("float32", input.data, [1, 3, size, size]);
+    let outputs: OrtSession.OnnxValueMapType | null = null;
+    try {
+      outputs = await session.run({ [session.inputNames[0]!]: tensor });
+      const output = outputs[session.outputNames[0]!]!;
+      const data = await output.getData();
+      return decodeHockeyDetections(model.id, { dims: output.dims, data: data as Float32Array }, {
+        sourceWidth: image.width,
+        sourceHeight: image.height,
+        scale: input.scale,
+        padX: input.padX,
+        padY: input.padY,
+      });
+    } finally {
+      tensor.dispose();
+      for (const value of Object.values(outputs ?? {})) value.dispose();
+    }
   });
 }
 
