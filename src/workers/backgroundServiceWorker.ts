@@ -14,7 +14,7 @@ import {
 import {
   purgeObsoleteCaches,
   SW_BUILD_VERSION,
-  SW_CACHE_NAME,
+  SW_CACHE_PREFIX,
   SW_MSG_ACTIVATED,
   SW_MSG_RESET,
   SW_MSG_RESUME,
@@ -43,6 +43,7 @@ interface WindowClientLike {
 }
 
 interface ServiceWorkerScopeLike {
+  registration: ServiceWorkerRegistration;
   skipWaiting(): Promise<void>;
   clients: {
     claim(): Promise<void>;
@@ -52,6 +53,11 @@ interface ServiceWorkerScopeLike {
 }
 
 const sw = self as unknown as ServiceWorkerScopeLike;
+declare const __OFFLINE_FILES__: string[];
+const scope = sw.registration.scope;
+const cachePrefix = `${SW_CACHE_PREFIX}${scope}:`;
+const cacheName = `${cachePrefix}${SW_BUILD_VERSION}`;
+const offlineUrls = new Set(__OFFLINE_FILES__.map((file) => new URL(file, scope).href));
 
 const keepAlivePromises = new Set<Promise<unknown>>();
 
@@ -69,12 +75,17 @@ registerBackgroundProcessorService(grpcServer, engine.createGrpcHandlers());
 
 sw.addEventListener("install", (event) => {
   const extendable = event as ExtendableEventLike;
-  log.info("install:start", { version: SW_BUILD_VERSION, cacheName: SW_CACHE_NAME });
-  // Take over immediately so frontend and SW stay version-locked on every deploy.
+  log.info("install:start", { version: SW_BUILD_VERSION, cacheName });
   extendable.waitUntil(
-    sw.skipWaiting().then(() => {
+    (async () => {
+      if (offlineUrls.size) {
+        const cache = await caches.open(cacheName);
+        // Install atomically so a failed download leaves the previous worker in control.
+        await cache.addAll(Array.from(offlineUrls, (url) => new Request(url, { cache: "reload" })));
+      }
+      await sw.skipWaiting();
       log.info("install:skipWaiting_complete", { version: SW_BUILD_VERSION });
-    }),
+    })(),
   );
 });
 
@@ -86,12 +97,13 @@ sw.addEventListener("activate", (event) => {
       // Bust any caches from previous builds before claiming clients.
       const purged = await purgeObsoleteCaches(
         typeof caches !== "undefined" ? caches : undefined,
-        SW_CACHE_NAME,
+        cacheName,
+        cachePrefix,
       ).catch((err) => {
         log.warn("activate:purge_caches_failed", { error: String(err) });
         return [] as string[];
       });
-      log.info("activate:caches_purged", { purged, activeCache: SW_CACHE_NAME });
+      log.info("activate:caches_purged", { purged, activeCache: cacheName });
 
       await sw.clients.claim();
       log.info("activate:clients_claimed");
@@ -126,17 +138,29 @@ sw.addEventListener("activate", (event) => {
 // always stays in sync with the latest deployed Service Worker build.
 sw.addEventListener("fetch", (event) => {
   const fetchEvent = event as FetchEventLike;
-  if (fetchEvent.request.mode === "navigate") {
+  const { request } = fetchEvent;
+  if (request.method !== "GET" || request.headers.has("range")) return;
+  const url = new URL(request.url);
+  const navigate = request.mode === "navigate";
+  if (navigate) url.search = "";
+  const key = url.href === scope ? new URL("index.html", scope).href : url.href;
+  if (navigate) {
     log.debug("fetch:navigate_no_store", { url: fetchEvent.request.url });
     fetchEvent.respondWith(
-      fetch(new Request(fetchEvent.request, { cache: "no-store" })).catch((err) => {
+      fetch(request, { cache: "no-store" }).catch(async (err) => {
         log.warn("fetch:navigate_fallback", {
           url: fetchEvent.request.url,
           error: String(err),
         });
-        return fetch(fetchEvent.request);
+        if (offlineUrls.has(key)) {
+          const cached = await caches.match(key, { cacheName });
+          if (cached) return cached;
+        }
+        return fetch(request);
       }),
     );
+  } else if (offlineUrls.has(key)) {
+    fetchEvent.respondWith(caches.match(key, { cacheName }).then((cached) => cached ?? fetch(request)));
   }
 });
 

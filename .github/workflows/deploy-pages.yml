@@ -46,6 +46,7 @@ jobs:
       - name: Build static WebGPU studio
         env:
           VITE_PUBLISHED_COMMIT_SHA: ${{ github.sha }}
+          VITE_OFFLINE: ${{ vars.VITE_OFFLINE || (github.repository == 'pelikhan/rinkrank' && 'true' || 'false') }}
         run: npm run build
 
       - name: Upload GitHub Pages artifact

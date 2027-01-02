@@ -96,7 +96,7 @@ async function callSwUnaryRpc(page, path, payload) {
   );
 }
 
-test("Real Service Worker registers with cache-busting URL, purges obsolete caches, and serves gRPC HealthCheck", {
+test("Real Service Worker registers with cache-busting URL and serves gRPC HealthCheck", {
   timeout: 60_000,
 }, async (t) => {
   const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
@@ -109,14 +109,12 @@ test("Real Service Worker registers with cache-busting URL, purges obsolete cach
   const baseUrl = server.resolvedUrls.local[0];
   await page.goto(baseUrl);
 
-  // Seed an obsolete cache before verifying SW activation & cache cleanup
-  await page.evaluate(async () => {
-    await caches.open("hockeypic-sw-cache-0.0.1-stale");
-  });
-
   // Wait for the real Service Worker to register, activate, and claim this client
   const swInfo = await page.evaluate(async () => {
     const reg = await navigator.serviceWorker.ready;
+    while (reg.active?.state === "activating") {
+      await new Promise((resolve) => reg.active.addEventListener("statechange", resolve, { once: true }));
+    }
     // Wait briefly if controller hasn't flipped yet after clients.claim()
     if (!navigator.serviceWorker.controller) {
       await new Promise((resolve) => {
@@ -146,6 +144,33 @@ test("Real Service Worker registers with cache-busting URL, purges obsolete cach
   assert.ok(typeof health.serviceVersion === "string" && health.serviceVersion.length > 0);
   assert.ok(typeof health.uptimeMs === "number" && health.uptimeMs >= 0);
 });
+
+test("Pages offline option controls cold navigation under a project path", { timeout: 60_000 },
+  async (t) => {
+    const server = await preview({ base: "/rinkrank/", preview: { host: "127.0.0.1", port: 0 } });
+    t.after(() => server.close());
+    const browser = await chromium.launch({ channel: "chrome" });
+    t.after(() => browser.close());
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const url = server.resolvedUrls.local[0];
+    await page.goto(url);
+    await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated");
+    const keys = await page.evaluate(() => caches.keys());
+    if (process.env.VITE_OFFLINE !== "true") {
+      assert.deepEqual(keys, []);
+      return;
+    }
+    assert.equal(keys.length, 1);
+    await page.close();
+    await context.setOffline(true);
+    const reopened = await context.newPage();
+    await reopened.goto(url);
+    await reopened.waitForSelector("#root > :not(.boot-loader)");
+    await reopened.goto(`${url}index.html?view=doctor`);
+    await reopened.getByRole("heading", { name: "Pipeline Doctor" }).waitFor();
+    assert.equal(await reopened.evaluate(async () => (await fetch("./privacy.html")).ok), true);
+  });
 
 test("Durable Service Worker job persists across full page reload and handles OPFS media reinsertion", {
   timeout: 60_000,

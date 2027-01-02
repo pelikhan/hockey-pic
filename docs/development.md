@@ -19,6 +19,24 @@ npm run test:raw   # Real Canon CR2/CR3 browser import, cache and JPEG export ch
 npm run build      # Build the static GitHub Pages bundle
 ```
 
+### Offline Pages builds
+
+The Pages workflow enables offline use for `pelikhan/rinkrank` only by default.
+Set the Actions repository variable `VITE_OFFLINE` to `true` or `false` and
+redeploy to override it. Local builds default to off. To exercise offline
+navigation in Chrome:
+
+```bash
+VITE_OFFLINE=true npm run build
+VITE_OFFLINE=true node --test --test-name-pattern='Pages offline' tests/serviceWorker.browser.mjs
+```
+
+The service worker caches the static build during installation, including lazy
+chunks, workers and WASM. Navigations still check the network first. Model
+downloads use the separate [model cache](privacy.md#data-and-photos).
+
+### Browser tests
+
 `npm run test:raw` requires Chrome and the GitHub CLI (`gh`). On its first run it
 downloads two unmodified, CC0 camera originals into the ignored
 `data/fixtures/canon-raw/` directory, then verifies their pinned SHA-256 checksums:
