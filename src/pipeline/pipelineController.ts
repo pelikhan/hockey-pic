@@ -744,26 +744,18 @@ export async function runLayeredPipeline(
         (phase === "layer2_pose" && stage === "pose") ||
         (phase === "layer2_player_sharp" && stage === "focus");
       const l2Done = poseCounter.completed;
-      const l2Total = poseCounter.queued;
       const psCompleted = focusCounter.completed;
-      const psTotal = getPlayerSharpTotal();
       let message: string;
       if (phase === "scanning") {
         const downstreamActive =
           l2Done > cachedPoses.length || psCompleted > initialCachedChecked;
         message = downstreamActive
-          ? withModelProblem(
-              `Read ${layer1Done.toLocaleString()} / ${workingPhotos.length.toLocaleString()} · Pose ${l2Done.toLocaleString()} / ${l2Total.toLocaleString()} · Player sharp ${psCompleted.toLocaleString()} / ${psTotal.toLocaleString()}`,
-              "pose",
-            )
-          : `Read ${layer1Done.toLocaleString()} / ${workingPhotos.length.toLocaleString()} photos`;
+          ? withModelProblem("Reading photos...", "pose")
+          : "Reading photos...";
       } else if (phase === "layer2_pose") {
-        message = withModelProblem(
-          `Layer 2 pose: ${l2Done.toLocaleString()} / ${l2Total.toLocaleString()} · Player sharp: ${psCompleted.toLocaleString()} / ${psTotal.toLocaleString()}`,
-          "pose",
-        );
+        message = withModelProblem("Analyzing poses and eyes...", "pose");
       } else if (phase === "layer2_player_sharp") {
-        message = `Player sharp: ${psCompleted.toLocaleString()} / ${psTotal.toLocaleString()} (${focusCounter.kept.toLocaleString()} kept)`;
+        message = "Measuring player sharpness...";
       } else {
         message = "Choosing distinct photos from each burst...";
       }
@@ -783,7 +775,7 @@ export async function runLayeredPipeline(
       phase: "scanning",
       layer1Completed: layer1Done,
       ...poseAndFocusCounts(),
-      message: `Reading ${workingPhotos.length.toLocaleString()} photos...`,
+      message: "Reading photos...",
     });
 
     coordinator.resetAllMeters();
