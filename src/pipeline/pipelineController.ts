@@ -359,6 +359,8 @@ export interface RunPipelineParams {
   onRankedSnapshot: (ranked: RankedGameOutput) => void;
   /** Latest changed records between ranked snapshots, batched for live review. */
   onLivePhotos?: (photos: PhotoRecord[]) => void;
+  /** Called once when the run enters paused state so the UI can surface completed photos. */
+  onPausePhotos?: (photos: PhotoRecord[]) => void;
   /** Publish the subset for review while its remaining analysis drains. */
   onCapturePaused?: (photos: PhotoRecord[]) => void;
   /**
@@ -409,6 +411,7 @@ export async function runLayeredPipeline(
     onProgress,
     onRankedSnapshot,
     onLivePhotos,
+    onPausePhotos,
     onCancelPhotos,
     onPhotoProcessed,
     getOperatorFields,
@@ -595,6 +598,10 @@ export async function runLayeredPipeline(
       if (!resuming) {
         const { phase, message } = progress;
         metricsPool.setPaused(true);
+        if (onPausePhotos && !signal.aborted) {
+          syncOperatorEdits(workingPhotos);
+          onPausePhotos(workingPhotos.map((p) => ({ ...p })));
+        }
         emitProgress({ phase: "paused", message: `Paused. ${message}` });
         resuming = pauseController.waitIfPaused(signal).then(
           () => {

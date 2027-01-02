@@ -123,6 +123,41 @@ export const operatorFields = (photo: OperatorFields): OperatorFields => ({
   exceptionalGroup: photo.exceptionalGroup,
 });
 
+export function sameOperatorFields(a: OperatorFields, b: OperatorFields): boolean {
+  if (a === b) return true;
+  if (
+    a.operatorDecision !== b.operatorDecision ||
+    a.humanReview !== b.humanReview ||
+    a.reviewNote !== b.reviewNote ||
+    a.reviewReconsider !== b.reviewReconsider ||
+    a.burstChoice !== b.burstChoice ||
+    a.operatorBlurry !== b.operatorBlurry ||
+    a.operatorWrongTeam !== b.operatorWrongTeam ||
+    a.disableAutoCrop !== b.disableAutoCrop ||
+    a.cropAdjustment !== b.cropAdjustment ||
+    a.cropModeOverride !== b.cropModeOverride ||
+    a.disableGroupAutoCrop !== b.disableGroupAutoCrop ||
+    a.panoramicOverride !== b.panoramicOverride ||
+    a.scoreboardOverride !== b.scoreboardOverride ||
+    a.starRating !== b.starRating ||
+    a.manualJerseyNumber !== b.manualJerseyNumber ||
+    a.manualPlayerName !== b.manualPlayerName ||
+    a.manualGroupCategory !== b.manualGroupCategory ||
+    a.manualPrimarySubjectId !== b.manualPrimarySubjectId ||
+    a.exceptionalGroup !== b.exceptionalGroup
+  ) {
+    return false;
+  }
+  const exA = a.manualExcludedSubjectIds;
+  const exB = b.manualExcludedSubjectIds;
+  if (exA === exB) return true;
+  if (!exA || !exB || exA.length !== exB.length) return false;
+  for (let i = 0; i < exA.length; i += 1) {
+    if (exA[i] !== exB[i]) return false;
+  }
+  return true;
+}
+
 export function confirmReviewEdit(photo: PhotoRecord): OperatorEdit {
   return {
     photoId: photo.id,

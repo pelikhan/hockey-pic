@@ -77,6 +77,7 @@ import {
   operatorFields,
   recordEdits,
   redoEdits,
+  sameOperatorFields,
   undoEdits,
   type OperatorEdit,
   type OperatorHistory,
@@ -606,7 +607,10 @@ export function App() {
       };
     });
   }, [allPhotos, detectedGames, excludedGameIds, inWorkspace]);
-  const needsJersey = activeGamePhotos.some(missingTeamJersey);
+  const needsJersey = useMemo(
+    () => activeGamePhotos.some(missingTeamJersey),
+    [activeGamePhotos],
+  );
   const jerseyRunBlocked = needsJersey
     ? !selectedGame && detectedGames.length > 1
       ? "Choose our jersey color for each game before running."
@@ -625,8 +629,16 @@ export function App() {
   );
 
   const reviewPhotos = useMemo(() => {
+    if (rankedOutput.photos.length === 0) return rankedOutput.photos;
     const source = new Map(allPhotos.map((p) => [p.id, p]));
-    return rankedOutput.photos.map((p) => ({ ...p, ...operatorFields(source.get(p.id) ?? p) }));
+    let changed = false;
+    const merged = rankedOutput.photos.map((p) => {
+      const latest = source.get(p.id);
+      if (!latest || sameOperatorFields(p, latest)) return p;
+      changed = true;
+      return { ...p, ...operatorFields(latest) };
+    });
+    return changed ? merged : rankedOutput.photos;
   }, [allPhotos, rankedOutput.photos]);
 
   // Export Photos writes exactly the photos that the gallery shows.
@@ -648,10 +660,10 @@ export function App() {
     const latest = new Map(allPhotos.map((p) => [p.id, p]));
     const recent = new Map(loupeRecent?.map((p) => [p.id, p]));
     return loupeOrderedIds.flatMap((id) => {
-      const ranked = photoByIdMap.get(id);
+      const base = photoByIdMap.get(id) ?? recent.get(id);
       const source = latest.get(id);
-      return ranked && source
-        ? [{ ...withLatestAnalysis(ranked, recent.get(id)), ...operatorFields(source) }]
+      return base && source
+        ? [{ ...withLatestAnalysis(base, recent.get(id)), ...operatorFields(source) }]
         : [];
     });
   }, [allPhotos, loupeOrderedIds, loupeRecent, photoByIdMap]);
@@ -1030,9 +1042,13 @@ export function App() {
       if (!isCurrentRun()) return;
     }
 
+    const RECENT_INTERVAL_MS = 1000;
     const recent = new Map<string, PhotoRecord>();
     let recentChanged = false;
+    let recentTimer: ReturnType<typeof setTimeout> | undefined;
     const publishRecent = () => {
+      clearTimeout(recentTimer);
+      recentTimer = undefined;
       if (!recentChanged) return;
       recentChanged = false;
       setRecentPhotos([...recent.values()].reverse());
@@ -1099,9 +1115,9 @@ export function App() {
           mergePhotosIntoState(snapshot.photos);
           publishRecent();
         },
-        onLivePhotos: (photos) => {
+        onPausePhotos: (pausedPhotos) => {
           if (!isCurrentRun()) return;
-          mergePhotosIntoState(photos);
+          mergePhotosIntoState(pausedPhotos);
           publishRecent();
         },
         onCapturePaused: (captured) => {
@@ -1119,6 +1135,12 @@ export function App() {
           recent.set(photo.id, { ...photo });
           if (recent.size > RECENT_PHOTO_COUNT) recent.delete(recent.keys().next().value!);
           recentChanged = true;
+          if (!recentTimer) {
+            recentTimer = setTimeout(() => {
+              recentTimer = undefined;
+              if (isCurrentRun()) publishRecent();
+            }, RECENT_INTERVAL_MS);
+          }
         },
         getOperatorFields: (photoId) => {
           if (editSource !== allPhotosRef.current) {
@@ -1173,6 +1195,7 @@ export function App() {
       setAssertiveAnnouncement(`Pipeline error: ${detail}`);
     } finally {
       clearTimeout(progressTimer);
+      clearTimeout(recentTimer);
     }
   });
 
@@ -1623,7 +1646,18 @@ export function App() {
   const isImporting = photoWorkspace.importProgress !== null;
   const pipelineStopped = ["idle", "complete", "error"].includes(progress.phase);
   const showJerseySetup = needsJersey && pipelineStopped && !runInFlight && jerseySetupPhotos.length > 0;
-  const hasCapturedPhotos = activeGamePhotos.some((photo) => photo.layer1);
+  const hasCapturedPhotos = useMemo(
+    () => activeGamePhotos.some((photo) => photo.layer1),
+    [activeGamePhotos],
+  );
+  const canReset = useMemo(
+    () => activeGamePhotos.some(hasResettableData),
+    [activeGamePhotos],
+  );
+  const hasRanking = useMemo(
+    () => rankedOutput.photos.some((photo) => photo.layer1),
+    [rankedOutput.photos],
+  );
   const isSaveBusy = isSaving;
   const captureResumeBlocked =
     progress.phase === "scanning" ? "Wait for the current scan to finish." :
@@ -1918,7 +1952,7 @@ export function App() {
             onPause={handlePause}
             onResume={handleResume}
             onCancel={handleCancel}
-            canReset={activeGamePhotos.some(hasResettableData)}
+            canReset={canReset}
             onOpenReset={() => setResetModalOpen(true)}
             enhancedFolder={enhancedFolder?.name ?? null}
             enhanceCropMode={enhanceCropMode}
@@ -1988,7 +2022,7 @@ export function App() {
           onEdit={handleEdit}
           history={historyControls}
           reveal={reveal}
-          hasRanking={rankedOutput.photos.some((photo) => photo.layer1)}
+          hasRanking={hasRanking}
           sourcePreviews={!hasCapturedPhotos && !showJerseySetup && activeGamePhotos.length > 0 ? (
             <SourcePhotoPreviews
               key={`${sessionId}:${assetMap.size > 0}`}
