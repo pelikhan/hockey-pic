@@ -174,7 +174,7 @@ export const defaultTaskExecutor: TaskExecutor = async (task, ctx) => {
     }
   }
 
-  // Local in-Service-Worker execution (works even when the browser/page is closed)
+  // Local execution does not require a connected page while the worker is alive.
   const response = await handleMetricsWorkerRequest({
     type: "analyze_file",
     requestId: `sw_${task.taskId}`,
@@ -475,7 +475,7 @@ export class BackgroundProcessorEngine {
 
     while (!this.disposed && !controller.signal.aborted) {
       const job = await this.store.getJob(jobId);
-      if (!job || isTerminalJobState(job.state) || job.state === "JOB_STATE_PAUSED") {
+      if (controller.signal.aborted || !job || isTerminalJobState(job.state) || job.state === "JOB_STATE_PAUSED") {
         return;
       }
 
@@ -490,13 +490,20 @@ export class BackgroundProcessorEngine {
         await this.emitProgress(jobId);
       }
 
+      if (controller.signal.aborted) return;
       const task = await this.store.claimNextRunnableTask(jobId, {
         leaseDurationMs: this.leaseDurationMs,
         allowMediaTasks,
       });
+      // Pause can race the IndexedDB claim. Never write the stale RUNNING state back.
+      if (controller.signal.aborted) {
+        if (task) await this.store.requeueForMediaLoss(task.taskId);
+        return;
+      }
 
       if (!task) {
         const tasks = await this.store.getTasksForJob(jobId);
+        if (controller.signal.aborted) return;
         const queued = tasks.filter((t) => t.status === "queued");
         const processing = tasks.filter((t) => t.status === "processing");
         const completed = tasks.filter((t) => t.status === "completed");
@@ -832,6 +839,7 @@ export class BackgroundProcessorEngine {
         }
         this.clearRetryTimer(job.jobId);
         this.stopMediaMonitor(job.jobId);
+        this.jobAbortControllers.get(job.jobId)?.abort();
         await this.store.putJob({
           ...job,
           state: "JOB_STATE_PAUSED",
@@ -839,7 +847,6 @@ export class BackgroundProcessorEngine {
           updatedAtMs: Date.now(),
         });
         // Interrupt active execution cleanly and durably requeue any processing tasks without burning attempts
-        this.jobAbortControllers.get(job.jobId)?.abort();
         const requeued = await this.store.requeueProcessingTasksForJob(job.jobId);
         engineLog.info("job:paused", { jobId: job.jobId, reason: req.reason, requeuedTasks: requeued });
         await this.emitProgress(job.jobId);

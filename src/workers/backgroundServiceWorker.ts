@@ -7,6 +7,9 @@ import {
   registerBackgroundProcessorService,
 } from "../grpc";
 import { BackgroundProcessorEngine } from "../background/processorEngine";
+import { loadCapturePhoto, saveBackgroundCapture } from "../lib/storage";
+import { isSameFile } from "../lib/photoAnalysis";
+import { handleMetricsWorkerRequest } from "./metricsWorker";
 import {
   BACKGROUND_SYNC_TAG,
   PERIODIC_SYNC_TAG,
@@ -16,9 +19,11 @@ import {
   SW_BUILD_VERSION,
   SW_CACHE_PREFIX,
   SW_MSG_ACTIVATED,
+  SW_MSG_CAPTURE,
   SW_MSG_RESET,
   SW_MSG_RESUME,
   SW_MSG_SKIP_WAITING,
+  type CaptureMessage,
 } from "../background/swVersion";
 import { closeBackgroundJobsDatabase } from "../background/jobStore";
 import { createSwLogger } from "../background/swLogger";
@@ -57,7 +62,7 @@ declare const __OFFLINE_FILES__: string[];
 const scope = sw.registration.scope;
 const cachePrefix = `${SW_CACHE_PREFIX}${scope}:`;
 const cacheName = `${cachePrefix}${SW_BUILD_VERSION}`;
-const offlineFiles = __OFFLINE_FILES__;
+const offlineFiles = typeof __OFFLINE_FILES__ === "undefined" ? [] : __OFFLINE_FILES__;
 const offlineUrls = new Set(offlineFiles.map((file) => new URL(file, scope).href));
 
 const keepAlivePromises = new Set<Promise<unknown>>();
@@ -205,6 +210,43 @@ sw.addEventListener("periodicsync", (event) => {
   }
 });
 
+async function captureRemaining(
+  { sessionId, items, collectIdentity }: CaptureMessage,
+  port: MessagePort,
+) {
+  let stopped = false;
+  port.onmessage = () => { stopped = true; };
+  try {
+    // Work backwards so an unfrozen page can keep feeding inference from the front.
+    for (const { id, handle } of items.reverse()) {
+      if (stopped) break;
+      const photo = await loadCapturePhoto(sessionId, id);
+      if (!photo || photo.layer1) continue;
+      try {
+        const file = await handle.getFile();
+        if (file.name !== photo.fileName ||
+            !isSameFile(photo, { fileSize: file.size, lastModified: file.lastModified })) continue;
+        const result = await handleMetricsWorkerRequest({
+          type: "analyze_file", requestId: id, file, fileName: file.name,
+          relativePath: photo.relativePath, lastModified: photo.cameraLastModified ?? file.lastModified,
+          collectIdentity,
+        });
+        if (stopped) break;
+        if (result.ok && result.type === "analyze_result") {
+          await saveBackgroundCapture(photo, result, collectIdentity);
+        } else if (!result.ok) {
+          log.warn("capture:decode_failed", { error: result.error });
+        }
+      } catch (error) {
+        log.warn("capture:failed", { error: String(error) });
+        if (error instanceof DOMException && ["NotAllowedError", "QuotaExceededError"].includes(error.name)) break;
+      }
+    }
+  } finally {
+    port.close();
+  }
+}
+
 sw.addEventListener("message", (event) => {
   const msgEvent = event as MessageEvent & Partial<ExtendableEventLike>;
   const data = msgEvent.data;
@@ -227,6 +269,10 @@ sw.addEventListener("message", (event) => {
 
   if (data && typeof data === "object") {
     const msgType = (data as { type?: string }).type;
+    if (msgType === SW_MSG_CAPTURE && msgEvent.ports[0]) {
+      msgEvent.waitUntil?.(captureRemaining(data, msgEvent.ports[0]));
+      return;
+    }
     if (msgType === SW_MSG_SKIP_WAITING) {
       log.info("message:skip_waiting_requested");
       const skipPromise = sw.skipWaiting();

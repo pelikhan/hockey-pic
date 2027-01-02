@@ -373,6 +373,88 @@ test("Durable Service Worker job persists across full page reload and handles OP
   assert.equal(cancelled.state, "JOB_STATE_CANCELLED");
 });
 
+test("Run hands off unread files and saves captures after the last Studio tab closes", {
+  timeout: 45_000,
+}, async (t) => {
+  const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "gpu", { configurable: true, value: {
+      requestAdapter: async () => ({
+        info: { vendor: "test", architecture: "test" },
+        features: new Set(), limits: { maxBufferSize: 1024 ** 3 },
+      }),
+    } });
+    window.showDirectoryPicker = async () =>
+      (await navigator.storage.getDirectory()).getDirectoryHandle("Card");
+    // Stall foreground metrics so only the service worker can finish these photos.
+    window.Worker = class extends Worker {
+      postMessage(message, ...args) {
+        if (message.type === "analyze_file") {
+          window.captureStarted = true;
+          return;
+        }
+        super.postMessage(message, ...args);
+      }
+    };
+  });
+  await page.goto(server.resolvedUrls.local[0]);
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+  const count = 12;
+  await page.evaluate(async (count) => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Card", { create: true });
+    const canvas = new OffscreenCanvas(1024, 768);
+    canvas.getContext("2d").fillRect(0, 0, 512, 384);
+    const jpeg = await canvas.convertToBlob({ type: "image/jpeg" });
+    for (let i = 0; i < count; i++) {
+      const handle = await folder.getFileHandle(`sample-${i}.jpg`, { create: true });
+      const writer = await handle.createWritable();
+      await writer.write(new Blob([jpeg, new Uint8Array(8192)]));
+      await writer.close();
+    }
+  }, count);
+  await page.getByRole("button", { name: "Open SD Card / Folder" }).click();
+  await page.getByRole("button", { name: "White", exact: true }).click();
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await page.waitForFunction(() => window.captureStarted);
+  const [worker] = context.serviceWorkers();
+  await page.close({ runBeforeUnload: true });
+  const saved = await worker.evaluate(async (count) => {
+    const name = (await indexedDB.databases()).find((db) => db.name.endsWith(":studio-v1")).name;
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open(name);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const read = (store, keysOnly = false) => new Promise((resolve, reject) => {
+      const table = db.transaction(store).objectStore(store);
+      const request = keysOnly ? table.getAllKeys() : table.getAll();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const photos = await read("photos");
+      if (photos.length === count && photos.every((p) => p.layer1 && p.fingerprint)) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const photos = await read("photos");
+    const thumbnails = new Set(await read("thumbnails", true));
+    const previews = new Set(await read("analysisPreviews", true));
+    const result = {
+      clients: (await self.clients.matchAll()).length,
+      captured: photos.filter((p) => p.layer1 && p.fingerprint && thumbnails.has(p.id) && previews.has(p.id)).length,
+    };
+    db.close();
+    return result;
+  }, count);
+  assert.deepEqual(saved, { clients: 0, captured: count });
+});
+
 test("Emergency ?reset=1 wipes Service Worker, caches, and corrupted IndexedDB jobs cleanly", {
   timeout: 60_000,
 }, async (t) => {
@@ -452,7 +534,7 @@ test("Local Vite dev server serves /sw.js as ES module, activates SW, and render
 
   const devUrl = devServer.resolvedUrls.local[0];
   await page.goto(devUrl);
-  await page.getByRole("heading", { name: "RinkRank" }).waitFor();
+  await page.getByRole("heading", { name: "RinkRank", exact: true }).waitFor();
 
   // Verify the dev Service Worker registered and activated via Vite middleware
   const swInfo = await page.evaluate(async () => {

@@ -3,6 +3,19 @@ import type { DiscoveredAsset, PhotoRecord, SavedFile } from "../types";
 export const isProcessed = (photo: PhotoRecord): boolean => photo.stageStatus !== "discovered";
 export const hasPreview = (photo: PhotoRecord): boolean => !!photo.layer1 && photo.stageStatus !== "error";
 
+export function captureFields(
+  result: Pick<PhotoRecord, "fingerprint" | "exif" | "layer1" | "learningId" | "identityError">,
+  collectIdentity = false,
+) {
+  return {
+    fingerprint: result.fingerprint,
+    exif: result.exif,
+    layer1: result.layer1,
+    stageStatus: "layer1_passed" as const,
+    ...(collectIdentity && { learningId: result.learningId, identityError: result.identityError }),
+  };
+}
+
 export function hasOperatorEdits(photo: PhotoRecord): boolean {
   return (
     photo.operatorDecision !== "auto" ||

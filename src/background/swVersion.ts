@@ -13,7 +13,15 @@ export const SW_CACHE_NAME = `${SW_CACHE_PREFIX}${SW_BUILD_VERSION}`;
 export const SW_MSG_SKIP_WAITING = "hockeypic:sw:skip-waiting" as const;
 export const SW_MSG_ACTIVATED = "hockeypic:sw:activated" as const;
 export const SW_MSG_RESUME = "hockeypic:sw:resume" as const;
+export const SW_MSG_CAPTURE = "rinkrank:sw:capture" as const;
 export const SW_MSG_RESET = "hockeypic:sw:reset" as const;
+
+export interface CaptureMessage {
+  type: typeof SW_MSG_CAPTURE;
+  sessionId: string;
+  items: Array<{ id: string; handle: FileSystemFileHandle }>;
+  collectIdentity: boolean;
+}
 
 /**
  * Append a cache-busting `?v=<buildVersion>` query parameter to the Service Worker URL

@@ -24,7 +24,7 @@ import {
   fuseGroupSemanticsAndTeam,
 } from "../lib/groupInteraction";
 import { livePhotoFields, type OperatorFields } from "../lib/operatorEdits";
-import { hasPreview, isPhotoBlurry, isSameFile, rawFileIdentity } from "../lib/photoAnalysis";
+import { captureFields, hasPreview, isPhotoBlurry, isSameFile, rawFileIdentity } from "../lib/photoAnalysis";
 import { syncMatchedPlayers } from "../lib/portfolioRanker";
 import { orderCapturePhotos } from "../lib/captureTime";
 import { coverageNotice } from "../lib/roster";
@@ -41,10 +41,13 @@ import {
   isActivePanoramicPhoto,
 } from "../lib/panoramicDetection";
 import {
+  loadAnalysisPreview,
+  loadCapturePhoto,
   loadDirectoryHandle,
   savePhotosBatch,
   saveSessionMeta,
 } from "../lib/storage";
+import { SW_MSG_CAPTURE, type CaptureMessage } from "../background/swVersion";
 import {
   detectGameSessions,
   type DetectedGameSession,
@@ -82,6 +85,7 @@ import {
 } from "./workerClient";
 
 export interface PauseController {
+  onChange?: () => void;
   isPaused: () => boolean;
   isCapturePaused: () => boolean;
   waitIfPaused: (signal: AbortSignal) => Promise<void>;
@@ -97,7 +101,7 @@ export function createPauseController(): {
   let capturePaused = false;
   let waiters: Array<() => void> = [];
 
-  return {
+  const controls: ReturnType<typeof createPauseController> = {
     controller: {
       isPaused: () => paused,
       isCapturePaused: () => capturePaused,
@@ -122,18 +126,22 @@ export function createPauseController(): {
     },
     pause: () => {
       paused = true;
+      controls.controller.onChange?.();
     },
     pauseCapture: () => {
       // Capture closes its output for this run. Resuming it uses a new run.
       capturePaused = true;
+      controls.controller.onChange?.();
     },
     resume: () => {
       paused = false;
+      controls.controller.onChange?.();
       const toWake = waiters;
       waiters = [];
       for (const fn of toWake) fn();
     },
   };
+  return controls;
 }
 
 export interface PipelineRuntimeHooks {
@@ -652,6 +660,7 @@ export async function runLayeredPipeline(
     checkpointBatchSize: 12,
     persistBatch: (batch) => persistCheckpoint(batch),
   });
+  let disposeHandoff: (() => void) | undefined;
 
   try {
     if (signal.aborted) {
@@ -969,6 +978,57 @@ export async function runLayeredPipeline(
     }
     const scheduledCaptureJobs = captureJobs.slice(0, captureLimit - cachedCaptureCount);
     const startedCaptureJobIds = new Set<string>();
+    let handedOff = false;
+    if (persistToIdb && !params.diagnostic && typeof document !== "undefined" &&
+        navigator.serviceWorker?.controller && scheduledCaptureJobs.length) {
+      // Seed uncaptured records before a pagehide, when page-side writes can be cut short.
+      await persistCheckpoint(scheduledCaptureJobs.map(({ photo }) => photo));
+      throwIfAborted(signal);
+      let port: MessagePort | undefined;
+      const stop = () => {
+        port?.postMessage("stop");
+        port?.close();
+        port = undefined;
+      };
+      const handoff = () => {
+        const worker = navigator.serviceWorker.controller;
+        if (port || !worker || signal.aborted || pauseController.isPaused() ||
+            pauseController.isCapturePaused()) return;
+        const items = scheduledCaptureJobs.flatMap(({ photo }) => {
+          const handle = assetMap.get(photo.id)?.primaryHandle;
+          return handle && !photo.layer1 ? [{ id: photo.id, handle }] : [];
+        });
+        if (!items.length) return;
+        const channel = new MessageChannel();
+        try {
+          worker.postMessage({
+            type: SW_MSG_CAPTURE, sessionId, items, collectIdentity: !!params.collectIdentity,
+          } satisfies CaptureMessage, [channel.port2]);
+          port = channel.port1;
+          handedOff = true;
+        } catch (error) {
+          channel.port1.close();
+          channel.port2.close();
+          console.warn("Could not hand off photo capture", error);
+        }
+      };
+      const update = () => {
+        if (!document.hidden || pauseController.isPaused() || pauseController.isCapturePaused()) stop();
+        else handoff();
+      };
+      document.addEventListener("visibilitychange", update);
+      window.addEventListener("pagehide", handoff);
+      signal.addEventListener("abort", stop);
+      pauseController.onChange = update;
+      disposeHandoff = () => {
+        stop();
+        document.removeEventListener("visibilitychange", update);
+        window.removeEventListener("pagehide", handoff);
+        signal.removeEventListener("abort", stop);
+        delete pauseController.onChange;
+      };
+      update();
+    }
 
     // Stage 1: Capture — reads files in bounded parallel lanes and groups each completed
     // window via CaptureOutputChunker into Pose-ready chunks in deterministic window order.
@@ -992,7 +1052,19 @@ export async function runLayeredPipeline(
         await ctx.waitToDispatch();
         let previewBlob: Blob | null = null;
         const asset = assetMap.get(photo.id);
-        if (asset) {
+        if (asset && handedOff) {
+          try {
+            const saved = await loadCapturePhoto(sessionId, photo.id);
+            if (saved?.layer1 && isSameFile(saved, asset) && saved.relativePath === photo.relativePath) {
+              previewBlob = await loadAnalysisPreview(photo.id);
+              if (previewBlob) Object.assign(photo, captureFields(saved, params.collectIdentity));
+            }
+          } catch (error) {
+            console.warn("Could not reuse background capture", error);
+          }
+          throwIfAborted(ctx.signal);
+        }
+        if (asset && !previewBlob) {
           try {
             const fileBlob = await resolveAssetBlob(asset);
             throwIfAborted(ctx.signal);
@@ -1007,14 +1079,7 @@ export async function runLayeredPipeline(
               signal: ctx.signal,
             });
             throwIfAborted(ctx.signal);
-            photo.fingerprint = res.fingerprint;
-            if (params.collectIdentity) {
-              photo.learningId = res.learningId;
-              photo.identityError = res.identityError;
-            }
-            photo.exif = res.exif;
-            photo.layer1 = res.layer1;
-            photo.stageStatus = "layer1_passed";
+            Object.assign(photo, captureFields(res, params.collectIdentity));
             previewBlob = res.analysisBlob;
             coordinator.markDirty(photo);
             await previewStore.saveCapturedPreviews(
@@ -1027,6 +1092,8 @@ export async function runLayeredPipeline(
             photo.stageStatus = "error";
             coordinator.markDirty(photo);
           }
+        }
+        if (asset) {
           throwIfAborted(ctx.signal);
           layer1Done += 1;
           reportPhotoProcessed(photo);
@@ -1045,6 +1112,8 @@ export async function runLayeredPipeline(
         await coordinator.maybeFlushCheckpoints();
       },
       onAfterDrain: async (ctx) => {
+        disposeHandoff?.();
+        disposeHandoff = undefined;
         const deferred = captureJobs
           .filter((job) => !startedCaptureJobIds.has(job.photo.id))
           .map((job) => job.photo);
@@ -1738,6 +1807,7 @@ export async function runLayeredPipeline(
     flushLivePhotos();
     throw error;
   } finally {
+    disposeHandoff?.();
     clearLivePhotos();
     signal.removeEventListener("abort", onAbort);
     metricsPool.terminate();

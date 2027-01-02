@@ -9,6 +9,7 @@ import {
   type CropAggressiveness,
   type EnhanceCropMode,
   type ExportOptions,
+  type MetricsWorkerAnalyzeSuccess,
   type PhotoRecord,
   type PipelineConfig,
   type PipelineProgress,
@@ -16,6 +17,7 @@ import {
   type ScoringWeights,
 } from "../types";
 import { previewQuality } from "./imageMetrics";
+import { captureFields } from "./photoAnalysis";
 import { normalizeJerseyNumber } from "./roster";
 
 export const DEFAULT_REPO_SLUG = "hockey-pic";
@@ -373,6 +375,34 @@ export async function savePhotosBatch(photos: PhotoRecord[]): Promise<void> {
   const tx = db.transaction("photos", "readwrite");
   for (const photo of photos) {
     void tx.store.put(photo);
+  }
+  await tx.done;
+}
+
+export async function loadCapturePhoto(sessionId: string, id: string) {
+  const db = await getStudioDb();
+  const photo = await db.get("photos", id);
+  return photo?.sessionId === sessionId ? photo : undefined;
+}
+
+export async function saveBackgroundCapture(
+  source: PhotoRecord,
+  result: MetricsWorkerAnalyzeSuccess,
+  collectIdentity: boolean,
+) {
+  const db = await getStudioDb();
+  const tx = db.transaction(["photos", "thumbnails", "analysisPreviews"], "readwrite");
+  const photos = tx.objectStore("photos");
+  // The page may have edited, ranked or replaced this record during decoding.
+  const current = await photos.get(source.id);
+  if (current && !current.layer1 && current.sessionId === source.sessionId &&
+      current.relativePath === source.relativePath && current.fileSize === source.fileSize &&
+      current.lastModified === source.lastModified) {
+    await Promise.all([
+      photos.put({ ...current, ...captureFields(result, collectIdentity) }),
+      tx.objectStore("thumbnails").put(result.thumbnailBlob, source.id),
+      tx.objectStore("analysisPreviews").put(result.analysisBlob, source.id),
+    ]);
   }
   await tx.done;
 }
