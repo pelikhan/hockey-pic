@@ -245,11 +245,33 @@ describe("Funnel telemetry", () => {
         { modelId: "model/b", file: "onnx/model.onnx", percent: 81 },
       ],
     });
+
     expect(markup).toContain('aria-label="model/a: onnx/model.onnx" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42"');
     expect(markup).toContain('aria-label="model/b: onnx/model.onnx" aria-valuemin="0" aria-valuemax="100" aria-valuenow="81"');
     expect(markup).toContain('aria-label="model/a: tokenizer.json" aria-valuemin="0" aria-valuemax="100"');
     expect(markup).toContain(">Starting</span>");
     expect(markup).not.toContain('aria-valuenow="70"');
+  });
+
+  it("shows jersey reading as a separate phase without marking Action active", () => {
+    const markup = render({
+      phase: "burst_identity",
+      jerseyReader: { status: "running", done: 2, total: 5 },
+      layer3Total: 10,
+      layer3Completed: 3,
+    });
+    expect(markup.indexOf("Player Sharp")).toBeLessThan(markup.indexOf("Jersey reader"));
+    expect(markup.indexOf("Jersey reader")).toBeLessThan(markup.indexOf(">Action</span>"));
+    expect(markup).toContain('aria-labelledby="funnel-jersey-reader" aria-valuemin="0" aria-valuemax="100" aria-valuenow="40" aria-valuetext="2 of 5 photos checked"');
+    expect(markup).toMatch(/data-state="current" aria-current="step"[\s\S]*?Jersey reader/);
+    expect(markup).toMatch(/data-state="upcoming"[\s\S]*?id="funnel-action"/);
+
+    const paused = render({ phase: "paused", jerseyReader: { status: "running", done: 2, total: 5 } });
+    expect(paused).toContain("Paused: </span>Jersey reader");
+    const skipped = render({ phase: "layer3_siglip", jerseyReader: { status: "skipped", done: 0, total: null } });
+    expect(skipped).toContain(">Skipped</span>");
+    const failed = render({ phase: "layer3_siglip", jerseyReader: { status: "failed", done: 2, total: 5 } });
+    expect(failed).toContain("2 of 5 photos checked · Stopped early");
   });
 
   it("offers a separate Resume capture button only when capture was paused with unread photos", () => {

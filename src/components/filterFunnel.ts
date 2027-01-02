@@ -189,6 +189,9 @@ export function summarizeFunnel(
         status = "current";
       }
     }
+    if (id === "action" && (p.phase === "burst_identity" || (p.phase === "paused" && p.jerseyReader?.status === "running"))) {
+      status = "upcoming";
+    }
     // Upstream stages with pending queued work must stay "current" rather than "done"
     // while the pipeline is still draining separate phase queues.
     if (
