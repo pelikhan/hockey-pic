@@ -1285,6 +1285,16 @@ export interface ModelLoadDiagnostic {
   filesStarted: number;
 }
 
+export type ModelFileProgress =
+  | { file: string; status: "start" | "progress" | "done"; percent: number | null }
+  | { status: "reset" };
+
+export interface ModelDownload {
+  modelId: string;
+  file: string;
+  percent: number | null;
+}
+
 export interface PipelineProgress {
   phase:
     | "idle"
@@ -1334,6 +1344,7 @@ export interface PipelineProgress {
   selectedCount: number;
   modelDownloadPercent: number | null;
   activeModelLabel: string | null;
+  modelDownloads?: ModelDownload[];
   modelFailures?: Partial<Record<"siglip", string>>;
   modelLoads?: Partial<Record<ModelLoadDiagnostic["stage"], ModelLoadDiagnostic>>;
   /** Result of the Burst Player Identification phase, when it ran. */
@@ -1658,6 +1669,7 @@ export type InferenceWorkerResponse =
   | {
       type: "model_progress";
       load?: ModelLoadDiagnostic;
+      fileProgress?: ModelFileProgress;
       modelId: string;
       percent: number;
       statusText: string;
