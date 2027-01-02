@@ -693,89 +693,96 @@ function Timeline({
         )}
         <span className="muted">Click a bar to see its photos</span>
       </figcaption>
-      <div
-        ref={plotRef}
-        className="timeline__plot"
-        data-filtered={range !== null || undefined}
-        data-bursts={maxBursts > 0 || undefined}
-        role="group"
-        onKeyDown={handleKeyDown}
-        aria-label={`Photos by capture time, ${games.length > 1 ? `${games.length} games from ${formatGameStart(start)} to ${formatGameStart(end)}` : `${formatClock(start)} to ${formatClock(end)}`}. Selected photos cover ${covered} of the ${active} time slots with photos.`}
-      >
-        {buckets.map((b, i) => {
-          const bars = (
-            <>
-              <span className="timeline__up">
-                <span
-                  className="timeline__captured"
-                  style={{ blockSize: `${(b.captured / maxCaptured) * 100}%` }}
-                />
-                <span
-                  className="timeline__sharp"
-                  style={{ blockSize: `${(b.sharp / maxCaptured) * 100}%` }}
-                />
-              </span>
-              <span className="timeline__down">
-                <span
-                  className="timeline__selected"
-                  style={{ blockSize: `${(b.selected / maxSelected) * 100}%` }}
-                />
-              </span>
-              {maxBursts > 0 && (
-                <span className="timeline__burst-lane">
-                  <span
-                    className="timeline__burst-bar"
-                    style={{ blockSize: `${(b.bursts / maxBursts) * 100}%` }}
-                  />
-                </span>
-              )}
-            </>
-          );
-          const slotStyle = { "--slot": i } as CSSProperties;
-          const gap = i > 0 && buckets[i - 1]!.game !== b.game && (
-            <span key={`gap-${b.game}`} className="timeline__gap" />
-          );
-          if (b.captured === 0) {
-            return [gap, <span key={i} className="timeline__slot" style={slotStyle}>{bars}</span>];
-          }
-          const label = `${formatTimeRange(b)}: ${fmt(b.captured)} captured, ${fmt(b.sharp)} with sharp players, ${fmt(b.selected)} best${maxBursts > 0 ? `, ${fmt(b.bursts)} ${b.bursts === 1 ? "burst" : "bursts"}` : ""}`;
-          const chosen = isChosen(b);
-          return [gap, (
-            <button
-              key={i}
-              type="button"
-              className="timeline__slot"
-              style={slotStyle}
-              data-slot={i}
-              tabIndex={i === current ? 0 : -1}
-              aria-pressed={chosen}
-              aria-label={label}
-              title={label}
-              onFocus={() => setTabSlot(i)}
-              onClick={() =>
-                onRangeChange(chosen ? null : { startMs: b.startMs, endMs: b.endMs })
+      <div className="timeline__scroll" role="region" tabIndex={0} aria-label="Scrollable game timeline">
+        <div
+          className="timeline__content"
+          style={{ "--timeline-slots": buckets.length, "--timeline-gaps": games.length - 1 } as CSSProperties}
+        >
+          <div
+            ref={plotRef}
+            className="timeline__plot"
+            data-filtered={range !== null || undefined}
+            data-bursts={maxBursts > 0 || undefined}
+            role="group"
+            onKeyDown={handleKeyDown}
+            aria-label={`Photos by capture time, ${games.length > 1 ? `${games.length} games from ${formatGameStart(start)} to ${formatGameStart(end)}` : `${formatClock(start)} to ${formatClock(end)}`}. Selected photos cover ${covered} of the ${active} time slots with photos.`}
+          >
+            {buckets.map((b, i) => {
+              const bars = (
+                <>
+                  <span className="timeline__up">
+                    <span
+                      className="timeline__captured"
+                      style={{ blockSize: `${(b.captured / maxCaptured) * 100}%` }}
+                    />
+                    <span
+                      className="timeline__sharp"
+                      style={{ blockSize: `${(b.sharp / maxCaptured) * 100}%` }}
+                    />
+                  </span>
+                  <span className="timeline__down">
+                    <span
+                      className="timeline__selected"
+                      style={{ blockSize: `${(b.selected / maxSelected) * 100}%` }}
+                    />
+                  </span>
+                  {maxBursts > 0 && (
+                    <span className="timeline__burst-lane">
+                      <span
+                        className="timeline__burst-bar"
+                        style={{ blockSize: `${(b.bursts / maxBursts) * 100}%` }}
+                      />
+                    </span>
+                  )}
+                </>
+              );
+              const slotStyle = { "--slot": i } as CSSProperties;
+              const gap = i > 0 && buckets[i - 1]!.game !== b.game && (
+                <span key={`gap-${b.game}`} className="timeline__gap" />
+              );
+              if (b.captured === 0) {
+                return [gap, <span key={i} className="timeline__slot" style={slotStyle}>{bars}</span>];
               }
-            >
-              {bars}
-            </button>
-          )];
-        })}
+              const label = `${formatTimeRange(b)}: ${fmt(b.captured)} captured, ${fmt(b.sharp)} with sharp players, ${fmt(b.selected)} best${maxBursts > 0 ? `, ${fmt(b.bursts)} ${b.bursts === 1 ? "burst" : "bursts"}` : ""}`;
+              const chosen = isChosen(b);
+              return [gap, (
+                <button
+                  key={i}
+                  type="button"
+                  className="timeline__slot"
+                  style={slotStyle}
+                  data-slot={i}
+                  tabIndex={i === current ? 0 : -1}
+                  aria-pressed={chosen}
+                  aria-label={label}
+                  title={label}
+                  onFocus={() => setTabSlot(i)}
+                  onClick={() =>
+                    onRangeChange(chosen ? null : { startMs: b.startMs, endMs: b.endMs })
+                  }
+                >
+                  {bars}
+                </button>
+              )];
+            })}
+          </div>
+          {games.length > 1 ? (
+            <div className="timeline__axis timeline__axis--games num" aria-hidden="true">
+              {games.map((game, i) => (
+                <span key={i} style={{ flexGrow: game.slots }} title={formatTimeRange(game)}>
+                  {formatGameStart(game.startMs)}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div className="timeline__axis num" aria-hidden="true">
+              <span>{formatClock(start)}</span>
+              <span>{formatClock((start + end) / 2)}</span>
+              <span>{formatClock(end)}</span>
+            </div>
+          )}
+        </div>
       </div>
-      {games.length > 1 ? (
-        <div className="timeline__axis timeline__axis--games num" aria-hidden="true">
-          {games.map((game, i) => (
-            <span key={i} style={{ flexGrow: game.slots }} title={formatTimeRange(game)}>
-              {formatGameStart(game.startMs)}
-            </span>
-          ))}
-        </div>
-      ) : (
-        <div className="timeline__axis num" aria-hidden="true">
-          <span>{formatClock(start)}</span>
-          <span>{formatClock((start + end) / 2)}</span>
-          <span>{formatClock(end)}</span>
-        </div>
-      )}
     </figure>
   );
 }

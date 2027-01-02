@@ -1346,6 +1346,23 @@ input[type="range"]::-webkit-slider-thumb {
   --swatch: var(--warn);
 }
 
+.timeline__scroll {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-inline: contain;
+  scrollbar-gutter: stable;
+}
+
+.timeline__scroll:focus-visible {
+  outline: 1px solid var(--control-line);
+  outline-offset: 2px;
+}
+
+.timeline__content {
+  inline-size: max(100%, calc(var(--timeline-slots) * 21px + var(--timeline-gaps) * 12px - 1px));
+}
+
 .timeline__plot {
   display: flex;
   gap: 1px;
@@ -1357,8 +1374,8 @@ input[type="range"]::-webkit-slider-thumb {
   display: grid;
   grid-template-rows: 2fr 1fr;
   gap: 1px;
-  flex: 1;
-  min-inline-size: 0;
+  flex: 1 0 20px;
+  min-inline-size: 20px;
 }
 
 .timeline__plot[data-bursts] {
@@ -1476,7 +1493,7 @@ button.timeline__slot:focus-visible {
 }
 
 .timeline__axis--games {
-  gap: 11px;
+  gap: 12px;
 }
 
 .timeline__axis--games span {
