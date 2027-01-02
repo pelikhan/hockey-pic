@@ -6,6 +6,7 @@ import {
   type Layer2PoseAnalysis,
   type Layer3SemanticAnalysis,
   type MetricsWorkerAnalyzeSuccess,
+  type ModelLoadDiagnostic,
   type PhotoRecord,
   type PipelineConfig,
   type PipelineProgress,
@@ -320,6 +321,22 @@ export function createCancelledProgress(prev: PipelineProgress): PipelineProgres
   };
 }
 
+export function formatModelProgressLabel(
+  modelId: string,
+  statusText: string,
+  load?: ModelLoadDiagnostic,
+): string {
+  if (load) {
+    const label = load.stage === "jersey_reader" ? "Jersey reader" : "Action model";
+    if (load.state === "ready") return `${label} ready`;
+    if (load.state === "failed") return `${label} unavailable`;
+    return `Loading ${label.toLowerCase()}`;
+  }
+  if (statusText.startsWith("Loading ")) return "Loading model";
+  if (statusText === `${modelId} ready`) return "Model ready";
+  return statusText.includes(modelId) ? statusText : `${modelId}: ${statusText}`;
+}
+
 export interface RunPipelineParams {
   collectIdentity?: boolean;
   /** Pipeline Doctor checks the models on a temporary batch, not a team cull. */
@@ -528,7 +545,7 @@ export async function runLayeredPipeline(
       emitProgress({
         ...(load && { modelLoads: { ...progress.modelLoads, [load.stage]: load } }),
         modelDownloadPercent: jerseyLoadFailed ? null : Math.round(percent),
-        activeModelLabel: jerseyLoadFailed ? null : statusText.includes(modelId) ? statusText : `${modelId}: ${statusText}`,
+        activeModelLabel: jerseyLoadFailed ? null : formatModelProgressLabel(modelId, statusText, load),
       });
     },
   );

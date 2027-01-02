@@ -25,6 +25,7 @@ import { DEFAULT_14UAA_ROSTER_CSV } from "./fixtures/syntheticRoster";
 import {
   createPauseController,
   discoverAssetsFromFiles as discoverUnconfiguredAssets,
+  formatModelProgressLabel,
   runLayeredPipeline,
   type RunPipelineParams,
 } from "../src/pipeline/pipelineController";
@@ -327,6 +328,21 @@ function intercept(
 }
 
 describe("Full 5-layer hockey photo pipeline integration", () => {
+  it("uses short, human-readable model download labels", () => {
+    const loading = {
+      stage: "jersey_reader", state: "loading", precision: "fp16", attempt: 1,
+      elapsedMs: 4, filesLoaded: 0, filesStarted: 1,
+    } as const;
+    const ready = { ...loading, state: "ready" } as const;
+
+    expect(formatModelProgressLabel("Xenova/trocr-small-printed", "Loading model.onnx", loading))
+      .toBe("Loading jersey reader");
+    expect(formatModelProgressLabel("Xenova/trocr-small-printed", "Jersey reader WebGPU session ready", ready))
+      .toBe("Jersey reader ready");
+    expect(formatModelProgressLabel("Xenova/yolov8n-pose", "Loading config.json"))
+      .toBe("Loading model");
+  });
+
   it("ranks rostered games without generating player identities and retains manual and saved tags", async () => {
     const params = await syntheticRun(6);
     const [manual, saved, unassigned] = params.photos;
