@@ -333,7 +333,7 @@ export class BackgroundServiceClient {
   }
 
   private readonly checkForUpdate = async (): Promise<void> => {
-    if (this.disposed || document.visibilityState !== "visible" || !navigator.onLine) return;
+    if (this.disposed || this.reloadBlocker?.() || document.visibilityState !== "visible" || !navigator.onLine) return;
     try {
       const reg = await navigator.serviceWorker.getRegistration("./");
       if (this.disposed) return;

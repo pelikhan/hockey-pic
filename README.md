@@ -12,7 +12,7 @@ The [social preview PNG](public/rinkrank-social.png) is sized for GitHub's repos
 4. Check the sample photos and choose **White** or **Color** for your team, then click **Run** beside the phase status. For **All games**, set a jersey for each game first.
 5. Review the gallery or Loupe, mark favorites and exclusions, and save metadata to the originals.
 
-**Background ranking:** You can switch tabs during a run. If you hide or close Studio, its service worker can continue reading photos and saving previews and initial measurements while folder access lasts. The browser can stop that work at any time. After closing Studio, reopen it and press **Run** to reuse saved captures and finish model analysis and ranking. Reconnect the folder if prompted.
+**Background ranking:** You can switch tabs during a run. If you hide or close Studio, its service worker can continue reading photos and saving previews and initial measurements while folder access lasts. Studio waits for active runs and background captures to finish before applying updates. The browser can stop that work at any time. After closing Studio, reopen it and press **Run** to reuse saved captures and finish model analysis and ranking. Reconnect the folder if prompted.
 
 **Working offline:** Open Studio online first and let the site finish caching. Before heading to the rink, run the ranking steps you plan to use so their models download, then try reopening Studio without a connection in the same browser profile. Missing or evicted models need a connection.
 

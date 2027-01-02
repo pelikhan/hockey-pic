@@ -361,27 +361,39 @@ export async function loadLatestSessionMeta(): Promise<SessionMeta | null> {
   return all[0] ?? null;
 }
 
-export async function savePhotosBatch(photos: PhotoRecord[]): Promise<void> {
+export async function savePhotosBatch(photos: PhotoRecord[], deferred = false): Promise<void> {
   if (photos.length === 0) {
     return;
   }
   if (!hasIndexedDbSupport()) {
     for (const photo of photos) {
+      const saved = memoryStore.photos.get(photo.id);
+      if (deferred && saved && (saved.layer1 || saved.sessionId !== photo.sessionId)) continue;
       memoryStore.photos.set(photo.id, structuredClone(photo));
     }
     return;
   }
   const db = await getStudioDb();
   const tx = db.transaction("photos", "readwrite");
-  for (const photo of photos) {
+  // Unread photos can already have a newer worker result or belong to another card.
+  const existing = deferred ? await Promise.all(photos.map((photo) => tx.store.get(photo.id))) : [];
+  for (const [index, photo] of photos.entries()) {
+    const saved = existing[index];
+    if (saved && (saved.layer1 || saved.sessionId !== photo.sessionId)) continue;
     void tx.store.put(photo);
   }
   await tx.done;
 }
 
+export const captureRunKey = (sessionId: string) => `capture-run:${sessionId}`;
+export const LEARNING_SETTINGS_KEY = "learning-v1";
+
+export function collectionEnabled(value: unknown): boolean {
+  return !!value && typeof value === "object" && "collect" in value && value.collect === true;
+}
+
 export async function loadCapturePhoto(sessionId: string, id: string) {
-  const db = await getStudioDb();
-  const photo = await db.get("photos", id);
+  const photo = hasIndexedDbSupport() ? await (await getStudioDb()).get("photos", id) : memoryStore.photos.get(id);
   return photo?.sessionId === sessionId ? photo : undefined;
 }
 
@@ -389,17 +401,26 @@ export async function saveBackgroundCapture(
   source: PhotoRecord,
   result: MetricsWorkerAnalyzeSuccess,
   collectIdentity: boolean,
+  runId: string,
+  signal: AbortSignal,
 ) {
   const db = await getStudioDb();
-  const tx = db.transaction(["photos", "thumbnails", "analysisPreviews"], "readwrite");
+  if (signal.aborted) return;
+  const tx = db.transaction(["photos", "thumbnails", "analysisPreviews", "preferences"], "readwrite");
   const photos = tx.objectStore("photos");
+  const preferences = tx.objectStore("preferences");
   // The page may have edited, ranked or replaced this record during decoding.
-  const current = await photos.get(source.id);
-  if (current && !current.layer1 && current.sessionId === source.sessionId &&
+  const [current, activeRun, settings] = await Promise.all([
+    photos.get(source.id),
+    preferences.get(captureRunKey(source.sessionId)),
+    collectIdentity ? preferences.get(LEARNING_SETTINGS_KEY) : undefined,
+  ]);
+  if (!signal.aborted && activeRun === runId &&
+      current && !current.layer1 && current.sessionId === source.sessionId &&
       current.relativePath === source.relativePath && current.fileSize === source.fileSize &&
       current.lastModified === source.lastModified) {
     await Promise.all([
-      photos.put({ ...current, ...captureFields(result, collectIdentity) }),
+      photos.put({ ...current, ...captureFields(result, collectIdentity && collectionEnabled(settings)) }),
       tx.objectStore("thumbnails").put(result.thumbnailBlob, source.id),
       tx.objectStore("analysisPreviews").put(result.analysisBlob, source.id),
     ]);

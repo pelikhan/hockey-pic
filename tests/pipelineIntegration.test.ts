@@ -19,7 +19,7 @@ import { exportPhotosToFinder } from "../src/lib/exporter";
 import { withSavedFile } from "../src/lib/photoAnalysis";
 import { evaluatePoseAndFraming } from "../src/lib/poseScoring";
 import { assignBursts } from "../src/lib/sdScanner";
-import { loadSessionMeta, loadSessionPhotos } from "../src/lib/storage";
+import { loadSessionMeta, loadSessionPhotos, savePhotosBatch } from "../src/lib/storage";
 import { parseRosterCsv } from "../src/lib/roster";
 import { DEFAULT_14UAA_ROSTER_CSV } from "./fixtures/syntheticRoster";
 import {
@@ -1110,6 +1110,22 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(resumed.photos).toHaveLength(36);
     expect(resumed.selectedPhotos.map((p) => p.id)).toContain(latePick.id);
     expect((await loadSessionMeta(sessionId))?.capturePaused).toBeFalsy();
+  });
+
+  it("does not replace a background capture or a different card when checkpointing unread photos", async () => {
+    const params = await syntheticRun(4);
+    const sessionId = "deferred-capture";
+    const photos = params.photos.map((p) => ({ ...p, sessionId }));
+    const completed = await runLayeredPipeline({ ...params, sessionId, photos: [photos[2]!] });
+    const other = { ...photos[3]!, sessionId: "other-card", operatorDecision: "pick" as const };
+    await savePhotosBatch([...completed.photos, other]);
+    await runLayeredPipeline({
+      ...params, sessionId, photos, captureLimit: 1,
+      hooks: { ...params.hooks, persistToIndexedDb: true },
+    });
+    const saved = await loadSessionPhotos(sessionId);
+    expect(saved.find((p) => p.id === photos[2]!.id)?.layer1).toBeTruthy();
+    expect(await loadSessionPhotos(other.sessionId)).toContainEqual(other);
   });
 
   it("limits total captures exactly, keeps cached photos and resumes the remainder", async () => {

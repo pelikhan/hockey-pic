@@ -68,6 +68,7 @@ import { shortcutAction, useShortcuts } from "./lib/shortcuts";
 import type { ReviewPosition } from "./lib/review";
 import { ComputeWorkerClient, getSharedComputeWorkerClient } from "./lib/computeWorkerClient";
 import { getSharedBackgroundClient } from "./background/backgroundClient";
+import { duringRun } from "./background/swVersion";
 import { computePhotoAutoCrop } from "./lib/smartCrop";
 import { evaluatePanoramicAction } from "./lib/panoramicDetection";
 import {
@@ -110,6 +111,7 @@ import {
 import { syncMatchedPlayers, withTeamJersey } from "./lib/portfolioRanker";
 import { missingTeamJersey, sharedTeamJersey } from "./lib/teamJersey";
 import {
+  captureRunKey,
   loadDirectoryHandle,
   loadLatestSessionMeta,
   loadSessionMeta,
@@ -1029,6 +1031,15 @@ export function App() {
       setRunInFlight(false);
     };
 
+    let captureRunId: string | undefined;
+    try {
+      const token = crypto.randomUUID();
+      await savePreference(captureRunKey(sessionId), token);
+      captureRunId = token;
+    } catch (error) {
+      console.warn("Background capture unavailable", error);
+    }
+    if (!isCurrentRun()) return;
     let files = assetMap;
     if (gamePhotos.some((p) => !p.layer1 && !files.has(p.id))) {
       try {
@@ -1085,7 +1096,8 @@ export function App() {
     };
 
     try {
-      const ranked = await runLayeredPipeline({
+      const ranked = await duringRun("page", () => runLayeredPipeline({
+        captureRunId,
         collectIdentity: learningSettings.collect,
         sessionId,
         sourceName: sourceName ?? "Hockey Game",
@@ -1152,7 +1164,7 @@ export function App() {
         hooks: {
           memoryBlobs: memoryBlobsRef.current,
         },
-      });
+      }));
       if (!isCurrentRun()) return;
       clearRun();
       if (workspaceLog.current) {
@@ -1226,6 +1238,9 @@ export function App() {
 
     // Abort terminates workers synchronously and flushes completed frames via onCancelPhotos.
     controller.abort();
+    void savePreference(captureRunKey(sessionId), null).catch(() => {
+      setAssertiveAnnouncement("Could not stop background capture in this browser.");
+    });
     void getSharedBackgroundClient().cancelSessionJobs(sessionId).catch(() => {});
 
     setRunInFlight(false);
@@ -1284,6 +1299,7 @@ export function App() {
       try {
         // Checked first, because results without the original photos cannot be made again.
         files = (await connectSource(activeGamePhotos)).files;
+        await savePreference(captureRunKey(sessionId), null);
       } catch (err) {
         reportSourceProblem(err, progress);
         return;

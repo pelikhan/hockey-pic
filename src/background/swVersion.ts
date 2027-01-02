@@ -16,9 +16,27 @@ export const SW_MSG_RESUME = "hockeypic:sw:resume" as const;
 export const SW_MSG_CAPTURE = "rinkrank:sw:capture" as const;
 export const SW_MSG_RESET = "hockeypic:sw:reset" as const;
 
+// A tab can hand work to the active worker while a new build waits for the tab.
+// Take the page lock first on upgrade so the handoff can still acquire the worker lock.
+function runLock(kind: "page" | "worker") {
+  return `rinkrank:${new URL("./", location.href).href}:${kind}`;
+}
+
+export async function duringRun<T>(kind: "page" | "worker", work: () => Promise<T>): Promise<T> {
+  if (typeof location === "undefined" || !navigator.locks) return work();
+  return await navigator.locks.request(runLock(kind), { mode: "shared" }, work);
+}
+
+export async function whenRunsFinish(upgrade: () => Promise<void>): Promise<void> {
+  if (!navigator.locks) return;
+  await navigator.locks.request(runLock("page"), () =>
+    navigator.locks.request(runLock("worker"), upgrade));
+}
+
 export interface CaptureMessage {
   type: typeof SW_MSG_CAPTURE;
   sessionId: string;
+  runId: string;
   items: Array<{ id: string; handle: FileSystemFileHandle }>;
   collectIdentity: boolean;
 }

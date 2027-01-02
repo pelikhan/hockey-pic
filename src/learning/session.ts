@@ -1,5 +1,5 @@
 import type { OperatorHistoryStep } from "../lib/operatorEdits";
-import { loadDirectoryHandle, loadPreference, saveDirectoryHandle, savePreference } from "../lib/storage";
+import { LEARNING_SETTINGS_KEY, loadDirectoryHandle, loadPreference, saveDirectoryHandle, savePreference } from "../lib/storage";
 import type { PhotoRecord } from "../types";
 import type { HistoricalObservation } from "./contracts";
 import { burstKey, Corpus, extractionQueue, frameEntries, gameKey, pendingKey, type Frame, type Visit } from "./corpus";
@@ -35,10 +35,8 @@ const defaults: Settings = {
   },
 };
 
-const SETTINGS_KEY = "learning-v1";
-
 async function preferences(): Promise<Settings> {
-  const options = await loadPreference<Partial<Settings>>(SETTINGS_KEY);
+  const options = await loadPreference<Partial<Settings>>(LEARNING_SETTINGS_KEY);
   if (!options) return defaults;
   if (!["off", "shadow", "assisted"].includes(options.mode as string) || typeof options.collect !== "boolean") {
     throw new Error("Unrecognized learning settings.");
@@ -92,7 +90,7 @@ export class LearningSession {
     Object.assign(this.configured, patch);
     const settings = { ...this.state.settings, ...patch };
     if (!settings.collect) settings.mode = "off";
-    void savePreference(SETTINGS_KEY, settings).catch(() => {});
+    void savePreference(LEARNING_SETTINGS_KEY, settings).catch(() => {});
     const invalidate = settings.mode !== this.state.settings.mode || settings.history !== this.state.settings.history ||
       settings.burst !== this.state.settings.burst;
     this.update({ settings, ...(invalidate && { results: new Map() }) });

@@ -362,6 +362,7 @@ export function formatModelProgressLabel(
 }
 
 export interface RunPipelineParams {
+  captureRunId?: string;
   collectIdentity?: boolean;
   /** Pipeline Doctor checks the models on a temporary batch, not a team cull. */
   diagnostic?: boolean;
@@ -539,11 +540,11 @@ export async function runLayeredPipeline(
 
   const createdAtMs = Date.now();
 
-  const persistCheckpoint = async (batch: PhotoRecord[], phase = progress.phase) => {
+  const persistCheckpoint = async (batch: PhotoRecord[], phase = progress.phase, deferred = false) => {
     coordinator.clearDirty(batch);
     if (!persistToIdb || batch.length === 0) return;
     syncOperatorEdits(batch);
-    await savePhotosBatch(batch).catch(() => {});
+    await savePhotosBatch(batch, deferred).catch(() => {});
     await saveSessionMeta({
       id: sessionId,
       name: sourceName,
@@ -978,12 +979,9 @@ export async function runLayeredPipeline(
     }
     const scheduledCaptureJobs = captureJobs.slice(0, captureLimit - cachedCaptureCount);
     const startedCaptureJobIds = new Set<string>();
-    let handedOff = false;
-    if (persistToIdb && !params.diagnostic && typeof document !== "undefined" &&
+    const { captureRunId } = params;
+    if (captureRunId && persistToIdb && !params.diagnostic && typeof document !== "undefined" &&
         navigator.serviceWorker?.controller && scheduledCaptureJobs.length) {
-      // Seed uncaptured records before a pagehide, when page-side writes can be cut short.
-      await persistCheckpoint(scheduledCaptureJobs.map(({ photo }) => photo));
-      throwIfAborted(signal);
       let port: MessagePort | undefined;
       const stop = () => {
         port?.postMessage("stop");
@@ -1002,10 +1000,9 @@ export async function runLayeredPipeline(
         const channel = new MessageChannel();
         try {
           worker.postMessage({
-            type: SW_MSG_CAPTURE, sessionId, items, collectIdentity: !!params.collectIdentity,
+            type: SW_MSG_CAPTURE, sessionId, runId: captureRunId, items, collectIdentity: !!params.collectIdentity,
           } satisfies CaptureMessage, [channel.port2]);
           port = channel.port1;
-          handedOff = true;
         } catch (error) {
           channel.port1.close();
           channel.port2.close();
@@ -1052,7 +1049,7 @@ export async function runLayeredPipeline(
         await ctx.waitToDispatch();
         let previewBlob: Blob | null = null;
         const asset = assetMap.get(photo.id);
-        if (asset && handedOff) {
+        if (asset && captureRunId) {
           try {
             const saved = await loadCapturePhoto(sessionId, photo.id);
             if (saved?.layer1 && isSameFile(saved, asset) && saved.relativePath === photo.relativePath) {
@@ -1135,7 +1132,7 @@ export async function runLayeredPipeline(
           emitPreDistinctProgress("pose");
         }
         // Keep unread records in the saved session so Capture can resume after a reload.
-        if (deferred.length > 0) await persistCheckpoint(deferred);
+        if (deferred.length > 0) await persistCheckpoint(deferred, progress.phase, true);
         throwIfAborted(ctx.signal);
       },
     };

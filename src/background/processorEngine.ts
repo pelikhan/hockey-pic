@@ -38,7 +38,7 @@ import {
   resolveFileHandleByRelativePath,
   type MediaProbeResult,
 } from "./mediaMonitor";
-import { SW_BUILD_VERSION, SW_PROTOCOL_VERSION } from "./swVersion";
+import { duringRun, SW_BUILD_VERSION, SW_PROTOCOL_VERSION } from "./swVersion";
 import { createSwLogger } from "./swLogger";
 
 const engineLog = createSwLogger("engine");
@@ -457,7 +457,7 @@ export class BackgroundProcessorEngine {
     }
     this.clearRetryTimer(jobId);
 
-    const loopPromise = this.runJobLoop(jobId).finally(() => {
+    const loopPromise = duringRun("worker", () => this.runJobLoop(jobId)).finally(() => {
       this.activeLoops.delete(jobId);
       this.jobAbortControllers.delete(jobId);
       if (this.pendingReschedule.delete(jobId) && !this.disposed) {

@@ -7,7 +7,14 @@ import {
   registerBackgroundProcessorService,
 } from "../grpc";
 import { BackgroundProcessorEngine } from "../background/processorEngine";
-import { loadCapturePhoto, saveBackgroundCapture } from "../lib/storage";
+import {
+  captureRunKey,
+  collectionEnabled,
+  LEARNING_SETTINGS_KEY,
+  loadCapturePhoto,
+  loadPreference,
+  saveBackgroundCapture,
+} from "../lib/storage";
 import { isSameFile } from "../lib/photoAnalysis";
 import { handleMetricsWorkerRequest } from "./metricsWorker";
 import {
@@ -15,6 +22,7 @@ import {
   PERIODIC_SYNC_TAG,
 } from "../background/backgroundClient";
 import {
+  duringRun,
   purgeObsoleteCaches,
   SW_BUILD_VERSION,
   SW_CACHE_PREFIX,
@@ -24,6 +32,7 @@ import {
   SW_MSG_RESUME,
   SW_MSG_SKIP_WAITING,
   type CaptureMessage,
+  whenRunsFinish,
 } from "../background/swVersion";
 import { closeBackgroundJobsDatabase } from "../background/jobStore";
 import { createSwLogger } from "../background/swLogger";
@@ -100,8 +109,11 @@ sw.addEventListener("install", (event) => {
           throw new Error("Offline HTML does not match the installed app bundle");
         }
       }
-      await sw.skipWaiting();
-      log.info("install:skipWaiting_complete", { version: SW_BUILD_VERSION });
+      if (sw.registration.active) {
+        await whenRunsFinish(() => sw.skipWaiting());
+      } else {
+        await sw.skipWaiting();
+      }
     })(),
   );
 });
@@ -210,30 +222,46 @@ sw.addEventListener("periodicsync", (event) => {
   }
 });
 
+const captures = new Map<string, AbortController>();
+let resetting = false;
+
 async function captureRemaining(
-  { sessionId, items, collectIdentity }: CaptureMessage,
+  { sessionId, runId, items, collectIdentity }: CaptureMessage,
   port: MessagePort,
 ) {
-  let stopped = false;
-  port.onmessage = () => { stopped = true; };
+  const controller = new AbortController();
+  const { signal } = controller;
+  port.onmessage = () => controller.abort();
+  const currentRun = async () =>
+    await loadPreference(captureRunKey(sessionId)) === runId && !signal.aborted && !resetting;
   try {
+    if (resetting || !runId || !await currentRun()) return;
+    captures.get(sessionId)?.abort();
+    captures.set(sessionId, controller);
     // Work backwards so an unfrozen page can keep feeding inference from the front.
     for (const { id, handle } of items.reverse()) {
-      if (stopped) break;
+      if (signal.aborted) break;
       const photo = await loadCapturePhoto(sessionId, id);
+      if (signal.aborted) break;
       if (!photo || photo.layer1) continue;
       try {
+        if (!await currentRun()) break;
         const file = await handle.getFile();
+        if (signal.aborted) break;
         if (file.name !== photo.fileName ||
             !isSameFile(photo, { fileSize: file.size, lastModified: file.lastModified })) continue;
+        if (collectIdentity) {
+          collectIdentity = collectionEnabled(await loadPreference(LEARNING_SETTINGS_KEY));
+        }
+        if (!await currentRun()) break;
         const result = await handleMetricsWorkerRequest({
           type: "analyze_file", requestId: id, file, fileName: file.name,
           relativePath: photo.relativePath, lastModified: photo.cameraLastModified ?? file.lastModified,
           collectIdentity,
         });
-        if (stopped) break;
+        if (signal.aborted) break;
         if (result.ok && result.type === "analyze_result") {
-          await saveBackgroundCapture(photo, result, collectIdentity);
+          await saveBackgroundCapture(photo, result, collectIdentity, runId, signal);
         } else if (!result.ok) {
           log.warn("capture:decode_failed", { error: result.error });
         }
@@ -243,6 +271,7 @@ async function captureRemaining(
       }
     }
   } finally {
+    if (captures.get(sessionId) === controller) captures.delete(sessionId);
     port.close();
   }
 }
@@ -270,12 +299,12 @@ sw.addEventListener("message", (event) => {
   if (data && typeof data === "object") {
     const msgType = (data as { type?: string }).type;
     if (msgType === SW_MSG_CAPTURE && msgEvent.ports[0]) {
-      msgEvent.waitUntil?.(captureRemaining(data, msgEvent.ports[0]));
+      msgEvent.waitUntil?.(duringRun("worker", () => captureRemaining(data, msgEvent.ports[0]!)));
       return;
     }
     if (msgType === SW_MSG_SKIP_WAITING) {
       log.info("message:skip_waiting_requested");
-      const skipPromise = sw.skipWaiting();
+      const skipPromise = whenRunsFinish(() => sw.skipWaiting());
       if (typeof msgEvent.waitUntil === "function") {
         msgEvent.waitUntil(skipPromise);
       }
@@ -283,6 +312,9 @@ sw.addEventListener("message", (event) => {
     }
     if (msgType === SW_MSG_RESET) {
       log.warn("message:reset_requested");
+      resetting = true;
+      for (const capture of captures.values()) capture.abort();
+      captures.clear();
       engine.dispose();
       grpcServer.closeAll();
       const closePromise = closeBackgroundJobsDatabase();

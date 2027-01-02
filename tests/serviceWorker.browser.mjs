@@ -248,8 +248,20 @@ test("An offline tab updates on reconnect and reopens the new build offline", {
   await page.waitForFunction(() => document.body.dataset.updateFailed === "true");
   assert.equal(staleInstall, false);
   assert.equal(await page.evaluate(() => document.querySelector('script[type="module"]').src), initial);
+  const lockName = `rinkrank:${url}:worker`;
+  await page.evaluate((name) => new Promise((ready) => {
+    void navigator.locks.request(name, { mode: "shared" }, () => new Promise((release) => {
+      window.finishCapture = release;
+      ready();
+    }));
+  }), lockName);
   const firstReload = page.waitForEvent("load");
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await page.waitForFunction(async (name) =>
+    (await navigator.locks.query()).pending.some((lock) => lock.name === name && lock.mode === "exclusive"),
+  lockName);
+  assert.equal(await page.evaluate(() => document.querySelector('script[type="module"]').src), initial);
+  await page.evaluate(() => window.finishCapture());
   await firstReload;
   assert.equal(stale, true);
   await page.waitForFunction((old) => {
@@ -421,7 +433,19 @@ test("Run hands off unread files and saves captures after the last Studio tab cl
   await page.getByRole("button", { name: "White", exact: true }).click();
   await page.getByRole("button", { name: "Run", exact: true }).click();
   await page.waitForFunction(() => window.captureStarted);
+  assert.ok(await page.evaluate(async () => (await navigator.locks.query()).held.some(
+    (lock) => lock.name.endsWith(":page") && lock.mode === "shared",
+  )));
   const [worker] = context.serviceWorkers();
+  await worker.evaluate(() => {
+    const getFile = FileSystemFileHandle.prototype.getFile;
+    FileSystemFileHandle.prototype.getFile = async function () {
+      self.captureLocked = (await navigator.locks.query()).held.some(
+        (lock) => lock.name.endsWith(":worker") && lock.mode === "shared",
+      );
+      return getFile.call(this);
+    };
+  });
   await page.close({ runBeforeUnload: true });
   const saved = await worker.evaluate(async (count) => {
     const name = (await indexedDB.databases()).find((db) => db.name.endsWith(":studio-v1")).name;
@@ -447,12 +471,13 @@ test("Run hands off unread files and saves captures after the last Studio tab cl
     const previews = new Set(await read("analysisPreviews", true));
     const result = {
       clients: (await self.clients.matchAll()).length,
+      captureLocked: self.captureLocked,
       captured: photos.filter((p) => p.layer1 && p.fingerprint && thumbnails.has(p.id) && previews.has(p.id)).length,
     };
     db.close();
     return result;
   }, count);
-  assert.deepEqual(saved, { clients: 0, captured: count });
+  assert.deepEqual(saved, { clients: 0, captureLocked: true, captured: count });
 });
 
 test("Emergency ?reset=1 wipes Service Worker, caches, and corrupted IndexedDB jobs cleanly", {
@@ -513,6 +538,49 @@ test("Emergency ?reset=1 wipes Service Worker, caches, and corrupted IndexedDB j
     {},
   );
   assert.equal(jobsAfterReset.jobs.length, 0);
+});
+
+test("Background saves respect replacement runs, cancellation and identity opt-out during decode", async (t) => {
+  const server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
+  await server.listen();
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  // Exercise the storage transaction without Studio also restoring the test session.
+  await page.goto(new URL("privacy.html", server.resolvedUrls.local[0]).href);
+  const result = await page.evaluate(async () => {
+    const storage = await import("/src/lib/storage.ts");
+    const { buildInitialPhotoRecord } = await import("/src/pipeline/pipelineController.ts");
+    const photo = buildInitialPhotoRecord({
+      id: "sample", stemKey: "sample", fileName: "sample.jpg", relativePath: "sample.jpg",
+      fileSize: 1024, lastModified: 1,
+    }, "session");
+    const key = storage.captureRunKey(photo.sessionId);
+    await storage.savePhotosBatch([photo]);
+    const output = {
+      learningId: "sample-identity", fingerprint: "sample", layer1: { width: 10 },
+      thumbnailBlob: new Blob(["thumbnail"]), analysisBlob: new Blob(["preview"]),
+    };
+    const save = async (runId, signal = new AbortController().signal) => {
+      await storage.saveBackgroundCapture(photo, output, true, runId, signal);
+      const saved = await storage.loadCapturePhoto(photo.sessionId, photo.id);
+      return [!!saved.layer1, !!saved.learningId, !!await storage.loadAnalysisPreview(photo.id)];
+    };
+    await storage.savePreference(storage.LEARNING_SETTINGS_KEY, { collect: true });
+    await storage.savePreference(key, "new");
+    const stale = await save("old");
+    const stopped = await save("new", AbortSignal.abort());
+    await storage.savePreference(key, null);
+    const cancelled = await save("new");
+    await storage.savePreference(key, "next");
+    await storage.savePreference(storage.LEARNING_SETTINGS_KEY, { collect: false });
+    return { stale, stopped, cancelled, optedOut: await save("next") };
+  });
+  assert.deepEqual(result, {
+    stale: [false, false, false], stopped: [false, false, false],
+    cancelled: [false, false, false], optedOut: [true, false, true],
+  });
 });
 
 test("Local Vite dev server serves /sw.js as ES module, activates SW, and renders app cleanly", {
