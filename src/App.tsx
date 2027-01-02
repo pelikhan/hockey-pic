@@ -130,6 +130,7 @@ import {
   type StageSpeeds,
 } from "./lib/timeForecast";
 import { detectGameSessions, type DetectedGameSession } from "./pipeline/gameSessions";
+import type { MemoryBlobCache } from "./pipeline/phasePipeline";
 import {
   createCancelledProgress,
   createInitialProgress,
@@ -228,6 +229,26 @@ function photosInGameScope(
     .filter((game) => excludedGameIds.has(game.id))
     .flatMap((game) => [...game.photoIds]));
   return photos.filter((photo) => !excludedPhotoIds.has(photo.id));
+}
+
+/**
+ * Image loaders that change only with the source files. They are made outside App,
+ * because a closure made in App keeps every value of its render, including the photos.
+ */
+function createPhotoLoaders(assetMap: Map<string, DiscoveredAsset>, memoryBlobs: MemoryBlobCache) {
+  const loadImage = (photo: PhotoRecord, kind: "thumbnail" | "preview") =>
+    resolvePhotoDisplayBlob(photo, kind, assetMap, memoryBlobs);
+  return {
+    loadImage,
+    loadOriginal: (photo: PhotoRecord, signal: AbortSignal) =>
+      resolveLoupeFullResolution(photo, assetMap, signal),
+    loadSourcePreview: async (photo: PhotoRecord) => {
+      const blob = await loadImage(photo, "thumbnail")
+        ?? (assetMap.size === 0 ? await resolveLoupeOriginal(photo, assetMap) : null);
+      if (!blob) throw new Error("Source preview unavailable.");
+      return blob;
+    },
+  };
 }
 
 function detectPhotoGames(photos: readonly PhotoRecord[]): DetectedGameSession[] {
@@ -515,13 +536,12 @@ export function App() {
   }, [galleryView, linkedFingerprint, missingGame, rankedOutput.photos]);
 
   // Never substitute the entire card for a linked game that is not present.
-  const getActiveGamePhotos = useCallback((current = allPhotosRef.current) =>
-    photosInGameScope(current, detectedGames, gameStart, excludedGameIds),
-  [detectedGames, excludedGameIds, gameStart]);
+  const getActiveGamePhotos = useLatestCallback(() =>
+    photosInGameScope(allPhotosRef.current, detectedGames, gameStart, excludedGameIds));
 
   const activeGamePhotos = useMemo(
-    () => getActiveGamePhotos(allPhotos),
-    [allPhotos, getActiveGamePhotos],
+    () => photosInGameScope(allPhotos, detectedGames, gameStart, excludedGameIds),
+    [allPhotos, detectedGames, excludedGameIds, gameStart],
   );
   const reviewPositionKey = `review-position:${sessionId}:${selectedGame?.id ?? "all"}`;
   useEffect(() => {
@@ -636,7 +656,7 @@ export function App() {
     });
   }, [allPhotos, loupeOrderedIds, loupeRecent, photoByIdMap]);
 
-  const withCurrentCrop = useCallback((photo: PhotoRecord): PhotoRecord => {
+  const withCurrentCrop = useLatestCallback((photo: PhotoRecord): PhotoRecord => {
     if (!photo.layer2) return photo;
     // Preserve objective photo.panoramicAction so Reject->Undo never drops hi-res
     // verification and hockey-3 learning features never leak operator overrides.
@@ -647,7 +667,7 @@ export function App() {
       ...nextPhoto,
       autoCrop: computePhotoAutoCrop(nextPhoto, enhanceCropMode, cropAggressiveness),
     };
-  }, [cropAggressiveness, enhanceCropMode]);
+  });
 
   /** Photos with all annotations from the workspace files. */
   const withSavedAnnotations = (photos: PhotoRecord[], saved: SavedAnnotations): PhotoRecord[] => {
@@ -904,7 +924,7 @@ export function App() {
    * Finds the original files of the given photos. After a page reload the app has only
    * its saved results, so it reads the card or folder again.
    */
-  const connectSource = useCallback(
+  const connectSource = useLatestCallback(
     async (
       photos: PhotoRecord[],
       showScanProgress = true,
@@ -957,10 +977,9 @@ export function App() {
       setAssetMap(files);
       return { files, dirHandle };
     },
-    [assetMap, photoWorkspace, sessionId, sourceDirHandle],
   );
 
-  const reportSourceProblem = useCallback((err: unknown, before: PipelineProgress) => {
+  const reportSourceProblem = useLatestCallback((err: unknown, before: PipelineProgress) => {
     if (err instanceof DOMException && err.name === "AbortError") {
       setProgress(before);
       return;
@@ -968,13 +987,13 @@ export function App() {
     const detail = err instanceof Error ? err.message : String(err);
     setProgress({ ...before, phase: "error", message: detail, errorDetail: detail });
     setAssertiveAnnouncement(detail);
-  }, []);
+  });
 
   const hasCustomScoring =
     JSON.stringify([weights, portfolioConfig]) !==
     JSON.stringify([DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG]);
 
-  const handleRunPipeline = useCallback(async () => {
+  const handleRunPipeline = useLatestCallback(async () => {
     const gamePhotos = getActiveGamePhotos();
     if (gamePhotos.length === 0) return;
     if (gamePhotos.some(missingTeamJersey)) {
@@ -1155,44 +1174,26 @@ export function App() {
     } finally {
       clearTimeout(progressTimer);
     }
-  }, [
-    assetMap,
-    connectSource,
-    cropAggressiveness,
-    enhanceCropMode,
-    getActiveGamePhotos,
-    learning,
-    learningSettings.collect,
-    learningSettings.autoVisual,
-    pipelineConfig,
-    portfolioConfig,
-    progress,
-    reportSourceProblem,
-    sessionId,
-    sourceName,
-    updatePhotos,
-    weights,
-    workspaceLog,
-  ]);
+  });
 
-  const handlePause = useCallback(() => {
+  const handlePause = useLatestCallback(() => {
     pauseRef.current?.pause();
     void getSharedBackgroundClient().pauseSessionJobs(sessionId).catch(() => {});
     setPoliteAnnouncement("Pausing pipeline after active frame.");
-  }, [sessionId]);
+  });
 
-  const handlePauseCapture = useCallback(() => {
+  const handlePauseCapture = useLatestCallback(() => {
     pauseRef.current?.pauseCapture();
     setPoliteAnnouncement("Finishing active reads. Analysis will continue on the captured photos.");
-  }, []);
+  });
 
-  const handleResume = useCallback(() => {
+  const handleResume = useLatestCallback(() => {
     pauseRef.current?.resume();
     void getSharedBackgroundClient().resumeSessionJobs(sessionId).catch(() => {});
     setPoliteAnnouncement("Resumed pipeline.");
-  }, [sessionId]);
+  });
 
-  const handleCancel = useCallback(() => {
+  const handleCancel = useLatestCallback(() => {
     const controller = abortRef.current;
     if (!controller) return;
 
@@ -1210,19 +1211,19 @@ export function App() {
     setActivePhase("idle");
     setPhotosPerSecond(undefined);
     setPoliteAnnouncement("Pipeline cancelled.");
-  }, [sessionId]);
+  });
 
-  const handleWeightsChange = useCallback((next: ScoringWeights) => {
+  const handleWeightsChange = useLatestCallback((next: ScoringWeights) => {
     setWeights(next);
     void saveUserSettings({ scoringWeights: next }).catch(() => {});
-  }, []);
+  });
 
-  const handlePortfolioChange = useCallback((next: PortfolioConfig) => {
+  const handlePortfolioChange = useLatestCallback((next: PortfolioConfig) => {
     setPortfolioConfig(next);
     void saveUserSettings({ portfolioConfig: next }).catch(() => {});
-  }, []);
+  });
 
-  const recomputePhotoAutoCrops = useCallback(
+  const recomputePhotoAutoCrops = useLatestCallback(
     (nextMode: EnhanceCropMode, nextAggressiveness: CropAggressiveness) => {
       const changed: PhotoRecord[] = [];
       const nextPhotos = allPhotosRef.current.map((photo) => {
@@ -1237,10 +1238,9 @@ export function App() {
         void savePhotosBatch(changed).catch(() => {});
       }
     },
-    [updatePhotos],
   );
 
-  const handleResetControls = useCallback(() => {
+  const handleResetControls = useLatestCallback(() => {
     setWeights(DEFAULT_SCORING_WEIGHTS);
     setPortfolioConfig(DEFAULT_PORTFOLIO_CONFIG);
     setCropAggressiveness(DEFAULT_CROP_AGGRESSIVENESS);
@@ -1251,9 +1251,9 @@ export function App() {
     }).catch(() => {});
     recomputePhotoAutoCrops(enhanceCropMode, DEFAULT_CROP_AGGRESSIVENESS);
     setPoliteAnnouncement("Scoring weights, portfolio limits, and crop aggressiveness reset to defaults.");
-  }, [enhanceCropMode, recomputePhotoAutoCrops]);
+  });
 
-  const handleResetProcessing = useCallback(
+  const handleResetProcessing = useLatestCallback(
     async ({ useDefaultScoring }: { useDefaultScoring: boolean }) => {
       setResetModalOpen(false);
       setCaptureResumeQueued(false);
@@ -1312,20 +1312,9 @@ export function App() {
         setAssertiveAnnouncement("Could not save the reset in this browser.");
       }
     },
-    [
-      activeGamePhotos,
-      connectSource,
-      handleResetControls,
-      progress,
-      reportSourceProblem,
-      sessionId,
-      updateHistory,
-      updatePhotos,
-      workspaceLog,
-    ],
   );
 
-  const applyTeamJerseyToPhotos = useCallback(
+  const applyTeamJerseyToPhotos = useLatestCallback(
     (
       targetIds: ReadonlySet<string>,
       jersey: JerseyColor | null,
@@ -1377,16 +1366,9 @@ export function App() {
       setProgress((prev) => ({ ...prev, message }));
       setPoliteAnnouncement(message);
     },
-    [
-      pipelineConfig.targetTeamName,
-      sessionId,
-      sourceName,
-      updatePhotos,
-      workspaceLog,
-    ],
   );
 
-  const handleSelectTeamJersey = useCallback(
+  const handleSelectTeamJersey = useLatestCallback(
     (jersey: JerseyColor | null) => {
       applyTeamJerseyToPhotos(
         new Set(activeGamePhotos.map((p) => p.id)),
@@ -1394,19 +1376,17 @@ export function App() {
         selectedGame ? `Game ${selectedGame.index}` : undefined,
       );
     },
-    [activeGamePhotos, applyTeamJerseyToPhotos, selectedGame],
   );
 
-  const handleSelectGameTeamJersey = useCallback(
+  const handleSelectGameTeamJersey = useLatestCallback(
     (gameId: string, jersey: JerseyColor | null) => {
       const game = detectedGames.find((g) => g.id === gameId);
       if (!game) return;
       applyTeamJerseyToPhotos(game.photoIds, jersey, `Game ${game.index}`);
     },
-    [applyTeamJerseyToPhotos, detectedGames],
   );
 
-  const applyHistoryStep = useCallback(
+  const applyHistoryStep = useLatestCallback(
     (step: OperatorHistoryStep, direction: "apply" | "undo" | "redo" = "apply") => {
       learning.capture(step, direction, photoByIdMap, allPhotosRef.current);
       updateHistory(step.history);
@@ -1429,18 +1409,9 @@ export function App() {
         setAssertiveAnnouncement("Could not save the last decision in this browser.");
       }).finally(() => { pendingReviewWrites.current--; });
     },
-    [
-      learning,
-      photoByIdMap,
-      pipelineConfig.targetTeamName,
-      updateHistory,
-      updatePhotos,
-      withCurrentCrop,
-      workspaceLog,
-    ],
   );
 
-  const handleEdit = useCallback(
+  const handleEdit = useLatestCallback(
     (label: string, edits: OperatorEdit[]) => {
       const batch = edits.length > 1 ? new Map(allPhotosRef.current.map((p) => [p.id, p])) : null;
       const step = recordEdits(
@@ -1451,7 +1422,6 @@ export function App() {
       );
       if (step) applyHistoryStep(step);
     },
-    [applyHistoryStep],
   );
 
   const stepHistory = useLatestCallback(
@@ -1492,38 +1462,26 @@ export function App() {
     return () => window.removeEventListener("keydown", handleUndoKeys);
   }, [stepHistory, bindings]);
 
-  const handleLoadImage = useCallback(
-    (photo: PhotoRecord, kind: "thumbnail" | "preview") =>
-      resolvePhotoDisplayBlob(photo, kind, assetMap, memoryBlobsRef.current),
-    [assetMap],
-  );
-  const handleLoadOriginal = useCallback(
-    (photo: PhotoRecord, signal: AbortSignal) => resolveLoupeFullResolution(photo, assetMap, signal),
-    [assetMap],
-  );
-  const handleLoadSourcePreview = useCallback(async (photo: PhotoRecord) => {
-    const blob = await handleLoadImage(photo, "thumbnail")
-      ?? (assetMap.size === 0 ? await resolveLoupeOriginal(photo, assetMap) : null);
-    if (!blob) throw new Error("Source preview unavailable.");
-    return blob;
-  }, [assetMap, handleLoadImage]);
+  const {
+    loadImage: handleLoadImage,
+    loadOriginal: handleLoadOriginal,
+    loadSourcePreview: handleLoadSourcePreview,
+  } = useMemo(() => createPhotoLoaders(assetMap, memoryBlobsRef.current), [assetMap]);
 
-  const handleEnhanceCropModeChange = useCallback(
+  const handleEnhanceCropModeChange = useLatestCallback(
     (nextMode: EnhanceCropMode) => {
       setEnhanceCropMode(nextMode);
       void saveUserSettings({ enhanceCropMode: nextMode }).catch(() => {});
       recomputePhotoAutoCrops(nextMode, cropAggressiveness);
     },
-    [cropAggressiveness, recomputePhotoAutoCrops],
   );
 
-  const handleCropAggressivenessChange = useCallback(
+  const handleCropAggressivenessChange = useLatestCallback(
     (nextAggressiveness: CropAggressiveness) => {
       setCropAggressiveness(nextAggressiveness);
       void saveUserSettings({ cropAggressiveness: nextAggressiveness }).catch(() => {});
       recomputePhotoAutoCrops(enhanceCropMode, nextAggressiveness);
     },
-    [enhanceCropMode, recomputePhotoAutoCrops],
   );
 
   const handleBackgroundBlurChange = (mode: BackgroundBlurMode) => {
@@ -1759,7 +1717,7 @@ export function App() {
     setGalleryView((prev) => ({ ...prev, time: null }));
   };
 
-  const handleOpenLabelling = useCallback(async () => {
+  const handleOpenLabelling = useLatestCallback(async () => {
     if (!platformReport?.canReadWriteFilesystem || !window.showDirectoryPicker) {
       setDiagnosticsOpen(true);
       return;
@@ -1776,7 +1734,7 @@ export function App() {
         `Could not open eval folder: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-  }, [platformReport]);
+  });
 
   const openPhoto = useLatestCallback((photoId: string, orderedIds: string[]) => {
     setLinkedFingerprint(null);
