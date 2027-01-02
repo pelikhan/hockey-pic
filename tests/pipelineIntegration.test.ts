@@ -1596,6 +1596,9 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(last).toMatch(
       /Action scoring model failed on \d+ photos? \(pixel estimate used\): Invalid array length/,
     );
+    expect(
+      messages.some((message) => /(?:Read|Pose|Player sharp)(?::|\s)\s*\d[\d,]*\s*\//.test(message)),
+    ).toBe(false);
     expect(messages.some((m) => m.startsWith("Scoring action and portraits") && m.includes("Invalid array length"))).toBe(true);
   });
 
