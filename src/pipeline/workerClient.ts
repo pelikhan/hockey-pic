@@ -403,6 +403,7 @@ export class InferenceWorkerClient {
       percent: number,
       statusText: string,
       load?: ModelLoadDiagnostic,
+      fileProgress?: import("../types").ModelFileProgress,
     ) => void,
     private readonly timeoutMs = 240_000,
   ) {}
@@ -420,7 +421,7 @@ export class InferenceWorkerClient {
       const msg = event.data as InferenceWorkerResponse | undefined;
       if (!msg) return;
       if (msg.type === "model_progress") {
-        this.onModelProgress?.(msg.modelId, msg.percent, msg.statusText, msg.load);
+        this.onModelProgress?.(msg.modelId, msg.percent, msg.statusText, msg.load, msg.fileProgress);
         return;
       }
       const active = this.inFlight;

@@ -17,6 +17,7 @@ import {
 import { photoChangeRows, replayAnnotations, WorkspaceLog, type AnnotationRow } from "../src/lib/workspaceLog";
 import { formatSpace, photoUsage, readDriveSpace } from "../src/lib/workspaceStorage";
 import type { ExportEdits } from "../src/types";
+import { resultTag, writeResultPreview } from "../src/lib/resultTags";
 
 class MemoryFile {
   readonly kind = "file";
@@ -504,4 +505,27 @@ it("adds editing operations to EXIF and leaves the other fields unchanged", asyn
   const segmentEnd = 4 + view.getUint16(4);
   expect(JSON.parse(text.slice(start, segmentEnd))).toEqual(edits);
   expect(annotated.slice(segmentEnd)).toEqual(plain.slice(4 + new DataView(plain.buffer, plain.byteOffset).getUint16(4)));
+});
+
+it("saves results in a labeled preview and leaves the original unchanged", async () => {
+  const root = new MemoryDir("Season");
+  root.add("games/game/100CANON/IMG_1.JPG", "original", GAME_1);
+  const image = new Blob([new Uint8Array([
+    0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 100, 0, 80, 1, 1, 0x11, 0, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 1, 0xff, 0xd9,
+  ])]);
+  const photo = { ...photoAt("game/100CANON/IMG_1.JPG"), operatorDecision: "pick" as const };
+  const write = () => writeResultPreview(root.handle, photo, image, resultTag(photo));
+
+  expect(await write()).toBe("written");
+  expect(await write()).toBe("unchanged");
+  expect(root.paths()).toEqual([
+    "games/game/100CANON/IMG_1.JPG", "previews/game/100CANON/IMG_1.preview.jpg",
+  ]);
+  const games = await root.getDirectoryHandle("games");
+  const folder = await (await games.getDirectoryHandle("game")).getDirectoryHandle("100CANON");
+  expect((await (await folder.getFileHandle("IMG_1.JPG")).getFile()).lastModified).toBe(GAME_1);
+  const previews = await (await (await root.getDirectoryHandle("previews")).getDirectoryHandle("game"))
+    .getDirectoryHandle("100CANON");
+  const saved = await (await (await previews.getFileHandle("IMG_1.preview.jpg")).getFile()).text();
+  expect(saved).toContain('"preview":true,"original":"games/game/100CANON/IMG_1.JPG","decision":"pick"');
 });

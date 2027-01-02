@@ -17,8 +17,9 @@ import {
   type StageChunk,
 } from "./stageChunks";
 
-export const MAX_MEMORY_THUMBNAILS = 1_500;
-export const MAX_MEMORY_PREVIEWS = 128;
+// IndexedDB holds every image; these are only for handoff between nearby stages.
+export const MAX_MEMORY_THUMBNAILS = 256;
+export const MAX_MEMORY_PREVIEWS = 24;
 
 export type PhaseId =
   | "capture"
@@ -333,13 +334,13 @@ export class PreviewPipelineStore {
       this.memoryBlobs?.thumbnails,
       photoId,
       thumbnailBlob,
-      MAX_MEMORY_THUMBNAILS,
+      this.maxThumbnails,
     );
     writeLruBlob(
       this.memoryBlobs?.previews,
       photoId,
       previewBlob,
-      MAX_MEMORY_PREVIEWS,
+      this.maxPreviews,
     );
     if (this.persistToIdb) {
       await savePhotoPreviews(photoId, thumbnailBlob, previewBlob).catch(() => {});

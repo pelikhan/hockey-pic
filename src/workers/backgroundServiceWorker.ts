@@ -14,7 +14,7 @@ import {
 import {
   purgeObsoleteCaches,
   SW_BUILD_VERSION,
-  SW_CACHE_NAME,
+  SW_CACHE_PREFIX,
   SW_MSG_ACTIVATED,
   SW_MSG_RESET,
   SW_MSG_RESUME,
@@ -43,6 +43,7 @@ interface WindowClientLike {
 }
 
 interface ServiceWorkerScopeLike {
+  registration: ServiceWorkerRegistration;
   skipWaiting(): Promise<void>;
   clients: {
     claim(): Promise<void>;
@@ -52,6 +53,12 @@ interface ServiceWorkerScopeLike {
 }
 
 const sw = self as unknown as ServiceWorkerScopeLike;
+declare const __OFFLINE_FILES__: string[];
+const scope = sw.registration.scope;
+const cachePrefix = `${SW_CACHE_PREFIX}${scope}:`;
+const cacheName = `${cachePrefix}${SW_BUILD_VERSION}`;
+const offlineFiles = __OFFLINE_FILES__;
+const offlineUrls = new Set(offlineFiles.map((file) => new URL(file, scope).href));
 
 const keepAlivePromises = new Set<Promise<unknown>>();
 
@@ -69,12 +76,28 @@ registerBackgroundProcessorService(grpcServer, engine.createGrpcHandlers());
 
 sw.addEventListener("install", (event) => {
   const extendable = event as ExtendableEventLike;
-  log.info("install:start", { version: SW_BUILD_VERSION, cacheName: SW_CACHE_NAME });
-  // Take over immediately so frontend and SW stay version-locked on every deploy.
+  log.info("install:start", { version: SW_BUILD_VERSION, cacheName });
   extendable.waitUntil(
-    sw.skipWaiting().then(() => {
+    (async () => {
+      if (offlineUrls.size) {
+        const cache = await caches.open(cacheName);
+        // Install atomically so a failed download leaves the previous worker in control.
+        await cache.addAll(Array.from(offlineUrls, (href) => {
+          const url = new URL(href);
+          // Vite hashes bundled assets, but the HTML and public files keep stable names.
+          if (!href.startsWith(`${scope}assets/`)) url.searchParams.set("v", SW_BUILD_VERSION);
+          return new Request(url, { cache: "reload" });
+        }));
+        // Pages can publish the worker and HTML at different times across CDN edges.
+        const entry = offlineFiles.find((file) => file.startsWith("assets/main-") && file.endsWith(".js"));
+        const html = await cache.match(new URL("index.html", scope), { ignoreSearch: true });
+        if (!entry || !html || !(await html.text()).includes(entry)) {
+          throw new Error("Offline HTML does not match the installed app bundle");
+        }
+      }
+      await sw.skipWaiting();
       log.info("install:skipWaiting_complete", { version: SW_BUILD_VERSION });
-    }),
+    })(),
   );
 });
 
@@ -86,12 +109,13 @@ sw.addEventListener("activate", (event) => {
       // Bust any caches from previous builds before claiming clients.
       const purged = await purgeObsoleteCaches(
         typeof caches !== "undefined" ? caches : undefined,
-        SW_CACHE_NAME,
+        offlineUrls.size ? cacheName : null,
+        cachePrefix,
       ).catch((err) => {
         log.warn("activate:purge_caches_failed", { error: String(err) });
         return [] as string[];
       });
-      log.info("activate:caches_purged", { purged, activeCache: SW_CACHE_NAME });
+      log.info("activate:caches_purged", { purged, activeCache: cacheName });
 
       await sw.clients.claim();
       log.info("activate:clients_claimed");
@@ -122,21 +146,46 @@ sw.addEventListener("activate", (event) => {
   );
 });
 
+async function cachedResponse(key: string): Promise<Response | undefined> {
+  try {
+    return await caches.match(key, { cacheName, ignoreSearch: true });
+  } catch (error) {
+    log.warn("fetch:cache_read_failed", { error: String(error) });
+    return undefined;
+  }
+}
+
 // Network-first with cache-busting on HTML navigations so the frontend document
 // always stays in sync with the latest deployed Service Worker build.
 sw.addEventListener("fetch", (event) => {
   const fetchEvent = event as FetchEventLike;
-  if (fetchEvent.request.mode === "navigate") {
-    log.debug("fetch:navigate_no_store", { url: fetchEvent.request.url });
+  const { request } = fetchEvent;
+  if (request.method !== "GET" || request.headers.has("range")) return;
+  const url = new URL(request.url);
+  const navigate = request.mode === "navigate";
+  const updating = navigate && url.searchParams.get("rinkrank-update") === SW_BUILD_VERSION;
+  const bypass = url.search !== "" || ["reload", "no-store", "no-cache"].includes(request.cache);
+  url.search = "";
+  url.hash = "";
+  const key = url.href === scope ? new URL("index.html", scope).href : url.href;
+  const known = offlineUrls.has(key);
+  if (updating && known) {
+    // A CDN can still serve the previous HTML after its scripts have disappeared.
+    fetchEvent.respondWith(cachedResponse(key).then((cached) => cached ?? fetch(request, { cache: "no-store" })));
+  } else if (navigate || (known && bypass)) {
+    // Keep the original query on the wire. Only fall back to the bundled path when offline.
     fetchEvent.respondWith(
-      fetch(new Request(fetchEvent.request, { cache: "no-store" })).catch((err) => {
-        log.warn("fetch:navigate_fallback", {
-          url: fetchEvent.request.url,
-          error: String(err),
-        });
-        return fetch(fetchEvent.request);
+      fetch(request, { cache: "no-store" }).catch(async (err) => {
+        if (known) {
+          const cached = await cachedResponse(key);
+          if (cached) return cached;
+          throw err;
+        }
+        return fetch(request);
       }),
     );
+  } else if (known) {
+    fetchEvent.respondWith(cachedResponse(key).then((cached) => cached ?? fetch(request)));
   }
 });
 

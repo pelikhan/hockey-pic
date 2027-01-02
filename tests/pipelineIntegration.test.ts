@@ -26,6 +26,7 @@ import { DEFAULT_14UAA_ROSTER_CSV } from "./fixtures/syntheticRoster";
 import {
   createPauseController,
   discoverAssetsFromFiles as discoverUnconfiguredAssets,
+  formatModelProgressLabel,
   runLayeredPipeline,
   type RunPipelineParams,
 } from "../src/pipeline/pipelineController";
@@ -328,6 +329,21 @@ function intercept(
 }
 
 describe("Full 5-layer hockey photo pipeline integration", () => {
+  it("uses short, human-readable model download labels", () => {
+    const loading = {
+      stage: "jersey_reader", state: "loading", precision: "fp16", attempt: 1,
+      elapsedMs: 4, filesLoaded: 0, filesStarted: 1,
+    } as const;
+    const ready = { ...loading, state: "ready" } as const;
+
+    expect(formatModelProgressLabel("Xenova/trocr-small-printed", "Loading model.onnx", loading))
+      .toBe("Loading jersey reader");
+    expect(formatModelProgressLabel("Xenova/trocr-small-printed", "Jersey reader WebGPU session ready", ready))
+      .toBe("Jersey reader ready");
+    expect(formatModelProgressLabel("Xenova/yolov8n-pose", "Loading config.json"))
+      .toBe("Loading model");
+  });
+
   it("ranks rostered games without generating player identities and retains manual and saved tags", async () => {
     const params = await syntheticRun(6);
     const [manual, saved, unassigned] = params.photos;
@@ -406,12 +422,14 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       const actionWorkers = new Set<number>();
       let workerCount = 0;
       let lastProgress: PipelineProgress | null = null;
+      const readerProgress: NonNullable<PipelineProgress["jerseyReader"]>[] = [];
       let failedLoadProgress: PipelineProgress | null = null;
       const ranked = await runLayeredPipeline({
         ...params,
         pipelineConfig: reader === "off" ? { ...params.pipelineConfig, burstIdentityEnabled: false } : params.pipelineConfig,
         onProgress: (progress) => {
           lastProgress = progress;
+          if (progress.jerseyReader) readerProgress.push(progress.jerseyReader);
           if (progress.phase === "burst_identity" && progress.modelLoads?.jersey_reader?.state === "failed") {
             failedLoadProgress ??= progress;
           }
@@ -469,7 +487,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       return {
         ranked, gpuOrder, jerseyWorkers, actionWorkers,
         lastProgress: lastProgress as PipelineProgress | null,
-        failedLoadProgress,
+        failedLoadProgress, readerProgress,
       };
     };
 
@@ -479,6 +497,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(off.gpuOrder).not.toContain("run_jersey_reads");
     expect(off.ranked.photos.every((photo) => photo.burstIdentity === undefined)).toBe(true);
     expect(off.lastProgress?.burstIdentity).toBeUndefined();
+    expect(off.lastProgress?.jerseyReader?.status).toBe("skipped");
 
     // Pose drains first, the jersey reader runs alone, its model is released, then Action loads.
     const reads = on.gpuOrder.indexOf("run_jersey_reads");
@@ -492,6 +511,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(shadowed.flatMap((photo) => photo.burstIdentity!.observations).some((o) => o.suggestedNumber === "14"))
       .toBe(true);
     expect(on.lastProgress?.burstIdentity?.roster).toEqual([{ team: "white", jerseyNumbers: ["14"] }]);
+    expect(on.readerProgress).toContainEqual(expect.objectContaining({ status: "running", done: 0 }));
+    expect(on.lastProgress?.jerseyReader).toEqual(expect.objectContaining({ status: "complete", done: expect.any(Number), total: expect.any(Number) }));
 
     // Shadow suggestions never reach tags, ranking or the portfolio.
     const summary = (ranked: typeof on.ranked) => ranked.photos
@@ -506,6 +527,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(missing.failedLoadProgress).toMatchObject({ modelDownloadPercent: null, activeModelLabel: null });
     expect(missing.lastProgress).toMatchObject({
       phase: "complete",
+      jerseyReader: { status: "failed", done: 1 },
       burstIdentity: { photosRead: 0, failedPhotos: 1, suggested: 0, stoppedReason: "The WebGPU jersey model could not load." },
     });
     expect(summary(missing.ranked)).toEqual(summary(off.ranked));
@@ -1330,12 +1352,14 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     const posed: string[] = [];
     const focus: string[] = [];
     let partial: PhotoRecord[] = [];
+    const pausedSnapshots: PhotoRecord[][] = [];
     let pauses = 0;
     let dispatchedDuringPause = false;
     const run = runLayeredPipeline({
       ...params,
       signal: abort.signal,
       pauseController: pause.controller,
+      onPausePhotos: (photos) => { pausedSnapshots.push(photos); },
       onCancelPhotos: (photos) => { partial = photos; },
       onProgress: (p) => {
         if (p.phase === "layer2_pose" && p.layer2Completed === 1 && !pauses) pause.pause();
@@ -1362,6 +1386,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     });
     await expect(run).rejects.toMatchObject({ name: "AbortError" });
     expect(pauses).toBe(1);
+    expect(pausedSnapshots).toHaveLength(1);
+    expect(pausedSnapshots[0]!.filter((p) => p.layer2).map((p) => p.id)).toEqual([posed[0]]);
     expect(dispatchedDuringPause).toBe(false);
     expect(focus).toEqual([posed[0]]);
     expect(partial.filter((p) => p.layer2).map((p) => p.id)).toEqual([posed[0]]);
@@ -1680,6 +1706,9 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(last).toMatch(
       /Action scoring model failed on \d+ photos? \(pixel estimate used\): Invalid array length/,
     );
+    expect(
+      messages.some((message) => /(?:Read|Pose|Player sharp)(?::|\s)\s*\d[\d,]*\s*\//.test(message)),
+    ).toBe(false);
     expect(messages.some((m) => m.startsWith("Scoring action and portraits") && m.includes("Invalid array length"))).toBe(true);
   });
 

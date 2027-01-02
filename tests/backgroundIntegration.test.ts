@@ -291,7 +291,7 @@ describe("BackgroundServiceClient & gRPC end-to-end integration", () => {
     it("waits for blocking work to finish before reloading into a new SW version", async () => {
       const reload = vi.fn();
       const storage = new Map<string, string>();
-      vi.stubGlobal("window", { location: { reload } });
+      vi.stubGlobal("window", { location: { href: "https://example.org/studio/?game=1#picks", replace: reload } });
       vi.stubGlobal("sessionStorage", {
         getItem: (key: string) => storage.get(key) ?? null,
         setItem: (key: string, value: string) => storage.set(key, value),
@@ -314,6 +314,7 @@ describe("BackgroundServiceClient & gRPC end-to-end integration", () => {
       busy = false;
       expect(client.applyPendingReload()).toBe(true);
       expect(reload).toHaveBeenCalledTimes(1);
+      expect(reload.mock.calls[0][0].href).toBe("https://example.org/studio/?game=1&rinkrank-update=next-build#picks");
       expect(client.pendingReloadVersion).toBeNull();
       expect(pending).toEqual(["next-build", null]);
       client.dispose();

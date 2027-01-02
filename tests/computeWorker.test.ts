@@ -238,6 +238,60 @@ describe("ComputeWorkerClient off-main-thread execution", () => {
     client.terminate();
   });
 
+  it("returns compact patches from scoreAndRank and preserves input nested object references across structuredClone", async () => {
+    const rawResponses: ComputeWorkerResponse[] = [];
+    const cloningWorker: WorkerLike = {
+      onmessage: null,
+      onerror: null,
+      postMessage(msg: unknown) {
+        const req = structuredClone(msg) as ComputeWorkerRequest;
+        queueMicrotask(() => {
+          void handleComputeWorkerRequest(req, (response: ComputeWorkerResponse) => {
+            const cloned = structuredClone(response);
+            rawResponses.push(cloned);
+            cloningWorker.onmessage?.({ data: cloned });
+          });
+        });
+      },
+      terminate() {},
+    };
+
+    const client = new ComputeWorkerClient(() => cloningWorker);
+    const photos = [
+      makePhoto("0Q2A0201", 1_700_000_000_000, 62),
+      makePhoto("0Q2A0202", 1_700_000_000_100, 84),
+    ];
+
+    const ranked = await client.scoreAndRank({
+      photos,
+      weights: DEFAULT_SCORING_WEIGHTS,
+      roster: [],
+      portfolioConfig: { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 1 },
+      targetTeamName: DEFAULT_PIPELINE_CONFIG.targetTeamName,
+    });
+
+    const response = rawResponses[0];
+    expect(response?.type).toBe("score_and_rank_result");
+    if (response?.type === "score_and_rank_result") {
+      expect(response.ranked.patches).toHaveLength(2);
+      expect(response.ranked.selectedIds).toEqual(["0Q2A0202"]);
+      expect("exif" in response.ranked.patches[0]!).toBe(false);
+      expect("layer1" in response.ranked.patches[0]!).toBe(false);
+    }
+
+    const inputById = new Map(photos.map((p) => [p.id, p]));
+    for (const out of ranked.photos) {
+      const orig = inputById.get(out.id)!;
+      expect(out.exif).toBe(orig.exif);
+      expect(out.layer1).toBe(orig.layer1);
+      expect(out.layer2).toBe(orig.layer2);
+      expect(out.layer3).toBe(orig.layer3);
+    }
+    expect(ranked.selectedPhotos.map((p) => p.id)).toEqual(["0Q2A0202"]);
+    expect(ranked.selectedPhotos[0]!.finalScore).toBeGreaterThan(0);
+    client.terminate();
+  });
+
   it("coalesces rapid scoreAndRankLatest calls so only the latest slider state runs after the active job", async () => {
     let dispatchedCount = 0;
     const pendingJobs: Array<() => void> = [];

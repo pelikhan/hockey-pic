@@ -11,6 +11,8 @@ export interface WorkspaceStatusProps {
   reconnectBlocked: string | null;
   logStatus: LogStatus;
   importProgress: ImportProgress | null;
+  /** Photos still to get a results preview, and failed writes. */
+  resultTags?: { pending: number; failed: number };
   onReconnect: () => void;
   onRetry: () => void;
   onStop: () => void;
@@ -39,7 +41,7 @@ export function describeImport(summary: ImportSummary): { title: string; notes: 
 
 /** Shows the photo import, and problems with saving annotations to the workspace. */
 export function WorkspaceStatus(props: WorkspaceStatusProps) {
-  const { isDisconnected, logStatus, importProgress } = props;
+  const { isDisconnected, logStatus, importProgress, resultTags } = props;
   const id = useId();
 
   if (importProgress) {
@@ -76,6 +78,18 @@ export function WorkspaceStatus(props: WorkspaceStatusProps) {
     : "";
   return (
     <>
+      {!isDisconnected && resultTags && (resultTags.pending > 0 || resultTags.failed > 0) && (
+        <section className="save-status" aria-label="Photo results">
+          {resultTags.pending > 0 && (
+            <p className="save-status__title num">
+              Saving result previews for {count(resultTags.pending, "photo", "photos")}. Keep this page open.
+            </p>
+          )}
+          {resultTags.failed > 0 && (
+            <p>Could not save result previews for {count(resultTags.failed, "photo", "photos")}.</p>
+          )}
+        </section>
+      )}
       {isDisconnected && (
         <section className="save-status save-status--fail" aria-label="Workspace">
           <p className="save-status__title">Reconnect the workspace to save your decisions in it.{waiting}</p>

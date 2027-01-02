@@ -6,6 +6,7 @@ import {
   type Layer2PoseAnalysis,
   type Layer3SemanticAnalysis,
   type MetricsWorkerAnalyzeSuccess,
+  type ModelLoadDiagnostic,
   type PhotoRecord,
   type PipelineConfig,
   type PipelineProgress,
@@ -316,9 +317,42 @@ export function createCancelledProgress(prev: PipelineProgress): PipelineProgres
     phase: "idle",
     modelDownloadPercent: null,
     activeModelLabel: null,
+    modelDownloads: [],
     errorDetail: undefined,
+    failedPhase: undefined,
     message: "Pipeline cancelled. Partial progress is saved.",
   };
+}
+
+export function updateModelDownloads(
+  downloads: NonNullable<PipelineProgress["modelDownloads"]>,
+  modelId: string,
+  fileProgress: import("../types").ModelFileProgress,
+): NonNullable<PipelineProgress["modelDownloads"]> {
+  if (fileProgress.status === "reset") return downloads.filter((entry) => entry.modelId !== modelId);
+  const index = downloads.findIndex((entry) => entry.modelId === modelId && entry.file === fileProgress.file);
+  if (fileProgress.status === "done") {
+    return downloads.filter((entry) => entry.modelId !== modelId || entry.file !== fileProgress.file);
+  }
+  const entry = { modelId, file: fileProgress.file, percent: fileProgress.percent };
+  if (index < 0) return [...downloads, entry];
+  return downloads.map((current, i) => i === index ? entry : current);
+}
+
+export function formatModelProgressLabel(
+  modelId: string,
+  statusText: string,
+  load?: ModelLoadDiagnostic,
+): string {
+  if (load) {
+    const label = load.stage === "jersey_reader" ? "Jersey reader" : "Action model";
+    if (load.state === "ready") return `${label} ready`;
+    if (load.state === "failed") return `${label} unavailable`;
+    return `Loading ${label.toLowerCase()}`;
+  }
+  if (statusText.startsWith("Loading ")) return "Loading model";
+  if (statusText === `${modelId} ready`) return "Model ready";
+  return statusText.includes(modelId) ? statusText : `${modelId}: ${statusText}`;
 }
 
 export interface RunPipelineParams {
@@ -343,6 +377,8 @@ export interface RunPipelineParams {
   onRankedSnapshot: (ranked: RankedGameOutput) => void;
   /** Latest changed records between ranked snapshots, batched for live review. */
   onLivePhotos?: (photos: PhotoRecord[]) => void;
+  /** Called once when the run enters paused state so the UI can surface completed photos. */
+  onPausePhotos?: (photos: PhotoRecord[]) => void;
   /** Publish the subset for review while its remaining analysis drains. */
   onCapturePaused?: (photos: PhotoRecord[]) => void;
   /**
@@ -393,6 +429,7 @@ export async function runLayeredPipeline(
     onProgress,
     onRankedSnapshot,
     onLivePhotos,
+    onPausePhotos,
     onCancelPhotos,
     onPhotoProcessed,
     getOperatorFields,
@@ -467,6 +504,7 @@ export async function runLayeredPipeline(
     progress = {
       ...progress,
       ...patch,
+      ...(patch.modelDownloadPercent === null ? { modelDownloads: [] } : {}),
       elapsedMs: Date.now() - startedAtMs,
     };
     onProgress(progress, photosPerSecond);
@@ -537,12 +575,18 @@ export async function runLayeredPipeline(
   );
   const createInferenceClient = () => new InferenceWorkerClient(
     hooks?.createInferenceWorker,
-    (modelId, percent, statusText, load) => {
+    (modelId, percent, statusText, load, fileProgress) => {
       const jerseyLoadFailed = load?.stage === "jersey_reader" && load.state === "failed";
+      const downloads = progress.modelDownloads ?? [];
       emitProgress({
         ...(load && { modelLoads: { ...progress.modelLoads, [load.stage]: load } }),
+        modelDownloads: fileProgress
+          ? updateModelDownloads(downloads, modelId, fileProgress)
+          : load && load.state !== "loading"
+            ? downloads.filter((entry) => entry.modelId !== modelId)
+            : downloads,
         modelDownloadPercent: jerseyLoadFailed ? null : Math.round(percent),
-        activeModelLabel: jerseyLoadFailed ? null : statusText.includes(modelId) ? statusText : `${modelId}: ${statusText}`,
+        activeModelLabel: jerseyLoadFailed ? null : formatModelProgressLabel(modelId, statusText, load),
       });
     },
   );
@@ -592,6 +636,10 @@ export async function runLayeredPipeline(
       if (!resuming) {
         const { phase, message } = progress;
         metricsPool.setPaused(true);
+        if (onPausePhotos && !signal.aborted) {
+          syncOperatorEdits(workingPhotos);
+          onPausePhotos(workingPhotos.map((p) => ({ ...p })));
+        }
         emitProgress({ phase: "paused", message: `Paused. ${message}` });
         resuming = pauseController.waitIfPaused(signal).then(
           () => {
@@ -758,26 +806,18 @@ export async function runLayeredPipeline(
         (phase === "layer2_pose" && stage === "pose") ||
         (phase === "layer2_player_sharp" && stage === "focus");
       const l2Done = poseCounter.completed;
-      const l2Total = poseCounter.queued;
       const psCompleted = focusCounter.completed;
-      const psTotal = getPlayerSharpTotal();
       let message: string;
       if (phase === "scanning") {
         const downstreamActive =
           l2Done > cachedPoses.length || psCompleted > initialCachedChecked;
         message = downstreamActive
-          ? withModelProblem(
-              `Read ${layer1Done.toLocaleString()} / ${workingPhotos.length.toLocaleString()} · Pose ${l2Done.toLocaleString()} / ${l2Total.toLocaleString()} · Player sharp ${psCompleted.toLocaleString()} / ${psTotal.toLocaleString()}`,
-              "pose",
-            )
-          : `Read ${layer1Done.toLocaleString()} / ${workingPhotos.length.toLocaleString()} photos`;
+          ? withModelProblem("Reading photos...", "pose")
+          : "Reading photos...";
       } else if (phase === "layer2_pose") {
-        message = withModelProblem(
-          `Layer 2 pose: ${l2Done.toLocaleString()} / ${l2Total.toLocaleString()} · Player sharp: ${psCompleted.toLocaleString()} / ${psTotal.toLocaleString()}`,
-          "pose",
-        );
+        message = withModelProblem("Analyzing poses and eyes...", "pose");
       } else if (phase === "layer2_player_sharp") {
-        message = `Player sharp: ${psCompleted.toLocaleString()} / ${psTotal.toLocaleString()} (${focusCounter.kept.toLocaleString()} kept)`;
+        message = "Measuring player sharpness...";
       } else {
         message = "Choosing distinct photos from each burst...";
       }
@@ -797,7 +837,7 @@ export async function runLayeredPipeline(
       phase: "scanning",
       layer1Completed: layer1Done,
       ...poseAndFocusCounts(),
-      message: `Reading ${workingPhotos.length.toLocaleString()} photos...`,
+      message: "Reading photos...",
     });
 
     coordinator.resetAllMeters();
@@ -1365,6 +1405,7 @@ export async function runLayeredPipeline(
       emitProgress({
         phase: "burst_identity",
         message: "Reading jerseys in bursts...",
+        jerseyReader: { status: "running", done: 0, total: null },
         modelDownloadPercent: null,
         activeModelLabel: null,
       });
@@ -1391,6 +1432,7 @@ export async function runLayeredPipeline(
               {
                 phase: "burst_identity",
                 message: `Reading jerseys in bursts: ${done.toLocaleString()} / ${total.toLocaleString()} photos`,
+                jerseyReader: { status: "running", done, total },
               },
               done > 0 ? identityMeter.add(done) : undefined,
             );
@@ -1405,6 +1447,11 @@ export async function runLayeredPipeline(
         restartInference = Boolean(result.summary.stoppedReason);
         emitProgress({
           burstIdentity: result.summary,
+          jerseyReader: {
+            status: result.summary.stoppedReason ? "failed" : "complete",
+            done: progress.jerseyReader?.done ?? 0,
+            total: progress.jerseyReader?.total ?? null,
+          },
           modelDownloadPercent: null,
           activeModelLabel: null,
           message: result.summary.stoppedReason
@@ -1417,6 +1464,11 @@ export async function runLayeredPipeline(
         restartInference = true;
         emitProgress({
           burstIdentityError: "Jersey reading could not finish. Ranking is unaffected.",
+          jerseyReader: {
+            status: "failed",
+            done: progress.jerseyReader?.done ?? 0,
+            total: progress.jerseyReader?.total ?? null,
+          },
           modelDownloadPercent: null,
           activeModelLabel: null,
         });
@@ -1440,6 +1492,8 @@ export async function runLayeredPipeline(
       }
       await coordinator.flushCheckpoints();
       throwIfAborted(signal);
+    } else {
+      emitProgress({ jerseyReader: { status: "skipped", done: 0, total: null } });
     }
 
     layer3SurvivorsCount = workingPhotos.filter(

@@ -1303,6 +1303,35 @@ export interface RosterCoverageSummary {
   status: "met" | "partial" | "missing"; // all minimums reached -> met, 0 photos -> missing
 }
 
+export interface RankedPhotoPatch {
+  id: string;
+  matchedPlayers?: MatchedPlayer[];
+  sharpnessSubScore: number;
+  faceEyeSubScore: number;
+  movementSubScore: number;
+  framingSubScore: number;
+  editorialSubScore: number;
+  finalScore: number;
+  globalRank: number;
+  selectedForGame: boolean;
+  selectionRank: number | null;
+  selectionReason: SelectionReason;
+  scoreboardAnchor?: PhotoRecord["scoreboardAnchor"];
+  scoreboardBacktrack?: PhotoRecord["scoreboardBacktrack"];
+  panoramicAction?: PhotoRecord["panoramicAction"];
+  personalization?: PhotoRecord["personalization"];
+  /** Present when ranking updated groupInteraction; subject keypoints are stripped and reattached on the main thread. */
+  groupInteraction?: GroupInteractionAnalysis | null;
+}
+
+export interface CompactRankedGameOutput {
+  patches: RankedPhotoPatch[];
+  selectedIds: string[];
+  rosterCoverage: RosterCoverageSummary[];
+  underrepresentedPlayers: RosterPlayer[];
+  learningComparison?: RankedGameOutput["learningComparison"];
+}
+
 export interface RankedGameOutput {
   photos: PhotoRecord[]; // All photos updated with scores, globalRank, selectedForGame
   selectedPhotos: PhotoRecord[]; // Ordered 1..M
@@ -1325,6 +1354,16 @@ export interface ModelLoadDiagnostic {
   elapsedMs: number;
   filesLoaded: number;
   filesStarted: number;
+}
+
+export type ModelFileProgress =
+  | { file: string; status: "start" | "progress" | "done"; percent: number | null }
+  | { status: "reset" };
+
+export interface ModelDownload {
+  modelId: string;
+  file: string;
+  percent: number | null;
 }
 
 export interface PipelineProgress {
@@ -1377,8 +1416,15 @@ export interface PipelineProgress {
   selectedCount: number;
   modelDownloadPercent: number | null;
   activeModelLabel: string | null;
+  modelDownloads?: ModelDownload[];
   modelFailures?: Partial<Record<"siglip", string>>;
   modelLoads?: Partial<Record<ModelLoadDiagnostic["stage"], ModelLoadDiagnostic>>;
+  /** Progress of the optional jersey reader, which does not filter photos. */
+  jerseyReader?: {
+    status: "running" | "complete" | "skipped" | "failed";
+    done: number;
+    total: number | null;
+  };
   /** Result of the Burst Player Identification phase, when it ran. */
   burstIdentity?: BurstIdentitySummary;
   /** User-facing reason when jersey reading could not produce a result. */
@@ -1390,6 +1436,8 @@ export interface PipelineProgress {
   startedAtMs: number | null;
   elapsedMs: number;
   errorDetail?: string;
+  /** Last active pipeline phase when the run stopped with an error. */
+  failedPhase?: PipelineProgress["phase"];
 }
 
 export interface WebGpuCapabilityReport {
@@ -1712,6 +1760,7 @@ export type InferenceWorkerResponse =
   | {
       type: "model_progress";
       load?: ModelLoadDiagnostic;
+      fileProgress?: ModelFileProgress;
       modelId: string;
       percent: number;
       statusText: string;
@@ -1882,7 +1931,7 @@ export type ComputeWorkerResponse =
       type: "score_and_rank_result";
       requestId: string;
       ok: true;
-      ranked: RankedGameOutput;
+      ranked: CompactRankedGameOutput;
     }
   | ({
       type: "enhance_pick_result";

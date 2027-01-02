@@ -19,6 +19,29 @@ npm run test:raw   # Real Canon CR2/CR3 browser import, cache and JPEG export ch
 npm run build      # Build the static GitHub Pages bundle
 ```
 
+### Offline Pages builds
+
+The Pages workflow enables offline use for `pelikhan/rinkrank` only by default.
+Set the Actions repository variable `VITE_OFFLINE` to `true` or `false` and
+redeploy to override it. Local builds default to off. To exercise offline
+navigation in Chrome:
+
+```bash
+VITE_OFFLINE=true npm run build
+VITE_OFFLINE=true node --test --test-name-pattern='offline' tests/serviceWorker.browser.mjs
+```
+
+The service worker caches the static build during installation, including lazy
+chunks, workers and WASM. Navigations still check the network first. Visible
+Studio tabs check for updates every 15 minutes, on reconnect and when returning
+to the tab. Reloads wait for active imports, runs and saves to finish, then
+use the new worker's cached HTML to avoid mixing builds. Cache-busting queries
+on static files go to the network unchanged. Offline, only paths in the current
+build can fall back to a cached file. Model
+downloads use the separate [model cache](privacy.md#data-and-photos).
+
+### Browser tests
+
 `npm run test:raw` requires Chrome and the GitHub CLI (`gh`). On its first run it
 downloads two unmodified, CC0 camera originals into the ignored
 `data/fixtures/canon-raw/` directory, then verifies their pinned SHA-256 checksums:
@@ -50,6 +73,13 @@ does not keep copies of the photos from earlier renders. It opens synthetic phot
 makes several decisions and counts the photo records in a heap snapshot. A callback
 made in `App` keeps every value of its render, so pass handlers through
 `useLatestCallback` instead of `useCallback` with dependencies.
+
+Run `npm run build && node --test tests/stress30k.browser.mjs` to open 30,000 copies
+of the AI test photos, reload them and review some in the loupe. It fails if the
+gallery keeps too many images or object URLs, and prints the memory use. It needs
+about 4 GB of free disk space. If you stop it, delete `rinkrank-stress-*` from your
+temporary folder. The **Stress test** workflow runs it on each push to `main` and
+cancels a run that a newer push replaces.
 
 ## AI-generated test card
 

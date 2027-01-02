@@ -59,6 +59,10 @@ export interface PipelineHeaderProps {
   phase: PipelineProgress["phase"];
   modelFailures?: PipelineProgress["modelFailures"];
   modelLoads?: PipelineProgress["modelLoads"];
+  jerseyReader?: PipelineProgress["jerseyReader"];
+  burstIdentity?: PipelineProgress["burstIdentity"];
+  failedPhase?: PipelineProgress["failedPhase"];
+  errorDetail?: PipelineProgress["errorDetail"];
   isSaving: boolean;
   photoCount: number;
   hasSelectedFolder: boolean;
@@ -87,6 +91,8 @@ export interface PipelineHeaderProps {
   runInFlight?: boolean;
   onOpenLabelling?: () => void;
   onOpenDiagnostics: () => void;
+  onOpenStats?: () => void;
+  statsBlocked?: string | null;
   onOpenDoctor?: () => void;
   doctorBlocked?: string | null;
 }
@@ -311,6 +317,16 @@ export function PipelineHeader(props: PipelineHeaderProps) {
               Labelling Mode
             </ActionButton>
           )}
+          {props.onOpenStats && (
+            <ActionButton
+              aria-haspopup="dialog"
+              disabledReason={props.statsBlocked}
+              title="See how well the ranking works, with charts of the scores and the analysis"
+              onClick={props.onOpenStats}
+            >
+              Statistics
+            </ActionButton>
+          )}
           {props.onOpenDoctor && (
             <ActionButton
               disabledReason={props.doctorBlocked}
@@ -326,7 +342,9 @@ export function PipelineHeader(props: PipelineHeaderProps) {
           <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">
             Privacy
           </a>
-          <ReportIssue report={platformReport} phase={phase} modelFailures={props.modelFailures} modelLoads={props.modelLoads} />
+          <ReportIssue report={platformReport} phase={phase} modelFailures={props.modelFailures} modelLoads={props.modelLoads}
+            jerseyReader={props.jerseyReader} burstIdentity={props.burstIdentity}
+            failedPhase={props.failedPhase} errorDetail={props.errorDetail} />
         </nav>
         {showGear && (
           <ModalDialog title="Photographic gear" onClose={() => setShowGear(false)}>

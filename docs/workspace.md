@@ -48,6 +48,9 @@ My season/
   exports/
     2026-01-17_18-30-00/
       R0001_IMG_1234.jpg
+  previews/                      derived JPEGs with results
+    2026-01-17_18-30-00/
+      100CANON/IMG_1234.preview.jpg
   data/
     photos.jsonl
     annotations.jsonl
@@ -113,3 +116,18 @@ GROUP BY ALL ORDER BY ALL;
 Exported JPEGs also record their edits. See [Editing operations in EXIF](export-and-metadata.md#editing-operations-in-exif).
 
 The data files can contain player names. See [Privacy](privacy.md).
+
+## Result previews
+
+When you can write to the workspace, RinkRank saves each analyzed or edited photo's results in a small preview JPEG in `previews/`, such as `previews/2026-01-17_18-30-00/100CANON/IMG_1234.preview.jpg`. The results are JSON in the EXIF `UserComment` field. This happens in the background after a run, an edit, an undo or a reset. The status line shows how many previews remain. Keep the page open until it finishes.
+
+```json
+{"app":"RinkRank","type":"results","v":1,"preview":true,"original":"games/2026-01-17_18-30-00/100CANON/IMG_1234.JPG","decision":"pick","stars":4,"score":87.5,"rank":3,"selected":true,"pick":2,"reason":"…"}
+```
+
+- **The original is authoritative.** A preview is a derived, reduced copy for display and for storing results. Do not use it in place of the original.
+- RinkRank never changes the photos in `games` or on your card.
+- The record has no player names. To read it, run `exiftool -UserComment IMG_1234.preview.jpg`.
+- `score`, `rank` and `selected` are from the last time that preview was saved. An edit to one photo does not update the ranks saved in other previews. `results.jsonl` has the full run.
+- RinkRank does not read results back from the previews. Decisions still come from `annotations.jsonl`.
+- You can delete `previews/`. RinkRank writes a preview again after the next run or edit of that photo.

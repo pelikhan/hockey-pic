@@ -285,7 +285,7 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
   });
 
   it("routes WebGPU model download progress and resolves pose calls", async () => {
-    const progressEvents: Array<{ modelId: string; percent: number }> = [];
+    const progressEvents: Array<{ modelId: string; percent: number; file: string | undefined }> = [];
 
     const createMockInferenceWorker = (): WorkerLike => {
       const worker: WorkerLike = {
@@ -315,6 +315,7 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
                 modelId: req.poseModelId,
                 percent: 55,
                 statusText: "Downloading YOLOv8n-pose...",
+                fileProgress: { file: "model.onnx", status: "progress", percent: 55 },
               },
             });
             worker.onmessage?.({
@@ -346,7 +347,9 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
 
     const client = new InferenceWorkerClient(
       createMockInferenceWorker,
-      (modelId, percent) => progressEvents.push({ modelId, percent }),
+      (modelId, percent, _text, _load, fileProgress) => progressEvents.push({
+        modelId, percent, file: fileProgress && fileProgress.status !== "reset" ? fileProgress.file : undefined,
+      }),
     );
     const caps = await client.checkCapabilities();
     expect(caps.webgpuAvailable).toBe(true);
@@ -360,7 +363,7 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
     expect(pose.faceEyeScore).toBe(91);
     expect(pose.framingType).toBe("whole_body");
     expect(progressEvents).toEqual([
-      { modelId: "Xenova/yolov8n-pose", percent: 55 },
+      { modelId: "Xenova/yolov8n-pose", percent: 55, file: "model.onnx" },
     ]);
     client.terminate();
   });
@@ -642,6 +645,7 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
       modelDownloadPercent: 42,
       activeModelLabel: "SigLIP (downloading)",
       errorDetail: "stale error",
+      failedPhase: "layer3_siglip",
       message: "Paused. Scoring action: 63 / 450",
     });
 
@@ -651,6 +655,7 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
     expect(cancelled.modelDownloadPercent).toBeNull();
     expect(cancelled.activeModelLabel).toBeNull();
     expect(cancelled.errorDetail).toBeUndefined();
+    expect(cancelled.failedPhase).toBeUndefined();
     expect(cancelled.message).toContain("cancelled");
 
     const pauseCtrl = createPauseController();

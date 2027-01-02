@@ -7,6 +7,11 @@ import { migrateLegacyLocalStorage } from "./lib/storage";
 
 const rootEl = document.getElementById("root");
 const params = new URLSearchParams(window.location.search);
+if (params.has("rinkrank-update")) {
+  const cleanUrl = new URL(window.location.href);
+  cleanUrl.searchParams.delete("rinkrank-update");
+  history.replaceState(history.state, "", cleanUrl);
+}
 const doctor = params.get("view") === "doctor";
 const emergencyReset = params.get("reset") === "1";
 const DoctorPage = lazy(() => import("./components/DoctorPage"));

@@ -513,7 +513,7 @@ function encodeAsciiJson(value: unknown): Uint8Array {
   return out;
 }
 
-function encodeUserCommentRaw(label: EvalPhotoLabel): Uint8Array {
+function encodeUserCommentRaw(label: object): Uint8Array {
   const jsonBytes = encodeAsciiJson(label);
   const out = new Uint8Array(USER_COMMENT_ASCII_PREFIX.length + jsonBytes.length);
   out.set(USER_COMMENT_ASCII_PREFIX, 0);
@@ -1205,6 +1205,18 @@ export function writeEvalLabelToJpegBytes(
   jpegBytes: Uint8Array,
   label: EvalPhotoLabel | null,
 ): ExifLabelWriteResult {
+  return writeUserComment(jpegBytes, label, (slice) => parseUserCommentLabel(slice) !== null);
+}
+
+/**
+ * Writes `value` as ASCII JSON into the UserComment. An existing slot is patched in
+ * place when `isOwn` accepts its current content (or it is blank) and it is large enough.
+ */
+export function writeUserComment(
+  jpegBytes: Uint8Array,
+  label: object | null,
+  isOwn: (slice: Uint8Array) => boolean,
+): ExifLabelWriteResult {
   const scan = scanJpegSegmentsForExif(jpegBytes, true);
   if (scan.status !== "ok") {
     return { bytes: jpegBytes, modified: false, strategy: "unsupported" };
@@ -1230,7 +1242,7 @@ export function writeEvalLabelToJpegBytes(
         parsed.userCommentValueRelOffset,
         parsed.userCommentValueRelOffset + parsed.userCommentByteLength,
       );
-      if (!parseUserCommentLabel(existingSlice)) {
+      if (!isOwn(existingSlice)) {
         return { bytes: jpegBytes, modified: false, strategy: "unchanged" };
       }
       const blank = encodeBlankUserComment(parsed.userCommentByteLength);
@@ -1259,7 +1271,7 @@ export function writeEvalLabelToJpegBytes(
         parsed.userCommentValueRelOffset + parsed.userCommentByteLength,
       );
       const canOverwriteInPlace =
-        parseUserCommentLabel(existingSlice) !== null ||
+        isOwn(existingSlice) ||
         isBlankUserCommentBytes(existingSlice);
 
       if (canOverwriteInPlace) {

@@ -24,6 +24,7 @@ import type {
   JerseyReadTargetResult,
   Layer2PoseAnalysis,
   ModelLoadDiagnostic,
+  ModelFileProgress,
   PoseDetection,
   SiglipEmbeddingRequest,
   SiglipEmbeddingResult,
@@ -91,6 +92,7 @@ export type ModelProgressCallback = (
   /** Human-readable status; callers display the percentage separately. */
   statusText: string,
   load?: ModelLoadDiagnostic,
+  fileProgress?: ModelFileProgress,
 ) => void;
 
 export const SIGLIP_PROMPT_VERSION = 5;
@@ -393,7 +395,7 @@ function roundScore(value: number): number {
   return Math.round(clamp(value, 0, 100) * 10) / 10;
 }
 
-function createProgressBridge(
+export function createProgressBridge(
   modelId: string,
   onProgress?: ModelProgressCallback,
 ): ProgressCallback | undefined {
@@ -402,9 +404,33 @@ function createProgressBridge(
   }
   let lastPercent = -1;
   let lastEmitMs = 0;
+  const filePercents = new Map<string, number>();
 
   return (info: ProgressInfo) => {
     const now = Date.now();
+    if (info.status === "download") {
+      if (info.file && !filePercents.has(info.file)) {
+        filePercents.set(info.file, -1);
+        onProgress(modelId, 0, `Loading ${info.file}`, undefined, {
+          file: info.file, status: "start", percent: null,
+        });
+      }
+    } else if (info.status === "progress" && info.file) {
+      const pct = info.total > 0 && Number.isFinite(info.progress) ? Math.round(clamp(info.progress, 0, 100)) : null;
+      if (pct === null || filePercents.get(info.file) !== pct) {
+        if (pct !== null) filePercents.set(info.file, pct);
+        onProgress(modelId, pct ?? 0, `Loading ${info.file}`, undefined, {
+          file: info.file, status: "progress", percent: pct,
+        });
+      }
+      return;
+    } else if (info.status === "done" && info.file) {
+      filePercents.delete(info.file);
+      onProgress(modelId, 100, `Loading ${info.file}`, undefined, {
+        file: info.file, status: "done", percent: 100,
+      });
+      return;
+    }
     if (info.status === "initiate" || info.status === "download") {
       if (now - lastEmitMs >= 100) {
         lastEmitMs = now;
@@ -430,7 +456,7 @@ function createProgressBridge(
 
     if (info.status === "ready") {
       lastPercent = 100;
-      onProgress(modelId, 100, `${modelId} ready`);
+      onProgress(modelId, 100, `${modelId} ready`, undefined, { status: "reset" });
     }
   };
 }
@@ -935,6 +961,7 @@ async function loadVisionSessionOnce(
       return { modelId, device: "webgpu", model, processor };
     } catch (err) {
       webgpuErr = err;
+      onProgress?.(modelId, 0, "Starting model load retry", undefined, { status: "reset" });
       if (preferredDtype === "fp16") {
         try {
           const model = await Model.from_pretrained(modelId, {
@@ -945,6 +972,7 @@ async function loadVisionSessionOnce(
           return { modelId, device: "webgpu", model, processor };
         } catch (fp32Err) {
           webgpuErr = fp32Err;
+          onProgress?.(modelId, 0, "Starting model load retry", undefined, { status: "reset" });
         }
       }
       // If another GPU model is still resident, let the caller evict it and retry WebGPU
@@ -963,7 +991,10 @@ async function loadVisionSessionOnce(
     });
   const model = stage === "encoder"
     ? await loadCpu("fp32")
-    : await loadCpu("q8").catch(() => loadCpu("fp32"));
+    : await loadCpu("q8").catch(() => {
+      onProgress?.(modelId, 0, "Starting model load retry", undefined, { status: "reset" });
+      return loadCpu("fp32");
+    });
 
   return { modelId, device: cpuDevice, model, processor };
 }
@@ -992,14 +1023,16 @@ async function ensureVisionSession(
     } catch (err) {
       if (!canEvictOthers || isLikelyNetworkOrNotFoundError(err)) throw err;
       await unloadOtherSessions(stage);
+      onProgress?.(modelId, 0, "Starting model load retry", undefined, { status: "reset" });
       session = await loadVisionSessionOnce(stage, modelId, onProgress, true);
     }
     visionSessions[stage] = session;
+    onProgress?.(modelId, 100, `${modelId} ready`, undefined, { status: "reset" });
     return session;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     failedModelLoads.set(failKey, msg);
-    onProgress?.(modelId, 100, stage === "pose" ? "Unavailable — using fallback" : "Encoder unavailable");
+    onProgress?.(modelId, 100, stage === "pose" ? "Unavailable — using fallback" : "Encoder unavailable", undefined, { status: "reset" });
     throw err;
   }
 }
@@ -1219,10 +1252,10 @@ async function loadWebGpuModel<T>(
     attemptNumber++;
     files.clear();
     loaded.clear();
-    onProgress?.(modelId, 0, `Starting ${label} WebGPU load`, diagnostic("loading"));
+    onProgress?.(modelId, 0, `Starting ${label} WebGPU load`, diagnostic("loading"), { status: "reset" });
     if (!caps.webgpuAvailable) throw new Error(`${label} requires WebGPU; CPU fallback is disabled.`);
-    const forward = createProgressBridge(modelId, (id, percent, text) =>
-      onProgress?.(id, percent, text, diagnostic("loading")));
+    const forward = createProgressBridge(modelId, (id, percent, text, _load, fileProgress) =>
+      onProgress?.(id, percent, text, diagnostic("loading"), fileProgress));
     console.info(`[hockey-pic] ${label} WebGPU load started`, context, diagnostic("loading"));
     const session = await load({
       device: "webgpu",

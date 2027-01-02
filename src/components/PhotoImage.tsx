@@ -5,6 +5,7 @@ import type { LoadPhotoImage } from "./photoPresentation";
 import { useLatestCallback } from "./useLatestCallback";
 
 interface PreviewResource {
+  variant: PhotoImageProps["variant"];
   promise: Promise<string | null>;
   url?: string;
   image?: HTMLImageElement;
@@ -13,11 +14,12 @@ interface PreviewResource {
 }
 
 const previewResources = new Map<string, PreviewResource>();
-const MAX_IDLE_PREVIEWS = 32;
+/** Off-screen images kept for reuse. A decoded preview is over 10 MB; IndexedDB has the rest. */
+const MAX_IDLE = { thumbnail: 64, preview: 6 };
 
-function trimPreviews() {
-  const idle = [...previewResources].filter(([, resource]) => resource.users === 0);
-  for (const [key, resource] of idle.slice(0, Math.max(0, idle.length - MAX_IDLE_PREVIEWS))) {
+function trimPreviews(variant: PhotoImageProps["variant"]) {
+  const idle = [...previewResources].filter(([, r]) => r.users === 0 && r.variant === variant);
+  for (const [key, resource] of idle.slice(0, Math.max(0, idle.length - MAX_IDLE[variant]))) {
     previewResources.delete(key);
     resource.disposed = true;
     if (resource.url) URL.revokeObjectURL(resource.url);
@@ -25,10 +27,10 @@ function trimPreviews() {
   }
 }
 
-function acquirePreview(key: string, load: () => Promise<Blob | null>) {
+function acquirePreview(key: string, variant: PhotoImageProps["variant"], load: () => Promise<Blob | null>) {
   let resource = previewResources.get(key);
   if (!resource) {
-    const entry: PreviewResource = { users: 0, promise: Promise.resolve(null) };
+    const entry: PreviewResource = { variant, users: 0, promise: Promise.resolve(null) };
     entry.promise = load().then(async (blob) => {
       if (entry.disposed) return null;
       if (!blob) {
@@ -36,9 +38,11 @@ function acquirePreview(key: string, load: () => Promise<Blob | null>) {
         return null;
       }
       entry.url = URL.createObjectURL(blob);
-      entry.image = new Image();
-      entry.image.src = entry.url;
-      await entry.image.decode();
+      const image = new Image();
+      image.src = entry.url;
+      await image.decode();
+      // Only previews stay decoded, so stepping back to a neighbor needs no decode.
+      if (variant === "preview") entry.image = image;
       if (entry.disposed) return null;
       return entry.url;
     }).catch((error: unknown) => {
@@ -55,7 +59,7 @@ function acquirePreview(key: string, load: () => Promise<Blob | null>) {
   resource.users++;
   return {
     resource,
-    release: () => { resource.users--; trimPreviews(); },
+    release: () => { resource.users--; trimPreviews(variant); },
   };
 }
 
@@ -115,6 +119,7 @@ export function PhotoImage({ photo, variant, loadImage, alt, crop, onReady }: Ph
     setState({ url: null, failed: false });
     const { resource, release } = acquirePreview(
       JSON.stringify([photo.sessionId, photo.id, photo.fingerprint, hasMetrics, variant]),
+      variant,
       () => load(photo, variant),
     );
     resource.promise.then(

@@ -6,11 +6,13 @@ The [social preview PNG](public/rinkrank-social.png) is sized for GitHub's repos
 
 ## Quick start
 
-1. Open the [deployed studio](https://pelikhan.github.io/hockey-pic/) in Chrome or Edge 124+.
+1. Open the [deployed studio](https://pelikhan.github.io/rinkrank/) in Chrome or Edge 124+.
 2. Choose a team from the **Team** picker.
 3. Open a game folder or Canon SD card. Once selected, use the drive icon in the header to switch folders.
 4. Check the sample photos and choose **White** or **Color** for your team, then click **Run** beside the phase status. For **All games**, set a jersey for each game first.
 5. Review the gallery or Loupe, mark favorites and exclusions, and save metadata to the originals.
+
+**Working offline:** Open Studio online first and let the site finish caching. Before heading to the rink, run the ranking steps you plan to use so their models download, then try reopening Studio without a connection in the same browser profile. Missing or evicted models need a connection.
 
 To keep photos, exports and decisions together, choose **Open Workspace** and then **Import Photos** instead of step 3. The **Photos** button shows workspace storage usage. Enable the [local drive monitor](docs/workspace.md#check-drive-space) for a warning below 10 GB free.
 
@@ -64,6 +66,7 @@ For local debugging, filter the browser console for `[hockey-pic]` to see the or
 - **Team filtering**: the team preset and your selected jersey color help prioritize your team's photos.
 - **Manual control**: favorites, exclusions, ratings, assignments, blur flags, and Loupe comparisons remain operator-controlled.
 - **Photo workspace**: import photos into one folder, sorted by game, with a place for exports and JSONL files of all decisions for data analysis.
+- **Statistics**: see how well the ranking works: what sets Best apart, how well scores match your decisions, and which filters dropped your favorites. Also charts scores, ranks, blur, players, poses, and camera settings.
 - **Optional learning**: improve rankings from your own culling decisions using a local, private learning library.
 - **Export**: create enhanced JPEG copies of the photos shown in the gallery. Originals are never changed.
 

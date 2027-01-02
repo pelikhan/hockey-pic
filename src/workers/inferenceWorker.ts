@@ -24,13 +24,14 @@ export async function handleInferenceWorkerRequest(
   request: InferenceWorkerRequest,
   emit: (response: InferenceWorkerResponse) => void,
 ): Promise<void> {
-  const onProgress: ModelProgressCallback = (modelId, percent, statusText, load) => {
+  const onProgress: ModelProgressCallback = (modelId, percent, statusText, load, fileProgress) => {
     emit({
       type: "model_progress",
       modelId,
       percent,
       statusText,
       load,
+      fileProgress,
     });
   };
 
@@ -175,7 +176,7 @@ export function createInferenceGrpcHandlers(): WorkerExecutionServiceHandlers {
       const analysis = await runPoseInference(
         imageBlob,
         req.poseModelId,
-        (modelId, percent, statusText, load) => {
+        (modelId, percent, statusText, load, fileProgress) => {
           writer.send({
             kind: "progress",
             photoId: req.photoId,
@@ -183,6 +184,7 @@ export function createInferenceGrpcHandlers(): WorkerExecutionServiceHandlers {
             percent,
             statusText,
             ...(load ? { load } : {}),
+            ...(fileProgress ? { fileProgress } : {}),
           });
         },
         false,
@@ -202,7 +204,7 @@ export function createInferenceGrpcHandlers(): WorkerExecutionServiceHandlers {
       const scores = await runSiglipZeroShot(
         imageBlob,
         req.siglipModelId,
-        (modelId, percent, statusText, load) => {
+        (modelId, percent, statusText, load, fileProgress) => {
           writer.send({
             kind: "progress",
             photoId: req.photoId,
@@ -210,6 +212,7 @@ export function createInferenceGrpcHandlers(): WorkerExecutionServiceHandlers {
             percent,
             statusText,
             ...(load ? { load } : {}),
+            ...(fileProgress ? { fileProgress } : {}),
           });
         },
       );

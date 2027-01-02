@@ -56,12 +56,14 @@ import {
 import { linkedPhoto } from "./components/galleryLink";
 import { useGalleryLink } from "./components/useGalleryLink";
 import { useLatestCallback } from "./components/useLatestCallback";
+import { useResultTags } from "./components/useResultTags";
 import { useWorkspace } from "./components/useWorkspace";
 import { WorkspaceStorage } from "./components/WorkspaceStorage";
 import { LearningWorkspace, LearningDetails } from "./components/LearningWorkspace";
 import { ModalDialog } from "./components/ModalDialog";
 import { NotificationToast } from "./components/NotificationToast";
 import { JerseySetup } from "./components/JerseySetup";
+import { StatsDialog } from "./components/StatsDialog";
 import { SourcePhotoPreviews } from "./components/SourcePhotoPreviews";
 import { LearningSession } from "./learning/session";
 import { shortcutAction, useShortcuts } from "./lib/shortcuts";
@@ -77,6 +79,7 @@ import {
   operatorFields,
   recordEdits,
   redoEdits,
+  sameOperatorFields,
   undoEdits,
   type OperatorEdit,
   type OperatorHistory,
@@ -276,6 +279,7 @@ export function App() {
     usePlatformGate();
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [doctorOpen, setDoctorOpen] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
 
   const [sessionId, setSessionId] = useState<string>(() => `session_${Date.now()}`);
   const [sourceName, setSourceName] = useState<string | null>(null);
@@ -606,7 +610,10 @@ export function App() {
       };
     });
   }, [allPhotos, detectedGames, excludedGameIds, inWorkspace]);
-  const needsJersey = activeGamePhotos.some(missingTeamJersey);
+  const needsJersey = useMemo(
+    () => activeGamePhotos.some(missingTeamJersey),
+    [activeGamePhotos],
+  );
   const jerseyRunBlocked = needsJersey
     ? !selectedGame && detectedGames.length > 1
       ? "Choose our jersey color for each game before running."
@@ -625,8 +632,16 @@ export function App() {
   );
 
   const reviewPhotos = useMemo(() => {
+    if (rankedOutput.photos.length === 0) return rankedOutput.photos;
     const source = new Map(allPhotos.map((p) => [p.id, p]));
-    return rankedOutput.photos.map((p) => ({ ...p, ...operatorFields(source.get(p.id) ?? p) }));
+    let changed = false;
+    const merged = rankedOutput.photos.map((p) => {
+      const latest = source.get(p.id);
+      if (!latest || sameOperatorFields(p, latest)) return p;
+      changed = true;
+      return { ...p, ...operatorFields(latest) };
+    });
+    return changed ? merged : rankedOutput.photos;
   }, [allPhotos, rankedOutput.photos]);
 
   // Export Photos writes exactly the photos that the gallery shows.
@@ -648,10 +663,10 @@ export function App() {
     const latest = new Map(allPhotos.map((p) => [p.id, p]));
     const recent = new Map(loupeRecent?.map((p) => [p.id, p]));
     return loupeOrderedIds.flatMap((id) => {
-      const ranked = photoByIdMap.get(id);
+      const base = photoByIdMap.get(id) ?? recent.get(id);
       const source = latest.get(id);
-      return ranked && source
-        ? [{ ...withLatestAnalysis(ranked, recent.get(id)), ...operatorFields(source) }]
+      return base && source
+        ? [{ ...withLatestAnalysis(base, recent.get(id)), ...operatorFields(source) }]
         : [];
     });
   }, [allPhotos, loupeOrderedIds, loupeRecent, photoByIdMap]);
@@ -701,6 +716,8 @@ export function App() {
     const isSameWorkspace = workspaceSession === sessionId;
     const wasWorkspace = workspaceIdOfSession(sessionId) !== null;
     const restoring = keepView || keepLinkedView.current || missingGame || !!linkedFingerprint;
+    // The queued results belong to the photos of the previous source.
+    if (!isSameWorkspace) resultTags.clear();
     const previousPhase = progress.phase;
     setProgress({
       ...createInitialProgress(0),
@@ -829,7 +846,7 @@ export function App() {
       return;
     }
     const message = err instanceof Error ? err.message : String(err);
-    setProgress({ ...before, phase: "error", message: "Failed to open folder", errorDetail: message });
+    setProgress({ ...before, phase: "error", failedPhase: undefined, message: "Failed to open folder", errorDetail: message });
     setAssertiveAnnouncement(`Failed to open folder: ${message}`);
   };
 
@@ -985,7 +1002,7 @@ export function App() {
       return;
     }
     const detail = err instanceof Error ? err.message : String(err);
-    setProgress({ ...before, phase: "error", message: detail, errorDetail: detail });
+    setProgress({ ...before, phase: "error", failedPhase: undefined, message: detail, errorDetail: detail });
     setAssertiveAnnouncement(detail);
   });
 
@@ -1030,15 +1047,21 @@ export function App() {
       if (!isCurrentRun()) return;
     }
 
+    const RECENT_INTERVAL_MS = 1000;
     const recent = new Map<string, PhotoRecord>();
     let recentChanged = false;
+    let recentTimer: ReturnType<typeof setTimeout> | undefined;
     const publishRecent = () => {
+      clearTimeout(recentTimer);
+      recentTimer = undefined;
       if (!recentChanged) return;
       recentChanged = false;
       setRecentPhotos([...recent.values()].reverse());
     };
     let lastProgressUpdate = 0;
     let lastPhase: PipelineProgress["phase"] | null = null;
+    let lastActivePhase: PipelineProgress["phase"] | undefined;
+    let lastEmittedProgress: PipelineProgress | undefined;
     let progressTimer: ReturnType<typeof setTimeout> | undefined;
     let editSource: PhotoRecord[] | null = null;
     let editsById = new Map<string, PhotoRecord>();
@@ -1059,6 +1082,7 @@ export function App() {
       const { phase } = nextProgress;
       const isSamePhase = phase === lastPhase;
       lastPhase = phase;
+      if (phase !== "paused") lastActivePhase = phase;
       lastProgressUpdate = performance.now();
       setProgress(nextProgress);
       if (phase !== "paused") setActivePhase(phase);
@@ -1085,6 +1109,7 @@ export function App() {
         pauseController: pauseCtrl.controller,
         onProgress: (nextProgress, pps) => {
           if (!isCurrentRun()) return;
+          lastEmittedProgress = nextProgress;
           clearTimeout(progressTimer);
           const remaining = PROGRESS_INTERVAL_MS - (performance.now() - lastProgressUpdate);
           if (nextProgress.phase !== lastPhase || remaining <= 0) {
@@ -1099,9 +1124,9 @@ export function App() {
           mergePhotosIntoState(snapshot.photos);
           publishRecent();
         },
-        onLivePhotos: (photos) => {
+        onPausePhotos: (pausedPhotos) => {
           if (!isCurrentRun()) return;
-          mergePhotosIntoState(photos);
+          mergePhotosIntoState(pausedPhotos);
           publishRecent();
         },
         onCapturePaused: (captured) => {
@@ -1119,6 +1144,12 @@ export function App() {
           recent.set(photo.id, { ...photo });
           if (recent.size > RECENT_PHOTO_COUNT) recent.delete(recent.keys().next().value!);
           recentChanged = true;
+          if (!recentTimer) {
+            recentTimer = setTimeout(() => {
+              recentTimer = undefined;
+              if (isCurrentRun()) publishRecent();
+            }, RECENT_INTERVAL_MS);
+          }
         },
         getOperatorFields: (photoId) => {
           if (editSource !== allPhotosRef.current) {
@@ -1140,6 +1171,7 @@ export function App() {
         });
         workspaceLog.current.append(annotations, results);
       }
+      resultTags.add(ranked.photos.map((p) => p.id));
       if (learningSettings.collect) {
         void learning.prepare(ranked.photos, pipelineConfig.targetTeamName, portfolioConfig.minSharpnessGate,
           (p) => resolvePhotoDisplayBlob(p, "preview", null, memoryBlobsRef.current), learningSettings.autoVisual);
@@ -1165,14 +1197,16 @@ export function App() {
       setCaptureResumeQueued(false);
       const detail = err instanceof Error ? err.message : String(err);
       setProgress((prev) => ({
-        ...prev,
+        ...(lastEmittedProgress ?? prev),
         phase: "error",
+        failedPhase: lastActivePhase,
         message: "Pipeline stopped with an error",
         errorDetail: detail,
       }));
       setAssertiveAnnouncement(`Pipeline error: ${detail}`);
     } finally {
       clearTimeout(progressTimer);
+      clearTimeout(recentTimer);
     }
   });
 
@@ -1283,6 +1317,7 @@ export function App() {
       }));
       updatePhotos(photos);
       updateHistory(EMPTY_OPERATOR_HISTORY);
+      resultTags.add(ids);
       setRecentPhotos([]);
       setGalleryView(DEFAULT_GALLERY_VIEW);
       const missing = activeGamePhotos.length - ids.size;
@@ -1328,6 +1363,7 @@ export function App() {
       );
       updatePhotos(photos);
       const changed = photos.filter((p) => targetIds.has(p.id));
+      resultTags.add(targetIds);
       void (async () => {
         // Before the first Run there is no saved session, so save all of it.
         const isSaved = (await loadSessionMeta(sessionId)) !== null;
@@ -1404,6 +1440,7 @@ export function App() {
         type: "edit", action: direction, label: step.entry.label, before, after: changed,
         intents: step.entry.changes,
       }));
+      resultTags.add(changedIds);
       pendingReviewWrites.current++;
       void savePhotosBatch(changed).catch(() => {
         setAssertiveAnnouncement("Could not save the last decision in this browser.");
@@ -1584,9 +1621,11 @@ export function App() {
 
   // Rank with the live edits and learning, so the gallery and the export agree.
   const rankRequestSeqRef = useRef(0);
+  const rankedSeqRef = useRef(0);
   useEffect(() => {
     const seq = ++rankRequestSeqRef.current;
     if (rankInputs.length === 0) {
+      rankedSeqRef.current = seq;
       setRankedOutput(EMPTY_RANKED_OUTPUT);
       return;
     }
@@ -1605,7 +1644,10 @@ export function App() {
           setRankedOutput(result);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (seq === rankRequestSeqRef.current) rankedSeqRef.current = seq;
+      });
     return () => {
       cancelled = true;
     };
@@ -1622,8 +1664,29 @@ export function App() {
   const { logStatus } = photoWorkspace;
   const isImporting = photoWorkspace.importProgress !== null;
   const pipelineStopped = ["idle", "complete", "error"].includes(progress.phase);
+  /** Durable results as preview JPEGs in the workspace. */
+  const resultTags = useResultTags({
+    workspace: () => inWorkspace && !photoWorkspace.isDisconnected
+      ? photoWorkspace.workspace?.root ?? null : null,
+    isBusy: () => !pipelineStopped || runInFlight || isImporting ||
+      rankedSeqRef.current !== rankRequestSeqRef.current,
+    photos: () => allPhotosRef.current,
+    ranked: () => rankedOutput.photos,
+    image: (photo) => resolvePhotoDisplayBlob(photo, "preview", assetMap, memoryBlobsRef.current),
+  });
   const showJerseySetup = needsJersey && pipelineStopped && !runInFlight && jerseySetupPhotos.length > 0;
-  const hasCapturedPhotos = activeGamePhotos.some((photo) => photo.layer1);
+  const hasCapturedPhotos = useMemo(
+    () => activeGamePhotos.some((photo) => photo.layer1),
+    [activeGamePhotos],
+  );
+  const canReset = useMemo(
+    () => activeGamePhotos.some(hasResettableData),
+    [activeGamePhotos],
+  );
+  const hasRanking = useMemo(
+    () => rankedOutput.photos.some((photo) => photo.layer1),
+    [rankedOutput.photos],
+  );
   const isSaveBusy = isSaving;
   const captureResumeBlocked =
     progress.phase === "scanning" ? "Wait for the current scan to finish." :
@@ -1740,6 +1803,7 @@ export function App() {
     setLinkedFingerprint(null);
     setLoupeState({ photoId, orderedIds });
   });
+  const openStats = useLatestCallback(() => setStatsOpen(true));
   const resumeReview = useLatestCallback(() => {
     if (!reviewPosition) return;
     const ids = new Set(rankedOutput.photos.map((p) => p.id));
@@ -1795,6 +1859,10 @@ export function App() {
         phase={progress.phase}
         modelFailures={progress.modelFailures}
         modelLoads={progress.modelLoads}
+        jerseyReader={progress.jerseyReader}
+        burstIdentity={progress.burstIdentity}
+        failedPhase={progress.failedPhase}
+        errorDetail={progress.errorDetail}
         isSaving={isSaveBusy}
         photoCount={activeGamePhotos.length}
         hasSelectedFolder={sourceName !== null}
@@ -1845,6 +1913,8 @@ export function App() {
           void handleOpenLabelling();
         }}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
+        onOpenStats={openStats}
+        statsBlocked={hasRanking ? null : "Run the analysis first."}
         onOpenDoctor={() => setDoctorOpen(true)}
         doctorBlocked={busy || runInFlight || isSaveBusy ? "Wait for Studio to finish its current operation." : null}
       />
@@ -1876,6 +1946,7 @@ export function App() {
           isSaving ? "Wait for saving to finish." : null}
         logStatus={logStatus}
         importProgress={importProgress}
+        resultTags={resultTags}
         onReconnect={() => void handleReconnectWorkspace()}
         onRetry={() => void workspaceLog.current?.flush()}
         onStop={stopImport}
@@ -1903,6 +1974,7 @@ export function App() {
 
       <FunnelTelemetry
         progress={progress}
+        platformReport={platformReport}
         actions={
           <PipelineActions
             platformReport={platformReport}
@@ -1918,7 +1990,7 @@ export function App() {
             onPause={handlePause}
             onResume={handleResume}
             onCancel={handleCancel}
-            canReset={activeGamePhotos.some(hasResettableData)}
+            canReset={canReset}
             onOpenReset={() => setResetModalOpen(true)}
             enhancedFolder={enhancedFolder?.name ?? null}
             enhanceCropMode={enhanceCropMode}
@@ -1988,7 +2060,7 @@ export function App() {
           onEdit={handleEdit}
           history={historyControls}
           reveal={reveal}
-          hasRanking={rankedOutput.photos.some((photo) => photo.layer1)}
+          hasRanking={hasRanking}
           sourcePreviews={!hasCapturedPhotos && !showJerseySetup && activeGamePhotos.length > 0 ? (
             <SourcePhotoPreviews
               key={`${sessionId}:${assetMap.size > 0}`}
@@ -2047,6 +2119,15 @@ export function App() {
             setLoupeState(null);
           }}
           onEdit={handleEdit}
+        />
+      ) : null}
+
+      {statsOpen ? (
+        <StatsDialog
+          photos={reviewPhotos}
+          minSharpnessGate={portfolioConfig.minSharpnessGate}
+          gameCount={rankedGameCount}
+          onClose={() => setStatsOpen(false)}
         />
       ) : null}
 
