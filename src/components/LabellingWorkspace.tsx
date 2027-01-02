@@ -670,7 +670,7 @@ export function LabellingWorkspace({
     return () => {
       flushOnLeave();
     };
-  }, [currentItem?.id, flushOnLeave, getLatestLabel]);
+  }, [currentItem, flushOnLeave, getLatestLabel]);
 
   // Flush pending drafts if the user hides the tab or closes the page.
   useEffect(() => {
