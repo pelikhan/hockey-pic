@@ -1101,11 +1101,13 @@ const PhotoCard = memo(function PhotoCard({
         >
           <span className="photo-row__preview">
             <PhotoImage photo={photo} variant="thumbnail" crop={cropPreview ? activeCrop : null} loadImage={loadImage} alt="" />
+            <span className="gallery-score num" role="img" aria-label={`Score ${Math.round(photo.finalScore)}`}>
+              {Math.round(photo.finalScore)}
+            </span>
           </span>
           <span className="photo-row__rank num" aria-label={`Rank ${rank}`}>#{rank}</span>
           <span title={photo.relativePath}>{photo.fileName}</span>
           <span className="muted">{formatPlayer(player)}</span>
-          <span className="photo-row__score num">Score {Math.round(photo.finalScore)}</span>
           <span className="num" aria-label={`${photo.starRating} stars`}>{photo.starRating} / 5</span>
           <span title={verdict === "auto" ? "Auto" : VERDICT_LABELS[verdict]}>
             {verdict === "auto" ? "Auto" : DECISIONS[verdict]}
@@ -1159,6 +1161,9 @@ const PhotoCard = memo(function PhotoCard({
             loadImage={loadImage}
             alt=""
           />
+          <span className="gallery-score num" role="img" aria-label={`Score ${Math.round(photo.finalScore)}`}>
+            {Math.round(photo.finalScore)}
+          </span>
           <span className="card__rank num">
             <span className="sr-only">Rank </span>#{rank}
           </span>
@@ -1166,10 +1171,6 @@ const PhotoCard = memo(function PhotoCard({
         <span className="card__line">
           <span className="card__player">
             {formatPlayer(player)}
-          </span>
-          <span className="card__score num">
-            <span className="sr-only">Score </span>
-            {Math.round(photo.finalScore)}
           </span>
         </span>
         <span className="card__details">
