@@ -439,11 +439,24 @@ export async function runLayeredPipeline(
     onRankedSnapshot(ranked);
   };
 
+  const configuredHockeyDetectors = params.diagnostic ? [] : pipelineConfig.hockeyDetectors ?? [];
   let progress: PipelineProgress = {
     ...createInitialProgress(workingPhotos.length),
     phase: "scanning",
     message: "Reading photos...",
     startedAtMs,
+    ...(configuredHockeyDetectors.length > 0
+      ? {
+          hockeyDetect: {
+            modelCount: configuredHockeyDetectors.length,
+            modelIndex: 0,
+            modelId: null,
+            completed: 0,
+            total: 0,
+            finished: false,
+          },
+        }
+      : {}),
   };
 
   const emitProgress = (
@@ -1258,7 +1271,7 @@ export async function runLayeredPipeline(
     // Optional hockey detectors: after Pose has drained and before the jersey
     // reader and SigLIP load. Pose models are released first, and each detector runs over
     // every candidate alone, then is released, so no two models share GPU memory.
-    const hockeyDetectors = params.diagnostic ? [] : pipelineConfig.hockeyDetectors ?? [];
+    const hockeyDetectors = configuredHockeyDetectors;
     if (hockeyDetectors.length > 0) {
       const detectMeter = coordinator.meterFor("hockey_detect");
       const detectCandidates = workingPhotos.filter((photo) =>
@@ -1282,7 +1295,7 @@ export async function runLayeredPipeline(
         inferenceClient = createInferenceClient();
       };
       await releaseInference(false);
-      for (const model of hockeyDetectors) {
+      for (const [modelIndex, model] of hockeyDetectors.entries()) {
         const pending = detectCandidates.filter((photo) => !hasHockeyDetections(photo.hockeyDetections, model));
         if (pending.length === 0) continue;
         detectMeter.reset();
@@ -1292,6 +1305,14 @@ export async function runLayeredPipeline(
             {
               phase: "hockey_detect",
               message: `Running ${model.id}: ${done.toLocaleString()} / ${pending.length.toLocaleString()} photos`,
+              hockeyDetect: {
+                modelCount: hockeyDetectors.length,
+                modelIndex: modelIndex + 1,
+                modelId: model.id,
+                completed: done,
+                total: pending.length,
+                finished: false,
+              },
               modelDownloadPercent: null,
               activeModelLabel: null,
             },
@@ -1326,6 +1347,13 @@ export async function runLayeredPipeline(
       }
       await coordinator.flushCheckpoints();
       throwIfAborted(signal);
+      emitProgress({
+        hockeyDetect: {
+          ...(progress.hockeyDetect ?? { modelIndex: 0, modelId: null, completed: 0, total: 0 }),
+          modelCount: hockeyDetectors.length,
+          finished: true,
+        },
+      });
     }
 
     // Burst Player Identification: shadow-only, over intact bursts, before Action.

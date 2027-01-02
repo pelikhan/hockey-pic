@@ -49,6 +49,9 @@ export const DROPPED_EXPLANATIONS: Record<DroppableStepId, string> = {
     "Finalists that finished outside your Photos per game target or exceeded your Maximum per burst quota. Adjust Scoring controls or Favorite any photo to include it.",
 };
 
+export const HOCKEY_DETECT_EXPLANATION =
+  "Optional Hockey-Vision detectors run on the GPU one at a time after Player Sharp, once Pose has been unloaded. They find the puck, goalies and referees. A puck near the main player adds up to 3 points, a goalie in the frame adds 2, and a frame whose main subject is a referee with no players is treated like a photo with no player. This step never removes photos.";
+
 export interface FunnelStep {
   id: FunnelStepId;
   /** Photos still in the running after this step. Null until the step has a result. */
@@ -207,6 +210,8 @@ export function summarizeFunnel(
         status = "current";
       }
     }
+    // Action models load only after the optional hockey detectors release the GPU.
+    if (id === "action" && status === "current" && p.phase === "hockey_detect") status = "upcoming";
     const base = { id, status, done: null, total: null } as const;
     if (id === "captured") {
       const reading =

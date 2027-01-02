@@ -574,7 +574,9 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(on.lastProgress).toMatchObject({
       phase: "complete",
       hockeyDetectError: `The ${player.id} detector could not finish. Ranking continues without it.`,
+      hockeyDetect: { modelCount: 2, modelIndex: 2, modelId: player.id, finished: true },
     });
+    expect(off.lastProgress?.hockeyDetect).toBeUndefined();
     const detected = on.ranked.photos.filter((photo) => photo.hockeyDetections);
     expect(detected.length).toBeGreaterThan(0);
     for (const photo of detected) {

@@ -1130,6 +1130,16 @@ export interface BurstIdentityShadow {
   reads: BurstIdentityRead[];
 }
 
+export interface HockeyDetectProgress {
+  modelCount: number;
+  /** 1-based index of the running detector; 0 before the phase starts. */
+  modelIndex: number;
+  modelId: HockeyDetectorId | null;
+  completed: number;
+  total: number;
+  finished: boolean;
+}
+
 export interface BurstIdentitySummary {
   /** Learned numbers per jersey group, sorted numerically. */
   roster: Array<{ team: JerseyColor; jerseyNumbers: string[] }>;
@@ -1375,6 +1385,8 @@ export interface PipelineProgress {
   burstIdentityError?: string;
   /** Set when an optional hockey detector could not finish; ranking continues without its results. */
   hockeyDetectError?: string;
+  /** Present when hockey detectors are configured for this run. */
+  hockeyDetect?: HockeyDetectProgress;
   startedAtMs: number | null;
   elapsedMs: number;
   errorDetail?: string;
