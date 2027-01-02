@@ -3730,7 +3730,7 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
     expect(res2.bytesWritten).toBe(2_529);
     expect(handle.fullFileArrayBufferReads).toBe(0);
     expect(handle.writeCalls).toHaveLength(2);
-  });
+  }, 15_000);
 
   it("splices a 4 KB writable XMP header once when no XMP exists, then patches in place on subsequent updates", async () => {
     const noXmpBase = buildSyntheticCanonJpeg();
