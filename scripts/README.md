@@ -205,6 +205,8 @@ node scripts/eval-ranking.mjs \
 
 Pass `--refine none` to compare Stage-1 pose alone, `--min-sharpness <n>` to sweep blur gates, or `--json /tmp/report.json` to save aggregate metrics outside the repository.
 
+Pass `--hockey-vision <dir>` with a folder containing `hockey-vision-puck.onnx` and `hockey-vision-player.onnx` from `scripts/export-hockey-onnx.py` to run both detectors on the CPU and rank every sample twice, with and without their evidence. The paired table reports detector latency, bonus counts, score deltas, rank shifts and selection changes. These numbers describe the effect on the sample; they don't measure accuracy. The script prints per-photo stage timings to stderr. Transformers.js downloads the pose models on first use without showing progress, so a first run can look stalled.
+
 ### Off-balance evaluation
 
 ```sh
