@@ -43,6 +43,7 @@ import * as rawDecoder from "../src/lib/rawDecoder";
 import { hasOtherAppEdits } from "../src/lib/xmpCaptureTime";
 import { ComputeWorkerClient } from "../src/lib/computeWorkerClient";
 import { computePeakMomentScore, computePhotoScores, scoreAndRankAllPhotos, scoreAndRankGames } from "../src/lib/portfolioRanker";
+import { HOCKEY_DETECTION_VERSION } from "../src/lib/hockeyDetector";
 import { detectGameSessions } from "../src/pipeline/gameSessions";
 import { selectLayer3VlmCandidates } from "../src/pipeline/recoveryPlanner";
 import {
@@ -4093,3 +4094,58 @@ describe("File System Access Write-Back (organized_folder & in_place_rename) & S
   });
 });
 
+
+describe("Hockey-Vision detections in scoring", () => {
+  const det = (label: string, box: [number, number, number, number], score = 0.9) => ({
+    label, score, box: { x1: box[0], y1: box[1], x2: box[2], y2: box[3] },
+  });
+  const withDetections = (
+    id: string,
+    models: Array<{ detectorId: "hockey-vision-puck" | "hockey-vision-player"; detections: ReturnType<typeof det>[] }>,
+    overrides: Partial<PhotoRecord> = {},
+  ): PhotoRecord => ({
+    ...makePhotoRecord({ id, ...overrides }),
+    hockeyDetections: {
+      version: HOCKEY_DETECTION_VERSION,
+      models: models.map((m) => ({ ...m, url: `/models/${m.detectorId}.onnx` })),
+    },
+  });
+  const score = (p: PhotoRecord) => computePhotoScores(p, DEFAULT_SCORING_WEIGHTS, DEFAULT_PORTFOLIO_CONFIG);
+  // Default subject box is x 0.25..0.72 (width 0.47), y 0.12..0.92.
+  const puckAt = (id: string, cx: number, pieceScore = 0.9) =>
+    withDetections(id, [{ detectorId: "hockey-vision-puck", detections: [det("puck", [cx - 0.005, 0.5, cx + 0.005, 0.51], pieceScore)] }]);
+
+  it("adds up to 3 points for a confident puck near the main player and nothing far away or uncertain", () => {
+    const base = score(makePhotoRecord({ id: "base" })).finalScore;
+    expect(score(puckAt("on", 0.5))).toMatchObject({ hockeyVisionBonus: 3, finalScore: base + 3 });
+    expect(score(puckAt("half", 0.955)).hockeyVisionBonus).toBeCloseTo(1.5, 1);
+    const far = puckAt("far", 0.9);
+    far.layer2 = { ...far.layer2!, primarySubjectBox: { x1: 0.1, y1: 0.4, x2: 0.2, y2: 0.6 } };
+    expect(score(far).hockeyVisionBonus).toBe(0);
+    expect(score(puckAt("weak", 0.5, 0.3)).hockeyVisionBonus).toBe(0);
+    expect(score({ ...puckAt("blurry", 0.5), layer1: null }).hockeyVisionBonus).toBe(0);
+  });
+
+  it("adds 2 points for a goalie who is not the main subject", () => {
+    const goalie = (id: string, box: [number, number, number, number]) => withDetections(id, [{
+      detectorId: "hockey-vision-player",
+      detections: [det("team_a_player", [0.26, 0.13, 0.7, 0.9]), det("goalie_a", box)],
+    }]);
+    expect(score(goalie("net", [0.8, 0.4, 0.95, 0.8])).hockeyVisionBonus).toBe(2);
+    expect(score(goalie("self", [0.27, 0.14, 0.7, 0.9])).hockeyVisionBonus).toBe(0);
+  });
+
+  it("treats an official-only frame like a photo without a player", () => {
+    const official = (id: string, extra: ReturnType<typeof det>[] = [], overrides: Partial<PhotoRecord> = {}) =>
+      withDetections(id, [{ detectorId: "hockey-vision-player", detections: [det("referee", [0.26, 0.13, 0.7, 0.9]), ...extra] }], overrides);
+    expect(score(official("ref")).finalScore).toBeLessThanOrEqual(24.5);
+    expect(score(official("mixed", [det("team_b_player", [0.75, 0.2, 0.95, 0.9])])).finalScore).toBeGreaterThan(24.5);
+    expect(score(official("picked", [], { operatorDecision: "pick" })).finalScore).toBeGreaterThan(24.5);
+
+    const ranked = scoreAndRankAllPhotos(
+      [official("ref"), makePhotoRecord({ id: "skater" })],
+      DEFAULT_SCORING_WEIGHTS, [], { ...DEFAULT_PORTFOLIO_CONFIG, targetCount: 2 }, "",
+    );
+    expect(ranked.selectedPhotos.map((p) => p.id)).toEqual(["skater"]);
+  });
+});

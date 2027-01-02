@@ -15,6 +15,7 @@ import {
   DROPPED_EXPLANATIONS,
   FUNNEL_EXPLANATIONS,
   FUNNEL_LABELS,
+  HOCKEY_DETECT_EXPLANATION,
   summarizeFunnel,
   type DroppableStepId,
   type FunnelStep,
@@ -25,6 +26,7 @@ import { PhotoImage } from "./PhotoImage";
 import { Tooltip } from "./Tooltip";
 import { ReportIssue } from "./ReportIssue";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
+import { evaluateHockeyVisionEvidence } from "../lib/hockeyVisionScoring";
 import { formatClock, formatForecast, type TimeForecast } from "../lib/timeForecast";
 import {
   formatPlayer,
@@ -70,6 +72,7 @@ const PHASE_LABELS: Record<PipelineProgress["phase"], string> = {
   scanning: "Reading the card",
   layer2_pose: "Finding poses and eyes",
   layer2_player_sharp: "Checking player sharpness",
+  hockey_detect: "Running hockey detectors",
   burst_identity: "Reading jerseys in bursts",
   grouping_bursts: "Grouping bursts",
   layer3_siglip: "Scoring action",
@@ -278,6 +281,9 @@ export function FunnelTelemetry({
             ) : null}
           </dl>
         )}
+        {p.hockeyDetectError && (
+          <p className="muted funnel__hint" data-testid="hockey-detect-error">{p.hockeyDetectError}</p>
+        )}
         {(p.burstIdentityError || p.burstIdentity || p.jerseyReader?.status === "failed") && (
           <p className="muted funnel__hint" data-testid="burst-identity-summary">
             {p.burstIdentityError ?? (p.burstIdentity ? formatBurstIdentity(p.burstIdentity) : "Jersey reading could not finish. Ranking is unaffected.")}
@@ -321,6 +327,15 @@ export function FunnelTelemetry({
             remaining={step.id === "captured" ? remaining : 0}
             captureAction={step.id === "captured" ? captureAction : null}
           />,
+          ...(step.id === "player_sharp" && p.hockeyDetect ? [
+            <HockeyDetectStage
+              key="hockey_detect"
+              progress={p}
+              photos={photos}
+              isRunning={isRunning}
+              isPaused={isPaused}
+            />,
+          ] : []),
           ...(step.id === "player_sharp" ? [<JerseyReaderStep key="jersey-reader" progress={p} platformReport={platformReport} failed={failed === "jersey_reader"} />] : []),
         ])}
       </ol>
@@ -619,6 +634,101 @@ function Step({
           aria-valuemax={100}
           aria-valuenow={Math.round(work)}
           aria-valuetext={`${fmt(step.done!)} of ${fmt(step.total!)} photos checked`}
+        >
+          <span style={{ inlineSize: `${work}%` }} />
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** Optional detector pass. It never drops photos, so it is not a gallery filter. */
+function HockeyDetectStage({
+  progress: p,
+  photos,
+  isRunning,
+  isPaused,
+}: {
+  progress: PipelineProgress;
+  photos: readonly PhotoRecord[];
+  isRunning: boolean;
+  isPaused: boolean;
+}) {
+  const hd = p.hockeyDetect!;
+  const status = hd.finished ? "done" : p.phase === "hockey_detect" || (isPaused && hd.modelIndex > 0)
+    ? "current"
+    : "upcoming";
+  const findings = useMemo(() => {
+    if (!hd.finished) return null;
+    let puck = 0;
+    let goalie = 0;
+    let officials = 0;
+    for (const photo of photos) {
+      const evidence = evaluateHockeyVisionEvidence(photo);
+      if (evidence.puckBonus > 0) puck += 1;
+      if (evidence.goalieBonus > 0) goalie += 1;
+      if (evidence.officialOnly) officials += 1;
+    }
+    return { puck, goalie, officials };
+  }, [hd.finished, photos]);
+  const [Icon, state] = status === "done"
+    ? ([CircleCheck, "Done"] as const)
+    : status === "upcoming"
+      ? ([CircleDashed, "Waiting"] as const)
+      : p.phase === "error"
+        ? ([CircleAlert, "Stopped"] as const)
+        : isPaused
+          ? ([PauseCircle, "Paused"] as const)
+          : isRunning
+            ? ([LoaderCircle, "In progress"] as const)
+            : ([CircleDashed, "Not finished"] as const);
+  const showsWork = status === "current" && hd.total > 0;
+  const work = showsWork ? (hd.completed / hd.total) * 100 : 0;
+  const models = hd.modelCount === 1 ? "1 detector" : `${fmt(hd.modelCount)} detectors`;
+
+  return (
+    <li
+      className="funnel__stage funnel__stage--aux"
+      data-state={status}
+      data-testid="funnel-hockey-detect"
+      aria-current={status === "current" ? "step" : undefined}
+    >
+      <Tooltip id="funnel-hockey_detect-tip" text={HOCKEY_DETECT_EXPLANATION} wide className="funnel__kept-tip">
+        {(tipId) => (
+          <span className="funnel__kept" tabIndex={0} aria-describedby={tipId}>
+            <span className="funnel__label" id="funnel-hockey_detect">
+              <Icon size={14} className={Icon === LoaderCircle ? "spin" : ""} />
+              <span className="sr-only">{state}: </span>
+              Hockey detectors
+            </span>
+          </span>
+        )}
+      </Tooltip>
+      <span className="funnel__note num">
+        {showsWork ? (
+          <span className="funnel__checked">
+            {hd.modelCount > 1 && `Detector ${fmt(hd.modelIndex)} of ${fmt(hd.modelCount)} · `}
+            {fmt(hd.completed)} of {fmt(hd.total)} checked
+          </span>
+        ) : findings ? (
+          [
+            `puck near player in ${fmt(findings.puck)}`,
+            `goalie in ${fmt(findings.goalie)}`,
+            findings.officials > 0 ? `${fmt(findings.officials)} officials only` : null,
+          ].filter(Boolean).join(" · ")
+        ) : (
+          `${models} · ranking only`
+        )}
+      </span>
+      {showsWork && (
+        <div
+          className="funnel__work"
+          role="progressbar"
+          aria-labelledby="funnel-hockey_detect"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(work)}
+          aria-valuetext={`${fmt(hd.completed)} of ${fmt(hd.total)} photos checked`}
         >
           <span style={{ inlineSize: `${work}%` }} />
         </div>

@@ -25,6 +25,7 @@ export type PhaseId =
   | "capture"
   | "pose"
   | "player_sharp"
+  | "hockey_detect"
   | "burst_identity"
   | "distinct"
   | "action"

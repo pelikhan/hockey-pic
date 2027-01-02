@@ -1021,6 +1021,16 @@ input[type="range"]::-webkit-slider-thumb {
   border-radius: var(--radius-m);
 }
 
+@media (min-width: 901px) {
+  .funnel__stages:has(> .funnel__stage--aux) {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+}
+
+.funnel__stage--aux .funnel__kept::after {
+  content: none;
+}
+
 .funnel__stage {
   position: relative;
   display: grid;

@@ -22,6 +22,7 @@ import {
   registerSrcTsHooks,
   stratifiedSample,
 } from "./eval-lib.mjs";
+import { compareHockeyVisionRankings, findHockeyVisionGraphs } from "./hockey-vision-eval.mjs";
 
 function printUsage() {
   console.log(`Usage:
@@ -37,6 +38,8 @@ Options:
   --siglip                 Also run Stage 3A SigLIP-2 v2 zero-shot scoring
   --min-sharpness <n>      Override minSharpnessGate (default: 44)
   --target-count <n>       Override portfolio targetCount (default: 200)
+  --hockey-vision <dir>    Run exported hockey-vision-puck/player ONNX graphs from <dir> on the CPU
+                           and compare rankings with and without their evidence
   --json <path>            Write aggregate JSON report (omits file paths)
   --help                   Show this help text
 `);
@@ -86,6 +89,10 @@ async function main() {
     import("../src/pipeline/recoveryPlanner.ts"),
     import("../src/lib/portfolioRanker.ts"),
     import("../src/lib/photoAnalysis.ts"),
+  ]);
+  const [hockeyDetector, hockeyVisionScoring] = await Promise.all([
+    import("../src/lib/hockeyDetector.ts"),
+    import("../src/lib/hockeyVisionScoring.ts"),
   ]);
 
   const { AutoModel, AutoProcessor, RawImage } = transformers;
@@ -151,13 +158,30 @@ async function main() {
     );
   }
 
+  const hockeyGraphs = args["hockey-vision"] ? findHockeyVisionGraphs(String(args["hockey-vision"])) : [];
+  if (args["hockey-vision"] && hockeyGraphs.length === 0) {
+    console.error("No hockey-vision-puck.onnx or hockey-vision-player.onnx found in --hockey-vision.");
+    process.exit(1);
+  }
+  const ortNode = hockeyGraphs.length ? await import("onnxruntime-node") : null;
+  const hockeySessions = [];
+  for (const graph of hockeyGraphs) {
+    hockeySessions.push({
+      ...graph,
+      session: await ortNode.InferenceSession.create(graph.file, { executionProviders: ["cpu"] }),
+      totalMs: 0,
+    });
+  }
+
   let totalLayer1Ms = 0;
   let totalLayer2Ms = 0;
   let totalSiglipMs = 0;
   let siglipFallbackCount = 0;
 
   const photos = [];
+  const loopStart = performance.now();
   for (let i = 0; i < sampled.length; i++) {
+    const before = { l2: totalLayer2Ms, sig: totalSiglipMs, hv: hockeySessions.reduce((a, d) => a + d.totalMs, 0) };
     const filePath = sampled[i];
     const fileBytes = readFileSync(filePath);
     const fileBlob = new Blob([fileBytes], { type: "image/jpeg" });
@@ -352,8 +376,45 @@ async function main() {
       record.stageStatus = "layer3_scored";
     }
 
+    if (hockeySessions.length) {
+      const size = hockeyDetector.HOCKEY_DETECTOR_INPUT_SIZE;
+      const input = hockeyDetector.letterboxRgba(decoded.rgba, decoded.width, decoded.height, size);
+      let shadow;
+      for (const detector of hockeySessions) {
+        const tHv = performance.now();
+        const { session } = detector;
+        const tensor = new ortNode.Tensor("float32", input.data, [1, 3, size, size]);
+        const outputs = await session.run({ [session.inputNames[0]]: tensor });
+        const output = outputs[session.outputNames[0]];
+        const detections = hockeyDetector.decodeHockeyDetections(detector.id, output, {
+          sourceWidth: decoded.width,
+          sourceHeight: decoded.height,
+          scale: input.scale,
+          padX: input.padX,
+          padY: input.padY,
+        });
+        detector.totalMs += performance.now() - tHv;
+        shadow = hockeyDetector.withHockeyDetections(
+          shadow,
+          { id: detector.id, url: path.basename(detector.file) },
+          detections,
+        );
+      }
+      record.hockeyDetections = shadow;
+    }
+
     photos.push(record);
+    const hvMs = hockeySessions.reduce((a, d) => a + d.totalMs, 0) - before.hv;
+    const elapsedS = (performance.now() - loopStart) / 1000;
+    const etaS = (elapsedS / (i + 1)) * (sampled.length - i - 1);
+    process.stderr.write(
+      `[${i + 1}/${sampled.length}] pose ${Math.round(totalLayer2Ms - before.l2)} ms` +
+        (runSiglip ? `, siglip ${Math.round(totalSiglipMs - before.sig)} ms` : "") +
+        (hockeySessions.length ? `, hockey-vision ${Math.round(hvMs)} ms` : "") +
+        `; ETA ${Math.round(etaS)} s\n`,
+    );
   }
+  for (const detector of hockeySessions) await detector.session.release();
 
   if (typeof poseModel.dispose === "function") await poseModel.dispose();
   await inferenceStack.unloadAllModels();
@@ -368,6 +429,15 @@ async function main() {
     { minSharpnessGate: portfolioConfig.minSharpnessGate },
   );
 
+  const controlRanked = hockeySessions.length
+    ? portfolioRanker.scoreAndRankAllPhotos(
+        photos.map((photo) => ({ ...structuredClone(photo), hockeyDetections: undefined })),
+        types.DEFAULT_SCORING_WEIGHTS,
+        [],
+        portfolioConfig,
+        types.DEFAULT_PIPELINE_CONFIG.targetTeamName,
+      )
+    : null;
   const ranked = portfolioRanker.scoreAndRankAllPhotos(
     photos,
     types.DEFAULT_SCORING_WEIGHTS,
@@ -456,6 +526,33 @@ async function main() {
   ];
   console.log(formatMarkdownTable(["Metric", "Value"], summaryRows));
 
+  let hockeyVision = null;
+  if (controlRanked) {
+    const evidence = new Map(
+      ranked.photos.map((p) => [p.id, hockeyVisionScoring.evaluateHockeyVisionEvidence(p)]),
+    );
+    hockeyVision = {
+      detectors: hockeySessions.map((d) => ({ id: d.id, cpuMsPerPhoto: d.totalMs / n })),
+      ...compareHockeyVisionRankings(controlRanked.photos, ranked.photos, evidence),
+    };
+    console.log("\n## Hockey-Vision paired comparison (descriptive, not accuracy)\n");
+    console.log(
+      formatMarkdownTable(["Metric", "Value"], [
+        ...hockeyVision.detectors.map((d) => [`${d.id} CPU latency`, `${formatNumber(d.cpuMsPerPhoto, 1)} ms/photo`]),
+        ["Photos with puck bonus", hockeyVision.puckBonusPhotos],
+        ["Photos with goalie bonus", hockeyVision.goalieBonusPhotos],
+        ["Official-only photos", hockeyVision.officialOnlyPhotos],
+        ["Photos whose score changed", hockeyVision.scoreChanged],
+        ["Score delta median (min..max)", `${formatNumber(hockeyVision.medianScoreDelta, 2)} (${formatNumber(hockeyVision.minScoreDelta, 2)}..${formatNumber(hockeyVision.maxScoreDelta, 2)})`],
+        ["Median / max rank shift", `${formatNumber(hockeyVision.medianAbsRankShift, 0)} / ${formatNumber(hockeyVision.maxAbsRankShift, 0)}`],
+        ["Selected without / with", `${hockeyVision.selectedControl} / ${hockeyVision.selectedTreatment}`],
+        ["Selected overlap", hockeyVision.selectedOverlap],
+        ["Selected added / removed", `${hockeyVision.selectedAdded} / ${hockeyVision.selectedRemoved}`],
+        ["Removed as official-only", hockeyVision.selectedRemovedOfficialOnly],
+      ]),
+    );
+  }
+
   console.log("\n## Framing Breakdown\n");
   const framingRows = [...byFraming.entries()]
     .sort((a, b) => b[1].length - a[1].length)
@@ -525,6 +622,7 @@ async function main() {
           corrSharpPreSem,
           framingBreakdown: framingRows,
           archetypeBreakdown: archetypeRows,
+          hockeyVision,
         },
         null,
         2,

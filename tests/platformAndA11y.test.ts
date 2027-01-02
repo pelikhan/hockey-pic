@@ -331,6 +331,43 @@ describe("Funnel telemetry", () => {
     expect(markup).toContain('class="funnel__stages" role="list">');
   });
 
+  it("shows the hockey detector phase after Player Sharp only when detectors are configured", () => {
+    const hockeyDetect = { modelCount: 2, modelIndex: 0, modelId: null, completed: 0, total: 0, finished: false };
+    expect(render({ phase: "layer2_pose" })).not.toContain("funnel-hockey-detect");
+
+    const waiting = render({ phase: "layer2_pose", hockeyDetect });
+    expect(waiting).toMatch(/id="funnel-player_sharp"[\s\S]*data-testid="funnel-hockey-detect"[\s\S]*id="funnel-action"/);
+    expect(waiting).toMatch(/data-state="upcoming" data-testid="funnel-hockey-detect"/);
+
+    const running = render({
+      phase: "hockey_detect",
+      layer2Total: 10,
+      layer2Completed: 10,
+      playerSharpTotal: 10,
+      playerSharpCompleted: 10,
+      playerSharpSurvivors: 8,
+      hockeyDetect: { ...hockeyDetect, modelIndex: 2, modelId: "hockey-vision-player", completed: 3, total: 8 },
+    });
+    expect(running).toMatch(/data-state="current" data-testid="funnel-hockey-detect" aria-current="step"/);
+    expect(running).toContain("Detector 2 of 2 · 3 of 8 checked");
+    expect(running).toContain('aria-valuetext="3 of 8 photos checked"');
+    expect(running).toMatch(/<li class="funnel__stage" data-state="upcoming"[^>]*>[\s\S]*?id="funnel-action"/);
+
+    const photo = {
+      layer2: { primarySubjectBox: { x1: 0.4, y1: 0.2, x2: 0.6, y2: 0.9 } },
+      hockeyDetections: {
+        version: 1,
+        models: [{
+          detectorId: "hockey-vision-puck",
+          detections: [{ label: "puck", score: 0.9, box: { x1: 0.5, y1: 0.8, x2: 0.51, y2: 0.81 } }],
+        }],
+      },
+    } as unknown as PhotoRecord;
+    const done = render({ phase: "complete", hockeyDetect: { ...hockeyDetect, finished: true } }, { photos: [photo] });
+    expect(done).toMatch(/data-state="done" data-testid="funnel-hockey-detect"/);
+    expect(done).toContain("puck near player in 1 · goalie in 0");
+  });
+
   it("shows capture scope and estimate in one note without repeating the single-game scope", () => {
     const seconds = { previews: 120, pose: 0, playerSharp: 0, action: 0 };
     const forecast = { totalSeconds: 120, seconds, stageLeftSeconds: seconds, isRough: false };

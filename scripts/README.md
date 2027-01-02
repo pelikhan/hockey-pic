@@ -38,6 +38,8 @@ See [`specs/pipeline-and-eval.md`](../specs/pipeline-and-eval.md) for the full 4
 
 [`evaluation/hockey-models.json`](../evaluation/hockey-models.json) pins verified checkpoints and records tensor contracts and hardware measurements. Null metrics mean **not measured**, not zero.
 
+`src/lib/hockeyDetector.ts` letterboxes previews like Ultralytics and decodes Hockey-Vision's YOLO26 one-to-one outputs with the same TopK selection order. It does not apply NMS; the one-to-one head is NMS-free. Studio runs these graphs in the optional `hockey_detect` phase when `pipelineConfig.hockeyDetectors` lists `{ id, url }` entries for exported graphs (see [architecture](../docs/architecture.md)). The unit tests in `tests/hockeyDetector.test.ts` do not replace native candidate parity or labeled-photo accuracy evaluation.
+
 Generate the comparison, or benchmark local ONNX graphs in installed Chrome:
 
 ```sh
@@ -202,6 +204,8 @@ node scripts/eval-ranking.mjs \
 ```
 
 Pass `--refine none` to compare Stage-1 pose alone, `--min-sharpness <n>` to sweep blur gates, or `--json /tmp/report.json` to save aggregate metrics outside the repository.
+
+Pass `--hockey-vision <dir>` with a folder containing `hockey-vision-puck.onnx` and `hockey-vision-player.onnx` from `scripts/export-hockey-onnx.py` to run both detectors on the CPU and rank every sample twice, with and without their evidence. The paired table reports detector latency, bonus counts, score deltas, rank shifts and selection changes. These numbers describe the effect on the sample; they don't measure accuracy. The script prints per-photo stage timings to stderr. Transformers.js downloads the pose models on first use without showing progress, so a first run can look stalled.
 
 ### Off-balance evaluation
 

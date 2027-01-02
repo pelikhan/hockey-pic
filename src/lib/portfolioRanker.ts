@@ -39,6 +39,7 @@ import {
   fuseGroupSemanticsAndTeam,
   withAppliedGroupRankingBonus,
 } from "./groupInteraction";
+import { evaluateHockeyVisionEvidence } from "./hockeyVisionScoring";
 import { assessPrimaryOcclusion } from "./primaryOcclusion";
 import { analyzeScoreboardBacktracking } from "./scoreboardBacktrack";
 
@@ -100,6 +101,8 @@ export interface PhotoSubScores {
   finalScore: number;
   isBlurry: boolean;
   groupRankingBonus: number;
+  /** Puck and goalie evidence from Hockey-Vision detections (0..5). */
+  hockeyVisionBonus: number;
 }
 
 function clamp100(value: number): number {
@@ -451,8 +454,11 @@ export function computePhotoScores(
   // Bounded multi-subject group interaction bonus (0..6.0) with anti-double-counting & 8 guardrails
   const alreadyCreditedBoost =
     shotWeights.movement * moveActionBoost + shotWeights.framing * portraitActionBoost;
+  const rankable = !isBlurry && !isEmptyNoSubject && !isOpponentDominant;
+  const hockeyVision = rankable ? evaluateHockeyVisionEvidence(photo) : null;
+  const hockeyVisionBonus = hockeyVision ? hockeyVision.puckBonus + hockeyVision.goalieBonus : 0;
   const groupRankingBonus =
-    !isBlurry && !isEmptyNoSubject && !isOpponentDominant
+    rankable
       ? computeGroupRankingBonus(
           photo,
           layer2?.groupInteraction,
@@ -475,9 +481,9 @@ export function computePhotoScores(
     finalScore = round2(25 + (adjustedComposite / 100) * 19.9);
   } else if (adjustedComposite < 35) {
     // Strictly map crisp low-feature frames into 25.0..35.0 so they always outrank blurry (<= 24.9)
-    finalScore = round2(clamp100(25 + (adjustedComposite / 35) * 10 + groupRankingBonus));
+    finalScore = round2(clamp100(25 + (adjustedComposite / 35) * 10 + groupRankingBonus + hockeyVisionBonus));
   } else {
-    finalScore = round2(clamp100(adjustedComposite + groupRankingBonus));
+    finalScore = round2(clamp100(adjustedComposite + groupRankingBonus + hockeyVisionBonus));
   }
 
   return {
@@ -489,12 +495,17 @@ export function computePhotoScores(
     finalScore,
     isBlurry,
     groupRankingBonus,
+    hockeyVisionBonus,
   };
 }
 
 function hasNoPlayerSubject(photo: PhotoRecord): boolean {
   const { layer2 } = photo;
-  return layer2 !== null && (layer2.playerCount === 0 || layer2.framingType === "no_subject");
+  return layer2 !== null && (
+    layer2.playerCount === 0 ||
+    layer2.framingType === "no_subject" ||
+    evaluateHockeyVisionEvidence(photo).officialOnly
+  );
 }
 
 export function syncMatchedPlayers(
