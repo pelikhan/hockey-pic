@@ -318,6 +318,7 @@ export function createCancelledProgress(prev: PipelineProgress): PipelineProgres
     activeModelLabel: null,
     modelDownloads: [],
     errorDetail: undefined,
+    failedPhase: undefined,
     message: "Pipeline cancelled. Partial progress is saved.",
   };
 }

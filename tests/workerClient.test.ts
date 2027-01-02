@@ -645,6 +645,7 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
       modelDownloadPercent: 42,
       activeModelLabel: "SigLIP (downloading)",
       errorDetail: "stale error",
+      failedPhase: "layer3_siglip",
       message: "Paused. Scoring action: 63 / 450",
     });
 
@@ -654,6 +655,7 @@ describe("MetricsWorkerPool & InferenceWorkerClient", () => {
     expect(cancelled.modelDownloadPercent).toBeNull();
     expect(cancelled.activeModelLabel).toBeNull();
     expect(cancelled.errorDetail).toBeUndefined();
+    expect(cancelled.failedPhase).toBeUndefined();
     expect(cancelled.message).toContain("cancelled");
 
     const pauseCtrl = createPauseController();

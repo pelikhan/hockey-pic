@@ -1,12 +1,14 @@
 import { useState } from "react";
 import type { PlatformGateReport } from "../lib/platformGate";
 import type { PipelineProgress } from "../types";
+import { FUNNEL_LABELS, type FunnelStepId } from "./filterFunnel";
 import { ModalDialog } from "./ModalDialog";
 
 export const GITHUB_REPO_URL = "https://github.com/pelikhan/hockey-pic";
 
-type ReportContext = Pick<PipelineProgress, "phase" | "modelFailures" | "modelLoads" | "jerseyReader" | "burstIdentity"> & {
+type ReportContext = Pick<PipelineProgress, "phase" | "modelFailures" | "modelLoads" | "jerseyReader" | "burstIdentity" | "failedPhase" | "errorDetail"> & {
   report: PlatformGateReport | null;
+  diagnosticStage?: FunnelStepId | "jersey_reader";
 };
 
 function jerseyFailureReason(reason: string | undefined): string {
@@ -22,7 +24,7 @@ function jerseyFailureReason(reason: string | undefined): string {
 }
 
 // Never put arbitrary exception text, paths or URLs in a public issue.
-function failureCategory(reason: string): string {
+function failureCategory(reason: string, fallback = "Inference failed"): string {
   if (/\b404\b|model file not found/i.test(reason)) return "Model file not found";
   if (/\b(401|403)\b|forbidden|unauthorized/i.test(reason)) return "Download denied";
   if (/failed to fetch huggingface\.co\//i.test(reason)) return "Hugging Face download failed";
@@ -35,15 +37,18 @@ function failureCategory(reason: string): string {
   if (/device (was )?lost/i.test(reason)) return "GPU device lost";
   if (/create (inference )?session/i.test(reason)) return "ONNX session creation failed";
   if (/WebGPU load/i.test(reason)) return "WebGPU model load failed";
-  return "Inference failed";
+  return fallback;
 }
 
-export function issueDiagnostics({ report, phase, modelFailures, modelLoads, jerseyReader, burstIdentity }: ReportContext) {
+export function issueDiagnostics({ report, phase, modelFailures, modelLoads, jerseyReader, burstIdentity, failedPhase, errorDetail, diagnosticStage }: ReportContext) {
   const gpu = report?.webgpu;
   const browserVersion = /(?:Chrome|Edg)\/(\d+)/.exec(globalThis.navigator?.userAgent ?? "")?.[1];
   return [
     `Commit SHA: ${import.meta.env.VITE_PUBLISHED_COMMIT_SHA || "unpublished build"}`,
     `Phase: ${phase}`,
+    failedPhase && `Failed phase: ${failedPhase}`,
+    diagnosticStage && `Reported stage: ${diagnosticStage === "jersey_reader" ? "Jersey reader" : FUNNEL_LABELS[diagnosticStage]}`,
+    phase === "error" && errorDetail && `Pipeline error: ${failureCategory(errorDetail, "Uncategorized error")}`,
     `Browser: ${report?.isEdge ? "Edge" : report?.isChrome ? "Chrome" : "other/unknown"} ${browserVersion ?? ""}`.trim(),
     `Checks: ${report?.checks.map(({ id, status }) => `${id}=${status}`).join(", ") ?? "pending"}`,
     `WebGPU: ${gpu?.webgpuAvailable ?? "unknown"}, shader-f16: ${gpu?.fp16Supported ?? "unknown"}, max buffer: ${gpu?.maxBufferSizeMb ?? "unknown"} MB`,

@@ -841,7 +841,7 @@ export function App() {
       return;
     }
     const message = err instanceof Error ? err.message : String(err);
-    setProgress({ ...before, phase: "error", message: "Failed to open folder", errorDetail: message });
+    setProgress({ ...before, phase: "error", failedPhase: undefined, message: "Failed to open folder", errorDetail: message });
     setAssertiveAnnouncement(`Failed to open folder: ${message}`);
   };
 
@@ -997,7 +997,7 @@ export function App() {
       return;
     }
     const detail = err instanceof Error ? err.message : String(err);
-    setProgress({ ...before, phase: "error", message: detail, errorDetail: detail });
+    setProgress({ ...before, phase: "error", failedPhase: undefined, message: detail, errorDetail: detail });
     setAssertiveAnnouncement(detail);
   });
 
@@ -1055,6 +1055,8 @@ export function App() {
     };
     let lastProgressUpdate = 0;
     let lastPhase: PipelineProgress["phase"] | null = null;
+    let lastActivePhase: PipelineProgress["phase"] | undefined;
+    let lastEmittedProgress: PipelineProgress | undefined;
     let progressTimer: ReturnType<typeof setTimeout> | undefined;
     let editSource: PhotoRecord[] | null = null;
     let editsById = new Map<string, PhotoRecord>();
@@ -1075,6 +1077,7 @@ export function App() {
       const { phase } = nextProgress;
       const isSamePhase = phase === lastPhase;
       lastPhase = phase;
+      if (phase !== "paused") lastActivePhase = phase;
       lastProgressUpdate = performance.now();
       setProgress(nextProgress);
       if (phase !== "paused") setActivePhase(phase);
@@ -1101,6 +1104,7 @@ export function App() {
         pauseController: pauseCtrl.controller,
         onProgress: (nextProgress, pps) => {
           if (!isCurrentRun()) return;
+          lastEmittedProgress = nextProgress;
           clearTimeout(progressTimer);
           const remaining = PROGRESS_INTERVAL_MS - (performance.now() - lastProgressUpdate);
           if (nextProgress.phase !== lastPhase || remaining <= 0) {
@@ -1187,8 +1191,9 @@ export function App() {
       setCaptureResumeQueued(false);
       const detail = err instanceof Error ? err.message : String(err);
       setProgress((prev) => ({
-        ...prev,
+        ...(lastEmittedProgress ?? prev),
         phase: "error",
+        failedPhase: lastActivePhase,
         message: "Pipeline stopped with an error",
         errorDetail: detail,
       }));
@@ -1831,6 +1836,8 @@ export function App() {
         modelLoads={progress.modelLoads}
         jerseyReader={progress.jerseyReader}
         burstIdentity={progress.burstIdentity}
+        failedPhase={progress.failedPhase}
+        errorDetail={progress.errorDetail}
         isSaving={isSaveBusy}
         photoCount={activeGamePhotos.length}
         hasSelectedFolder={sourceName !== null}

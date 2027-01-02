@@ -61,6 +61,8 @@ export interface PipelineHeaderProps {
   modelLoads?: PipelineProgress["modelLoads"];
   jerseyReader?: PipelineProgress["jerseyReader"];
   burstIdentity?: PipelineProgress["burstIdentity"];
+  failedPhase?: PipelineProgress["failedPhase"];
+  errorDetail?: PipelineProgress["errorDetail"];
   isSaving: boolean;
   photoCount: number;
   hasSelectedFolder: boolean;
@@ -329,7 +331,8 @@ export function PipelineHeader(props: PipelineHeaderProps) {
             Privacy
           </a>
           <ReportIssue report={platformReport} phase={phase} modelFailures={props.modelFailures} modelLoads={props.modelLoads}
-            jerseyReader={props.jerseyReader} burstIdentity={props.burstIdentity} />
+            jerseyReader={props.jerseyReader} burstIdentity={props.burstIdentity}
+            failedPhase={props.failedPhase} errorDetail={props.errorDetail} />
         </nav>
         {showGear && (
           <ModalDialog title="Photographic gear" onClose={() => setShowGear(false)}>

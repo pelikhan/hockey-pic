@@ -273,9 +273,36 @@ describe("Funnel telemetry", () => {
     expect(skipped).toContain(">Skipped</span>");
     const failed = render({ phase: "layer3_siglip", jerseyReader: { status: "failed", done: 2, total: 5 } });
     expect(failed).toContain("2 of 5 photos checked · Stopped early");
-    expect(failed).toContain('aria-haspopup="dialog">View error details</button>');
+    const jerseyStage = failed.split("</li>").find((stage) => stage.includes('id="funnel-jersey-reader"'));
+    expect(jerseyStage).toContain('data-state="failed"');
+    expect(jerseyStage).toContain('aria-haspopup="dialog">View error details</button>');
+    expect(failed.split('<ol id=')[0]).not.toContain("View error details");
     expect(skipped).not.toContain("View error details");
     expect(markup).not.toContain("View error details");
+  });
+
+  it("shows a reporting action on the actual failed phase, including when details would normally collapse", () => {
+    const phases = [
+      ["scanning", "captured"],
+      ["layer2_pose", "pose"],
+      ["layer2_player_sharp", "player_sharp"],
+      ["burst_identity", "jersey-reader"],
+      ["layer3_siglip", "action"],
+      ["grouping_bursts", "distinct"],
+      ["layer4_ranking", "selected"],
+    ] as const;
+    for (const [failedPhase, id] of phases) {
+      const markup = render({ phase: "error", failedPhase }, { photos: [{ layer1: {} } as PhotoRecord] });
+      const stage = markup.split("</li>").find((item) => item.includes(`id="funnel-${id}"`));
+      expect(stage, failedPhase).toContain('data-state="failed"');
+      expect(stage, failedPhase).toContain(">View error details</button>");
+      expect(markup.match(/>View error details<\/button>/g), failedPhase).toHaveLength(1);
+      expect(markup).not.toMatch(/class="funnel__stages" role="list" hidden=""/);
+    }
+    const panoramic = render({ phase: "error", failedPhase: "layer3_siglip", semanticPass: "panoramic_verify" });
+    expect(panoramic.split("</li>").find((item) => item.includes('id="funnel-distinct"')))
+      .toContain(">View error details</button>");
+    expect(render({ phase: "error" })).not.toContain(">View error details</button>");
   });
 
   it("offers a separate Resume capture button only when capture was paused with unread photos", () => {
@@ -616,6 +643,20 @@ describe("PlatformGateModal", () => {
       ...context,
       burstIdentity: { ...context.burstIdentity, stoppedReason: "/private/photo.jpg" },
     })).not.toContain("/private/photo.jpg");
+  });
+
+  it("includes the failed phase and a categorized pipeline error without leaking its details", () => {
+    const diagnostics = issueDiagnostics({
+      report: null,
+      phase: "error",
+      failedPhase: "layer2_pose",
+      diagnosticStage: "pose",
+      errorDetail: "GPU device lost while processing /private/photo.jpg",
+    });
+    expect(diagnostics).toContain("Failed phase: layer2_pose");
+    expect(diagnostics).toContain("Reported stage: Pose & Eyes");
+    expect(diagnostics).toContain("Pipeline error: GPU device lost");
+    expect(diagnostics).not.toContain("/private/photo.jpg");
   });
 
   const render = (report: PlatformGateReport) =>
