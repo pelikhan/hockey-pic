@@ -66,11 +66,36 @@ function resolveBuildVersion(): string {
 
 const SW_BUILD_VERSION = resolveBuildVersion();
 
+function offlinePlugin(): Plugin {
+  return {
+    name: "rinkrank-offline",
+    apply: "build",
+    enforce: "post",
+    config() {
+      return { define: { __OFFLINE_FILES__: "__RINKRANK_ASSETS__" } };
+    },
+    generateBundle(_, bundle) {
+      const worker = bundle["sw.js"];
+      if (worker?.type !== "chunk" || !worker.code.includes("__RINKRANK_ASSETS__")) {
+        this.error("Missing offline service worker manifest placeholder");
+      }
+      const files = [
+        ...Object.keys(bundle).filter((file) => file !== "sw.js"),
+        "favicon.svg", "privacy.html", "rinkrank-space.mjs", "rinkrank-social.png",
+      ];
+      worker.code = worker.code.replaceAll("__RINKRANK_ASSETS__", () => JSON.stringify(files));
+    },
+  };
+}
+
+const offline = process.env.VITE_OFFLINE === "true";
+
 export default defineConfig({
   base: "./",
-  plugins: [react(), devServiceWorkerPlugin()],
+  plugins: [react(), devServiceWorkerPlugin(), offline && offlinePlugin()],
   define: {
     __SW_BUILD_VERSION__: JSON.stringify(SW_BUILD_VERSION),
+    __OFFLINE_FILES__: "[]",
   },
   worker: {
     format: "es",

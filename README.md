@@ -6,11 +6,13 @@ The [social preview PNG](public/rinkrank-social.png) is sized for GitHub's repos
 
 ## Quick start
 
-1. Open the [deployed studio](https://pelikhan.github.io/hockey-pic/) in Chrome or Edge 124+.
+1. Open the [deployed studio](https://pelikhan.github.io/rinkrank/) in Chrome or Edge 124+.
 2. Choose a team from the **Team** picker.
 3. Open a game folder or Canon SD card. Once selected, use the drive icon in the header to switch folders.
 4. Check the sample photos and choose **White** or **Color** for your team, then click **Run** beside the phase status. For **All games**, set a jersey for each game first.
 5. Review the gallery or Loupe, mark favorites and exclusions, and save metadata to the originals.
+
+**Working offline:** Open Studio online first and let the site finish caching. Before heading to the rink, run the ranking steps you plan to use so their models download, then try reopening Studio without a connection in the same browser profile. Missing or evicted models need a connection.
 
 To keep photos, exports and decisions together, choose **Open Workspace** and then **Import Photos** instead of step 3. The **Photos** button shows workspace storage usage. Enable the [local drive monitor](docs/workspace.md#check-drive-space) for a warning below 10 GB free.
 

@@ -42,18 +42,18 @@ export function isVersionInSync(
 }
 
 /**
- * Delete all Cache Storage entries managed by this app (or legacy versions)
- * that do not match `currentCacheName`. Returns the list of deleted cache keys.
+ * Delete obsolete builds only within this deployment's namespace.
  */
 export async function purgeObsoleteCaches(
   cacheStorage: Pick<CacheStorage, "keys" | "delete"> | undefined,
-  currentCacheName: string = SW_CACHE_NAME,
+  currentCacheName: string | null = SW_CACHE_NAME,
+  prefix: string = SW_CACHE_PREFIX,
 ): Promise<string[]> {
   if (!cacheStorage) return [];
   const keys = await cacheStorage.keys();
   const deleted: string[] = [];
   for (const key of keys) {
-    if (key !== currentCacheName) {
+    if (key.startsWith(prefix) && key !== currentCacheName) {
       const ok = await cacheStorage.delete(key);
       if (ok) deleted.push(key);
     }

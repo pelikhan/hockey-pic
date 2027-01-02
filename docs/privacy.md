@@ -27,6 +27,7 @@ The studio does not upload photos or player labels. It can save a learning libra
 
 Browser caches may include:
 
+- static site files for offline use, stored in Cache Storage by deployment and build
 - downloaded model weights and configuration
 - previews
 - session checkpoints
