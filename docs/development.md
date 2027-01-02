@@ -45,6 +45,12 @@ inference worker closes its decoded bitmaps and releases canvas backing stores a
 each photo, including on readback failure. This uses synthetic images and does not
 download models. Set `INFERENCE_MEMORY_URL` to run against a deployed build instead.
 
+Run `npm run build && node --test tests/appMemory.browser.mjs` to check that Studio
+does not keep copies of the photos from earlier renders. It opens synthetic photos,
+makes several decisions and counts the photo records in a heap snapshot. A callback
+made in `App` keeps every value of its render, so pass handlers through
+`useLatestCallback` instead of `useCallback` with dependencies.
+
 ## AI-generated test card
 
 `tests/fixtures/ai-card` holds 36 AI-generated hockey photos for testing without
