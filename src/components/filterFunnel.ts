@@ -127,16 +127,26 @@ export function currentStepIndex(p: PipelineProgress): number {
   }
 }
 
-export function summarizeFunnel(
-  photos: readonly PhotoRecord[],
-  p: PipelineProgress,
-): FunnelStep[] {
+const reachedCountsCache = new WeakMap<readonly PhotoRecord[], readonly number[]>();
+
+function getReachedCounts(photos: readonly PhotoRecord[]): number[] {
+  const cached = reachedCountsCache.get(photos);
+  if (cached) return [...cached];
   const reached = new Array<number>(FUNNEL_STEPS.length).fill(0);
   for (const photo of photos) {
     if (photo.stageStatus === "discovered") continue;
     const depth = funnelDepth(photo);
     for (let i = 0; i <= depth; i += 1) reached[i]! += 1;
   }
+  reachedCountsCache.set(photos, reached);
+  return [...reached];
+}
+
+export function summarizeFunnel(
+  photos: readonly PhotoRecord[],
+  p: PipelineProgress,
+): FunnelStep[] {
+  const reached = getReachedCounts(photos);
   const current = currentStepIndex(p);
   const captured = p.capturePaused ? p.layer1Completed : Math.max(p.totalDiscovered, photos.length);
 

@@ -2,6 +2,7 @@ import {
   DEFAULT_CROP_AGGRESSIVENESS,
   type BackgroundBlurMode,
   type BurstSelectionPolicy,
+  type CompactRankedGameOutput,
   type ComputeWorkerRequest,
   type ComputeWorkerResponse,
   type CropAggressiveness,
@@ -10,6 +11,7 @@ import {
   type EnhancementPreviewOptions,
   type ExportEdits,
   type FullResolutionImage,
+  type GroupInteractionAnalysis,
   type PhotoRecord,
   type PortfolioConfig,
   type RankedGameOutput,
@@ -91,6 +93,100 @@ function defaultCreateComputeWorker(): WorkerLike | null {
  * with transparent fallback in workerless test environments (e.g. Node/Vitest)
  * or when non-cloneable test handles are passed.
  */
+function reattachGroupKeypoints(
+  patchGroup: GroupInteractionAnalysis,
+  originalGroup: GroupInteractionAnalysis | null | undefined,
+): GroupInteractionAnalysis {
+  if (!originalGroup) return patchGroup;
+  const kpBySubjectId = new Map<string, GroupInteractionAnalysis["subjects"][number]["keypoints"]>();
+  for (const subject of originalGroup.subjects) {
+    kpBySubjectId.set(subject.subjectId, subject.keypoints);
+  }
+  if (originalGroup.excludedSubjects) {
+    for (const subject of originalGroup.excludedSubjects) {
+      kpBySubjectId.set(subject.subjectId, subject.keypoints);
+    }
+  }
+  return {
+    ...patchGroup,
+    subjects: patchGroup.subjects.map((subject) => ({
+      ...subject,
+      keypoints: kpBySubjectId.get(subject.subjectId) ?? subject.keypoints,
+    })),
+    ...(patchGroup.excludedSubjects
+      ? {
+          excludedSubjects: patchGroup.excludedSubjects.map((subject) => ({
+            ...subject,
+            keypoints: kpBySubjectId.get(subject.subjectId) ?? subject.keypoints,
+          })),
+        }
+      : {}),
+  };
+}
+
+export function applyCompactRankedOutput(
+  inputPhotos: readonly PhotoRecord[],
+  compact: CompactRankedGameOutput,
+): RankedGameOutput {
+  const inputById = new Map<string, PhotoRecord>();
+  for (const photo of inputPhotos) inputById.set(photo.id, photo);
+
+  const mergedById = new Map<string, PhotoRecord>();
+  const photos: PhotoRecord[] = [];
+
+  for (const patch of compact.patches) {
+    const base = inputById.get(patch.id);
+    if (!base) continue;
+
+    let layer2 = base.layer2;
+    if ("groupInteraction" in patch && base.layer2) {
+      const nextGroup = patch.groupInteraction
+        ? reattachGroupKeypoints(patch.groupInteraction, base.layer2.groupInteraction)
+        : patch.groupInteraction;
+      layer2 = {
+        ...base.layer2,
+        groupInteraction: nextGroup,
+      };
+    }
+
+    const merged: PhotoRecord = {
+      ...base,
+      layer2,
+      ...(patch.matchedPlayers !== undefined ? { matchedPlayers: patch.matchedPlayers } : {}),
+      sharpnessSubScore: patch.sharpnessSubScore,
+      faceEyeSubScore: patch.faceEyeSubScore,
+      movementSubScore: patch.movementSubScore,
+      framingSubScore: patch.framingSubScore,
+      editorialSubScore: patch.editorialSubScore,
+      finalScore: patch.finalScore,
+      globalRank: patch.globalRank,
+      selectedForGame: patch.selectedForGame,
+      selectionRank: patch.selectionRank,
+      selectionReason: patch.selectionReason,
+      ...("scoreboardAnchor" in patch ? { scoreboardAnchor: patch.scoreboardAnchor } : {}),
+      ...("scoreboardBacktrack" in patch ? { scoreboardBacktrack: patch.scoreboardBacktrack } : {}),
+      ...("panoramicAction" in patch ? { panoramicAction: patch.panoramicAction } : {}),
+      ...("personalization" in patch ? { personalization: patch.personalization } : {}),
+    };
+    photos.push(merged);
+    mergedById.set(merged.id, merged);
+  }
+
+  const selectedPhotos: PhotoRecord[] = [];
+  for (const id of compact.selectedIds) {
+    const photo = mergedById.get(id);
+    if (photo) selectedPhotos.push(photo);
+  }
+
+  return {
+    photos,
+    selectedPhotos,
+    rosterCoverage: compact.rosterCoverage,
+    underrepresentedPlayers: compact.underrepresentedPlayers,
+    ...(compact.learningComparison ? { learningComparison: compact.learningComparison } : {}),
+  };
+}
+
 export class ComputeWorkerClient {
   private worker: WorkerLike | null = null;
   private readonly pending = new Map<string, PendingRequest>();
@@ -307,7 +403,7 @@ export class ComputeWorkerClient {
       requestId,
       ...params,
     }));
-    return res.ranked;
+    return applyCompactRankedOutput(params.photos, res.ranked);
   }
 
   /**

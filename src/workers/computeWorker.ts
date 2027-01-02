@@ -1,4 +1,12 @@
-import type { ComputeWorkerRequest, ComputeWorkerResponse } from "../types";
+import type {
+  CompactRankedGameOutput,
+  ComputeWorkerRequest,
+  ComputeWorkerResponse,
+  GroupInteractionAnalysis,
+  PhotoRecord,
+  RankedGameOutput,
+  RankedPhotoPatch,
+} from "../types";
 import { assignBursts, scanDirectoryHandle } from "../lib/sdScanner";
 import { scoreAndRankAllPhotos, scoreAndRankGames } from "../lib/portfolioRanker";
 import { createEnhancedPreview, enhancePick } from "../lib/enhancePicks";
@@ -8,6 +16,70 @@ import { renderJpegPreview } from "../lib/renderPreview";
 import { renderFullResolutionImage } from "../lib/fullResolutionImage";
 import type { WorkerExecutionServiceHandlers } from "../grpc";
 import { tryHandleGrpcWorkerConnect } from "./grpcWorkerBridge";
+
+function stripGroupKeypoints(group: GroupInteractionAnalysis): GroupInteractionAnalysis {
+  return {
+    ...group,
+    subjects: group.subjects.map((subject) => ({ ...subject, keypoints: [] })),
+    ...(group.excludedSubjects
+      ? { excludedSubjects: group.excludedSubjects.map((subject) => ({ ...subject, keypoints: [] })) }
+      : {}),
+  };
+}
+
+function compactRankedOutput(
+  ranked: RankedGameOutput,
+  inputPhotos: readonly PhotoRecord[],
+): CompactRankedGameOutput {
+  const inputById = new Map<string, PhotoRecord>();
+  for (const photo of inputPhotos) inputById.set(photo.id, photo);
+
+  const patches: RankedPhotoPatch[] = ranked.photos.map((photo) => {
+    const original = inputById.get(photo.id);
+    const patch: RankedPhotoPatch = {
+      id: photo.id,
+      sharpnessSubScore: photo.sharpnessSubScore,
+      faceEyeSubScore: photo.faceEyeSubScore,
+      movementSubScore: photo.movementSubScore,
+      framingSubScore: photo.framingSubScore,
+      editorialSubScore: photo.editorialSubScore,
+      finalScore: photo.finalScore,
+      globalRank: photo.globalRank,
+      selectedForGame: photo.selectedForGame,
+      selectionRank: photo.selectionRank,
+      selectionReason: photo.selectionReason,
+    };
+    if (photo.matchedPlayers.length > 0 || (original && original.matchedPlayers.length > 0)) {
+      patch.matchedPlayers = photo.matchedPlayers;
+    }
+    if (photo.scoreboardAnchor !== undefined || original?.scoreboardAnchor !== undefined) {
+      patch.scoreboardAnchor = photo.scoreboardAnchor;
+    }
+    if (photo.scoreboardBacktrack !== undefined || original?.scoreboardBacktrack !== undefined) {
+      patch.scoreboardBacktrack = photo.scoreboardBacktrack;
+    }
+    if (photo.panoramicAction !== undefined || original?.panoramicAction !== undefined) {
+      patch.panoramicAction = photo.panoramicAction;
+    }
+    if (photo.personalization !== undefined || original?.personalization !== undefined) {
+      patch.personalization = photo.personalization;
+    }
+    const nextGroup = photo.layer2?.groupInteraction;
+    const prevGroup = original?.layer2?.groupInteraction;
+    if (nextGroup !== prevGroup) {
+      patch.groupInteraction = nextGroup ? stripGroupKeypoints(nextGroup) : nextGroup;
+    }
+    return patch;
+  });
+
+  return {
+    patches,
+    selectedIds: ranked.selectedPhotos.map((p) => p.id),
+    rosterCoverage: ranked.rosterCoverage,
+    underrepresentedPlayers: ranked.underrepresentedPlayers,
+    ...(ranked.learningComparison ? { learningComparison: ranked.learningComparison } : {}),
+  };
+}
 
 
 /**
@@ -120,7 +192,7 @@ export async function handleComputeWorkerRequest(
           type: "score_and_rank_result",
           requestId: request.requestId,
           ok: true,
-          ranked,
+          ranked: compactRankedOutput(ranked, request.photos),
         });
         return;
       }

@@ -33,6 +33,42 @@ export interface TimeForecast {
   isRough: boolean;
 }
 
+interface PhotoStageCounts {
+  measured: number;
+  poseCandidates: number;
+  posed: number;
+  playerSharpChecked: number;
+  scored: number;
+}
+
+const photoStageCountsCache = new WeakMap<readonly PhotoRecord[], PhotoStageCounts>();
+
+function getPhotoStageCounts(photos: readonly PhotoRecord[]): PhotoStageCounts {
+  const cached = photoStageCountsCache.get(photos);
+  if (cached) return cached;
+  let measured = 0;
+  let poseCandidates = 0;
+  let posed = 0;
+  let playerSharpChecked = 0;
+  let scored = 0;
+  for (const photo of photos) {
+    if (photo.layer1) measured += 1;
+    if (photo.operatorDecision !== "reject" || photo.layer2) poseCandidates += 1;
+    if (photo.layer2) posed += 1;
+    if (photo.layer2?.playerSharpnessChecked) playerSharpChecked += 1;
+    if (photo.layer3 && photo.layer3.siglipActionScore !== null) scored += 1;
+  }
+  const counts: PhotoStageCounts = {
+    measured,
+    poseCandidates,
+    posed,
+    playerSharpChecked,
+    scored,
+  };
+  photoStageCountsCache.set(photos, counts);
+  return counts;
+}
+
 /**
  * Forecasts the rest of the run. Photo counts of stages that have not started are
  * upper limits, so the forecast tends to shrink rather than grow.
@@ -68,18 +104,8 @@ export function forecastRun({
         : order.indexOf(activePhase);
   if (at < 0 || photos.length === 0) return null;
 
-  let measured = 0;
-  let poseCandidates = 0;
-  let posed = 0;
-  let playerSharpChecked = 0;
-  let scored = 0;
-  for (const photo of photos) {
-    if (photo.layer1) measured += 1;
-    if (photo.operatorDecision !== "reject" || photo.layer2) poseCandidates += 1;
-    if (photo.layer2) posed += 1;
-    if (photo.layer2?.playerSharpnessChecked) playerSharpChecked += 1;
-    if (photo.layer3 && photo.layer3.siglipActionScore !== null) scored += 1;
-  }
+  const { measured, poseCandidates, posed, playerSharpChecked, scored } =
+    getPhotoStageCounts(photos);
   const rawPoseTotal = p.layer2PlannedTotal ?? p.layer2Total;
   const poseTotal =
     at > 1 || (!isBeforeRun && rawPoseTotal > 0)

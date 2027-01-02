@@ -1246,12 +1246,14 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     const posed: string[] = [];
     const focus: string[] = [];
     let partial: PhotoRecord[] = [];
+    const pausedSnapshots: PhotoRecord[][] = [];
     let pauses = 0;
     let dispatchedDuringPause = false;
     const run = runLayeredPipeline({
       ...params,
       signal: abort.signal,
       pauseController: pause.controller,
+      onPausePhotos: (photos) => { pausedSnapshots.push(photos); },
       onCancelPhotos: (photos) => { partial = photos; },
       onProgress: (p) => {
         if (p.phase === "layer2_pose" && p.layer2Completed === 1 && !pauses) pause.pause();
@@ -1278,6 +1280,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     });
     await expect(run).rejects.toMatchObject({ name: "AbortError" });
     expect(pauses).toBe(1);
+    expect(pausedSnapshots).toHaveLength(1);
+    expect(pausedSnapshots[0]!.filter((p) => p.layer2).map((p) => p.id)).toEqual([posed[0]]);
     expect(dispatchedDuringPause).toBe(false);
     expect(focus).toEqual([posed[0]]);
     expect(partial.filter((p) => p.layer2).map((p) => p.id)).toEqual([posed[0]]);
