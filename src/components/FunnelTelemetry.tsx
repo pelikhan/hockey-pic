@@ -9,6 +9,7 @@ import {
   PauseCircle,
 } from "lucide-react";
 import type { BurstIdentitySummary, PhotoRecord, PipelineProgress } from "../types";
+import type { PlatformGateReport } from "../lib/platformGate";
 import {
   bucketByCaptureTime,
   DROPPED_EXPLANATIONS,
@@ -17,10 +18,12 @@ import {
   summarizeFunnel,
   type DroppableStepId,
   type FunnelStep,
+  type FunnelStepId,
   type TimeRange,
 } from "./filterFunnel";
 import { PhotoImage } from "./PhotoImage";
 import { Tooltip } from "./Tooltip";
+import { ReportIssue } from "./ReportIssue";
 import { isPhotoBlurry } from "../lib/photoAnalysis";
 import { formatClock, formatForecast, type TimeForecast } from "../lib/timeForecast";
 import {
@@ -35,6 +38,7 @@ import {
 
 export interface FunnelTelemetryProps {
   progress: PipelineProgress;
+  platformReport: PlatformGateReport | null;
   actions?: ReactNode;
   onPauseCapture: () => void;
   onResumeCapture: () => void;
@@ -131,8 +135,38 @@ function stepSeconds(step: FunnelStep, forecast: TimeForecast | null): number {
           : 0;
 }
 
+function failedStep(progress: PipelineProgress): FunnelStepId | "jersey_reader" | null {
+  if (progress.phase !== "error") return null;
+  switch (progress.failedPhase) {
+    case "scanning": return "captured";
+    case "layer2_pose": return "pose";
+    case "layer2_player_sharp": return "player_sharp";
+    case "burst_identity": return "jersey_reader";
+    case "layer3_siglip": return progress.semanticPass === "panoramic_verify" ? "distinct" : "action";
+    case "grouping_bursts": return "distinct";
+    case "layer4_ranking": return "selected";
+    default: return null;
+  }
+}
+
+function PhaseFailure({ progress, platformReport, stage }: {
+  progress: PipelineProgress;
+  platformReport: PlatformGateReport | null;
+  stage: FunnelStepId | "jersey_reader";
+}) {
+  return (
+    <div className="funnel__failure">
+      <ReportIssue report={platformReport} phase={progress.phase} modelFailures={progress.modelFailures}
+        modelLoads={progress.modelLoads} jerseyReader={progress.jerseyReader} burstIdentity={progress.burstIdentity}
+        failedPhase={progress.failedPhase} errorDetail={progress.errorDetail} diagnosticStage={stage}
+        label="View error details" className="text-button" />
+    </div>
+  );
+}
+
 export function FunnelTelemetry({
   progress: p,
+  platformReport,
   actions,
   onPauseCapture,
   onResumeCapture,
@@ -155,6 +189,7 @@ export function FunnelTelemetry({
   const isPaused = p.phase === "paused";
   const isRunning = !isPaused && !["idle", "complete", "error"].includes(p.phase);
   const steps = useMemo(() => summarizeFunnel(photos, p), [photos, p]);
+  const failed = failedStep(p);
   const canPauseCapture = p.phase === "scanning" && !p.capturePaused &&
     p.layer1Completed > 0 && p.layer1Completed < p.totalDiscovered;
   const remaining = p.capturePaused ? p.totalDiscovered - p.layer1Completed : 0;
@@ -175,7 +210,7 @@ export function FunnelTelemetry({
   // Keep the setup controls visible before photo details are available.
   const [choice, setChoice] = useState<boolean | null>(null);
   const hasDetails = recentPhotos.length > 0 || photos.some((photo) => photo.layer1);
-  const expanded = choice ?? (!hasDetails || isRunning || isPaused);
+  const expanded = choice ?? (!hasDetails || isRunning || isPaused || p.phase === "error" || p.jerseyReader?.status === "failed");
   const detailsLabel = expanded ? "Hide details" : "Show details";
   const detailsRef = useRef<HTMLDivElement>(null);
   const [retainDetails, setRetainDetails] = useState(expanded);
@@ -243,9 +278,9 @@ export function FunnelTelemetry({
             ) : null}
           </dl>
         )}
-        {(p.burstIdentityError || p.burstIdentity) && (
+        {(p.burstIdentityError || p.burstIdentity || p.jerseyReader?.status === "failed") && (
           <p className="muted funnel__hint" data-testid="burst-identity-summary">
-            {p.burstIdentityError ?? (p.burstIdentity && formatBurstIdentity(p.burstIdentity))}
+            {p.burstIdentityError ?? (p.burstIdentity ? formatBurstIdentity(p.burstIdentity) : "Jersey reading could not finish. Ranking is unaffected.")}
           </p>
         )}
         {forecast?.isRough && (
@@ -279,13 +314,14 @@ export function FunnelTelemetry({
             gameCount={gameCount}
             isRunning={isRunning}
             isPaused={isPaused}
-            isError={p.phase === "error"}
+            isError={p.phase === "error" && !failed}
+            failure={failed === step.id ? <PhaseFailure progress={p} platformReport={platformReport} stage={step.id} /> : null}
             filter={filter}
             onFilterChange={onFilterChange}
             remaining={step.id === "captured" ? remaining : 0}
             captureAction={step.id === "captured" ? captureAction : null}
           />,
-          ...(step.id === "player_sharp" ? [<JerseyReaderStep key="jersey-reader" progress={p} />] : []),
+          ...(step.id === "player_sharp" ? [<JerseyReaderStep key="jersey-reader" progress={p} platformReport={platformReport} failed={failed === "jersey_reader"} />] : []),
         ])}
       </ol>
 
@@ -351,11 +387,15 @@ export function FunnelTelemetry({
   );
 }
 
-function JerseyReaderStep({ progress }: { progress: PipelineProgress }) {
+function JerseyReaderStep({ progress, platformReport, failed: phaseFailed }: {
+  progress: PipelineProgress;
+  platformReport: PlatformGateReport | null;
+  failed: boolean;
+}) {
   const reader = progress.jerseyReader;
   const running = reader?.status === "running" && progress.phase !== "idle";
   const paused = running && progress.phase === "paused";
-  const failed = reader?.status === "failed" || (running && progress.phase === "error");
+  const failed = reader?.status === "failed" || phaseFailed;
   const done = reader?.status === "complete";
   const skipped = reader?.status === "skipped";
   const [Icon, label] = failed ? [CircleAlert, "Stopped early"]
@@ -368,8 +408,8 @@ function JerseyReaderStep({ progress }: { progress: PipelineProgress }) {
   const percent = hasProgress ? Math.min(100, Math.round(reader.done / reader.total! * 100)) : 0;
 
   return (
-    <li className="funnel__stage" data-state={done ? "done" : running ? "current" : "upcoming"}
-      aria-current={running ? "step" : undefined}>
+    <li className="funnel__stage" data-state={failed ? "failed" : done ? "done" : running ? "current" : "upcoming"}
+      aria-current={running && !failed ? "step" : undefined}>
       <Tooltip id="funnel-jersey-reader-tip" text="Reads jersey numbers in bursts for player suggestions. This does not filter photos or affect ranking." wide className="funnel__kept-tip">
         {(tipId) => (
           <span className="funnel__label" id="funnel-jersey-reader" tabIndex={0} aria-describedby={tipId}>
@@ -382,6 +422,7 @@ function JerseyReaderStep({ progress }: { progress: PipelineProgress }) {
         {hasProgress ? `${fmt(reader.done)} of ${fmt(reader.total!)} photos checked` : label}
         {failed && hasProgress ? " · Stopped early" : ""}
       </span>
+      {failed && <PhaseFailure progress={progress} platformReport={platformReport} stage="jersey_reader" />}
       {(running || hasProgress) && (
         <div className="funnel__work" role="progressbar" aria-labelledby="funnel-jersey-reader"
           aria-valuemin={0} aria-valuemax={100}
@@ -422,6 +463,7 @@ function Step({
   isRunning,
   isPaused,
   isError,
+  failure,
   filter,
   onFilterChange,
 }: {
@@ -435,6 +477,7 @@ function Step({
   isRunning: boolean;
   isPaused: boolean;
   isError: boolean;
+  failure: ReactNode;
   filter: GalleryFilter;
   onFilterChange: FunnelTelemetryProps["onFilterChange"];
 }) {
@@ -444,7 +487,9 @@ function Step({
   const canFilter = captured > 0 && (id === "captured" || step.status === "done");
   const isCurrent = step.status === "current" && captured > 0;
   const [Icon, state] =
-    remaining > 0
+    failure
+      ? ([CircleAlert, "Stopped"] as const)
+      : remaining > 0
       ? ([PauseCircle, "Capture paused"] as const)
       : step.status === "done"
         ? ([CircleCheck, "Done"] as const)
@@ -474,8 +519,8 @@ function Step({
   return (
     <li
       className="funnel__stage"
-      data-state={remaining > 0 ? "paused" : step.status}
-      aria-current={isCurrent ? "step" : undefined}
+      data-state={failure ? "failed" : remaining > 0 ? "paused" : step.status}
+      aria-current={isCurrent && !failure ? "step" : undefined}
     >
       <Tooltip
         id={phaseTipId}
@@ -560,6 +605,7 @@ function Step({
           </span>
         )}
       </span>
+      {failure}
       {/* The solid bar is the share of the game that is left, at true scale. */}
       <div className="funnel__share" aria-hidden="true">
         <span style={{ inlineSize: `${share}%` }} />

@@ -1389,6 +1389,8 @@ export interface PipelineProgress {
   startedAtMs: number | null;
   elapsedMs: number;
   errorDetail?: string;
+  /** Last active pipeline phase when the run stopped with an error. */
+  failedPhase?: PipelineProgress["phase"];
 }
 
 export interface WebGpuCapabilityReport {

@@ -1083,6 +1083,18 @@ input[type="range"]::-webkit-slider-thumb {
   position: relative;
 }
 
+.funnel__failure {
+  position: relative;
+  z-index: 1;
+  grid-column: 1 / -1;
+  color: var(--fail);
+  font-size: 0.6875rem;
+}
+
+.funnel__stage[data-state="failed"] .funnel__label svg {
+  color: var(--fail);
+}
+
 .funnel__dropped-text,
 .tip-help {
   text-decoration: underline dotted var(--control-line);
