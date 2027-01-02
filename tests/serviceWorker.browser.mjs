@@ -162,6 +162,15 @@ test("Pages offline option controls cold navigation under a project path", { tim
       return;
     }
     assert.equal(keys.length, 1);
+    const [worker] = context.serviceWorkers();
+    await worker.evaluate(() => {
+      caches.match = async () => { throw new Error("Cache Storage unavailable"); };
+    });
+    try {
+      assert.equal(await page.evaluate(async () => (await fetch("./privacy.html")).ok), true);
+    } finally {
+      await worker.evaluate(() => { delete caches.match; });
+    }
     await page.close();
     await context.setOffline(true);
     const reopened = await context.newPage();

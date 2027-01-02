@@ -46,7 +46,7 @@ export function isVersionInSync(
  */
 export async function purgeObsoleteCaches(
   cacheStorage: Pick<CacheStorage, "keys" | "delete"> | undefined,
-  currentCacheName: string = SW_CACHE_NAME,
+  currentCacheName: string | null = SW_CACHE_NAME,
   prefix: string = SW_CACHE_PREFIX,
 ): Promise<string[]> {
   if (!cacheStorage) return [];

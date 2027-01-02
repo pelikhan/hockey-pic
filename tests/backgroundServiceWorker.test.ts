@@ -442,6 +442,10 @@ describe("Service Worker seamless upgrade and cache busting", () => {
     const deleted = await purgeObsoleteCaches(fakeCaches, "hockeypic-sw-cache-2.0.0-current", "hockeypic-sw-cache-2.0.0-");
     expect(deleted).toEqual(["hockeypic-sw-cache-2.0.0-old1", "hockeypic-sw-cache-2.0.0-old2"]);
     expect(Array.from(entries.keys())).toEqual(["hockeypic-sw-cache-2.0.0-current", "hockeypic-sw-cache-other-site", "unrelated"]);
+
+    // Turning offline mode off also clears a cache from a build with the same version.
+    expect(await purgeObsoleteCaches(fakeCaches, null, "hockeypic-sw-cache-2.0.0-"))
+      .toEqual(["hockeypic-sw-cache-2.0.0-current"]);
   });
 
   it("reports build version in HealthCheck RPC for frontend/backend parity", async () => {

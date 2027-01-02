@@ -97,7 +97,7 @@ sw.addEventListener("activate", (event) => {
       // Bust any caches from previous builds before claiming clients.
       const purged = await purgeObsoleteCaches(
         typeof caches !== "undefined" ? caches : undefined,
-        cacheName,
+        offlineUrls.size ? cacheName : null,
         cachePrefix,
       ).catch((err) => {
         log.warn("activate:purge_caches_failed", { error: String(err) });
@@ -134,6 +134,15 @@ sw.addEventListener("activate", (event) => {
   );
 });
 
+async function cachedResponse(key: string): Promise<Response | undefined> {
+  try {
+    return await caches.match(key, { cacheName });
+  } catch (error) {
+    log.warn("fetch:cache_read_failed", { error: String(error) });
+    return undefined;
+  }
+}
+
 // Network-first with cache-busting on HTML navigations so the frontend document
 // always stays in sync with the latest deployed Service Worker build.
 sw.addEventListener("fetch", (event) => {
@@ -153,14 +162,14 @@ sw.addEventListener("fetch", (event) => {
           error: String(err),
         });
         if (offlineUrls.has(key)) {
-          const cached = await caches.match(key, { cacheName });
+          const cached = await cachedResponse(key);
           if (cached) return cached;
         }
         return fetch(request);
       }),
     );
   } else if (offlineUrls.has(key)) {
-    fetchEvent.respondWith(caches.match(key, { cacheName }).then((cached) => cached ?? fetch(request)));
+    fetchEvent.respondWith(cachedResponse(key).then((cached) => cached ?? fetch(request)));
   }
 });
 
