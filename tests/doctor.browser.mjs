@@ -51,7 +51,36 @@ test("Studio opens System check from a single icon beside the title", async t =>
   const browser = await chromium.launch({ channel: "chrome" });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 850 } });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "gpu", { configurable: true, value: {
+      requestAdapter: async () => ({
+        info: { vendor: "test" },
+        features: new Set(),
+        limits: { maxBufferSize: 1024 ** 3 },
+      }),
+    } });
+  });
   await page.goto(server.resolvedUrls.local[0]);
+
+  await page.evaluate(async () => {
+    const open = indexedDB.open("hockey-pic:idb:models-v1", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("files");
+    const db = await new Promise((resolve, reject) => {
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const tx = db.transaction("files", "readwrite");
+    tx.objectStore("files").put({ body: new Blob(["weights"]), headers: [] },
+      "https://huggingface.co/example/pose/resolve/main/onnx/model.onnx");
+    tx.objectStore("files").put({ body: new Blob(["config"]), headers: [] },
+      "https://huggingface.co/example/pose/resolve/v2/config.json");
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+    localStorage.setItem("model-cache-test", "preserved");
+  });
 
   const header = page.locator("header.app-header");
   const titleRow = header.locator(".app-header__title");
@@ -76,10 +105,23 @@ test("Studio opens System check from a single icon beside the title", async t =>
   const dialog = page.getByRole("dialog", { name: "System check" });
   await dialog.getByRole("list", { name: "Platform requirements" }).waitFor();
   await dialog.getByRole("button", { name: "Clear all databases" }).waitFor();
+  await dialog.getByText("example/pose", { exact: true }).waitFor();
+  await dialog.getByText("main/onnx/model.onnx", { exact: false }).waitFor();
+  await dialog.getByText("v2/config.json", { exact: false }).waitFor();
   if (screenshots) await dialog.screenshot({ path: join(screenshots, "system-check-dialog.png") });
+  await dialog.getByRole("button", { name: "Clear downloaded models" }).click();
+  const confirmation = page.getByRole("dialog", { name: "Clear downloaded models?" });
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await dialog.getByText("example/pose", { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Clear downloaded models" }).click();
+  await confirmation.getByRole("button", { name: "Clear downloaded models" }).click();
+  await dialog.getByText("No model files downloaded.").waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("model-cache-test")), "preserved");
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
   assert.equal(await dialog.count(), 0);
   assert.equal(await button.evaluate(el => el === document.activeElement), true);
+  await button.click();
+  await dialog.getByText("No model files downloaded.").waitFor();
 });
 
 test("Doctor reuses Studio's folder, explains blockers, and reports bursts", {
