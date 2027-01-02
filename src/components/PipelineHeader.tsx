@@ -91,6 +91,8 @@ export interface PipelineHeaderProps {
   runInFlight?: boolean;
   onOpenLabelling?: () => void;
   onOpenDiagnostics: () => void;
+  onOpenStats?: () => void;
+  statsBlocked?: string | null;
   onOpenDoctor?: () => void;
   doctorBlocked?: string | null;
 }
@@ -313,6 +315,16 @@ export function PipelineHeader(props: PipelineHeaderProps) {
               onClick={props.onOpenLabelling}
             >
               Labelling Mode
+            </ActionButton>
+          )}
+          {props.onOpenStats && (
+            <ActionButton
+              aria-haspopup="dialog"
+              disabledReason={props.statsBlocked}
+              title="See how well the ranking works, with charts of the scores and the analysis"
+              onClick={props.onOpenStats}
+            >
+              Statistics
             </ActionButton>
           )}
           {props.onOpenDoctor && (

@@ -62,6 +62,7 @@ import { LearningWorkspace, LearningDetails } from "./components/LearningWorkspa
 import { ModalDialog } from "./components/ModalDialog";
 import { NotificationToast } from "./components/NotificationToast";
 import { JerseySetup } from "./components/JerseySetup";
+import { StatsDialog } from "./components/StatsDialog";
 import { SourcePhotoPreviews } from "./components/SourcePhotoPreviews";
 import { LearningSession } from "./learning/session";
 import { shortcutAction, useShortcuts } from "./lib/shortcuts";
@@ -277,6 +278,7 @@ export function App() {
     usePlatformGate();
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [doctorOpen, setDoctorOpen] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
 
   const [sessionId, setSessionId] = useState<string>(() => `session_${Date.now()}`);
   const [sourceName, setSourceName] = useState<string | null>(null);
@@ -1779,6 +1781,7 @@ export function App() {
     setLinkedFingerprint(null);
     setLoupeState({ photoId, orderedIds });
   });
+  const openStats = useLatestCallback(() => setStatsOpen(true));
   const resumeReview = useLatestCallback(() => {
     if (!reviewPosition) return;
     const ids = new Set(rankedOutput.photos.map((p) => p.id));
@@ -1888,6 +1891,8 @@ export function App() {
           void handleOpenLabelling();
         }}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
+        onOpenStats={openStats}
+        statsBlocked={hasRanking ? null : "Run the analysis first."}
         onOpenDoctor={() => setDoctorOpen(true)}
         doctorBlocked={busy || runInFlight || isSaveBusy ? "Wait for Studio to finish its current operation." : null}
       />
@@ -2091,6 +2096,15 @@ export function App() {
             setLoupeState(null);
           }}
           onEdit={handleEdit}
+        />
+      ) : null}
+
+      {statsOpen ? (
+        <StatsDialog
+          photos={reviewPhotos}
+          minSharpnessGate={portfolioConfig.minSharpnessGate}
+          gameCount={rankedGameCount}
+          onClose={() => setStatsOpen(false)}
         />
       ) : null}
 

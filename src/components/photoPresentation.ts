@@ -142,13 +142,21 @@ export const POSE_ARCHETYPE_LABELS: Record<HockeyPoseArchetype, string> = {
   unknown: "Unknown",
 };
 
-const PLAYER_FOCUS_LABELS: Record<PlayerFocusQuality, string> = {
+export const PLAYER_FOCUS_LABELS: Record<PlayerFocusQuality, string> = {
   tack_sharp: "Ultra sharp",
   sharp: "Sharp",
   soft: "Soft focus",
   back_focused: "Back-focused",
   blurry: "Blurry player",
 };
+
+export const FACE_LABELS = {
+  frontal: "Facing the camera",
+  three_quarter: "Three-quarter view",
+  profile: "Profile",
+  away: "Facing away",
+  unknown: "Not detected",
+} as const;
 
 export function formatPlayerFocus(layer2: NonNullable<PhotoRecord["layer2"]>): string {
   const quality = layer2.playerFocusQuality;
@@ -238,7 +246,7 @@ const SHORT_GROUP_LABELS: Partial<Record<GroupInteractionCategory, string>> = {
   group_reaction: "Reaction",
 };
 
-function activeGroupSubjectCount(photo: PhotoRecord): number {
+export function activeGroupSubjectCount(photo: PhotoRecord): number {
   const gi = photo.layer2?.groupInteraction;
   if (!gi) return 0;
   const excluded = new Set(photo.manualExcludedSubjectIds ?? []);
