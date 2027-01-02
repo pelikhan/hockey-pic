@@ -338,6 +338,7 @@ export type InferenceEvent =
       percent: number;
       statusText: string;
       load?: ModelLoadDiagnostic;
+      fileProgress?: import("../types").ModelFileProgress;
     }
   | {
       kind: "pose_result";

@@ -1489,10 +1489,21 @@ button.timeline__slot:focus-visible {
 
 .funnel__model {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: minmax(0, auto) minmax(48px, 1fr) auto;
   align-items: center;
   gap: 12px;
   font-size: 0.75rem;
+}
+
+.funnel__downloads {
+  display: grid;
+  gap: 6px;
+}
+
+.funnel__model-file {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pill {

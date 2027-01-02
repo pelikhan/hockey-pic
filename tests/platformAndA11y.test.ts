@@ -235,6 +235,23 @@ describe("Funnel telemetry", () => {
     expect(markup.match(/>90%<\/span>/g)).toHaveLength(1);
   });
 
+  it("shows independent accessible progress for concurrent model files", () => {
+    const markup = render({
+      modelDownloadPercent: 70,
+      activeModelLabel: "Loading model",
+      modelDownloads: [
+        { modelId: "model/a", file: "onnx/model.onnx", percent: 42 },
+        { modelId: "model/a", file: "tokenizer.json", percent: null },
+        { modelId: "model/b", file: "onnx/model.onnx", percent: 81 },
+      ],
+    });
+    expect(markup).toContain('aria-label="model/a: onnx/model.onnx" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42"');
+    expect(markup).toContain('aria-label="model/b: onnx/model.onnx" aria-valuemin="0" aria-valuemax="100" aria-valuenow="81"');
+    expect(markup).toContain('aria-label="model/a: tokenizer.json" aria-valuemin="0" aria-valuemax="100"');
+    expect(markup).toContain(">Starting</span>");
+    expect(markup).not.toContain('aria-valuenow="70"');
+  });
+
   it("offers a separate Resume capture button only when capture was paused with unread photos", () => {
     for (const phase of ["layer2_pose", "complete", "idle"] as const) {
       const paused = render({ phase, capturePaused: true });

@@ -316,9 +316,25 @@ export function createCancelledProgress(prev: PipelineProgress): PipelineProgres
     phase: "idle",
     modelDownloadPercent: null,
     activeModelLabel: null,
+    modelDownloads: [],
     errorDetail: undefined,
     message: "Pipeline cancelled. Partial progress is saved.",
   };
+}
+
+export function updateModelDownloads(
+  downloads: NonNullable<PipelineProgress["modelDownloads"]>,
+  modelId: string,
+  fileProgress: import("../types").ModelFileProgress,
+): NonNullable<PipelineProgress["modelDownloads"]> {
+  if (fileProgress.status === "reset") return downloads.filter((entry) => entry.modelId !== modelId);
+  const index = downloads.findIndex((entry) => entry.modelId === modelId && entry.file === fileProgress.file);
+  if (fileProgress.status === "done") {
+    return downloads.filter((entry) => entry.modelId !== modelId || entry.file !== fileProgress.file);
+  }
+  const entry = { modelId, file: fileProgress.file, percent: fileProgress.percent };
+  if (index < 0) return [...downloads, entry];
+  return downloads.map((current, i) => i === index ? entry : current);
 }
 
 export function formatModelProgressLabel(
@@ -473,6 +489,7 @@ export async function runLayeredPipeline(
     progress = {
       ...progress,
       ...patch,
+      ...(patch.modelDownloadPercent === null ? { modelDownloads: [] } : {}),
       elapsedMs: Date.now() - startedAtMs,
     };
     onProgress(progress, photosPerSecond);
@@ -543,10 +560,16 @@ export async function runLayeredPipeline(
   );
   const createInferenceClient = () => new InferenceWorkerClient(
     hooks?.createInferenceWorker,
-    (modelId, percent, statusText, load) => {
+    (modelId, percent, statusText, load, fileProgress) => {
       const jerseyLoadFailed = load?.stage === "jersey_reader" && load.state === "failed";
+      const downloads = progress.modelDownloads ?? [];
       emitProgress({
         ...(load && { modelLoads: { ...progress.modelLoads, [load.stage]: load } }),
+        modelDownloads: fileProgress
+          ? updateModelDownloads(downloads, modelId, fileProgress)
+          : load && load.state !== "loading"
+            ? downloads.filter((entry) => entry.modelId !== modelId)
+            : downloads,
         modelDownloadPercent: jerseyLoadFailed ? null : Math.round(percent),
         activeModelLabel: jerseyLoadFailed ? null : formatModelProgressLabel(modelId, statusText, load),
       });

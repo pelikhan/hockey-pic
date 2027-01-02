@@ -98,13 +98,18 @@ function createVitPoseProgressBridge(
 ): ProgressCallback | undefined {
   if (!onProgress) return undefined;
   return (info: ProgressInfo) => {
-    if (info.status === "initiate") {
-      onProgress(modelId, 0, `Loading ${info.file ?? modelId}...`);
+    if (info.status === "download") {
+      onProgress(modelId, 0, `Loading ${info.file ?? modelId}...`, undefined,
+        info.file ? { file: info.file, status: "start", percent: null } : undefined);
     } else if (info.status === "progress") {
-      const pct = typeof info.progress === "number" ? Math.round(info.progress) : 0;
-      onProgress(modelId, pct, `Loading ${info.file ?? modelId}`);
+      const pct = info.total > 0 && Number.isFinite(info.progress) ? Math.max(0, Math.min(100, Math.round(info.progress))) : null;
+      onProgress(modelId, pct ?? 0, `Loading ${info.file ?? modelId}`, undefined,
+        info.file ? { file: info.file, status: "progress", percent: pct } : undefined);
+    } else if (info.status === "done" && info.file) {
+      onProgress(modelId, 100, `Loading ${info.file}`, undefined,
+        { file: info.file, status: "done", percent: 100 });
     } else if (info.status === "ready") {
-      onProgress(modelId, 100, `${modelId} ready`);
+      onProgress(modelId, 100, `${modelId} ready`, undefined, { status: "reset" });
     }
   };
 }
@@ -470,6 +475,7 @@ async function ensureVitPoseSession(
 
     let lastErr: unknown = null;
     for (const candidate of candidates) {
+      onProgress?.(modelId, 0, "Starting ViTPose refinement load", undefined, { status: "reset" });
       try {
         const model = await AutoModel.from_pretrained(modelId, {
           device: candidate.device,
@@ -483,6 +489,7 @@ async function ensureVitPoseSession(
           model,
           processor,
         };
+        onProgress?.(modelId, 100, `${modelId} ready`, undefined, { status: "reset" });
         return activeVitPoseSession;
       } catch (err) {
         lastErr = err;
@@ -493,7 +500,7 @@ async function ensureVitPoseSession(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     failedVitPoseLoads.set(failureKey, msg);
-    onProgress?.(modelId, 100, "ViTPose refinement unavailable");
+    onProgress?.(modelId, 100, "ViTPose refinement unavailable", undefined, { status: "reset" });
     throw err;
   }
 }

@@ -288,7 +288,30 @@ export function FunnelTelemetry({
         ))}
       </ol>
 
-      {p.modelDownloadPercent !== null && (
+      {p.modelDownloadPercent !== null && (p.modelDownloads?.length ? (
+        <div className="funnel__downloads" aria-label="Model downloads">
+          {p.modelDownloads.map((download) => {
+            const label = `${download.modelId}: ${download.file}`;
+            const percent = download.percent === null ? null : Math.max(0, Math.min(100, Math.round(download.percent)));
+            return (
+              <div className="funnel__model" key={JSON.stringify([download.modelId, download.file])}>
+                <span className="funnel__model-file" title={label}>{label}</span>
+                <div
+                  className="bar"
+                  role="progressbar"
+                  aria-label={label}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  {...(percent === null ? {} : { "aria-valuenow": percent, "aria-valuetext": `${percent}%` })}
+                >
+                  {percent !== null && <span style={{ inlineSize: `${percent}%` }} />}
+                </div>
+                <span className="num" aria-hidden="true">{percent === null ? "Starting" : `${percent}%`}</span>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
         <div className="funnel__model">
           <span id="funnel-model">{p.activeModelLabel ?? "Loading the WebGPU model"}</span>
           <div
@@ -306,7 +329,7 @@ export function FunnelTelemetry({
             {Math.round(p.modelDownloadPercent)}%
           </span>
         </div>
-      )}
+      ))}
 
       <div ref={detailsRef} id={`${id}-details`} className="funnel__details" hidden={!expanded} inert={!expanded}>
         {hasDetails && retainDetails && (

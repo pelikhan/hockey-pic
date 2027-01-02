@@ -243,7 +243,8 @@ describe("ViTPose Stage-2 session lifecycle and refinement runner", () => {
 
     const onProgress = vi.fn();
     const first = await refineDetectionsWithVitPose(img, stage1, { onProgress });
-    expect(onProgress).toHaveBeenCalledWith(DEFAULT_VITPOSE_REFINEMENT_MODEL_ID, 90, "Loading model.onnx");
+    expect(onProgress).toHaveBeenCalledWith(DEFAULT_VITPOSE_REFINEMENT_MODEL_ID, 90, "Loading model.onnx", undefined,
+      { file: "model.onnx", status: "progress", percent: 90 });
     expect(first.error).toBeNull();
     expect(first.refinedCount).toBe(1);
     expect(first.detections[0].keypoints[0].score).toBeCloseTo(0.96, 2);
