@@ -1376,6 +1376,12 @@ export interface PipelineProgress {
   modelDownloads?: ModelDownload[];
   modelFailures?: Partial<Record<"siglip", string>>;
   modelLoads?: Partial<Record<ModelLoadDiagnostic["stage"], ModelLoadDiagnostic>>;
+  /** Progress of the optional jersey reader, which does not filter photos. */
+  jerseyReader?: {
+    status: "running" | "complete" | "skipped" | "failed";
+    done: number;
+    total: number | null;
+  };
   /** Result of the Burst Player Identification phase, when it ran. */
   burstIdentity?: BurstIdentitySummary;
   /** User-facing reason when jersey reading could not produce a result. */

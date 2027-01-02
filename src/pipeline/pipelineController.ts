@@ -1302,6 +1302,7 @@ export async function runLayeredPipeline(
       emitProgress({
         phase: "burst_identity",
         message: "Reading jerseys in bursts...",
+        jerseyReader: { status: "running", done: 0, total: null },
         modelDownloadPercent: null,
         activeModelLabel: null,
       });
@@ -1328,6 +1329,7 @@ export async function runLayeredPipeline(
               {
                 phase: "burst_identity",
                 message: `Reading jerseys in bursts: ${done.toLocaleString()} / ${total.toLocaleString()} photos`,
+                jerseyReader: { status: "running", done, total },
               },
               done > 0 ? identityMeter.add(done) : undefined,
             );
@@ -1342,6 +1344,11 @@ export async function runLayeredPipeline(
         restartInference = Boolean(result.summary.stoppedReason);
         emitProgress({
           burstIdentity: result.summary,
+          jerseyReader: {
+            status: result.summary.stoppedReason ? "failed" : "complete",
+            done: progress.jerseyReader?.done ?? 0,
+            total: progress.jerseyReader?.total ?? null,
+          },
           modelDownloadPercent: null,
           activeModelLabel: null,
           message: result.summary.stoppedReason
@@ -1354,6 +1361,11 @@ export async function runLayeredPipeline(
         restartInference = true;
         emitProgress({
           burstIdentityError: "Jersey reading could not finish. Ranking is unaffected.",
+          jerseyReader: {
+            status: "failed",
+            done: progress.jerseyReader?.done ?? 0,
+            total: progress.jerseyReader?.total ?? null,
+          },
           modelDownloadPercent: null,
           activeModelLabel: null,
         });
@@ -1377,6 +1389,8 @@ export async function runLayeredPipeline(
       }
       await coordinator.flushCheckpoints();
       throwIfAborted(signal);
+    } else {
+      emitProgress({ jerseyReader: { status: "skipped", done: 0, total: null } });
     }
 
     layer3SurvivorsCount = workingPhotos.filter(

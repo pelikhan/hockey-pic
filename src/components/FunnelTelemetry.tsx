@@ -269,7 +269,7 @@ export function FunnelTelemetry({
       </div>
 
       <ol id={`${id}-stages`} className="funnel__stages" role="list" hidden={!expanded} inert={!expanded}>
-        {steps.map((step) => (
+        {steps.flatMap((step) => [
           <Step
             key={step.id}
             step={step}
@@ -284,8 +284,9 @@ export function FunnelTelemetry({
             onFilterChange={onFilterChange}
             remaining={step.id === "captured" ? remaining : 0}
             captureAction={step.id === "captured" ? captureAction : null}
-          />
-        ))}
+          />,
+          ...(step.id === "player_sharp" ? [<JerseyReaderStep key="jersey-reader" progress={p} />] : []),
+        ])}
       </ol>
 
       {p.modelDownloadPercent !== null && (p.modelDownloads?.length ? (
@@ -347,6 +348,48 @@ export function FunnelTelemetry({
         )}
       </div>
     </section>
+  );
+}
+
+function JerseyReaderStep({ progress }: { progress: PipelineProgress }) {
+  const reader = progress.jerseyReader;
+  const running = reader?.status === "running" && progress.phase !== "idle";
+  const paused = running && progress.phase === "paused";
+  const failed = reader?.status === "failed" || (running && progress.phase === "error");
+  const done = reader?.status === "complete";
+  const skipped = reader?.status === "skipped";
+  const [Icon, label] = failed ? [CircleAlert, "Stopped early"]
+    : paused ? [PauseCircle, "Paused"]
+      : running ? [LoaderCircle, "In progress"]
+        : done ? [CircleCheck, "Done"]
+          : skipped ? [CircleDashed, "Skipped"]
+            : [CircleDashed, "Waiting"];
+  const hasProgress = reader?.total != null && reader.total > 0;
+  const percent = hasProgress ? Math.min(100, Math.round(reader.done / reader.total! * 100)) : 0;
+
+  return (
+    <li className="funnel__stage" data-state={done ? "done" : running ? "current" : "upcoming"}
+      aria-current={running ? "step" : undefined}>
+      <Tooltip id="funnel-jersey-reader-tip" text="Reads jersey numbers in bursts for player suggestions. This does not filter photos or affect ranking." wide className="funnel__kept-tip">
+        {(tipId) => (
+          <span className="funnel__label" id="funnel-jersey-reader" tabIndex={0} aria-describedby={tipId}>
+            <Icon size={14} className={Icon === LoaderCircle ? "spin" : ""} />
+            <span className="sr-only">{label}: </span>Jersey reader
+          </span>
+        )}
+      </Tooltip>
+      <span className="funnel__note num">
+        {hasProgress ? `${fmt(reader.done)} of ${fmt(reader.total!)} photos checked` : label}
+        {failed && hasProgress ? " · Stopped early" : ""}
+      </span>
+      {(running || hasProgress) && (
+        <div className="funnel__work" role="progressbar" aria-labelledby="funnel-jersey-reader"
+          aria-valuemin={0} aria-valuemax={100}
+          {...(hasProgress ? { "aria-valuenow": percent, "aria-valuetext": `${fmt(reader.done)} of ${fmt(reader.total!)} photos checked` } : {})}>
+          {hasProgress && <span style={{ inlineSize: `${percent}%` }} />}
+        </div>
+      )}
+    </li>
   );
 }
 

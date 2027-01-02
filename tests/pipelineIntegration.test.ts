@@ -421,12 +421,14 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       const actionWorkers = new Set<number>();
       let workerCount = 0;
       let lastProgress: PipelineProgress | null = null;
+      const readerProgress: NonNullable<PipelineProgress["jerseyReader"]>[] = [];
       let failedLoadProgress: PipelineProgress | null = null;
       const ranked = await runLayeredPipeline({
         ...params,
         pipelineConfig: reader === "off" ? { ...params.pipelineConfig, burstIdentityEnabled: false } : params.pipelineConfig,
         onProgress: (progress) => {
           lastProgress = progress;
+          if (progress.jerseyReader) readerProgress.push(progress.jerseyReader);
           if (progress.phase === "burst_identity" && progress.modelLoads?.jersey_reader?.state === "failed") {
             failedLoadProgress ??= progress;
           }
@@ -484,7 +486,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       return {
         ranked, gpuOrder, jerseyWorkers, actionWorkers,
         lastProgress: lastProgress as PipelineProgress | null,
-        failedLoadProgress,
+        failedLoadProgress, readerProgress,
       };
     };
 
@@ -494,6 +496,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(off.gpuOrder).not.toContain("run_jersey_reads");
     expect(off.ranked.photos.every((photo) => photo.burstIdentity === undefined)).toBe(true);
     expect(off.lastProgress?.burstIdentity).toBeUndefined();
+    expect(off.lastProgress?.jerseyReader?.status).toBe("skipped");
 
     // Pose drains first, the jersey reader runs alone, its model is released, then Action loads.
     const reads = on.gpuOrder.indexOf("run_jersey_reads");
@@ -507,6 +510,8 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(shadowed.flatMap((photo) => photo.burstIdentity!.observations).some((o) => o.suggestedNumber === "14"))
       .toBe(true);
     expect(on.lastProgress?.burstIdentity?.roster).toEqual([{ team: "white", jerseyNumbers: ["14"] }]);
+    expect(on.readerProgress).toContainEqual(expect.objectContaining({ status: "running", done: 0 }));
+    expect(on.lastProgress?.jerseyReader).toEqual(expect.objectContaining({ status: "complete", done: expect.any(Number), total: expect.any(Number) }));
 
     // Shadow suggestions never reach tags, ranking or the portfolio.
     const summary = (ranked: typeof on.ranked) => ranked.photos
@@ -521,6 +526,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(missing.failedLoadProgress).toMatchObject({ modelDownloadPercent: null, activeModelLabel: null });
     expect(missing.lastProgress).toMatchObject({
       phase: "complete",
+      jerseyReader: { status: "failed", done: 1 },
       burstIdentity: { photosRead: 0, failedPhotos: 1, suggested: 0, stoppedReason: "The WebGPU jersey model could not load." },
     });
     expect(summary(missing.ranked)).toEqual(summary(off.ranked));
