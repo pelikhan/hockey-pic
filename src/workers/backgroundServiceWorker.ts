@@ -57,7 +57,8 @@ declare const __OFFLINE_FILES__: string[];
 const scope = sw.registration.scope;
 const cachePrefix = `${SW_CACHE_PREFIX}${scope}:`;
 const cacheName = `${cachePrefix}${SW_BUILD_VERSION}`;
-const offlineUrls = new Set(__OFFLINE_FILES__.map((file) => new URL(file, scope).href));
+const offlineFiles = __OFFLINE_FILES__;
+const offlineUrls = new Set(offlineFiles.map((file) => new URL(file, scope).href));
 
 const keepAlivePromises = new Set<Promise<unknown>>();
 
@@ -81,7 +82,18 @@ sw.addEventListener("install", (event) => {
       if (offlineUrls.size) {
         const cache = await caches.open(cacheName);
         // Install atomically so a failed download leaves the previous worker in control.
-        await cache.addAll(Array.from(offlineUrls, (url) => new Request(url, { cache: "reload" })));
+        await cache.addAll(Array.from(offlineUrls, (href) => {
+          const url = new URL(href);
+          // Vite hashes bundled assets, but the HTML and public files keep stable names.
+          if (!href.startsWith(`${scope}assets/`)) url.searchParams.set("v", SW_BUILD_VERSION);
+          return new Request(url, { cache: "reload" });
+        }));
+        // Pages can publish the worker and HTML at different times across CDN edges.
+        const entry = offlineFiles.find((file) => file.startsWith("assets/main-") && file.endsWith(".js"));
+        const html = await cache.match(new URL("index.html", scope), { ignoreSearch: true });
+        if (!entry || !html || !(await html.text()).includes(entry)) {
+          throw new Error("Offline HTML does not match the installed app bundle");
+        }
       }
       await sw.skipWaiting();
       log.info("install:skipWaiting_complete", { version: SW_BUILD_VERSION });
@@ -136,7 +148,7 @@ sw.addEventListener("activate", (event) => {
 
 async function cachedResponse(key: string): Promise<Response | undefined> {
   try {
-    return await caches.match(key, { cacheName });
+    return await caches.match(key, { cacheName, ignoreSearch: true });
   } catch (error) {
     log.warn("fetch:cache_read_failed", { error: String(error) });
     return undefined;
@@ -151,24 +163,28 @@ sw.addEventListener("fetch", (event) => {
   if (request.method !== "GET" || request.headers.has("range")) return;
   const url = new URL(request.url);
   const navigate = request.mode === "navigate";
-  if (navigate) url.search = "";
+  const updating = navigate && url.searchParams.get("rinkrank-update") === SW_BUILD_VERSION;
+  const bypass = url.search !== "" || ["reload", "no-store", "no-cache"].includes(request.cache);
+  url.search = "";
+  url.hash = "";
   const key = url.href === scope ? new URL("index.html", scope).href : url.href;
-  if (navigate) {
-    log.debug("fetch:navigate_no_store", { url: fetchEvent.request.url });
+  const known = offlineUrls.has(key);
+  if (updating && known) {
+    // A CDN can still serve the previous HTML after its scripts have disappeared.
+    fetchEvent.respondWith(cachedResponse(key).then((cached) => cached ?? fetch(request, { cache: "no-store" })));
+  } else if (navigate || (known && bypass)) {
+    // Keep the original query on the wire. Only fall back to the bundled path when offline.
     fetchEvent.respondWith(
       fetch(request, { cache: "no-store" }).catch(async (err) => {
-        log.warn("fetch:navigate_fallback", {
-          url: fetchEvent.request.url,
-          error: String(err),
-        });
-        if (offlineUrls.has(key)) {
+        if (known) {
           const cached = await cachedResponse(key);
           if (cached) return cached;
+          throw err;
         }
         return fetch(request);
       }),
     );
-  } else if (offlineUrls.has(key)) {
+  } else if (known) {
     fetchEvent.respondWith(cachedResponse(key).then((cached) => cached ?? fetch(request)));
   }
 });

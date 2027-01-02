@@ -83,7 +83,7 @@ function offlinePlugin(): Plugin {
         ...Object.keys(bundle).filter((file) => file !== "sw.js"),
         "favicon.svg", "privacy.html", "rinkrank-space.mjs", "rinkrank-social.png",
       ];
-      worker.code = worker.code.replace("__RINKRANK_ASSETS__", JSON.stringify(files));
+      worker.code = worker.code.replaceAll("__RINKRANK_ASSETS__", () => JSON.stringify(files));
     },
   };
 }

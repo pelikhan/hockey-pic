@@ -28,11 +28,16 @@ navigation in Chrome:
 
 ```bash
 VITE_OFFLINE=true npm run build
-VITE_OFFLINE=true node --test --test-name-pattern='Pages offline' tests/serviceWorker.browser.mjs
+VITE_OFFLINE=true node --test --test-name-pattern='offline' tests/serviceWorker.browser.mjs
 ```
 
 The service worker caches the static build during installation, including lazy
-chunks, workers and WASM. Navigations still check the network first. Model
+chunks, workers and WASM. Navigations still check the network first. Visible
+Studio tabs check for updates every 15 minutes, on reconnect and when returning
+to the tab. Reloads wait for active imports, runs and saves to finish, then
+use the new worker's cached HTML to avoid mixing builds. Cache-busting queries
+on static files go to the network unchanged. Offline, only paths in the current
+build can fall back to a cached file. Model
 downloads use the separate [model cache](privacy.md#data-and-photos).
 
 ### Browser tests

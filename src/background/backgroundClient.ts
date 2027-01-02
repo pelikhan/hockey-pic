@@ -78,7 +78,7 @@ export class BackgroundServiceClient {
   }) => void;
   private controllerChangeHandler: (() => void) | null = null;
   private swMessageHandler: ((event: MessageEvent) => void) | null = null;
-  private visibilityChangeHandler: (() => void) | null = null;
+  private updateTimer: number | null = null;
   private pageHideHandler: (() => void) | null = null;
   private disposed = false;
   private reloadBlocker: (() => boolean) | null = null;
@@ -134,17 +134,12 @@ export class BackgroundServiceClient {
       (typeof window === "undefined" || window.isSecureContext);
 
     if (canUseSw) {
+      this.watchForUpdates();
       try {
-        const versionedUrl = buildCacheBustedSwUrl(this.swUrl, SW_BUILD_VERSION);
-        const reg = (await navigator.serviceWorker.register(versionedUrl, {
-          type: "module",
-          scope: "./",
-          updateViaCache: "none",
-        })) as ExtendedServiceWorkerRegistration;
+        const reg = await this.registerWorker();
         this.registration = reg;
         this.watchRegistrationUpdates(reg);
-        // Proactively ask the browser to check for a newer SW script bypassing HTTP cache.
-        void reg.update().catch(() => {});
+        if (!reg.installing) void reg.update().catch(() => {});
         // If a waiting SW is already queued from a prior visit, promote it immediately.
         if (reg.waiting) {
           reg.waiting.postMessage({ type: SW_MSG_SKIP_WAITING });
@@ -239,7 +234,7 @@ export class BackgroundServiceClient {
 
   /**
    * Checks that the active Service Worker's build version matches this frontend's build version.
-   * If out of sync, triggers an SW update and (at most once per version) reloads the page so
+   * If out of sync, reloads the page (at most once per version) so
    * frontend and backend never diverge across deploys.
    */
   async verifyVersionSync(): Promise<boolean> {
@@ -248,18 +243,19 @@ export class BackgroundServiceClient {
       const health = await this.client.healthCheck({});
       const backendVersion = health.serviceVersion;
       if (!backendVersion || isVersionInSync(SW_BUILD_VERSION, backendVersion)) {
+        if (backendVersion && typeof sessionStorage !== "undefined" &&
+            sessionStorage.getItem(RELOAD_GUARD_KEY) === backendVersion) {
+          sessionStorage.removeItem(RELOAD_GUARD_KEY);
+        }
         return true;
       }
+      // A fresh page can briefly be controlled by the previous deployment.
+      if (this.registration?.installing || this.registration?.waiting) return false;
 
       this.onVersionMismatch?.({
         frontendVersion: SW_BUILD_VERSION,
         backendVersion,
       });
-
-      // Ask the browser to fetch the latest SW script first.
-      if (this.registration) {
-        await this.registration.update().catch(() => {});
-      }
 
       if (
         this.autoReloadOnVersionMismatch &&
@@ -317,13 +313,58 @@ export class BackgroundServiceClient {
 
   private reloadNow(version: string): void {
     sessionStorage.setItem(RELOAD_GUARD_KEY, version);
-    window.location.reload();
+    const url = new URL(window.location.href);
+    url.searchParams.set("rinkrank-update", version);
+    window.location.replace(url);
   }
 
   private setPendingReload(version: string | null): void {
     if (this.pendingReload === version) return;
     this.pendingReload = version;
     for (const listener of this.pendingReloadListeners) listener(version);
+  }
+
+  private registerWorker(): Promise<ExtendedServiceWorkerRegistration> {
+    return navigator.serviceWorker.register(buildCacheBustedSwUrl(this.swUrl, SW_BUILD_VERSION), {
+      type: "module",
+      scope: "./",
+      updateViaCache: "none",
+    });
+  }
+
+  private readonly checkForUpdate = async (): Promise<void> => {
+    if (this.disposed || document.visibilityState !== "visible" || !navigator.onLine) return;
+    try {
+      const reg = await navigator.serviceWorker.getRegistration("./");
+      if (this.disposed) return;
+      if (!reg || reg.scope !== new URL("./", window.location.href).href) {
+        await this.registerWorker();
+      } else if (!reg.installing && !reg.waiting) {
+        await reg.update();
+      }
+    } catch (error) {
+      console.warn("Service worker update check failed; will retry", error);
+    }
+  };
+
+  private watchForUpdates(): void {
+    if (typeof window === "undefined" || this.updateTimer !== null) return;
+    window.addEventListener("online", this.checkForUpdate);
+    document.addEventListener("visibilitychange", this.checkForUpdate);
+    this.updateTimer = window.setInterval(this.checkForUpdate, 15 * 60_000);
+    // A large offline install may finish after startup chose the local processor.
+    // Keep that processor running until it is safe to reload.
+    this.swMessageHandler = (event: MessageEvent) => {
+      const data = event.data as { type?: string; version?: string } | null;
+      if (this.disposed || !event.source || event.source !== navigator.serviceWorker.controller ||
+          data?.type !== SW_MSG_ACTIVATED || !data.version) return;
+      if (isVersionInSync(SW_BUILD_VERSION, data.version)) {
+        this.setPendingReload(null);
+      } else if (this.autoReloadOnVersionMismatch && sessionStorage.getItem(RELOAD_GUARD_KEY) !== data.version) {
+        this.requestReload(data.version);
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", this.swMessageHandler);
   }
 
   private attachLifecycleHooks(): void {
@@ -339,27 +380,6 @@ export class BackgroundServiceClient {
         };
         navigator.serviceWorker.addEventListener("controllerchange", this.controllerChangeHandler);
       }
-
-      if (!this.swMessageHandler) {
-        this.swMessageHandler = (event: MessageEvent) => {
-          const data = event.data as { type?: string; version?: string } | null;
-          if (data?.type === SW_MSG_ACTIVATED && data.version && !this.disposed) {
-            if (!isVersionInSync(SW_BUILD_VERSION, data.version)) {
-              void this.verifyVersionSync();
-            }
-          }
-        };
-        navigator.serviceWorker.addEventListener("message", this.swMessageHandler);
-      }
-    }
-
-    if (typeof document !== "undefined" && !this.visibilityChangeHandler) {
-      this.visibilityChangeHandler = () => {
-        if (document.visibilityState === "visible" && this.registration && !this.disposed) {
-          void this.registration.update().catch(() => {});
-        }
-      };
-      document.addEventListener("visibilitychange", this.visibilityChangeHandler);
     }
 
     if (typeof window !== "undefined" && !this.pageHideHandler) {
@@ -570,9 +590,11 @@ export class BackgroundServiceClient {
       navigator.serviceWorker.removeEventListener("message", this.swMessageHandler);
       this.swMessageHandler = null;
     }
-    if (this.visibilityChangeHandler && typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", this.visibilityChangeHandler);
-      this.visibilityChangeHandler = null;
+    if (this.updateTimer !== null) {
+      window.clearInterval(this.updateTimer);
+      window.removeEventListener("online", this.checkForUpdate);
+      document.removeEventListener("visibilitychange", this.checkForUpdate);
+      this.updateTimer = null;
     }
     if (this.pageHideHandler && typeof window !== "undefined") {
       window.removeEventListener("pagehide", this.pageHideHandler);

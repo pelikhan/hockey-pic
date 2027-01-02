@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "playwright-core";
-import { createServer, preview } from "vite";
+import { build, createServer, preview } from "vite";
 
 /**
  * Helper to invoke a unary gRPC RPC over the real Service Worker's MessageChannel
@@ -162,6 +165,8 @@ test("Pages offline option controls cold navigation under a project path", { tim
       return;
     }
     assert.equal(keys.length, 1);
+    const fresh = await page.evaluate(async () => (await fetch("./privacy.html?v=fresh")).url);
+    assert.equal(fresh, `${url}privacy.html?v=fresh`);
     const [worker] = context.serviceWorkers();
     await worker.evaluate(() => {
       caches.match = async () => { throw new Error("Cache Storage unavailable"); };
@@ -176,10 +181,89 @@ test("Pages offline option controls cold navigation under a project path", { tim
     const reopened = await context.newPage();
     await reopened.goto(url);
     await reopened.waitForSelector("#root > :not(.boot-loader)");
+    assert.equal(await reopened.evaluate(async () => {
+      const entry = document.querySelector('script[type="module"]').src;
+      return (await fetch(`${entry}?v=offline`, { cache: "reload" })).ok;
+    }), true);
     await reopened.goto(`${url}index.html?view=doctor`);
     await reopened.getByRole("heading", { name: "Pipeline Doctor" }).waitFor();
-    assert.equal(await reopened.evaluate(async () => (await fetch("./privacy.html")).ok), true);
+    assert.equal(await reopened.evaluate(async () => (await fetch("./privacy.html?cb=offline")).ok), true);
   });
+
+test("An offline tab updates on reconnect and reopens the new build offline", {
+  skip: process.env.VITE_OFFLINE !== "true",
+  timeout: 120_000,
+}, async (t) => {
+  const outDir = await mkdtemp(join(tmpdir(), "rinkrank-upgrade-"));
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  let server = await preview({ base: "/rinkrank/", preview: { host: "127.0.0.1", port: 0 } });
+  t.after(() => server.close());
+  const url = server.resolvedUrls.local[0];
+  const start = `${url}?v=initial&game=1#picks`;
+  await page.goto(start);
+  await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated");
+  const initial = await page.evaluate(() => document.querySelector('script[type="module"]').src);
+  const staleHtml = await page.evaluate(async () => (await fetch("./index.html")).text());
+  await context.setOffline(true);
+  await page.reload();
+  await page.waitForSelector("#root > :not(.boot-loader)");
+  await server.close();
+  await build({ build: { outDir }, logLevel: "error", define: { __SW_BUILD_VERSION__: '"upgrade-test"' } });
+  let stale = true;
+  let staleInstall = true;
+  server = await preview({
+    base: "/rinkrank/", build: { outDir },
+    preview: { host: "127.0.0.1", port: Number(new URL(url).port), strictPort: true },
+    plugins: [{
+      name: "stale-pages-navigation",
+      configurePreviewServer(previewServer) {
+        previewServer.middlewares.use((req, res, next) => {
+          if (staleInstall && req.url === "/rinkrank/index.html?v=upgrade-test") {
+            staleInstall = false;
+          } else if (stale && req.url.startsWith("/rinkrank/") && req.headers["sec-fetch-dest"] === "document") {
+            stale = false;
+          } else {
+            return next();
+          }
+          res.setHeader("Content-Type", "text/html");
+          res.end(staleHtml);
+        });
+      },
+    }],
+  });
+  await page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.ready;
+    registration.addEventListener("updatefound", () => {
+      const installing = registration.installing;
+      installing.addEventListener("statechange", () => {
+        if (installing.state === "redundant") document.body.dataset.updateFailed = "true";
+      });
+    }, { once: true });
+  });
+  await context.setOffline(false);
+  await page.waitForFunction(() => document.body.dataset.updateFailed === "true");
+  assert.equal(staleInstall, false);
+  assert.equal(await page.evaluate(() => document.querySelector('script[type="module"]').src), initial);
+  const firstReload = page.waitForEvent("load");
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await firstReload;
+  assert.equal(stale, true);
+  await page.waitForFunction((old) => {
+    const script = document.querySelector('script[type="module"]');
+    return script && script.src !== old && navigator.serviceWorker.controller?.state === "activated";
+  }, initial);
+  await page.waitForSelector("#root > :not(.boot-loader)");
+  assert.equal(page.url(), start);
+  const latest = await page.evaluate(() => document.querySelector('script[type="module"]').src);
+  await context.setOffline(true);
+  await page.reload();
+  await page.waitForSelector("#root > :not(.boot-loader)");
+  assert.equal(await page.evaluate(() => document.querySelector('script[type="module"]').src), latest);
+});
 
 test("Durable Service Worker job persists across full page reload and handles OPFS media reinsertion", {
   timeout: 60_000,
