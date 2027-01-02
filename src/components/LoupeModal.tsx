@@ -116,6 +116,7 @@ import {
   formatExif,
   formatPlayer,
   formatScoreboardSecondsBefore,
+  FACE_LABELS,
   FRAMING_LABELS,
   offBalanceLabel,
   PANORAMIC_PERSPECTIVE_LABELS,
@@ -609,14 +610,6 @@ function EnhanceCompareSlider({
     </div>
   );
 }
-
-const FACE_LABELS = {
-  frontal: "Facing the camera",
-  three_quarter: "Three-quarter view",
-  profile: "Profile",
-  away: "Facing away",
-  unknown: "Not detected",
-} as const;
 
 const GROUP_CONFIRMATION_LABELS: Record<GroupConfirmationState, string> = {
   provisional: "Provisional (pose only)",

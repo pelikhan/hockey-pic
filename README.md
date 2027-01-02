@@ -66,6 +66,7 @@ For local debugging, filter the browser console for `[hockey-pic]` to see the or
 - **Team filtering**: the team preset and your selected jersey color help prioritize your team's photos.
 - **Manual control**: favorites, exclusions, ratings, assignments, blur flags, and Loupe comparisons remain operator-controlled.
 - **Photo workspace**: import photos into one folder, sorted by game, with a place for exports and JSONL files of all decisions for data analysis.
+- **Statistics**: see how well the ranking works: what sets Best apart, how well scores match your decisions, and which filters dropped your favorites. Also charts scores, ranks, blur, players, poses, and camera settings.
 - **Optional learning**: improve rankings from your own culling decisions using a local, private learning library.
 - **Export**: create enhanced JPEG copies of the photos shown in the gallery. Originals are never changed.
 
