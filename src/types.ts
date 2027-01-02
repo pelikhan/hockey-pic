@@ -1037,7 +1037,7 @@ export interface PhotoRecord {
    * Never feeds `matchedPlayers`, ranking, quotas or export metadata.
    */
   burstIdentity?: BurstIdentityShadow;
-  /** Experimental hockey detector boxes. Never feeds ranking, quotas or export metadata. */
+  /** Experimental hockey detector boxes. Adds bounded puck/goalie ranking evidence and flags official-only frames; never exported. */
   hockeyDetections?: HockeyDetectionShadow;
   /** Non-face pose-based player estimate when jersey number is unreadable (null = evaluated/abstained, undefined = not yet evaluated). */
   poseInference?: PosePlayerInference | null;
@@ -1219,8 +1219,8 @@ export interface PipelineConfig {
   burstIdentityModelId?: string;
   /**
    * Optional Hockey-Vision ONNX detectors, none by default. Each runs alone on the shared
-   * inference worker after Player Sharp and before jersey reads, then is unloaded. Results
-   * are shadow evidence only; they never change ranking or export.
+   * inference worker after Player Sharp and before jersey reads, then is unloaded. Puck,
+   * goalie and official boxes adjust ranking (see `hockeyVisionScoring.ts`), never export.
    */
   hockeyDetectors?: HockeyDetectorModel[];
 }
@@ -1373,7 +1373,7 @@ export interface PipelineProgress {
   burstIdentity?: BurstIdentitySummary;
   /** User-facing reason when jersey reading could not produce a result. */
   burstIdentityError?: string;
-  /** Set when an optional hockey detector could not finish. Ranking is unaffected. */
+  /** Set when an optional hockey detector could not finish; ranking continues without its results. */
   hockeyDetectError?: string;
   startedAtMs: number | null;
   elapsedMs: number;

@@ -511,7 +511,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(summary(missing.ranked)).toEqual(summary(off.ranked));
   });
 
-  it("runs optional hockey detectors alone between Pose and jersey reads without changing ranking", async () => {
+  it("runs optional hockey detectors alone between Pose and jersey reads and bounds their ranking effect", async () => {
     const puck: HockeyDetectorModel = { id: "hockey-vision-puck", url: "/models/puck.onnx" };
     const player: HockeyDetectorModel = { id: "hockey-vision-player", url: "/models/player.onnx" };
     const runWith = async (hockeyDetectors: HockeyDetectorModel[]) => {
@@ -573,7 +573,7 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
     expect(on.playerRequests).toBe(1);
     expect(on.lastProgress).toMatchObject({
       phase: "complete",
-      hockeyDetectError: `The ${player.id} detector could not finish. Ranking is unaffected.`,
+      hockeyDetectError: `The ${player.id} detector could not finish. Ranking continues without it.`,
     });
     const detected = on.ranked.photos.filter((photo) => photo.hockeyDetections);
     expect(detected.length).toBeGreaterThan(0);
@@ -581,10 +581,14 @@ describe("Full 5-layer hockey photo pipeline integration", () => {
       expect(photo.hockeyDetections!.models.map((entry) => entry.detectorId)).toEqual([puck.id]);
     }
 
-    const summary = (ranked: typeof on.ranked) => ranked.photos
-      .map((p) => [p.id, p.finalScore, p.globalRank, p.selectedForGame, p.stageStatus, p.matchedPlayers.length])
-      .sort();
-    expect(summary(on.ranked)).toEqual(summary(off.ranked));
+    // Detections feed ranking only through the bounded puck/goalie bonus on detected photos.
+    const offScores = new Map(off.ranked.photos.map((photo) => [photo.id, photo.finalScore]));
+    for (const photo of on.ranked.photos) {
+      const delta = photo.finalScore - offScores.get(photo.id)!;
+      if (!photo.hockeyDetections) expect(delta).toBe(0);
+      expect(delta).toBeGreaterThanOrEqual(0);
+      expect(delta).toBeLessThanOrEqual(5);
+    }
   });
 
   it.runIf(process.env.HOCKEY_PIC_BENCH)("benchmarks synthetic worker scheduling", async () => {

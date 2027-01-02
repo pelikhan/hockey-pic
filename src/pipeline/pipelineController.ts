@@ -1255,7 +1255,7 @@ export async function runLayeredPipeline(
       }
     }
 
-    // Optional hockey detectors: shadow-only, after Pose has drained and before the jersey
+    // Optional hockey detectors: after Pose has drained and before the jersey
     // reader and SigLIP load. Pose models are released first, and each detector runs over
     // every candidate alone, then is released, so no two models share GPU memory.
     const hockeyDetectors = params.diagnostic ? [] : pipelineConfig.hockeyDetectors ?? [];
@@ -1316,7 +1316,7 @@ export async function runLayeredPipeline(
           console.warn(`[hockey-pic] Hockey detector ${model.id} failed; continuing without it`, err);
           failed = true;
           emitProgress({
-            hockeyDetectError: `The ${model.id} detector could not finish. Ranking is unaffected.`,
+            hockeyDetectError: `The ${model.id} detector could not finish. Ranking continues without it.`,
             modelDownloadPercent: null,
             activeModelLabel: null,
           });
