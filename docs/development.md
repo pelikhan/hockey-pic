@@ -74,6 +74,13 @@ makes several decisions and counts the photo records in a heap snapshot. A callb
 made in `App` keeps every value of its render, so pass handlers through
 `useLatestCallback` instead of `useCallback` with dependencies.
 
+Run `npm run build && node --test tests/stress30k.browser.mjs` to open 30,000 copies
+of the AI test photos, reload them and review some in the loupe. It fails if the
+gallery keeps too many images or object URLs, and prints the memory use. It needs
+about 4 GB of free disk space. If you stop it, delete `rinkrank-stress-*` from your
+temporary folder. The **Stress test** workflow runs it on each push to `main` and
+cancels a run that a newer push replaces.
+
 ## AI-generated test card
 
 `tests/fixtures/ai-card` holds 36 AI-generated hockey photos for testing without

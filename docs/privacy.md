@@ -40,7 +40,7 @@ Models are downloaded from public Hugging Face repositories on first use. Each c
 
 Open **System check** to see the cached models, their files and sizes. **Clear downloaded models** removes only those files; models will download again when needed. Saved sessions, settings and photos are unaffected. Other open tabs may download models again.
 
-A [photo workspace](workspace.md) is a folder that you choose. Its data files contain your decisions, file names, and the player names and jersey numbers that you assign. Check them before you share the folder. Exported JPEGs record the edits in EXIF, without player names.
+A [photo workspace](workspace.md) is a folder that you choose. Its data files contain your decisions, file names, and the player names and jersey numbers that you assign. Check them before you share the folder. Exported JPEGs record the edits in EXIF, without player names. The [result previews](workspace.md#result-previews) in `previews/` are reduced copies of your photos.
 
 ## Clearing browser data
 

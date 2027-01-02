@@ -32,7 +32,9 @@ test("A workspace imports photos by game and records decisions and exports", asy
     FileSystemFileHandle.prototype.getFile = async function () {
       const file = await getFile.call(this);
       const index = Number(/^sample-(\d+)\.jpg$/.exec(file.name)?.[1]);
-      if (!index || window.nextFolder !== "Card") return file;
+      if (!index) return file;
+      const card = await (await navigator.storage.getDirectory()).getDirectoryHandle("Card", { create: true });
+      if (!(await card.resolve(this))) return file;
       const lastModified = Date.UTC(2026, 0, index <= 2 ? 10 : 11, 18, index);
       return new File([file], file.name, { type: "image/jpeg", lastModified });
     };
@@ -222,6 +224,30 @@ test("A workspace imports photos by game and records decisions and exports", asy
   assert.equal(undo.after.operatorDecision, "auto");
   await page.keyboard.press("ControlOrMeta+Shift+z");
   await waitForRows((row) => row.action === "redo");
+  // The favorite is also saved in a labeled preview. Originals stay as imported.
+  const comments = (folder) => page.evaluate(async (path) => {
+    const found = [];
+    const walk = async (dir) => {
+      for await (const entry of dir.values()) {
+        if (entry.kind === "directory") await walk(entry);
+        else found.push([entry.name, /\{"app":"RinkRank","type":"results"[^}]*\}/.exec(
+          await (await entry.getFile()).text())?.[0]]);
+      }
+    };
+    let dir = await navigator.storage.getDirectory();
+    for (const part of path.split("/")) dir = await dir.getDirectoryHandle(part, { create: true });
+    await walk(dir);
+    return found.flatMap(([file, json]) => (json ? [{ file, ...JSON.parse(json) }] : []));
+  }, folder);
+  let saved = [];
+  for (let attempt = 0; attempt < 100 && saved[0]?.decision !== "pick"; attempt++) {
+    await page.waitForTimeout(200);
+    saved = (await comments("Season/previews")).filter((tag) => tag.file === "sample-1.preview.jpg");
+  }
+  assert.equal(saved[0]?.decision, "pick");
+  assert.equal(saved[0].preview, true);
+  assert.deepEqual(await comments("Season/games"), []);
+  assert.deepEqual(await comments("Card"), []);
 
   await page.getByRole("button", { name: /^Export Photos/ }).first().click();
   const panel = page.getByRole("region", { name: "Export Photos" });

@@ -48,7 +48,7 @@ The export does not modify originals or ranking data.
 
 ## Editing operations in EXIF
 
-Each exported JPEG records its edits as JSON in the EXIF `UserComment` field. The other EXIF fields that RinkRank writes do not change. Originals, including the copies in a workspace, never get this field.
+Each exported JPEG records its edits as JSON in the EXIF `UserComment` field. The other EXIF fields that RinkRank writes do not change. Originals, including the copies in a workspace, never get this field. A workspace also keeps [result previews](workspace.md#result-previews), which use the same field.
 
 ```json
 {

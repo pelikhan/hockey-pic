@@ -56,6 +56,7 @@ import {
 import { linkedPhoto } from "./components/galleryLink";
 import { useGalleryLink } from "./components/useGalleryLink";
 import { useLatestCallback } from "./components/useLatestCallback";
+import { useResultTags } from "./components/useResultTags";
 import { useWorkspace } from "./components/useWorkspace";
 import { WorkspaceStorage } from "./components/WorkspaceStorage";
 import { LearningWorkspace, LearningDetails } from "./components/LearningWorkspace";
@@ -715,6 +716,8 @@ export function App() {
     const isSameWorkspace = workspaceSession === sessionId;
     const wasWorkspace = workspaceIdOfSession(sessionId) !== null;
     const restoring = keepView || keepLinkedView.current || missingGame || !!linkedFingerprint;
+    // The queued results belong to the photos of the previous source.
+    if (!isSameWorkspace) resultTags.clear();
     const previousPhase = progress.phase;
     setProgress({
       ...createInitialProgress(0),
@@ -1168,6 +1171,7 @@ export function App() {
         });
         workspaceLog.current.append(annotations, results);
       }
+      resultTags.add(ranked.photos.map((p) => p.id));
       if (learningSettings.collect) {
         void learning.prepare(ranked.photos, pipelineConfig.targetTeamName, portfolioConfig.minSharpnessGate,
           (p) => resolvePhotoDisplayBlob(p, "preview", null, memoryBlobsRef.current), learningSettings.autoVisual);
@@ -1313,6 +1317,7 @@ export function App() {
       }));
       updatePhotos(photos);
       updateHistory(EMPTY_OPERATOR_HISTORY);
+      resultTags.add(ids);
       setRecentPhotos([]);
       setGalleryView(DEFAULT_GALLERY_VIEW);
       const missing = activeGamePhotos.length - ids.size;
@@ -1358,6 +1363,7 @@ export function App() {
       );
       updatePhotos(photos);
       const changed = photos.filter((p) => targetIds.has(p.id));
+      resultTags.add(targetIds);
       void (async () => {
         // Before the first Run there is no saved session, so save all of it.
         const isSaved = (await loadSessionMeta(sessionId)) !== null;
@@ -1434,6 +1440,7 @@ export function App() {
         type: "edit", action: direction, label: step.entry.label, before, after: changed,
         intents: step.entry.changes,
       }));
+      resultTags.add(changedIds);
       pendingReviewWrites.current++;
       void savePhotosBatch(changed).catch(() => {
         setAssertiveAnnouncement("Could not save the last decision in this browser.");
@@ -1614,9 +1621,11 @@ export function App() {
 
   // Rank with the live edits and learning, so the gallery and the export agree.
   const rankRequestSeqRef = useRef(0);
+  const rankedSeqRef = useRef(0);
   useEffect(() => {
     const seq = ++rankRequestSeqRef.current;
     if (rankInputs.length === 0) {
+      rankedSeqRef.current = seq;
       setRankedOutput(EMPTY_RANKED_OUTPUT);
       return;
     }
@@ -1635,7 +1644,10 @@ export function App() {
           setRankedOutput(result);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (seq === rankRequestSeqRef.current) rankedSeqRef.current = seq;
+      });
     return () => {
       cancelled = true;
     };
@@ -1652,6 +1664,16 @@ export function App() {
   const { logStatus } = photoWorkspace;
   const isImporting = photoWorkspace.importProgress !== null;
   const pipelineStopped = ["idle", "complete", "error"].includes(progress.phase);
+  /** Durable results as preview JPEGs in the workspace. */
+  const resultTags = useResultTags({
+    workspace: () => inWorkspace && !photoWorkspace.isDisconnected
+      ? photoWorkspace.workspace?.root ?? null : null,
+    isBusy: () => !pipelineStopped || runInFlight || isImporting ||
+      rankedSeqRef.current !== rankRequestSeqRef.current,
+    photos: () => allPhotosRef.current,
+    ranked: () => rankedOutput.photos,
+    image: (photo) => resolvePhotoDisplayBlob(photo, "preview", assetMap, memoryBlobsRef.current),
+  });
   const showJerseySetup = needsJersey && pipelineStopped && !runInFlight && jerseySetupPhotos.length > 0;
   const hasCapturedPhotos = useMemo(
     () => activeGamePhotos.some((photo) => photo.layer1),
@@ -1924,6 +1946,7 @@ export function App() {
           isSaving ? "Wait for saving to finish." : null}
         logStatus={logStatus}
         importProgress={importProgress}
+        resultTags={resultTags}
         onReconnect={() => void handleReconnectWorkspace()}
         onRetry={() => void workspaceLog.current?.flush()}
         onStop={stopImport}
