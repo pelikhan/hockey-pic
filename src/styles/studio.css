@@ -2529,6 +2529,29 @@ details[open] > .controls__toggle svg {
   margin-block-start: 5px;
 }
 
+.model-cache {
+  display: grid;
+  gap: 8px;
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 16px;
+}
+
+.model-cache__models {
+  display: grid;
+  gap: 10px;
+}
+
+.model-cache__models ul {
+  padding-inline-start: 18px;
+  overflow-wrap: anywhere;
+}
+
+.model-cache__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .copy-row {
   display: flex;
   flex-wrap: wrap;

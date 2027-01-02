@@ -7,6 +7,41 @@ interface ModelDB extends DBSchema {
   };
 }
 
+export interface CachedModelFile {
+  url: string;
+  size: number;
+}
+
+async function openModelDatabase(name: string) {
+  return openDB<ModelDB>(name, 1, {
+    upgrade(db) { db.createObjectStore("files"); },
+  });
+}
+
+/** Read metadata without loading model weights into memory. */
+export async function listCachedModelFiles(name: string): Promise<CachedModelFile[]> {
+  const db = await openModelDatabase(name);
+  try {
+    const files: CachedModelFile[] = [];
+    for await (const cursor of db.transaction("files").store) {
+      files.push({ url: cursor.key, size: cursor.value.body.size });
+    }
+    return files;
+  } finally {
+    db.close();
+  }
+}
+
+/** Clear only downloaded model files, leaving other application data intact. */
+export async function clearCachedModelFiles(name: string): Promise<void> {
+  const db = await openModelDatabase(name);
+  try {
+    await db.clear("files");
+  } finally {
+    db.close();
+  }
+}
+
 /** Transformers.js keys files by their full URL, including the model revision. */
 export function createModelCache(name: string) {
   let connection: Promise<IDBPDatabase<ModelDB>> | undefined;

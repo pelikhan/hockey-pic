@@ -38,6 +38,8 @@ Browser caches may include:
 
 Models are downloaded from public Hugging Face repositories on first use. Each completed file is cached in IndexedDB when possible. The studio still shows loading progress when it reads cached files and creates a new inference session. Interrupted files, failed cache writes (for example, when storage is full), and evicted files must be downloaded again.
 
+Open **System check** to see the cached models, their files and sizes. **Clear downloaded models** removes only those files; models will download again when needed. Saved sessions, settings and photos are unaffected. Other open tabs may download models again.
+
 A [photo workspace](workspace.md) is a folder that you choose. Its data files contain your decisions, file names, and the player names and jersey numbers that you assign. Check them before you share the folder. Exported JPEGs record the edits in EXIF, without player names.
 
 ## Clearing browser data

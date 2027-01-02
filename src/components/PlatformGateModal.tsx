@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -16,6 +16,8 @@ import type {
   PlatformGateReport,
 } from "../lib/platformGate";
 import { clearBrowserData } from "../lib/clearBrowserData";
+import { clearCachedModelFiles, listCachedModelFiles, type CachedModelFile } from "../lib/modelCache";
+import { MODEL_DB_NAME } from "../pipeline/storageNamespace";
 import { ActionButton } from "./ActionButton";
 import { CopyButton } from "./CopyButton";
 import { ModalDialog } from "./ModalDialog";
@@ -141,7 +143,130 @@ export function PlatformGateModal({
         </div>
       )}
       <PlatformChecklist checks={report.checks} />
+      {!isBlocking && <ModelCacheInventory busy={storageBusy || isChecking} />}
     </ModalDialog>
+  );
+}
+
+function formatCacheSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KiB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+}
+
+function modelFileLabel(url: string): { model: string; file: string } {
+  try {
+    const parsed = new URL(url);
+    const match = parsed.pathname.match(/^\/([^/]+\/[^/]+)\/resolve\/(.+)$/);
+    if (parsed.hostname === "huggingface.co" && match) {
+      return { model: match[1], file: `${match[2]}${parsed.search}` };
+    }
+  } catch {
+    // Keep unexpected cache keys visible rather than hiding them.
+  }
+  return { model: "Other cached files", file: url };
+}
+
+function ModelCacheInventory({ busy }: { busy: boolean }) {
+  const [files, setFiles] = useState<CachedModelFile[] | null>(null);
+  const [error, setError] = useState("");
+  const [working, setWorking] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    listCachedModelFiles(MODEL_DB_NAME).then(
+      (result) => { if (active) setFiles(result); },
+      (reason) => {
+        console.error("[hockey-pic] Could not list cached models.", reason);
+        if (active) setError("Could not read the model cache.");
+      },
+    );
+    return () => { active = false; };
+  }, []);
+
+  async function refresh() {
+    setWorking(true);
+    setError("");
+    try {
+      setFiles(await listCachedModelFiles(MODEL_DB_NAME));
+    } catch (reason) {
+      console.error("[hockey-pic] Could not list cached models.", reason);
+      setError("Could not read the model cache.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function clear() {
+    setConfirm(false);
+    setWorking(true);
+    setError("");
+    try {
+      await clearCachedModelFiles(MODEL_DB_NAME);
+      setFiles(await listCachedModelFiles(MODEL_DB_NAME));
+    } catch (reason) {
+      console.error("[hockey-pic] Could not clear cached models.", reason);
+      setError("Could not clear or refresh the model cache. Try again.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  const groups = new Map<string, { file: string; size: number; url: string }[]>();
+  for (const entry of files ?? []) {
+    const { model, file } = modelFileLabel(entry.url);
+    const group = groups.get(model) ?? [];
+    group.push({ file, size: entry.size, url: entry.url });
+    groups.set(model, group);
+  }
+  const disabledReason = busy ? "Wait for processing, saving and learning to finish."
+    : working ? "The model cache is being updated."
+      : !files?.length ? "No cached model files to clear." : null;
+
+  return (
+    <section className="model-cache" aria-labelledby="model-cache-title">
+      <h3 id="model-cache-title">Downloaded models and files</h3>
+      <p className="muted">Hugging Face files saved in this browser, including model weights and configuration.</p>
+      {error && <p role="alert">{error}</p>}
+      {!files && !error && <p role="status">Loading model cache…</p>}
+      {files && (files.length === 0 ? <p>No model files downloaded.</p> : (
+        <>
+          <p>{files.length} {files.length === 1 ? "file" : "files"} · {formatCacheSize(files.reduce((sum, file) => sum + file.size, 0))}</p>
+          <ul className="model-cache__models">
+            {[...groups.entries()].map(([model, entries]) => (
+              <li key={model}>
+                <strong>{model}</strong>
+                <ul>
+                  {entries.map((entry) => <li key={entry.url}>{entry.file} <span className="muted">({formatCacheSize(entry.size)})</span></li>)}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        </>
+      ))}
+      <div className="model-cache__actions">
+        <ActionButton icon={<RefreshCw size={16} />} disabledReason={working || (!files && !error) ? "The model cache is being updated." : null} onClick={refresh}>
+          Refresh model list
+        </ActionButton>
+        <ActionButton icon={<DatabaseZap size={16} />} disabledReason={disabledReason} onClick={() => setConfirm(true)}>
+          Clear downloaded models
+        </ActionButton>
+      </div>
+      {confirm && (
+        <ModalDialog title="Clear downloaded models?" onClose={() => setConfirm(false)}
+          description="This removes the downloaded model files from this browser."
+          footer={<>
+            <ActionButton onClick={() => setConfirm(false)}>Cancel</ActionButton>
+            <ActionButton variant="danger" disabledReason={busy ? "Wait for processing, saving and learning to finish." : null} onClick={clear}>
+              Clear downloaded models
+            </ActionButton>
+          </>}>
+          <p>Models will download again when needed. Saved sessions, settings and photos are not affected. Other open tabs may download models again.</p>
+        </ModalDialog>
+      )}
+    </section>
   );
 }
 
